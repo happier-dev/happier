@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     decodeBase64,
@@ -30,7 +30,7 @@ describe('W28-H managed wake SQL cost contracts (SQLite)', () => {
 
     async function createFleetFixture(onlineCount: number, stoppedCount: number) {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const now = new Date();
         const controller = await db.machine.create({
             data: {
@@ -39,7 +39,7 @@ describe('W28-H managed wake SQL cost contracts (SQLite)', () => {
                 installationId: randomUUID(),
                 active: true,
                 lastActiveAt: now,
-                installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'controller',
                     platform: 'linux',
@@ -57,7 +57,7 @@ describe('W28-H managed wake SQL cost contracts (SQLite)', () => {
             choices: {},
         };
         const createGuest = async (online: boolean) => {
-            const guestKeys = tweetnacl.sign.keyPair();
+            const guestKeys = installationKeyPairFixture();
             const guest = await db.machine.create({
                 data: {
                     id: randomUUID(),
@@ -65,7 +65,7 @@ describe('W28-H managed wake SQL cost contracts (SQLite)', () => {
                     installationId: randomUUID(),
                     active: online,
                     lastActiveAt: online ? now : new Date(0),
-                    installationPublicKey: new Uint8Array(guestKeys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey),
                     metadata: encodePlainMachineStoredContent({
                         host: online ? 'online-guest' : 'stopped-guest',
                         platform: 'linux',

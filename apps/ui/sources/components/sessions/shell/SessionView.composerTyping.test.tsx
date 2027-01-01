@@ -30,7 +30,6 @@ import { SessionSendUserTextInputSchema } from '@happier-dev/protocol/actions/sp
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import nacl from 'tweetnacl';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -57,7 +56,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionComposerModel, SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 /**
  * Typing stays local to the mounted input while the real draft persists and restores.
@@ -837,12 +836,12 @@ describe('SessionView composer typing', () => {
     const homeId = runtime.serverIdentityId;
     const { default: nacl } = await import('tweetnacl');
     const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-    const installationPublicKey = encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey, 'base64url');
+    const installationMlDsa65PublicKey = encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey, 'base64url');
     const controller = { machineId: 'controller', installationId: 'installation' };
     const managed = ManagedOpaquePresetReadV1Schema.parse({
       machine: { id: 'managed-opaque', homeId, custodianAccountId: 'account-a',
         preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' }, controller,
-        controllerAccess: { custodian: { accountId: 'account-a' }, installationPublicKey },
+        controllerAccess: { custodian: { accountId: 'account-a' }, installationMlDsa65PublicKey },
         allocation: 'bound', creationState: 'active', enrolledMachineId: 'm1',
         desired: 'start', desiredWhen: 'now', intentRevision: 1,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true },
@@ -1211,8 +1210,8 @@ describe('SessionView composer typing', () => {
   it('puts a Send whose acknowledgement from an online computer is lost into the Home queue once, under the same message', async () => {
     const text = 'message to my computer';
     const installationId = 'test-installation';
-    const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-    const machine = { ...storage.getState().machines.m1!, installationId, installationPublicKey: encodeBase64(installationKeys.publicKey) };
+    const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(7));
+    const machine = { ...storage.getState().machines.m1!, installationId, installationMlDsa65PublicKey: encodeBase64(installationKeys.publicKey, 'base64url') };
     storage.getState().applySessions([{ ...storage.getState().sessions.s1!, encryptionMode: 'plain' }]);
     storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
     const scope = runtime.accountScope;

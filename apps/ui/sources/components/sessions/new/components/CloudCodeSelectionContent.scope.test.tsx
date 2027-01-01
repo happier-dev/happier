@@ -323,7 +323,7 @@ it.each([
                 actionsById: { [key]: machineAction } } }));
         await account.publishMachines(scope.serverId, [createMachineFixture({ id: machineId, activeAt: Date.now(),
             access: boundary.machine.access, installationId: boundary.machine.installationId,
-            installationPublicKey: boundary.machine.installationPublicKey })]);
+            installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey })]);
         storage.setState({ profile: { ...profileDefaults, id: scope.accountId, connectedAccountsV4: [{
             ref, displayName: 'Connected GitHub', status: 'connected', authenticationModeId: 'oauth', configurationReady: true,
             configurationRevision: null, scopes: [], revisionSemantics: 'legacy_unfenced', credentialRevision: null,

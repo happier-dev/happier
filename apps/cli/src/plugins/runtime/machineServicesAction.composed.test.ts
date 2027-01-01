@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
-import { createActionExecutor, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
 
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
@@ -25,7 +26,7 @@ describe('bundled Machine Services Action admission', () => {
                 requestEnvelopeDigest: 'A'.repeat(43), authentication: { kind: 'account', tokenEpoch: 1 }, target,
             },
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
             pluginIds: [pluginId],
             accountStorageDependencies: { readCredentials: async () => null },

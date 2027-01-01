@@ -1452,7 +1452,7 @@ function createClient(
                   : undefined;
                 const executorKeyPin = readExecutorKeyPinFromMachineContentV1({
                   machineId: selected.machineId, contentMode: 'e2ee',
-                  installationPublicKey: metadata?.success ? metadata.data.installationPublicKey : null,
+                  installationKeyFingerprint: metadata?.success ? metadata.data.installationKeyFingerprint : null,
                   installationXWingKeyFingerprint: metadata?.success ? metadata.data.installationXWingKeyFingerprint : null,
                 }) ?? null;
                 if (executorKeyPin && recipient.sessionDataEncryptionKey) {

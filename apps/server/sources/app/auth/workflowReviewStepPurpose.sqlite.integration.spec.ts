@@ -1,13 +1,19 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, encodePlainMachineStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { bindExternalActionExecutionAuthorizationHttpPathV1, encodeExternalActionResolvedTargetV1,
-  EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  encodeExternalActionResolvedTargetV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createReviewRecordPortV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
@@ -44,13 +50,13 @@ async function createRun(grant?: (machineId: string) => Grant, computer: 'own' |
   const owner = onAnotherPersonsComputer
     ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
   const createMachine = async () => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: owner.id,
       metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
       ...(onAnotherPersonsComputer ? { active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } : {}),
     } });

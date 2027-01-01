@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { act } from 'react-test-renderer';
-import nacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -131,7 +131,7 @@ describe('useProviderModelProjection', () => {
         await account.reset();
         const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') });
         rpc.state.machines.splice(0, rpc.state.machines.length, shared);
         const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
@@ -155,7 +155,7 @@ describe('useProviderModelProjection', () => {
         await account.reset();
         const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
-                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+                role: 'use', resourceMode: 'plain', accessState: 'ready' }, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') });
         rpc.state.machines.splice(0, rpc.state.machines.length, shared);
         const connectionId = ProviderConnectionIdSchema.parse('pc_mine');
         const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'), name: 'Mine',
@@ -278,7 +278,7 @@ describe('useProviderModelProjection', () => {
             installationId: 'foreign-installation',
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' },
-            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') });
         const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
         rpc.state.machines.splice(0, rpc.state.machines.length, machine, own);
         installBundledProviderDeclarationsRpcBoundary(rpc);

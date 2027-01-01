@@ -2,8 +2,7 @@ import { renderHook } from '@/dev/testkit';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -303,10 +302,10 @@ it.each([
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
     await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(5));
     const installationId = 'notice-installation';
     const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId, machine }), installationId,
-        installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: null, runnerContentKeyBinding: null };
     homes.answer(serverId, '/v1/machines', { body: [machineRow] });
     homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });

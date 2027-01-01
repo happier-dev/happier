@@ -1,11 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import { describe, expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ExternalActionExecutionAuthorizationV1Schema, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ExternalActionMachineRpcExecutionV1Schema, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
-import nacl from 'tweetnacl';
+import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions';
 import { createManagedGuestActivityTransport } from './managedActivityTransport';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -24,7 +25,7 @@ const machine = ManagedMachineFullV1Schema.parse({
 });
 
 function signedAccountAfterIdle(actionId: 'machines.managed.power.set' | 'machines.managed.delete') {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const current = { ...machine, controller: undefined,
         desired: actionId === 'machines.managed.delete' ? 'delete' as const : 'stop' as const,
         desiredWhen: 'after-idle' as const };

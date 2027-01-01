@@ -1,9 +1,10 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionMachineSignature.js';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { buildSessionWorkSuggestionTargetV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import tweetnacl from 'tweetnacl';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { decideApprovalRequestTransition } from '../../approvals/approvalRequestTransition.js';
 import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
@@ -2506,7 +2507,7 @@ it.each(['rejects', 'succeeds'] as const)('keeps a signed Account schedule open 
   const target = { kind: 'machine', machineId: project.machineId, project } as const;
   const originContext = { runtimeAccountId: accountId, serverId: home, serverIdentityId: home,
     actionCaller: { kind: 'host' } } as const;
-  const signer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const signer = installationKeyPairFixture(new Uint8Array(32).fill(13));
   const authorization = { v: 1, token: 'signed-schedule-request', binding: {
     accountId, authentication: { kind: 'terminal', tokenEpoch: 0 }, serverIdentityId: home,
     machineId: project.machineId, custodianAccountId: accountId, installationId: 'schedule-installation',

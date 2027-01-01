@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import type { ApprovalRequestV2, TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
@@ -6,7 +8,6 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildApprovalOriginSettlement, classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { restoreApprovalAutomaticContextV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -491,7 +492,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 privateKey: installationIdentity.privateKey,
                 ...(requesterConfirmation ? { requesterConfirmation } : {}),
                 ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
-              }),
+              }, signCliMachineInstallationMessage),
           });
         }
       }

@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
@@ -14,7 +15,7 @@ import { nativeCaddyImage, nativeCaddyProfile, nativeCaddyTelemetryNetwork } fro
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainListResultV1Schema, DeploymentDomainObservationV1Schema, deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { DeploymentChildRpcV1Schema, getMachineSetupDesiredV1, verifyMachineInstallationProof } from '@happier-dev/protocol';
+import { DeploymentChildRpcV1Schema, getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { DeploymentDomainDiscoverChildRpcV1Schema, DeploymentDomainReviewChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';

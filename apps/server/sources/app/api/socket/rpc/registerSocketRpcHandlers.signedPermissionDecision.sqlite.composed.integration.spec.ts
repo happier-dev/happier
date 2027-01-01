@@ -1,4 +1,5 @@
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,8 +13,6 @@ import { ExecutionRunStartRequestSchema, sealEncryptedDataKeyEnvelopeV1 } from '
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionMachineRpcRequestV1,
-  verifyExternalActionMachineRpcRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
@@ -90,7 +89,7 @@ describe('signed Session permission decision RPC admission', () => {
       encryptionMode: sharedMode,
       ...(sharedMode === 'e2ee' ? createSignedAccountContentBinding(nacl.box.keyPair().publicKey) : {}),
     } }) : account;
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machineKey = ownerContentKey ? nacl.randomBytes(32) : null;
     const machine = await db.machine.create({
       data: {
@@ -99,7 +98,7 @@ describe('signed Session permission decision RPC admission', () => {
         installationId: randomUUID(),
         ...(sharedRunRequester ? { active: true, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
           operationProtocolCapabilitiesRevision: 1 } : {}),
-        installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         metadata: machineKey ? encodeBase64(encryptWithDataKey({}, machineKey)) : encodePlainMachineStoredContent({ host: 'signed-action', platform: 'linux',
           happyCliVersion: 'test', homeDir: '/home/signed-action', happyHomeDir: '/home/signed-action/.happier' }),
         dataEncryptionKey: machineKey && ownerContentKey ? sealEncryptedDataKeyEnvelopeV1({
@@ -474,7 +473,7 @@ describe('signed Session permission decision RPC admission', () => {
       method: packet.method,
       requestId: packet.requestId,
       params: packet.params,
-      publicKey: f.machine.installationPublicKey!,
+      publicKey: f.machine.installationMlDsa65PublicKey!,
       signature: execution.machineSignature,
     })).toBe(true);
     const ack = vi.fn();
@@ -507,7 +506,7 @@ describe('signed Session permission decision RPC admission', () => {
     await triggerSocketHandler(
       f.caller,
       SOCKET_RPC_EVENTS.CALL,
-      await f.signedPacket(nacl.sign.keyPair().secretKey),
+      await f.signedPacket(installationKeyPairFixture().secretKey),
       forged,
     );
     expect(forged).toHaveBeenCalledWith(

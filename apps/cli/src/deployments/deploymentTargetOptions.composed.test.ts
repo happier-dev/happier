@@ -1,8 +1,11 @@
+import { decodeBase64 } from '@happier-dev/protocol';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { installationRecipientFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
@@ -373,9 +376,9 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
     const requesterCredentials = mode === 'own' ? credentials : { ...credentials,
         token: `header.${Buffer.from(JSON.stringify({ sub: requesterAccountId, tokenEpoch: 0,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` };
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installation = { version: 1 as const, installationId: '11111111-1111-4111-8111-111111111113', createdAt: 1,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     const snapshot = {
         source: 'network' as const,
         settings: accountSettingsParse({}),
@@ -439,7 +442,7 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
         installationId: installation.installationId, ...machineRowKeysFixture(keys, installation.installationId),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         metadata: JSON.stringify({ host: 'fixture', platform: 'linux', happyCliVersion: '0.3',
-            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationPublicKey: installation.publicKey }),
+            homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')) }),
         metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
         access: { custodian: { accountId, displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     } }));

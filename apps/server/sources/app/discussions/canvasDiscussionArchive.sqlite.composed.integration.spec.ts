@@ -7,6 +7,7 @@ import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifac
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -363,14 +364,14 @@ describe('resolved canvas discussions through the authenticated route and real w
         const machine = await plainMachine(owner.id);
         if ('cliEncryption' in owner) {
             // An encrypted Account's computer publishes only while it holds the current Account key.
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const currentRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(owner.cliEncryption.contentRoot));
             const machineKey = createMachineDataEncryptionKeyV1({ material: owner.cliEncryption, dataKeyPublicKey: owner.content.publicKey,
                 randomBytes: tweetnacl.randomBytes });
             const facts = sealSessionStoredContent({ mode: 'e2ee', ctx: { encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: {} });
             if (facts.t !== 'encrypted') throw new Error('Expected encrypted computer facts');
             await db.machine.update({ where: { id: machine.id }, data: { metadata: facts.c, dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
-                installationPublicKey: Buffer.from(installation.publicKey),
+                installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
                 contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: owner.id, machineId: machine.id,
                     installationId: machine.installationId!, installation, currentRecipient }) } });
         }

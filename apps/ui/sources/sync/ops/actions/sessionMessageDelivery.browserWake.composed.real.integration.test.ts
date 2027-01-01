@@ -1,3 +1,5 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
@@ -111,7 +113,7 @@ it.each([
     };
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: loseComputerReply || refusal !== null,
         lastActiveAt: new Date(), installationId: installation?.installationId ?? randomUUID(),
-        ...(installation ? { installationPublicKey: Buffer.from(installation.publicKey, 'base64url') } : {}),
+        ...(installation ? { installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url')) } : {}),
         metadata: encodePlainMachineStoredContent(machineMetadata), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
     const initialMetadata = createTestMetadata({ machineId: machine.id, path: tmpdir() });
@@ -1050,11 +1052,11 @@ it.each([
     const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const machineMetadata = { host: 'rebuild', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir() };
     const { installationRecipientAnswerFixture } = await import('../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
-    const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair(),
+    const createMachine = (active: boolean, installationKey = installationKeyPairFixture(),
         installationId = randomUUID(), recipient?: ReturnType<typeof installationRecipientAnswerFixture>) => db.machine.create({ data: {
         id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId,
         ...(recipient ? { installationXWingPublicKey: Buffer.from(recipient.installationXWingPublicKey, 'base64url') } : {}),
-        installationPublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
+        installationMlDsa65PublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: {
             externalActionExecutionAuthorization: { protocolVersions: [1] },
             sessionInputAdmission: { protocolVersions: [1, 2, 3] },
@@ -1063,7 +1065,7 @@ it.each([
         ...(encryption ? {} : { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }),
     } });
     const former = await createMachine(false);
-    const successorKey = tweetnacl.sign.keyPair();
+    const successorKey = installationKeyPairFixture();
     const successorInstallationId = randomUUID();
     const successorRecipient = resumeFirst ? installationRecipientAnswerFixture(successorKey, successorInstallationId) : undefined;
     const successor = await createMachine(!resumeWaiting, successorKey, successorInstallationId, successorRecipient);
@@ -1274,7 +1276,7 @@ it.each([
     });
     const installationId = successor.installationId!;
     const installation = { version: 1 as const, installationId, createdAt: Date.now(),
-        publicKey: Buffer.from(successorKey.publicKey).toString('base64url'),
+        publicKey: Buffer.from(successorKey.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(successorKey.secretKey).toString('base64url'),
     };
     const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
@@ -1287,7 +1289,7 @@ it.each([
     }
 
     const { io: connectSocket } = await import('socket.io-client');
-    const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+    const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationProof');
     const { currentAccountStoredContentCompatibilitySocketAuth } = await import('../../../../../server/sources/app/api/testkit/accountStoredContentCompatibility');
     const { enqueueSessionPendingByMachineOnSocket } = await import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine');
     type MachinePendingEnqueueRequest = import('../../../../../cli/src/api/machine/enqueueSessionPendingByMachine').MachinePendingEnqueueRequest;
@@ -1297,7 +1299,7 @@ it.each([
     const socket = resumeFirst ? connectSocket(origin, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
         reconnection: false, auth: { token: await createMachineTerminalTokenForTests({ accountId: account.id, machineId: successor.id }),
             clientType: 'machine-scoped', machineId: successor.id, installationId,
-            installationPublicKey: installation.publicKey,
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(successorKey.publicKey),
             installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: successor.id,
                 installationId, accountId: account.id }, privateKey: successorKey.secretKey }),
             ...currentAccountStoredContentCompatibilitySocketAuth } }) : null;
@@ -1422,7 +1424,7 @@ it.each([
     const publish = (replaced: boolean, replacementOnline = !resumeWaiting) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
         createMachineFixture({ id: former.id, active: false, ...(replaced ? { replacedByMachineId: successor.id } : {}) }),
         createMachineFixture({ id: successor.id, active: replacementOnline, activeAt: replacementOnline ? Date.now() : 0,
-            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationPublicKey: installation.publicKey,
+            ...(successorRecipient ? { storageMode: 'e2ee', metadata: { ...machineMetadata, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(successorKey.publicKey),
                 installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(Buffer.from(successorRecipient.installationXWingPublicKey, 'base64url')) } } : {}) }),
     ]);
     await publish(false);

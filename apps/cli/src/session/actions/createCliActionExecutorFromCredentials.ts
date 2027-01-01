@@ -1,4 +1,6 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -98,7 +100,6 @@ import { readCliPluginActionDiscovery } from './cliPluginActionDiscoveryScope';
 import { awaitCliActionResult } from './awaitCliActionResult';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunEditRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -1828,7 +1829,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               if (subject.token !== authorization.token || approvalTarget.kind !== 'session'
                 || approvalTarget.sessionId !== sessionId) throw new Error('approval_origin_unavailable');
               return signExternalActionApprovalInputV1({ authorizationToken: authorization.token, actionId,
-                input, target: approvalTarget, privateKey, requesterConfirmation, sessionTargetsV1 });
+                input, target: approvalTarget, privateKey, requesterConfirmation, sessionTargetsV1 }, signCliMachineInstallationMessage);
             } } : {}) });
         }) };
       }

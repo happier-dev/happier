@@ -1643,7 +1643,7 @@ it.each(['Design Home', 'unissued selection', 'mismatched operand'] as const)(
         await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
             id: machineId, accountId: lifetime.scope.accountId, machine: {
                 activeAt: Date.now(), access: boundary.machine.access, installationId,
-                installationPublicKey: boundary.machine.installationPublicKey,
+                installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
             },
         })]);
         clientActionSchemasByQualifiedId.set(qualifiedId, {

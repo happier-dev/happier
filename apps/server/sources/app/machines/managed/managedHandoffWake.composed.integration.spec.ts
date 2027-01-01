@@ -52,7 +52,7 @@ import { snapshotEnv, restoreEnv } from '@/testkit/env';
 import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 
@@ -88,7 +88,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
     const createMachine = async (accountId: string, host: string, extraMetadata: Record<string, unknown> = {}) => {
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({
             data: {
                 id: machineId,
@@ -103,7 +103,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
                 }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
                 installationId,
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 active: true,
                 pluginMaterializationRevision: 1n,
                 operationProtocolCapabilitiesRevision: 1,
@@ -310,7 +310,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             expect(machine).toMatchObject({ id: destination.machineId, active: true });
             expect(machine).not.toHaveProperty('metadata');
             expect(machine).not.toHaveProperty('dataEncryptionKey');
-            expect(machine).not.toHaveProperty('installationPublicKey');
+            expect(machine).not.toHaveProperty('installationMlDsa65PublicKey');
 
             const invoke = async (token: string, actionInput: typeof input, machineId?: string) => {
                 relayed = undefined;
@@ -645,7 +645,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             expect(machine).toMatchObject({ id: strangerTarget.machineId, active: true });
             expect(machine).not.toHaveProperty('metadata');
             expect(machine).not.toHaveProperty('dataEncryptionKey');
-            expect(machine).not.toHaveProperty('installationPublicKey');
+            expect(machine).not.toHaveProperty('installationMlDsa65PublicKey');
 
             const crossPersonRead = await app.inject({
                 method: 'POST',

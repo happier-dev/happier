@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { projectTeamCredentialLaunchReadinessRefusal } from '@/session/services/sessionTeamCredentialReadiness';
 import { PluginConnectedAccountAuthenticationV2Schema } from '@happier-dev/protocol';
 import { plainShare, plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
@@ -10,8 +12,9 @@ import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-  computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, encodeExternalActionResolvedTargetV1,
-  verifyExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeExternalActionHttpBodyV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -296,7 +299,7 @@ it.each([{ region: 'eu', admitted: true }, { region: 'other', admitted: false }]
 it('projects sealed PAU through a signed quota carrier for the actual recipient Action and combines Plain windows', async () => {
   const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
   const keys = await machineSecretGrantTestKeys(new Uint8Array(32).fill(93));
-  const custodianInstallation = { installationId: 'quota-fixture', publicKey: keys.wire.publicKey };
+  const custodianInstallation = { installationId: 'quota-fixture', publicKey: Buffer.from(tweetnacl.sign.keyPair.fromSeed(keys.seed).publicKey).toString('base64url') };
   const kem = await loadXWingDraft11();
   const grantId = 'quota-grant';
   const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -408,7 +411,7 @@ it('projects sealed PAU through a signed quota carrier for the actual recipient 
   const actionId = 'connectedServices.quota.get';
   const sessionId = payload.consumer.sessionId;
   const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(58));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(58));
   const installationId = 'recipient-host-installation';
   const actionInput = { teamCredential: { resourceId: payload.resourceId } };
   const target = { kind: 'machine' as const, machineId: payload.initiator.machineId };

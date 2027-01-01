@@ -1,14 +1,14 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createActionExecutor, FeaturesResponseSchema, readBackendTargetRefV2, verifyExternalActionMachineRpcRequestV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import { createActionExecutor, FeaturesResponseSchema, readBackendTargetRefV2, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionMachineBootstrapV1Schema, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, projectAutomationActionTriggerStructuralV1, type AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -119,7 +119,7 @@ vi.mock('../../../../server/sources/storage/db', () => ({
 const sessionId = 'cmwec73r300gamcvijq3b0p9z';
 const target = { kind: 'machine' as const, machineId: 'machine-target' };
 const installationId = 'target-installation';
-const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
 const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
 const start = {
   intent: 'voice_agent' as const,
@@ -315,7 +315,7 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', undefined);
     vi.stubEnv('HAPPIER_STACK_SHARED_DB_SOURCE_STACK', undefined);
     homeDb.current = createInstalledMachineRpcDatabaseBoundary({ machineId: target.machineId, ownerAccountId: 'owner',
-        installation: { installationId, createdAt: 1, publicKey: encodeBase64(keys.publicKey, 'base64url'),
+        installation: { installationId, createdAt: 1, publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
             privateKey: encodeBase64(keys.secretKey, 'base64url'), version: 1 } });
     await auth.init();
     const root = await auth.mintExternalActionExecutionAuthorization({
@@ -455,7 +455,7 @@ describe('Account Run Start Automation admission', () => {
     vi.stubEnv('HAPPIER_SERVER_IDENTITY_ID', undefined);
     vi.stubEnv('HAPPIER_STACK_SHARED_DB_SOURCE_STACK', undefined);
     homeDb.current = createInstalledMachineRpcDatabaseBoundary({ machineId: target.machineId, ownerAccountId: 'owner',
-      installation: { installationId, createdAt: 1, publicKey: encodeBase64(keys.publicKey, 'base64url'),
+      installation: { installationId, createdAt: 1, publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
         privateKey: encodeBase64(keys.secretKey, 'base64url'), version: 1 } });
     await auth.init();
     const authorization = await auth.mintExternalActionExecutionAuthorization({

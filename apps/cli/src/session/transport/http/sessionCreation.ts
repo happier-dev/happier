@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { randomUUID } from 'node:crypto';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -38,7 +40,6 @@ import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessio
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, readSessionCreationCorrespondence, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 
@@ -52,7 +53,7 @@ function readManagedSessionBirthHeader(machineId: string | undefined, token: str
     const proof = signMachineInstallationProof({
       privateKey: installation.privateKey,
       payload: buildManagedSessionBirthProofPayloadV1({ machineId, accountId, installationId: installation.installationId, body }),
-    });
+    }, signCliMachineInstallationMessage);
     return JSON.stringify({ machineId, proof });
   } catch {
     // Missing or unreadable local proof can leave usage unknown without blocking a valid Session.

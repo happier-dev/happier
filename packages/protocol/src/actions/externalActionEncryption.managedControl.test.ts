@@ -34,7 +34,7 @@ it.each(['stop', 'start', 'delete', 'cancel', 'skip'] as const)('retains encrypt
     executionOriginV1: { v: 1, authority: 'account_automation', surface: 'ui', caller: { kind: 'host' },
       serverId: 'creator-profile', serverIdentityId: input.homeId, accountId: binding.accountId,
       machineId: target.machineId, target, actionId, requestId: binding.requestId,
-      externalActionExecutionAuthorization: authorization, externalActionInputSignature: 'a'.repeat(86) } });
+      externalActionExecutionAuthorization: authorization, externalActionInputSignature: 'a'.repeat(4412) } });
   expect(approvalArtifactBodyMatchesHeaderV1(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request)))
     .toMatchObject({ family: 'built_in', request: { status: 'open', actionId,
       executionOriginV1: { externalActionExecutionAuthorization: authorization } } });

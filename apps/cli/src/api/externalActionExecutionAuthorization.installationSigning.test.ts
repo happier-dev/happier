@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -62,7 +63,7 @@ describe('the installation signs for its own admitted root, decided where the he
     expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, target,
       installationId: installation.installationId, requestId: authorization.binding.requestId, effectActionId: 'action.invoke',
       method: 'GET', path: currentnessPath, body: undefined, signature: signature!,
-      publicKey: Buffer.from(installation.publicKey, 'base64url') })).toBe(true);
+      publicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url') })).toBe(true);
   });
 
   it('keeps the lender bearer out of a guest Workflow message step’s currentness request', async () => {
@@ -92,7 +93,7 @@ describe('the installation signs for its own admitted root, decided where the he
       authorizationToken: authorization.token, target: sessionTarget, installationId: installation.installationId,
       requestId: authorization.binding.requestId, effectActionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
       method: 'GET', path: currentnessPath, body: undefined, signature: signature!,
-      publicKey: Buffer.from(installation.publicKey, 'base64url'),
+      publicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url'),
     })).toBe(true);
     expect(signed.headers).not.toHaveProperty('Authorization');
   });

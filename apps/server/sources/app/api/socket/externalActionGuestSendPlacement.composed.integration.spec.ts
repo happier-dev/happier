@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import nacl from 'tweetnacl';
 import { expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -56,7 +56,7 @@ it('places a directly shared and a restricted-Team guest Send on each guest’s 
         async function createMachine(accountId: string) {
             return await db.machine.create({ data: {
                 id: randomUUID(), accountId, metadata: 'encrypted-host-metadata', active: true, lastActiveAt: new Date(),
-                installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+                installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                     sessionInputAdmission: { protocolVersions: [1, 2] } },

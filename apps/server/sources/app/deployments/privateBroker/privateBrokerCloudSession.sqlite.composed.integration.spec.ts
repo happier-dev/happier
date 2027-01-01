@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { defineBrokerHostedOperation } from './privateBrokerJobs';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
@@ -45,7 +46,6 @@ import {
     applyAcpConfigOptionIntentSessionMetadata, applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata,
 } from '@happier-dev/agents/session/state/metadataWriters';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -204,14 +204,14 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             const credentials = { token, ...(mode === 'e2ee' ? { secret: encodeBase64(secret, 'base64url') } : {}) };
             const authority = { homeId, accountId, isCurrent: () => true, credentials, encryptionMode: mode };
             const ownInstallation = options?.ownDelivery ? await (async () => {
-                const ed25519 = deriveEd25519KeyPair(randomBytes(32));
+                const ed25519 = installationKeyPairFixture(randomBytes(32));
                 const xwingSeed = Uint8Array.from(randomBytes(32));
                 const recipient = await createXWingDraft11Recipient(xwingSeed);
                 const machineId = randomUUID();
                 const installationId = randomUUID();
                 const binding = await signMachineInstallationBindingV1({
                     payload: { v: 1, homeId, accountId, machineId, installationId,
-                        installationEd25519Pk: encodeBase64(ed25519.publicKey, 'base64url'),
+                        installationMlDsa65Pk: encodeBase64(ed25519.publicKey, 'base64url'),
                         installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') },
                     recoverySecret: secret,
                     accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)), 'base64url'),
@@ -222,14 +222,14 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 const daemonState = encodeBase64(encrypt(secret, 'legacy', { status: 'stopped' }));
                 await db.machine.create({ data: {
                     id: machineId, accountId, active: false, metadata, daemonState, installationBinding: binding, installationId,
-                    installationPublicKey: decodeBase64(binding.installationEd25519Pk, 'base64url'),
+                    installationMlDsa65PublicKey: decodeBase64(binding.installationMlDsa65Pk, 'base64url'),
                     installationXWingPublicKey: recipient.publicKey,
                 } });
                 const swappedInstallationId = randomUUID();
                 const swappedMachineId = randomUUID();
                 const certified = await signMachineInstallationBindingV1({
                     payload: { v: 1, homeId, accountId, installationId: swappedInstallationId, machineId: swappedMachineId,
-                        installationEd25519Pk: binding.installationEd25519Pk, installationXWingPk: binding.installationXWingPk },
+                        installationMlDsa65Pk: binding.installationMlDsa65Pk, installationXWingPk: binding.installationXWingPk },
                     recoverySecret: secret,
                     accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret)), 'base64url'),
                     randomBytes,
@@ -237,7 +237,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                 if (!certified) throw new Error('Expected the App to certify its second computer');
                 await db.machine.create({ data: {
                     id: swappedMachineId, accountId, active: false, metadata, daemonState, installationBinding: certified, installationId: swappedInstallationId,
-                    installationPublicKey: deriveEd25519KeyPair(randomBytes(32)).publicKey,
+                    installationMlDsa65PublicKey: installationKeyPairFixture(randomBytes(32)).publicKey,
                     installationXWingPublicKey: recipient.publicKey,
                 } });
                 return { ed25519, installationId, machineId, xwingSeed, swappedMachineId, swappedInstallationId };
@@ -884,7 +884,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                 await vi.waitFor(() => expect(hook.getCurrent().snapshot?.ready).toBe(true));
                                 if (ownInstallation && row) {
                                     const pointer = await persistence.openBrokerCredential(row);
-                                    expect(pointer?.machinePermissions).toEqual([{ installationId: ownInstallation.installationId, receiptPublicKey: expect.any(String),
+                                    expect(pointer?.machinePermissions).toEqual([{ installationId: ownInstallation.installationId, installationKeyFingerprint: expect.any(String), receiptPublicKey: expect.any(String),
                                         permission: { permissionId: expect.any(String), permissionDigest: expect.any(String) } }]);
                                     const [{ createOwnMachineBrokerCredentialOpener }, { runWithServerHttpBaseUrl },
                                         { readQualifiedConnectedAccountCredentialV4 }, { createAdmittedPluginRuntimeFixture },
@@ -900,7 +900,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                                     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
                                     const identity = {
                                         version: 1 as const, installationId: ownInstallation.installationId, createdAt: Date.now(),
-                                        publicKey: encodeBase64(ownInstallation.ed25519.publicKey, 'base64url'),
+                                        publicKey: encodeBase64(ownInstallation.ed25519.secretKey.slice(32), 'base64url'),
                                         privateKey: encodeBase64(ownInstallation.ed25519.secretKey, 'base64url'),
                                     };
                                     const openerOptions = { credentials: terminalCredentials, readServerHttpBaseUrl: () => serverUrl,

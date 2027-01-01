@@ -2,7 +2,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { WorkflowTriggerContextV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
 import * as installationStore from '@/daemon/identity/store';
-import { machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -471,7 +471,7 @@ describe('CLI workflow trigger Account codec', () => {
   });
   it('saves a keyless Account schedule on an offline Restricted Machine with a kept arm', async () => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const machineId = 'shared-machine';
     const installationId = 'installation';
     network.publishedMachine.mockResolvedValue({ row: { id: machineId, kind: 'persistent', installationId, active: false, accessClass: 'restricted',
@@ -491,7 +491,7 @@ describe('CLI workflow trigger Account codec', () => {
   });
   it.each(['restricted', undefined] as const)('M7-1 refuses foreign custody with access class %s before sealing or delivery', async effectiveAccessClass => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
       accessClass: effectiveAccessClass,
       ...machineRowKeysFixture(installation), access: {
@@ -510,7 +510,7 @@ describe('CLI workflow trigger Account codec', () => {
   });
   it.each(['restricted', 'full'] as const)('M7-1 agent Session requester respects %s foreign Machine custody', async effectiveAccessClass => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
       accessClass: effectiveAccessClass,
       ...machineRowKeysFixture(installation), access: {
@@ -561,7 +561,7 @@ describe('CLI workflow trigger Account codec', () => {
   // A shared Machine receives the requester's sign-in with no consent step (owner ruling 2026-11-23).
   it.each(['accepted', 'write-refused'] as const)('settles shared Machine trigger custody when the save is %s', async decision => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     network.publishedMachine.mockResolvedValue({ row: { id: 'shared-machine', installationId: 'installation',
       accessClass: 'full',
       ...machineRowKeysFixture(installation), access: {
@@ -637,7 +637,7 @@ describe('CLI workflow trigger Account codec', () => {
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'guest-trigger-custody-'));
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
     let granted = true;
     const receiver = new RpcHandlerManager({ scopePrefix: 'shared-machine', encryptionMode: 'plain', logger: () => {},
       authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: 'shared-machine',
@@ -648,7 +648,7 @@ describe('CLI workflow trigger Account codec', () => {
       requesterBootstrapBoundary: { serverId: 'owner-profile', serverHttpBaseUrl: origin, happyHomeDir,
         getObservedServerIdentityId: () => homeId,
         readInstallation: async () => ({ machineId: 'shared-machine', identity: { installationId: 'installation', version: 1, createdAt: 1,
-          publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+          publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
           privateKey: Buffer.from(installation.secretKey).toString('base64url') } }),
         spawnLifecycleHandler: async () => { throw new Error('trigger custody never launches a Session'); } } });
     // Network transport: Home relays the guest's exact-Machine RPC with the Use admission it just checked.
@@ -729,11 +729,11 @@ describe('CLI workflow trigger Account codec', () => {
     const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
     network.currentness.mockResolvedValue({ mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint, updatedAt: 1 });
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const computerSeed = installationXWingSeedFixture(installation.publicKey);
     await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
     await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: 'installation', createdAt: 1,
-      publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url'),
+      publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url'),
       xWingSeed: Buffer.from(computerSeed).toString('base64url') }), { mode: 0o600 });
     onTestFinished(async () => { await rm(configuration.installationIdentityFile, { force: true }); });
     const row = { id: 'shared-machine', installationId: 'installation', accessClass: 'full',
@@ -852,7 +852,7 @@ describe('CLI workflow trigger Account codec', () => {
     registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: receiver, requesterBootstrapBoundary: { serverId: 'owner-profile', serverHttpBaseUrl: origin,
       happyHomeDir, getObservedServerIdentityId: () => 'srv_home',
       readInstallation: async () => ({ machineId: row.id, identity: { installationId: 'installation', version: 1, createdAt: 1,
-        publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') } }),
+        publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') } }),
       spawnLifecycleHandler: async () => { throw new Error('trigger custody never launches a Session'); } } });
     network.machineRpc.mockImplementation(async ({ request, method }) => receiver.invokeLocal(method, request, { rpcContext: {
       callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
@@ -1300,7 +1300,7 @@ describe('CLI workflow trigger Account codec', () => {
     await resaveRoleSchedule();
     await expectDueRole(roleText);
 
-    const otherInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+    const otherInstallation = installationKeyPairFixture(new Uint8Array(32).fill(18));
     const otherSeed = installationXWingSeedFixture(otherInstallation.publicKey);
     const otherMachine = { machineId: 'other-shared-machine', installationId: 'other-installation',
       seed: otherSeed, custodyDir: join(happyHomeDir, 'other-machine') };
@@ -1322,7 +1322,7 @@ describe('CLI workflow trigger Account codec', () => {
       serverId: 'owner-profile', serverHttpBaseUrl: origin, happyHomeDir: otherMachine.custodyDir, getObservedServerIdentityId: () => 'srv_home',
       readInstallation: async () => ({ machineId: otherMachine.machineId, identity: {
         installationId: otherMachine.installationId, version: 1, createdAt: 1,
-        publicKey: Buffer.from(otherInstallation.publicKey).toString('base64url'),
+        publicKey: Buffer.from(otherInstallation.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(otherInstallation.secretKey).toString('base64url') } }),
       spawnLifecycleHandler: async () => { throw new Error('trigger custody never launches a Session'); } } });
     network.machineRpc.mockImplementation(async call => call.machineId !== otherMachine.machineId ? deliverRole(call)

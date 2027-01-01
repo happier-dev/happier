@@ -1268,12 +1268,12 @@ export async function verifyHostedRestrictedWorkflowRunGrantInTx(tx: Tx, input: 
     const guest = await tx.machine.findFirst({
         where: { id: target.machineId, accountId: target.accountId, installationId: target.installationId,
             ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
-        select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+        select: { installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true },
     });
     const accountSigning = await readCurrentAccountPqBindingInTx(tx, target.accountId);
-    if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
+    if (!guest?.installationMlDsa65PublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
     const installation = { homeId: target.homeId, accountId: target.accountId, machineId: target.machineId,
-        installationId: target.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+        installationId: target.installationId, installationMlDsa65Pk: encodeBase64(guest.installationMlDsa65PublicKey, 'base64url'),
         installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
     const scope = { automationId: arm.automationId, templateVersion: arm.templateVersion,
         armingGrantId: arm.armingGrantId, runId: target.runId, managedId: target.managedId };
@@ -1292,7 +1292,7 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
     job: HostedPresetControllerJobCapability;
     placement: Omit<HostedPlacementPinV1, 'nativeResource'>;
     verifiedInstallation: Pick<HostedRestrictedRunGrantOriginScopeV1,
-        'machineId' | 'installationId' | 'installationEd25519Pk' | 'installationXWingPk'>;
+        'machineId' | 'installationId' | 'installationMlDsa65Pk' | 'installationXWingPk'>;
 }>) {
     const { job, placement, verifiedInstallation } = input;
     if (!job.hostedEscrowArmingGrantId || placement.accountId !== job.requesterAccountId
@@ -1311,7 +1311,7 @@ export async function issueHostedRestrictedInstallationBindingInTx(tx: Tx, input
         templateVersion: placement.templateVersion, armingGrantId: grant.armingGrantId,
         runId: placement.runId, automationRunId: placement.automationRunId, managedId: placement.managedId,
         machineId: verifiedInstallation.machineId, installationId: verifiedInstallation.installationId,
-        installationEd25519Pk: verifiedInstallation.installationEd25519Pk, installationXWingPk: verifiedInstallation.installationXWingPk,
+        installationMlDsa65Pk: verifiedInstallation.installationMlDsa65Pk, installationXWingPk: verifiedInstallation.installationXWingPk,
     });
     if (!scope.success) return null;
 
@@ -1340,7 +1340,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         const managed = await tx.managedMachine.findUnique({
             where: { id: managedId },
             select: { presetId: true, admittedInput: true, enrolledMachine: { select: {
-                id: true, installationId: true, accessClass: true, installationPublicKey: true, installationXWingPublicKey: true,
+                id: true, installationId: true, accessClass: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
             } } },
         });
         const guest = managed?.enrolledMachine;
@@ -1352,7 +1352,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         const { presetId } = managed;
         if (!presetId || placement.automationRunId !== runId
             || guest.id !== machineId || guest.installationId !== installationId
-            || !guest.installationPublicKey || !guest.installationXWingPublicKey) {
+            || !guest.installationMlDsa65PublicKey || !guest.installationXWingPublicKey) {
             throw new ManagedMachineError('automation_rearm_required');
         }
 
@@ -1373,7 +1373,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
             armingGrantId: grant.armingGrantId, runId, automationRunId: runId, managedId, machineId, installationId };
         const originScope = HostedRestrictedRunGrantOriginScopeV1Schema.safeParse({
             ...scope,
-            installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(guest.installationMlDsa65PublicKey, 'base64url'),
             installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url'),
         });
         if (!originScope.success) throw new ManagedMachineError('automation_rearm_required');
@@ -1606,12 +1606,12 @@ export async function verifyRestrictedWorkflowClaimGrantInTx(
     const guest = await tx.machine.findFirst({
         where: { id: grant.machineId, accountId: grant.accountId, installationId: grant.installationId,
             ...persistentMachineWhere, accessClass: 'restricted', signInId: { not: null }, revokedAt: null, replacedByMachineId: null },
-        select: { installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true },
+        select: { installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true },
     });
     const accountSigning = await readCurrentAccountPqBindingInTx(tx, grant.accountId);
-    if (!guest?.installationPublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
+    if (!guest?.installationMlDsa65PublicKey || !guest.installationXWingPublicKey || !accountSigning) return false;
     const installation = { homeId: grant.homeId, accountId: grant.accountId, machineId: grant.machineId,
-        installationId: grant.installationId, installationEd25519Pk: encodeBase64(guest.installationPublicKey, 'base64url'),
+        installationId: grant.installationId, installationMlDsa65Pk: encodeBase64(guest.installationMlDsa65PublicKey, 'base64url'),
         installationXWingPk: encodeBase64(guest.installationXWingPublicKey, 'base64url') };
     const scope = { automationId: arm.grant.automationId, templateVersion: arm.grant.templateVersion,
         armingGrantId: arm.grant.armingGrantId, runId: run.id, managedId: allocation.id };

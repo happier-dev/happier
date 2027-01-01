@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash } from 'node:crypto';
 import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
@@ -5,14 +8,15 @@ import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import { PassThrough } from 'node:stream';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { encodeBase64, verifyMachineInstallationProof, type ActionExecutorContext, type MachineAdminAccessObservationV1 } from '@happier-dev/protocol';
+import { encodeBase64, type ActionExecutorContext, type MachineAdminAccessObservationV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeDeploymentChildExecutionV1,
-    verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeDeploymentChildExecutionV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { DeploymentDomainChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -74,10 +78,10 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
         const protectedFs = protectedConnectorFilesystem(root);
         const parent = join(root, 'protected');
         await mkdir(parent, { mode: 0o700 });
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(37));
         const identityFile = join(root, 'installation.json');
         await writeFile(identityFile, JSON.stringify({ version: 1, createdAt: 1, installationId: 'installation',
-            publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') }), { mode: 0o600 });
+            publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') }), { mode: 0o600 });
         await chmod(identityFile, 0o600);
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'owner' })), 'base64url')}.signature`;
         let context: ActionExecutorContext = { operationAcceptance: { operationId: 'operation', accept() {} } };

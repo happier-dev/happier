@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import {
   renderScreen,
   renderWithSessionTranscriptSource,
@@ -26,7 +28,7 @@ import {
   buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema} from '@happier-dev/protocol/actions/externalActionApi';
@@ -42,7 +44,6 @@ import { MachineStorageDeleteNowInputV1Schema } from '@happier-dev/protocol/stor
 import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { MachineGuardActivityWatchInputV1Schema, MachineGuardActivityWatchResultV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
-import tweetnacl from 'tweetnacl';
 import { createMachineGuardViewFixture } from '@/sync/domains/machines/guard/guardViewFixtures';
 
 import {
@@ -203,7 +204,7 @@ function signed(request: ApprovalRequestV2, installationId = 'installation-exact
       }),
     },
   };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
   return ApprovalRequestV2Schema.parse({
     ...request,
     executionOriginV1: {

@@ -462,7 +462,7 @@ describe('commitDaemonLaunchSession', () => {
         const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
         const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
         const pairedRecipient = { ...scope, accountId: custodianAccountId,
-          installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+          installationMlDsa65Pk: installed.installationMlDsa65Pk, installationXWingPk: installed.installationXWingPk };
         const paired = await signMachineInstallationBindingV1({ payload: pairedRecipient,
           recoverySecret, accountMlDsa65Pk, randomBytes });
         if (!paired) throw new Error('Expected the installation pairing');
@@ -643,7 +643,7 @@ describe('commitDaemonLaunchSession', () => {
             authorization: admittedStart,
             material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth, ...(startValues ? { startValues } : {}),
             invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-            ...await loadInstallationKeysV1({ installationPublicKey: installed.installationEd25519Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes,
+            ...await loadInstallationKeysV1({ installationMlDsa65PublicKey: installed.installationMlDsa65Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes,
           });
           authorization = { ...authorization, requesterAccountContext };
           retainRestrictedSessionBirthCarrier(authorization, { birth, startValues,

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof, signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
@@ -12,13 +14,22 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import { z } from 'zod/mini';
 import * as syncClient from '@happier-dev/sync-client/socket/createHappierSocket';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
-import nacl from 'tweetnacl';
 import { createExternalActionHomeProcessForTests } from '../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
-import { ActionIdSchema, getActionSpec, isApprovalRequiredByActionsSettings, createActionExecutor, createEmptyMachineSetupDesiredV1, getMachineAdminAccessV1, sealSavedSecretResourceStoredContentV1,
-  verifyMachineInstallationProof, ActionsSettingsV1Schema, setActionApprovalOverride,
-  type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
+import {
+  ActionIdSchema,
+  getActionSpec,
+  isApprovalRequiredByActionsSettings,
+  createActionExecutor,
+  createEmptyMachineSetupDesiredV1,
+  getMachineAdminAccessV1,
+  sealSavedSecretResourceStoredContentV1,
+  ActionsSettingsV1Schema,
+  setActionApprovalOverride,
+  type ActionExecutorContext,
+  type ActionExecutorDeps,
+} from '@happier-dev/protocol';
 import { renderMachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -82,7 +93,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountIdFromToken, decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import { MachineInstallationProofV1Schema, MachineInstallationProofPayloadV1Schema, signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema, MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { SocketRpcMachineAdmissionContextV1Schema, MachineAdmissionVerifyResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema, SocketRpcCancellationPayloadSchema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -377,7 +388,7 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
       metadata: machine.metadata === null ? null : encodePlainMachineStoredContent(StoredMachinePublishedMetadataV1Schema.parse(machine.metadata)),
       metadataVersion: machine.metadataVersion,
       daemonState: machine.daemonState === null ? null : encodePlainMachineStoredContent(StoredMachinePublishedDaemonStateV1Schema.parse(machine.daemonState)),
-      daemonStateVersion: machine.daemonStateVersion, installationPublicKey: encodeBase64(params.installationPublicKey, 'base64') };
+      daemonStateVersion: machine.daemonStateVersion, installationMlDsa65PublicKey: encodeBase64(params.installationPublicKey, 'base64url') };
   };
   let accountActionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
   const accountActionPolicies = new Map<string, typeof accountActionsSettings>();
@@ -1559,12 +1570,12 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
       allowDangerousRemoteLogging: false, pruneCurrentProcessLogs: false });
     // The real process logger follows this fixture's filesystem custody and is restored before that boundary is disposed.
     disposals.push(bindProcessLogger(fileLogger));
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(61));
     const installationIdentityFile = configuration.installationIdentityFile;
     await writeFile(installationIdentityFile, JSON.stringify({ version: 1, createdAt: 1, installationId,
-      publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') }), { mode: 0o600 });
+      publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') }), { mode: 0o600 });
     const privateSetupKey = '\uFEFFsynthetic-generic-setup-key';
-    const home = installReachabilityHomeHttpBoundary({ installationPublicKey: keys.publicKey, privateSetupKey,
+    const home = installReachabilityHomeHttpBoundary({ installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey, privateSetupKey,
       connectorSubject: reachabilityConnectorSubject(options.providerSelection ?? selection, { machineId, installationId }) });
     disposals.push(() => home.dispose());
     const runtime = await createPublicGenericRuntime({ occurrence, authoredProvider: options.authoredProvider });
@@ -1700,7 +1711,7 @@ export async function createGenericComposedJourney(occurrence: 'external', manag
       approve(artifactId: string) {
         return executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, { ...context(), surface: 'ui' });
       },
-      privateSetupKey, happyHomeDir, accountRuntime, installationIdentityFile, installationPublicKey: keys.publicKey,
+      privateSetupKey, happyHomeDir, accountRuntime, installationIdentityFile, installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey,
       allowConfigure() { settings = setActionApprovalOverride({ settings, actionId: 'machines.reachability.configure', surface: 'agent', approvalRequired: false }); },
       retireTarget() { targetCurrent = false; }, retireCredential() { credentialCurrent = false; },
       addDisposal(dispose: () => void | Promise<void>) { disposals.push(dispose); },
@@ -1873,7 +1884,7 @@ export async function createGenericDefaultFactoryJourney(fixture: Awaited<Return
     signedHome = await createExternalActionHomeProcessForTests({
       serverIdentityId: fixture.home.serverIdentityId, accountId: fixture.accountRuntime.accountId,
       ...(options.manageGranteeAccountId ? { manageGranteeAccountId: options.manageGranteeAccountId } : {}),
-      machineId, installationId, installationPublicKey: fixture.installationPublicKey,
+      machineId, installationId, installationMlDsa65PublicKey: fixture.installationPublicKey,
       dispatch: async (packet, { signal }) => {
         signal.throwIfAborted();
         lifetime.signal.throwIfAborted();

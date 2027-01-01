@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
@@ -66,7 +67,7 @@ async function encryptedPairing(funded = false) {
     const pairingSecret = nacl.randomBytes(32);
     const installationBindingCandidate = tagMachineInstallationPairingCandidateV1({
         candidate: { v: 1, installationId, machineId, supportsRestrictedMachine: true, supportsAccountSigningKeyPin: true,
-            installationEd25519Pk: encodeBase64(nacl.sign.keyPair().publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
             installationXWingPk: encodeBase64((await createXWingDraft11Recipient(nacl.randomBytes(32))).publicKey, 'base64url'),
         },
         pairingSecret, terminalPublicKey: terminal.publicKey,

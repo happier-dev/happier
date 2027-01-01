@@ -245,6 +245,7 @@ export type UpdateEvent = {
     dataEncryptionKey: string | null;
     installationId?: string | null;
     installationPublicKey?: string | null;
+    installationMlDsa65PublicKey?: string;
     contentPublicKeyFingerprint?: string | null;
     replacedByMachineId?: string | null;
     replacedAt?: number | null;

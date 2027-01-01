@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
@@ -66,7 +66,7 @@ it('refuses to start on a different managed computer with the installed Restrict
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
     serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
     externalActionMachineInstallationId: installationId,
-    externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
     sessionSpawnDirectTargetTransport: { machineId,
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -133,7 +133,7 @@ describe("another person's Restricted start on this Machine", () => {
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId,
       serverIdentityId: serverId, mode: 'plain', ctx: null, serverHttpBaseUrl,
       externalActionMachineInstallationId: installationId,
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
       sessionSpawnDirectTargetTransport: { machineId,
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -256,7 +256,7 @@ describe("another person's Restricted start on this Machine", () => {
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
       serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
       externalActionMachineInstallationId: installationId,
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
       sessionSpawnDirectTargetTransport: { machineId,
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -343,7 +343,7 @@ describe("another person's Restricted start on this Machine", () => {
     const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
       serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
-      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings }),
       sessionSpawnDirectTargetTransport: { machineId,
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -387,7 +387,7 @@ describe("another person's Restricted start on this Machine", () => {
     const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
       serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
-      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
       sessionSpawnDirectTargetTransport: { machineId,
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
@@ -408,7 +408,7 @@ describe("another person's Restricted start on this Machine", () => {
     const entry = { shared: false, viewOnly: false, migratedFromV0_2: false };
     const roles = projectRequesterRolesV1({ roleIds: 'guest-role', overrides: { status: 'ready', overrides: {} }, inventory: { status: 'ready', diagnostics: [],
       entries: [{ ...entry, roleId: 'guest-role', role }, { ...entry, roleId: 'other-role', role: { ...role, name: 'Stays with the guest' } }] } });
-    const installation = nacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const [dataKey, contentRoot] = [nacl.randomBytes(32), nacl.randomBytes(32)];
     const sealed = sealManagedControllerActionCodecV1({ authorization, material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
       ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes, startValues: { roles },
@@ -482,7 +482,7 @@ describe("another person's Restricted start on this Machine", () => {
     const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
       serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
-      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       // The changes of whoever is signed in here: the owner changed the built-in Role too.
       actionsSettingsProvider: { ...createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
         getAccountRoleOverrides: (): AccountRoleOverridesReadV1 => ({ status: 'ready', overrides: restricted ? { reviewer: { roleId: 'reviewer',

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, listActionSpecMcpToolBindings, listActionSpecsForSurface, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
@@ -8,15 +10,16 @@ import { createDeploymentApprovalScopeResolverV1 } from '../../deployments/deplo
 import { readDeploymentFailureRecoveryV1 } from '../../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentEnvironmentCreateInputV1Schema, DeploymentTemplateInstantiateInputV1Schema, resolveDeploymentEnvironmentExecutionPlacementV1, type DeploymentTemplateInstantiateResultV1 } from '../../deployments/deploymentActionsV1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
-import tweetnacl from 'tweetnacl';
 import { ApprovalRequestV2Schema, StoredApprovalRequestSchema,
   type ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import { buildApprovalRequestArtifactHeaderV1 } from '../../approvals/approvalArtifactHeaderV1.js';
 import { createApprovalRequestArtifact, decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '../../approvals/approvalRequestTransition.js';
 import { resolveApprovalExecutor } from '../../approvals/resolveApprovalExecutor.js';
 import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1, projectDeploymentNativeAdmissionV1 } from '../externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope,
-  signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  isExternalActionAuthorizationBoundToEnvelope,
+} from '../externalActionExecutionAuthorization.js';
 
 import { getActionDefinitionForCatalogSurface } from '../actionCatalog.js';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_SUGGESTION_ACTION_IDS_V1,
@@ -691,7 +694,7 @@ describe('Deployment Action front door', () => {
         actionId, requestId: envelope.requestId, requestEnvelopeDigest, environmentId: originalInput.environmentId,
         source: { id: 'destination-source', revision: 1 } }),
     } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(27));
     let stored: ApprovalRequestV2 | undefined;
     // Only Artifact persistence is substituted. Origin capture, input signing,
     // strict replay decoding and durable transition rules remain real.

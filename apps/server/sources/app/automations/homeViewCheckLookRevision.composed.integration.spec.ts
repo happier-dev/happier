@@ -68,7 +68,7 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
         await db.machine.create({ data: { id: machineId, accountId, active: true, metadata: encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         await appAccount.publishMachines(serverId, [createMachineFixture({ id: machineId, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
-            installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
+            installationId: boundary.machine.installationId, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey })]);
         if (kind === 'experiment') {
             const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
             const { refreshAcpCatalog } = await import('../../../../ui/sources/sync/engine/settings/acpCatalogEngine');

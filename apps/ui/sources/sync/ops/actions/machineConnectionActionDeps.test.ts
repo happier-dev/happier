@@ -8,7 +8,7 @@ import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { tagMachineInstallationPairingCandidateV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { HOME_QR_REQUESTER_PUBLIC_KEY_V2_BYTES, computeHomeQrBindingProofV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -106,10 +106,10 @@ describe('UI machine connection Actions', () => {
         harness.answer(serverId, '/v1/machines/managed/actions/get', { body: machine });
         const guest = nacl.box.keyPair();
         const pairingSecret = new Uint8Array(32).fill(9);
-        const installation = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(10)), 'guest-installation');
+        const installation = installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(10)), 'guest-installation');
         const candidate = mode === 'e2ee' ? tagMachineInstallationPairingCandidateV1({
             candidate: { v: 1, installationId: installation.installationId, machineId: 'guest-runtime',
-                installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+                installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey,
                 supportsAccountSigningKeyPin: true },
             pairingSecret, terminalPublicKey: guest.publicKey,
         }) : undefined;

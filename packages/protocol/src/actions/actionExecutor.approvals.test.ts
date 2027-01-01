@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '../auth/accountPasswordCredential.js';
 import { ActionIdSchema } from './actionIds.js';
 import { createScmCapabilities, ScmWorkingSnapshotSchema } from '../scm/index.js';
@@ -5,7 +7,6 @@ import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { createDeploymentEnvironmentHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { isDeepStrictEqual } from 'node:util';
-import tweetnacl from 'tweetnacl';
 
 import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalRequestSchema, ApprovalRequestPublicSettlementSchema, ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
@@ -38,7 +39,6 @@ import { readApprovalArtifactSubjectIndexedKindV1 } from '../approvals/approvalA
 import { createWorkBoardArtifactBoundary } from '../boards/workBoardArtifactV1.testkit.js';
 import { createWidgetDefinitionArtifactPortV1 } from '../widgets/widgetDefinitionArtifactV1.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
 import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { AccountRecipientKeyUnavailableError } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { MachineServiceLogsResourceContinuationV1Schema } from '../daemon/machineServiceLogsResource.js';
@@ -526,7 +526,7 @@ it.each(['approve', 'cancel', 'reject', 'replay', 'settle'] as const)('keeps ret
     executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', serverIdentityId: 'home', accountId: 'owner', machineId: 'machine', target,
       actionId: 'deployments.publish', requestId: 'historical-publish', originalActionEnvelope,
-      externalActionInputSignature: 's'.repeat(86),
+      externalActionInputSignature: 's'.repeat(4_412),
       externalActionExecutionAuthorization: { v: 1, token: 'historical-private-token', binding: {
         accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
@@ -923,7 +923,7 @@ describe('Machine reboot approval review', () => {
 function sharedRequesterContext(actionId: ApprovalRequest['actionId'], input: unknown,
   attribution?: Pick<ActionExecutorContext, 'actionRequestAttributionV1'>, externalSender = false,
   /** The Session the Action targets; the asking Session (the caller) stays s1. */ targetSessionId = 's1'): ActionExecutorContext {
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(39));
   const caller = { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 };
   const target = { kind: 'session' as const, sessionId: targetSessionId };
   const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const,
@@ -1132,7 +1132,7 @@ describe('createActionExecutor (approvals)', () => {
         params: { machineId: input.machineId, resource: { hostRead: 'machines.services.logs', input,
           expectedGeneration: 'signed-generation', sourceRevision: 'signed-source' } },
       }) } : { machineServiceLogsGeneration: { expectedGeneration: 'signed-generation' } }) };
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-admitted-logs-root', binding: {
       accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 },
       accountEncryptionMode: 'plain', serverIdentityId: 'stable-home', machineId: input.machineId,
@@ -1207,7 +1207,7 @@ describe('createActionExecutor (approvals)', () => {
       const target = { kind: 'machine' as const, machineId: input.machineId };
       const envelope = { v: 1 as const, requestId: 'logs-request', target, input: rawInput,
         machineServiceLogsGeneration: { expectedGeneration: 'generation' } };
-      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(41));
       const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'home-admitted-logs-root', binding: {
         accountId: 'account', custodianAccountId: 'account', authentication: { kind: 'terminal', tokenEpoch: 1 },
         accountEncryptionMode: 'plain', serverIdentityId: 'stable-home', machineId: input.machineId,
@@ -1594,7 +1594,7 @@ describe('createActionExecutor (approvals)', () => {
     }
     expect(verifyExternalActionApprovalInputV1({ authorizationToken: origin.externalActionExecutionAuthorization.token,
       actionId, target: origin.target, input, signature: origin.externalActionInputSignature,
-      publicKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39)).publicKey })).toBe(true);
+      publicKey: installationKeyPairFixture(new Uint8Array(32).fill(39)).publicKey })).toBe(true);
     let row = ApprovalRequestV2Schema.parse({ ...createApprovalRequest(recovery ? 'approved' : 'open'),
       actionId, requestedSurface: 'agent', actionArgs: input, executionOriginV1: origin });
     const effects: ActionExecutorContext[] = [];
@@ -2059,7 +2059,7 @@ describe('createActionExecutor (approvals)', () => {
     const { signExternalActionApprovalInput: _sign, externalActionExecutionAuthorization: source, ...asked } =
       sharedRequesterContext('machines.command.run', input);
     if (!source) throw new Error('Expected admitted Session authorization');
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(39));
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...source, binding: { ...source.binding, target,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'action-1', target, input }) } });
     const requests: ApprovalRequest[] = [];
@@ -2271,7 +2271,7 @@ describe('createActionExecutor (approvals)', () => {
       const input = getActionSpec(actionId).inputSchema.parse(actionId.endsWith('create')
         ? { v: 1, teamId: 'team', role: 'member', historyAccess: 'from_membership', recipientEmail: null, requestKey: 'create-request' }
         : { v: 1, teamId: 'team', invitationId: 'old-invitation', recipientEmail: null, requestKey: 'reissue-request' });
-      const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+      const signing = installationKeyPairFixture(new Uint8Array(32).fill(29));
       const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'signed-proposal-fixture', binding: {
         serverIdentityId: 'stable-home', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
         machineId: target.machineId, custodianAccountId: 'account', installationId: 'installation',
@@ -2581,7 +2581,7 @@ describe('createActionExecutor (approvals)', () => {
     { kind, addsItem: false, decidingHome: true }, { kind, addsItem: true, decidingHome: true },
     ...(kind === 'session' ? [{ kind, addsItem: false, decidingHome: false }] : []),
   ]))('executes the signed $kind process subset without replacing signed input (adds item: $addsItem, deciding Home: $decidingHome)', async ({ kind, addsItem, decidingHome }) => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const actionId = 'machines.processes.stop' as const;
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const caller = { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 };
@@ -3462,7 +3462,7 @@ describe('createActionExecutor (approvals)', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionArgs }),
       },
     };
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const signing = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const saved = ApprovalRequestV2Schema.parse({
       ...initial, requestedSurface: 'api', approval: { flow: 'deferred', result: 'required' },
       executionOriginV1: {
@@ -4412,7 +4412,7 @@ describe('createActionExecutor (approvals)', () => {
             target: { kind: 'machine', machineId: 'machine-1' },
           },
         },
-        signExternalActionApprovalInput: () => 'a'.repeat(86),
+        signExternalActionApprovalInput: () => 'a'.repeat(4_412),
       },
     )).resolves.toEqual({
       ok: true,
@@ -6223,7 +6223,7 @@ describe('createActionExecutor (approvals)', () => {
         externalActionExecutionAuthorization: authorization,
         externalActionInputSignature: signExternalActionApprovalInputV1({
           authorizationToken: authorization.token, actionId: base.actionId, target, input: base.actionArgs,
-          privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39)).secretKey,
+          privateKey: installationKeyPairFixture(new Uint8Array(32).fill(39)).secretKey,
         }),
       } : {}),
       callerPermissionMode: 'yolo', actionId: base.actionId, requestId: 'stored-replay',
@@ -6343,7 +6343,7 @@ describe('createActionExecutor (approvals)', () => {
       surface: 'agent', authority: 'account_automation', serverId: 'server-1', serverIdentityId: 'home', runtimeAccountId: 'owner', defaultSessionId: 's1',
       sessionListAccess: 'led_subtree',
       actionRequestId: 'run/logical-step/0', executionRunWorkflowRunId: 'run', workflowSessionInput: step,
-      actionRequestAttributionV1: cause, signExternalActionApprovalInput: () => 'A'.repeat(86),
+      actionRequestAttributionV1: cause, signExternalActionApprovalInput: () => 'A'.repeat(4_412),
       actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'session', sessionId: 's1' },
         admittedPermissionCeiling: 'default', externalActionExecutionAuthorization: start } },
     });
@@ -7141,7 +7141,7 @@ describe('createActionExecutor (approvals)', () => {
         installationId: 'installation', actionId, requestId, target,
         deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(actionId, input),
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(71));
     const origin = buildApprovalExecutionOriginV1({ actionId, input, targetSessionId: null, context: {
       surface: 'cli', actionCaller: { kind: 'host' }, authority: 'account_automation', runtimeAccountId: 'owner',
       serverId: 'home', serverIdentityId: 'stable-home', actionRequestId: requestId,

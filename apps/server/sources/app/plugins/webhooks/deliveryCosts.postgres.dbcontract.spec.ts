@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import Fastify from "fastify";
-import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, GENERAL_PLUGIN_PERMISSION_SUBJECT_V1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, REVIEW_COMMENT_DIRECT_WRITE_SCOPE_V1, formatPluginWebhookEndpointIdV1, normalizePluginReleaseFactsV1 } from "@happier-dev/protocol";
@@ -72,7 +72,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
     const routeIds: string[] = [];
     let accountId: string;
     let machineId: string;
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
 
     beforeAll(async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -91,7 +91,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("p
             accountId,
             metadata: "{}",
             installationId: INSTALLATION_ID,
-            installationPublicKey: Uint8Array.from(keyPair.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(keyPair.publicKey),
             pluginMaterializationRevision: 1n,
             operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,

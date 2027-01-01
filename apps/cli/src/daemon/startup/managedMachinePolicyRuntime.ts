@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 
 import axios from '@/api/client/credentialAxios';
@@ -15,9 +17,17 @@ import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubm
 import { readRunningManagedDelete } from '@/machines/managed/runningDeletes';
 import { logger } from '@/ui/logger';
 import type { createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
-import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
-    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_PENDING_ACQUISITIONS_HEADER_V1,
-    type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import {
+  isManagedCreationCleanupV1,
+  ManagedPolicyCensusInputV1Schema,
+  ManagedPolicyCensusOutputV1Schema,
+  ManagedPresetRunBindInputV1Schema,
+  ManagedPresetRunBindOutputV1Schema,
+  MANAGED_PENDING_ACQUISITIONS_HEADER_V1,
+  type ManagedPendingAcquisitionWakeV1,
+  type ManagedPolicyPurposeV1,
+  type ManagedTargetRequesterV1,
+} from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 const managedPolicyCensusAnswer = answerReader(ManagedPolicyCensusOutputV1Schema);
 
@@ -37,7 +47,7 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
     input.signal?.throwIfAborted();
     const managedId = input.nativeCredentialManagedId ?? input.managedId;
     const body = ManagedPolicyCensusInputV1Schema.parse({ homeId: input.homeId, controller: input.controller,
-        proof: createManagedPolicyCensusProofV1(input),
+        proof: createManagedPolicyCensusProofV1(input, signCliMachineInstallationMessage),
         ...(managedId ? { managedId } : {}),
         ...(input.managedIds ? { managedIds: input.managedIds } : {}),
         ...(input.target ? { target: input.target } : {}),
@@ -90,7 +100,7 @@ export async function bindPresetAcquiredMachine(input: Readonly<{
     const body = ManagedPresetRunBindInputV1Schema.parse({
         homeId: input.homeId,
         controller: input.controller,
-        proof: createManagedPolicyCensusProofV1(input),
+        proof: createManagedPolicyCensusProofV1(input, signCliMachineInstallationMessage),
         managedId: input.managedId,
         enrolledMachineId: input.enrolledMachineId,
         runId: input.runId,

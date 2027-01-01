@@ -338,7 +338,7 @@ describe('core e2e: simulator relay RPC and production UI ingestion (L6 transpor
         token: sourceTerminal.token,
         machineId: sourceMachineId,
         installationId: installation.installationId,
-        installationPublicKey: installation.publicKeyBase64,
+        installationPublicKey: installation.ed25519PublicKeyBase64,
         installationProof: buildMachineInstallationProof({
           installationId: installation.installationId,
           machineId: sourceMachineId,

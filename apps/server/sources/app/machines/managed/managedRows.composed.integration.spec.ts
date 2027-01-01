@@ -1,14 +1,15 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1, createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { PluginJsonSchemaV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { rehydrateCanonicalProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
-import { createManagedPolicyCensusProofV1, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -136,10 +137,10 @@ describe('retained managed rows across declaration changes', () => {
 
     it('reads the selected controller declaration when another Machine claims fewer provisioners', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}', active: true,
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(account.id, homeId, controller, ['machine-lima.json']);
         const availability = createPluginAvailabilityOperations();
         await availability.claimCollectionWriters({ accountId: account.id, input: { manifest }, publisher: controller });
@@ -153,10 +154,10 @@ describe('retained managed rows across declaration changes', () => {
 
     it('publishes retained guest observations after its controller replaces the declaration', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}', active: true,
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(account.id, homeId, controller, ['machine-lima.json']);
         const choices = { store: '/tmp/mro', image: 'fixture:ubuntu', arch: 'x86_64' as const,
             vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };
@@ -243,10 +244,10 @@ describe('retained managed rows across declaration changes', () => {
 
     it('reads and deletes an enrolled nameless launch after a stale host republishes its required-instance declaration', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}', active: true,
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(account.id, homeId, controller);
         const choices = { store: '/tmp/mrs', image: 'fixture:ubuntu', arch: 'x86_64' as const,
             vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 16, mounts: [] };

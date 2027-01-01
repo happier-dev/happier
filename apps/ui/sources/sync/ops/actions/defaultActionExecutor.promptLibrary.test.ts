@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -601,7 +602,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
         const { default: nacl } = await import('tweetnacl');
         const machine = { ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'account-a' }),
-            installationId: 'template-update-installation', installationPublicKey: Buffer.from(nacl.box.keyPair().publicKey).toString('base64') };
+            installationId: 'template-update-installation', installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
         homes.answer(serverId, '/v1/machines', { body: [machine] });
         homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
         vi.stubGlobal('fetch', (url: RequestInfo | URL, init?: RequestInit) => homes.request(url, init));
@@ -1198,7 +1199,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         const originFor = (machineId: string) => ({ serverIdentityId: account.serverIdentityId!,
             materializationRef: { machineId, pluginId, materializationId: machineId } });
         const published = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }),
-            installationId: 'plugin-installation', installationPublicKey: Buffer.from(nacl.box.keyPair().publicKey).toString('base64'),
+            installationId: 'plugin-installation', installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
             metadata: encodePlainMachineStoredContent(machine.metadata), daemonState: encodePlainMachineStoredContent(machine.daemonState) };
         homes.answer(serverId, '/v1/machines', { body: [published] });
         homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: published } });

@@ -1,6 +1,8 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -27,9 +29,11 @@ import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary }
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import nacl from 'tweetnacl';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { mintExternalActionExecutionAuthorization, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionApprovalInputV1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
   externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -53,7 +57,6 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/rpc/socket';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { tmpdir } from 'node:os';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { resolveExternalActionMachineTarget } from '../externalActions/reconcileExternalActionTarget';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -520,10 +523,10 @@ describe('daemon Session Account authority', () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 0,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const { credentials, readAccountEncryptionMode } = plainSessionAdmission(token);
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(17));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId: 'worker-install', createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -595,10 +598,10 @@ describe('daemon Session Account authority', () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 0,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
     const { credentials, readAccountEncryptionMode } = plainSessionAdmission(token);
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId: 'worker-install', createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -966,13 +969,13 @@ describe('daemon Session Account authority', () => {
   it('retains the host-bound external Agent principal through credentialed comment reads', async () => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'comment-owner' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null };
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(63));
     await updateMachineRegistration(registration => ({
       ...registration,
       machineId: 'comment-machine',
     }));
     vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue({ version: 1,
-      installationId: 'comment-installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      installationId: 'comment-installation', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(keys.secretKey).toString('base64url') });
     const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'comment-1', accountId: 'comment-owner',
       workspace: { machineId: 'comment-machine', path: '/workspace' }, sessionId: 'bob-session',
@@ -994,8 +997,8 @@ describe('daemon Session Account authority', () => {
         expect(header.actor).toEqual(principal.actor);
         const proof = header.proof!;
         const { signatureBase64Url, ...unsignedProof } = proof;
-        expect(nacl.sign.detached.verify(createReviewCommentPrincipalSigningInputV1({ actor: header.actor, proof: unsignedProof }),
-          Buffer.from(signatureBase64Url, 'base64url'), keys.publicKey)).toBe(true);
+        expect(verifyMachineInstallationStatement(createReviewCommentPrincipalSigningInputV1({ actor: header.actor, proof: unsignedProof }),
+          signatureBase64Url, deriveMachineInstallationMlDsa65PublicKey(keys.secretKey))).toBe(true);
         reads.push(path); return { status: 200, data: { comment: stored } };
       }
       throw new Error(`Unexpected comment read ${path}`);
@@ -1033,7 +1036,7 @@ describe('daemon Session Account authority', () => {
     const serverHttpBaseUrl = 'https://inherited-spawn.test';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200,
       data: { session: ownedSessionRecord() } });
     // Home HTTP is the boundary. Keep the real authored-input producer and
@@ -1368,7 +1371,7 @@ describe('daemon Session Account authority', () => {
     const serverHttpBaseUrl = 'https://plugin-home.test';
     const homeId = 'srv_plugin-home';
     const source = { machineId: 'plugin-machine', installationId: 'plugin-installation' };
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(27));
     const pluginPath = `${process.cwd()}/../../packages/embed/dev/leads-fixture`;
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'plugin-owner', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
@@ -1613,7 +1616,7 @@ describe('daemon Session Account authority', () => {
   });
 
   it('refuses a Session visual proof addressed to a Machine instead of its caller Session', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const serverHttpBaseUrl = 'https://visual-home.test';
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -1668,7 +1671,7 @@ describe('daemon Session Account authority', () => {
           canonicalServerUrl: serverHttpBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] } },
     } }));
     const source = { machineId: 'source-machine', installationId: 'source-installation' };
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'source-account', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null,
       ...(runnerCarrier || sourceMoveRemote ? { credentialProvenance: 'stored_session' as const } : {}),
@@ -1677,7 +1680,7 @@ describe('daemon Session Account authority', () => {
     // Session custody, approval policy/currentness and reverse delivery stay real.
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
       version: 1, installationId: source.installationId, createdAt: 1,
-      publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(keys.secretKey).toString('base64url'),
     });
     const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
@@ -1742,7 +1745,7 @@ describe('daemon Session Account authority', () => {
       if (path === `/v1/machines/${source.machineId}`) return { status: 200, data: { machine: {
         ...ExternalActionMachineBootstrapV1Schema.parse({ id: source.machineId, active: true, kind: 'persistent',
           installationId: source.installationId, revokedAt: null, replacedByMachineId: null }),
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       } } };
       if (path.startsWith('/v1/artifacts/')) return { status: rows.has(path.split('/').at(-1)!) ? 200 : 404,
         data: rows.get(path.split('/').at(-1)!) };
@@ -2317,8 +2320,8 @@ describe('daemon Session Account authority', () => {
     const controller = delivery !== 'local' ? { machineId: 'remote-controller', installationId: 'receiver-installation' } : source;
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'source-account', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
-    const sourceKeys = delivery !== 'local' ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32)) : keys;
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
+    const sourceKeys = delivery !== 'local' ? installationKeyPairFixture(new Uint8Array(32).fill(32)) : keys;
     const custodianAccountId = delivery === 'foreign-custodian-rpc' ? 'custodian-account' : 'source-account';
     const receiverCredentials = delivery === 'foreign-custodian-rpc'
       ? { token: `fixture.${Buffer.from(JSON.stringify({ sub: custodianAccountId, tokenEpoch: 0,
@@ -2521,7 +2524,7 @@ describe('daemon Session Account authority', () => {
   });
 
   it('reaches the canonical handoff Action with its actual original Session witness and Home-issued root instead of upgrading to human authority', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const target = { kind: 'machine' as const, machineId: 'source-machine' };
     const handoff: Operation = { ...operation, actionId: 'session.handoff',
       input: { sessionId: 'bob-session', targetMachineId: 'target-machine', targetPath: '/target' } };
@@ -2640,7 +2643,7 @@ describe('daemon Session Account authority', () => {
   });
 
   it('carries requester Home authorization with the locally resolved Session origin into Account effects', async () => {
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'machine' as const, machineId: 'alice-machine' };
     const automationToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: operation.requestId, target, input: operation.input });

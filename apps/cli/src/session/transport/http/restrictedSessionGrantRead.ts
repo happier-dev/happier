@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { verifyScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
@@ -7,7 +9,6 @@ import { computeSessionSecretGrantRequestDigestV1, sessionConnectedAccountPickPr
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
@@ -47,7 +48,7 @@ async function readInstalledRestrictedSessionGrantEnvelopes(input: InstalledRest
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
   const request = { ...body, proof: signMachineInstallationProof({ privateKey: input.installationPrivateKey,
     payload: { version: 1, accountId: custodianAccountId, machineId, installationId,
-      sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }) };
+      sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } }, signCliMachineInstallationMessage) };
   const path = `/v1/sessions/${encodeURIComponent(input.sessionId)}/machine-secret-grants`;
   const headers = await input.authorizeRequest({ method: 'POST', path, body: request });
   if (!headers) return null;

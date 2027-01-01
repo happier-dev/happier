@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -192,7 +193,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       abort: vi.fn(async () => undefined),
     };
 
-    const sourceKeyPair = nacl.sign.keyPair();
+    const sourceKeyPair = installationKeyPairFixture();
     const run = async (targetMachineId: string, withRoot: boolean) => {
       const coordinator = createTrackedSessionHandoffCoordinator({
         expectedAccountServerId: SERVER_ID,
@@ -721,7 +722,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       return new Promise<void>(resolve => server.close(() => resolve()));
     });
     const homeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const keyPair = nacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
 
     await callExactMachineRpc({
       credentials: { token: 'requester-bearer-token', encryption: null },
@@ -1075,7 +1076,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     onTestFinished(() => new Promise<void>(resolve => io.close(() => resolve())));
     const homeUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const keyPair = nacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
 
     // 1. Valid session.handoff source root on BOOTSTRAP_PREPARE & RELEASE emits RPC cleanly without root_target_mismatch
     const prepareRes = await callExactMachineRpc({

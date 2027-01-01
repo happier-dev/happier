@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -167,7 +168,7 @@ describe('a Broker-made computer\'s first start', () => {
                     privateProvision: { arm, scheduledFor: scheduledAt } };
                 await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'broker-setup-test-credit' }));
                 const identity = await readOrCreateInstallationIdentity();
-                const installation = { installationId: identity.installationId, installationEd25519Pk: identity.publicKey,
+                const installation = { installationId: identity.installationId, installationMlDsa65Pk: encodeBase64(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(identity.privateKey, 'base64url')), 'base64url'),
                     installationXWingPk: await readInstallationXWingPublicKey(identity) };
                 const { installationId } = installation;
                 const nativeResource = { sandboxId: 'exact-native-guest' };
@@ -190,7 +191,7 @@ describe('a Broker-made computer\'s first start', () => {
                 try { await worker.settled(); } finally { await worker.stop(); vi.unstubAllGlobals(); }
                 expect(workerErrors).toEqual([]);
                 const { nativeRegistration, nativeRegistrationIntentRevision, enrolledMachineId: machineId } = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId, nativeResource,
-                    installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), privateProvision: { arm, scheduledFor: scheduledAt, receipt } }));
+                    installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(identity.privateKey, 'base64url')), privateProvision: { arm, scheduledFor: scheduledAt, receipt } }));
                 if (nativeRegistration?.kind !== 'hosted') throw new Error('Expected the Restricted guest sign-in');
                 expect(machineId).toBe(deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId }));
                 const { token } = nativeRegistration;

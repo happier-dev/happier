@@ -1,3 +1,7 @@
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createNativeSoftwareOsFixture, nativeTerminal, packageOs } from './nativeSoftwareOs';
@@ -18,7 +22,6 @@ import { MachineSetupDesiredV1Schema, MachineSetupSourceApplyV1Schema } from '@h
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionDaemonDispatchRequestSchema,
   ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema,
   EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema, WorkspaceSyncSourceExecutionV1Schema,
   type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { isMachineSetupPlanRpcChildV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -132,7 +135,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   installedToken?: string;
   serverId?: string;
   serverHttpBaseUrl?: string;
-  installationKeyPair?: ReturnType<typeof tweetnacl.sign.keyPair>;
+  installationKeyPair?: ReturnType<typeof installationKeyPairFixture>;
   runtimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions'];
   additionalPlugins?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['plugins'];
   sessionStartup?: Pick<Parameters<typeof createRequesterSessionControlRuntimeFixture>[0],
@@ -184,9 +187,9 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     controller: pluginReloadController, plugins: [...os.plugins, ...(options.additionalPlugins ?? [])], runtimeOptions: options.runtimeOptions });
   recordFixturePhase('authored_runtime.end');
   onTestFinished(() => runtime.dispose());
-  const pair = options.installationKeyPair ?? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  const pair = options.installationKeyPair ?? installationKeyPairFixture(new Uint8Array(32).fill(17));
   osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-    publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+    publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
   // Publisher custody is read by the real installation/settings owners.
   recordFixturePhase('installation_settings.begin');
   await writeFile(configuration.installationIdentityFile, JSON.stringify(osStore.identity), { mode: 0o600 });
@@ -235,7 +238,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey, randomBytes })).toString('base64'),
   }), metadata: {
     host: 'worker', platform: 'linux', happyCliVersion: 'dev', homeDir: directory, happyHomeDir: configuration.happyHomeDir,
-    installationPublicKey: osStore.identity.publicKey,
+    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(osStore.identity), 'base64url')),
     adminAccess: options.adminAccessMode === 'ask' ? { version: 1, mode: 'ask', administratorUsername: 'operator' }
       : { version: 1, mode: options.adminAccessMode ?? (scenario === 'apt' || firstPresence || excludedToSelected || nativeConfirmed ? 'preauthorized' : 'none') },
     ...(options.agentIsolation ? { agentIsolation: { enabled: true } } : {}),
@@ -328,7 +331,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   } }));
   const readHomeMachine = () => ({ id: machineId, accountId, active: true, activeAt: Date.now(), revokedAt: null,
     replacedByMachineId: null, kind: 'persistent', installationId: osStore.identity!.installationId,
-    installationPublicKey: Buffer.from(pair.publicKey).toString('base64'),
+    installationPublicKey: Buffer.from(pair.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(pair.publicKey).toString('base64url'),
     dataEncryptionKey: machine.dataEncryptionKey ?? (nativeConfirmed ? MACHINE_PLAIN_DATA_KEY_MARKER : null), storageMode: encryptionMode,
     ...(nativeConfirmed ? { access: { custodian: { accountId, displayName: accountId }, role: 'manage',
       resourceMode: encryptionMode, accessState: 'ready' } } : {}),

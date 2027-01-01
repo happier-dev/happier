@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -5,7 +7,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import fastify, { type FastifyRequest } from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
@@ -16,7 +17,7 @@ import {
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeExternalActionHttpBodyV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
@@ -49,7 +50,7 @@ it.skipIf(process.platform === 'win32').each(['installed', 'separate', 'november
     const token = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
     const requester = { token: token('requester'), encryption: null };
     const custodian = custody === 'separate' ? { token: token('installed-account'), encryption: null } : requester;
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const target = { kind: 'machine', machineId: 'session-host' } as const;
     const actionCaller = { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 } as const;
     const requestId = 'retry-request';
@@ -249,7 +250,7 @@ it.skipIf(process.platform === 'win32').each([
     const actionId = MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
     const accountId = 'requester';
     const requester = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const target = { kind: 'machine', machineId: 'session-host' } as const;
     const actionCaller = scenario.surface === 'agent'
         ? ({ kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 } as const)

@@ -1,4 +1,4 @@
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
 import { beginManagedRepairSetup, finishManagedRepairSetup } from './managedRepairCustody';

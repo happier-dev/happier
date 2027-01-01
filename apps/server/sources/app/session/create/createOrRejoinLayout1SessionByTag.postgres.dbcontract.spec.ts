@@ -1,3 +1,5 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -31,8 +33,6 @@ import { decodeBase64 } from "privacy-kit";
 import { createAutomation } from "@/app/automations/automationCrudService";
 import { setArtifactAccessGrantInTx } from "@/app/artifacts/artifactAccessService";
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
-import nacl from "tweetnacl";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import { projectAutomationSessionLifecycleLaunchProfileId } from "@happier-dev/protocol/automations/automationSessionLifecycle";
 import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
@@ -60,10 +60,10 @@ function initialTrigger(machineId: string): SessionInitialTriggerAdmissionV1 {
 }
 
 async function createSessionStartMachine(accountId: string) {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId, installationId, installationPublicKey: Buffer.from(keys.publicKey),
+        id: randomUUID(), accountId, installationId, installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: "session-start", platform: "linux", happyCliVersion: "test",
             homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
@@ -5,8 +7,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readManagedWakePublicationAccountIdsInTx } from './managedWake';
 import { measurePostgresCreate } from './managedProjectionVolume.composed.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { createManagedPolicyCensusProofV1, ManagedPolicyCensusOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import tweetnacl from 'tweetnacl';
+import { ManagedPolicyCensusOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { decodeBase64 } from 'privacy-kit';
 import { readCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
@@ -32,10 +33,10 @@ beforeAll(async () => {
 it('rebinds a controller with one managed set write and one snapshot per publication phase', async () => {
     const { homeId, custodian, creator, stranger, controller, row, create } = await createCreatorFixture();
     const rows = [row, await create(creator.id), await create(stranger.id)];
-    const oldKeys = tweetnacl.sign.keyPair();
-    const newKeys = tweetnacl.sign.keyPair();
-    await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: new Uint8Array(oldKeys.publicKey) } });
-    const data = { installationId: randomUUID(), installationPublicKey: new Uint8Array(newKeys.publicKey) };
+    const oldKeys = installationKeyPairFixture();
+    const newKeys = installationKeyPairFixture();
+    await db.machine.update({ where: { id: controller.id }, data: { installationMlDsa65PublicKey: new Uint8Array(oldKeys.publicKey) } });
+    const data = { installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(newKeys.publicKey) };
     let snapshotReads = 0;
     const { statements } = await measurePostgresCreate(() => inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [custodian.id, creator.id, stranger.id]);
@@ -66,7 +67,7 @@ it('rebinds a controller with one managed set write and one snapshot per publica
         expect(current.statusCode, current.body).toBe(200);
         expect(ManagedPolicyCensusOutputV1Schema.parse(current.json()).machines[0]?.controller?.installationId).toBe(data.installationId);
     });
-    const registration = { installationId: randomUUID(), installationPublicKey: data.installationPublicKey,
+    const registration = { installationId: randomUUID(), installationMlDsa65PublicKey: data.installationMlDsa65PublicKey,
         contentPublicKeyFingerprint: null, replacesMachineId: null };
     await inTx(async tx => {
         await acquireMachineRegistrationAccountsInTx(tx, {
@@ -81,8 +82,8 @@ it('rebinds a controller with one managed set write and one snapshot per publica
 
 it('bounds controllerless census binds while retaining every distinct allocation and duplicate wake origin', async () => {
     const { homeId, custodian, controller, row, launch } = await createCreatorFixture();
-    const keys = tweetnacl.sign.keyPair();
-    await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+    const keys = installationKeyPairFixture();
+    await db.machine.update({ where: { id: controller.id }, data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
     const binding = { machineId: controller.id, installationId: controller.installationId! };
     const proof = createManagedPolicyCensusProofV1({ homeId, controller: binding, custodianAccountId: custodian.id, privateKey: keys.secretKey });
     const guests = Array.from({ length: 1_000 }, () => ({ id: randomUUID(), accountId: custodian.id,
@@ -140,8 +141,8 @@ it('bounds controllerless census binds while retaining every distinct allocation
 
 it('keeps exact controller context delivery work proportional to selected placements and preserves every Run revision', async () => {
     const { homeId, custodian, stranger, controller, row, create, launch } = await createCreatorFixture();
-    const controllerKeys = tweetnacl.sign.keyPair();
-    await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: new Uint8Array(controllerKeys.publicKey) } });
+    const controllerKeys = installationKeyPairFixture();
+    await db.machine.update({ where: { id: controller.id }, data: { installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey) } });
     const binding = { machineId: controller.id, installationId: controller.installationId! };
     const proof = createManagedPolicyCensusProofV1({ homeId, controller: binding, custodianAccountId: custodian.id,
         privateKey: controllerKeys.secretKey });

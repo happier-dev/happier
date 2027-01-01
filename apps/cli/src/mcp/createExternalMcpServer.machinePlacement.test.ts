@@ -1,12 +1,10 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { Server } from 'socket.io';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { ed25519 } from '@noble/curves/ed25519';
-import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import { ACTION_IDS, accountSettingsParse, getActionSpec, isApprovalRequiredByActionsSettings, normalizeActionsSettingsV1, RPC_METHODS, SOCKET_RPC_EVENTS, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { createExternalMcpServer } from './createExternalMcpServer';
@@ -232,8 +230,8 @@ describe('standalone MCP machine placement', () => {
       if (request.url === '/v1/machines/addressed-machine') {
         response.end(JSON.stringify({ machine: { id: 'addressed-machine', kind: 'persistent', active: true,
           installationId: 'addressed-installation',
-          ...installationKeysAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21)), 'addressed-installation'),
-          installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(21))).toString('base64'),
+          ...installationKeysAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(21)), 'addressed-installation'),
+          installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(21)).publicKey).toString('base64url'),
           storageMode: 'plain',
           dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null,
           access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } }));
@@ -267,7 +265,7 @@ describe('standalone MCP machine placement', () => {
         response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
           v: 1,
           token: 'stop-managed-home-proof',
-          installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21)), 'addressed-installation'),
+          installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(21)), 'addressed-installation'),
           binding: {
             accountId: 'owner',
             authentication: { kind: 'account', tokenEpoch: 1 },
@@ -523,7 +521,7 @@ describe('standalone MCP machine placement', () => {
     const custodianAccountId = foreign ? 'installed' : 'requester';
     const homeId = 'srv_test_home';
     const installationId = 'reader-installation';
-    const keyPair = nacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const input = { machineId, agentId: 'cursor', source: { kind: 'cursorCloud', accountId: 'selected-by-requester' } };
     const receipt = { ok: true, candidates: [], nextCursor: 'fixture-cloud-continuation' };
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
@@ -536,7 +534,7 @@ describe('standalone MCP machine placement', () => {
       if (path === `/v1/machines/${machineId}`) {
         response.end(JSON.stringify({ machine: { id: machineId, kind: 'persistent', active: true, installationId,
           ...installationKeysAnswerFixture(keyPair, installationId),
-          installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'), storageMode: 'plain', managedMachineRef: null,
+          installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'), storageMode: 'plain', managedMachineRef: null,
           metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test' }),
           metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
           dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,

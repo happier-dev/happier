@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -368,7 +369,7 @@ describe('Environment-owned Automation controller assignment', () => {
         const custodianKeys = nacl.box.keyPair();
         const custodian = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(custodianKeys.publicKey) } });
         const watcher = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
-            installationId: crypto.randomUUID(), active: true, installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey),
+            installationId: crypto.randomUUID(), active: true, installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
             metadata: 'encrypted', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
                 purpose: 'machine', suite: 'legacy', dataKey: nacl.randomBytes(32),
                 recipientPublicKey: custodianKeys.publicKey, randomBytes: nacl.randomBytes,
@@ -906,9 +907,9 @@ describe('Environment-owned Automation controller assignment', () => {
         await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
         await db.deploymentEnvironment.update({ where: { id: f.environment.environmentId },
             data: { telemetryMachineId: f.controller.id } });
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         await db.machine.update({ where: { id: f.alternate.id }, data: { active: true, lastActiveAt: new Date(),
-            installationPublicKey: installation.publicKey } });
+            installationMlDsa65PublicKey: installation.publicKey } });
         const authored = f.create(f.alternate.id, 'receipt', true);
         const triggerId = authored.triggers[0]!.triggerId;
         const observation = await createAutomation({ accountId: f.owner.id,

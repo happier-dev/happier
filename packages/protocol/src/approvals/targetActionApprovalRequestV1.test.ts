@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../actions/externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { StoredTargetActionApprovalRequestV1Schema, TargetActionApprovalRequestV1Schema } from './targetActionApprovalRequestV1';
 import { ActionOperationCredentialUseV1Schema } from '../actions/actionExecutionResult';
 import { buildApprovalRequesterConfirmationV1 } from './approvalRequestV1';
@@ -9,8 +10,6 @@ import type { ActionExecutorContext } from '../actions/executor/types';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../actions/externalActionApi';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1,
 } from '../actions/externalActionExecutionAuthorization';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority';
@@ -97,7 +96,7 @@ describe('TargetActionApprovalRequestV1Schema', () => {
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'request-1', target, input }),
       sessionActionOrigin, sessionActionSource: { machineId: 'machine-1', installationId: 'installation-1' },
     } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const context: ActionExecutorContext = {
       surface: 'agent', authority: 'account_automation', runtimeAccountId: 'alice', serverId: 'server-1',
       serverIdentityId: 'srv_home', defaultSessionId: 'bot-session', actionRequestId: 'request-1',

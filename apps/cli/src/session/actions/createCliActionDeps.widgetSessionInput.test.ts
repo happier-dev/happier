@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -16,7 +17,6 @@ import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorization
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCounterWidgetFixture } from './widgetApproval.testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createEmptyActionAutomationPortV1 } from '../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 
@@ -185,7 +185,7 @@ describe('CLI widget Session input scope', () => {
       expect(String(url)).toBe(`${home}/v1/artifacts/read`);
       return artifactReadResponse(body, id => id === homeArtifactId ? homeArtifact : null);
     });
-    const installation = { installationId: 'installation-1', privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey };
+    const installation = { installationId: 'installation-1', privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey };
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain', ctx: null,
       serverId: 'local-profile', serverIdentityId: homeIdentity, serverHttpBaseUrl: home,
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: async () => ({

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ArmedWorkflowCopyV1Schema } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -696,9 +697,9 @@ describe('scoped workflow claim admission', () => {
     const runDataKey = mode === 'hosted' ? deriveArmedWorkflowRunKeyV1(runKeySeed, { ...runScope, runId }) : new Uint8Array(32).fill(5);
     const seed = observation ? getRandomBytes(32) : new Uint8Array(32).fill(13);
     const recipient = await createXWingDraft11Recipient(seed);
-    const installationKeys = tweetnacl.sign.keyPair();
+    const installationKeys = installationKeyPairFixture();
     installationKeys.secretKey.fill(0);
-    const installationPublicFacts = { installationEd25519Pk: encodeBase64(installationKeys.publicKey, 'base64url'),
+    const installationPublicFacts = { installationMlDsa65Pk: encodeBase64(installationKeys.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') };
     const owner = tweetnacl.box.keyPair();
     const recipientKeyEnvelopes = [{ recipientAccountId: accountId,

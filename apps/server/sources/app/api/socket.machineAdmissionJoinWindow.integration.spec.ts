@@ -1,12 +1,11 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from "fastify";
 import { createMachineSocketToken } from './testkit/machineSocketCredential.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { io as ioClient } from "socket.io-client";
-import tweetnacl from "tweetnacl";
 import { decodeBase64 } from "privacy-kit";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
-import { encodeBase64 as encodeProtocolBase64 } from "@happier-dev/protocol/crypto/base64";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 
 import { startSocket } from "./socket";
 import type { Fastify as AppFastify } from "./types";
@@ -58,12 +57,12 @@ describe("machine-scoped socket admission across the room-join window", () => {
         { revokeInWindow: false, appCredential: true }, { revokeInWindow: true, appCredential: true },
     ])("confirms Machine admission after joining withdrawal rooms (revoked: $revokeInWindow, App credential: $appCredential)", async ({ revokeInWindow, appCredential }) => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const installationId = `installation-${account.id}`;
         const signInId = `terminal-auth-${account.id}`;
         const machine = await db.machine.create({ data: {
             id: `join-window-${account.id}`, accountId: account.id, installationId,
-            installationPublicKey: new Uint8Array(key.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
             ...(appCredential ? { signInId } : {}),
             metadata: encodePlainMachineStoredContent({ host: "join-window" }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
@@ -96,7 +95,7 @@ describe("machine-scoped socket admission across the room-join window", () => {
         const socket = ioClient(`http://127.0.0.1:${address.port}`, { path: "/v1/updates", transports: ["websocket"],
             reconnection: false, autoConnect: false, auth: appCredential ? { token, clientType: 'user-scoped' } : { token, clientType: "machine-scoped", machineId: machine.id,
                 runtimeId: "join-window-runtime", startupSource: "manual", serviceManaged: false,
-                installationId, installationPublicKey: encodeProtocolBase64(key.publicKey, "base64url"),
+                installationId,
                 installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,
                     machineId: machine.id, accountId: account.id }, privateKey: key.secretKey }) } });
         try {

@@ -1,5 +1,5 @@
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -710,7 +710,7 @@ describe('default Action executor mode and catalog contracts', () => {
       machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access } })]);
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
       ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'full',
-      installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      installationId: 'bob-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null, access } }] } });
     const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
@@ -929,7 +929,7 @@ describe('default Action executor mode and catalog contracts', () => {
     // The Home's action bootstrap can find the computer while the App's inventory is empty.
     const machine = {
       ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'restricted',
-      installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      installationId: 'bob-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { ...access, sessionStart: 'scoped' },
     };
@@ -1556,7 +1556,7 @@ describe('default Action executor mode and catalog contracts', () => {
           { ...subject, credential: { kind: 'requesterSignIn' } },
         ],
         installation: { installationId, accessClass: 'full',
-          installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
+          installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
           installationXWingPublicKey: sealedStart.ownerMetadata.v.sentSecrets.installationXWingPublicKey },
       } } };
     } });
@@ -2089,9 +2089,9 @@ describe('default Action executor mode and catalog contracts', () => {
   });
   it('delivers an attributed approval receipt through its Session machine admission', async () => {
     installSession('receipt-session', { machineId: 'machine-a', path: '/repo' });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
-      installationId: 'receipt-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'receipt-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine-a', { body: { machine } });
@@ -2208,9 +2208,9 @@ describe('default Action executor mode and catalog contracts', () => {
     }
     const machine = createMachineFixture({ id: 'machine-a', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     storage.setState({ machines: { 'machine-a': machine }, machineListByServerId: { [serverId]: [machine] } });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const messagingMachine = { ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'alice' }),
-      installationId: 'ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'ask-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       ...(client === 'legacy' || client === 'extended_send' || client === 'native_command' ? {} : { operationProtocolCapabilities: {
         sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] },
       }, operationProtocolCapabilitiesRevision: 1 }) };
@@ -4002,7 +4002,7 @@ describe('default Action executor mode and catalog contracts', () => {
       accessState: 'ready', sessionStart: 'scoped' } as const;
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'bob' }), kind: 'persistent',
       active: true, accessClass: 'restricted', installationId: 'bob-installation',
-      installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
       revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null, access };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId, status: 'found', machine }] } });
     await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({

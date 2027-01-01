@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { NO_TEAM_MEMBERSHIP_CAPABILITIES_V1, TeamMembershipV1Schema } from '../teams/membership.js';
 import { ActionIdSchema } from './actionIds.js';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import {
   ApprovalRequestV1Schema,
@@ -26,10 +27,6 @@ import { SessionAgentSpawnPolicyV1Schema } from '../account/settings/accountSett
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
 import type { AgentStartContextV1 } from '../account/settings/admitAgentStartV1.js';
-import {
-  signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1,
-} from './externalActionExecutionAuthorization.js';
 
 const sessionSpawnInput = {
   creationKey: 'plugin-approval-1',
@@ -362,7 +359,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
         ...authorization, binding: { ...accountBinding, authentication: { kind: 'terminal', tokenEpoch: 1 } },
       },
       externalActionTarget: authorization.binding.target,
-      signExternalActionApprovalInput: () => 'a'.repeat(86),
+      signExternalActionApprovalInput: () => 'a'.repeat(4_412),
     } : {
       surface: 'agent', authority: 'account_automation', serverId: 'profile-1', actionRequestId: 'settings-request',
       defaultSessionId: 'session-1', defaultSessionMachineId: 'machine-1',
@@ -802,9 +799,9 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     'wrong observed Home identity',
   ] as const)(
     'binds deferred PAT replay to the original exact target and stored input: %s', async (scenario) => {
-    const machineKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const machineKey = installationKeyPairFixture(new Uint8Array(32).fill(8));
     const currentMachineKey = scenario === 'different machine key'
-      ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9))
+      ? installationKeyPairFixture(new Uint8Array(32).fill(9))
       : machineKey;
     const admittedTarget: ExternalActionTargetV1 = scenario === 'resolved Session target'
       ? { kind: 'session', sessionId: 'session-1' }
@@ -988,7 +985,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
   });
 
   it('persists nested contributed PAT approvals as API authority with exact plugin provenance', async () => {
-    const machineKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const machineKey = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const grant = ApiTokenGrantV1Schema.parse({
       v: 1,
@@ -1638,7 +1635,7 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
         actionId: 'session.title.set',
         requestId: 'request-1',
         machineId: 'machine-1',
-        externalActionInputSignature: 'a'.repeat(86),
+        externalActionInputSignature: 'a'.repeat(4_412),
         externalActionExecutionAuthorization: {
           v: 1,
           token: 'home-signed-original-session-invocation',

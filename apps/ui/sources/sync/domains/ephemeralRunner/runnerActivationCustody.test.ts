@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import * as React from 'react';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerActivationProjectionV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import {
@@ -40,7 +40,7 @@ describe('Runner activation custody presentation', () => {
     it('disables package export on the creator device after claim and shows guidance on another device', async () => {
         const custody = await createRunnerActivationKeyCustody(scope);
         const secretKey = decodeBase64(await readRunnerActivationSigningKey(scope, custody), 'base64url');
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const binding: RunnerActivationBindingV1 = {
             activationId: custody.activationId,
             homeServerIdentityId: 'srv_runner',
@@ -67,7 +67,7 @@ describe('Runner activation custody presentation', () => {
                 binding,
                 installation: {
                     installationId: 'runner-installation',
-                    publicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                     installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
                         payload: {
@@ -89,7 +89,7 @@ describe('Runner activation custody presentation', () => {
             authoringCommitment: binding.authoringCommitment,
             launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
             endpointFactsProof: {
-                installationSignature: claim.signature,
+                installationSignature: 'A'.repeat(4_412),
             },
             agentTargetKey: 'agent:happier.agent.codex/codex',
             machineContentKeyBinding: null,

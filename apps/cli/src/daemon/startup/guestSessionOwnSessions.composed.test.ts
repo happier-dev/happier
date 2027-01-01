@@ -1,4 +1,3 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { encodePluginUiArtifactArchiveBodyV1 } from '@happier-dev/protocol/plugins/ui';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -28,6 +27,8 @@ import { buildGithubEntryLocator } from '../../../../../packages/plugins/scm-git
 import { toTriageLocator } from '../../../../../packages/plugins/scm-github/src/triage/mapping/protocol';
 import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID,
   GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_AUTHENTICATED_USER_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewCommentActionOutputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -79,7 +80,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -334,7 +335,7 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
   } } }));
   await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: home.installationId,
-    createdAt: 1, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
+    createdAt: 1, publicKey: Buffer.from(home.keys.secretKey.subarray(32)).toString('base64url'),
     privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
     xWingSeed: Buffer.from((await machineSecretGrantTestKeys(home.keys.secretKey)).xWingSeed).toString('base64url') }), { mode: 0o600 });
   const ownerCredentials: StoredCredentials = encrypted ? readS0ControllerCredentials({ ...home, token: home.daemonToken })
@@ -389,9 +390,9 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee', level:
   if (!signInId) throw new Error('Missing guest computer sign-in');
   const machineKey = keys ? randomBytes(32) : null;
   const machineMetadata = { host: 'guest computer', platform: 'linux', happyCliVersion: 'test', homeDir: home.baseDir, happyHomeDir: home.baseDir };
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const ownMachine = await db.machine.create({ data: { id: randomUUID(), accountId, signInId, active: true, installationId: randomUUID(),
-    installationPublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
+    installationPublicKey: new Uint8Array(installation.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(installation.publicKey)),
     metadata: machineKey ? await createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' })
       .encodeStored(machineMetadata) : encodePlainMachineStoredContent(machineMetadata),
     dataEncryptionKey: machineKey && keys ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
@@ -407,7 +408,7 @@ async function connectComputer({ home, cleanups }: Home, { token, machineId, acc
   token: string; machineId: string; accountId: string; installationId: string; installation: Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
 }>) {
   const { socket, transport } = createMachineSocketTransport({ serverUrl: home.baseUrl, token, machineId,
-    installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), env: {},
+    installationId, installationPublicKey: encodeBase64(installation.secretKey.subarray(32), 'base64url'), env: {},
     installationProof: signMachineInstallationProof({ privateKey: installation.secretKey,
       payload: { version: 1, installationId, machineId, accountId } }) });
   cleanups.push(() => transport.disconnect({ intentional: true }));
@@ -2796,7 +2797,7 @@ it.each([
     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
       accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
       payload: { v: 1, homeId: home.serverId, accountId: home.accountId, machineId: home.machineId, installationId: home.installationId,
-        installationEd25519Pk: encodeBase64(home.keys.publicKey, 'base64url'),
+        installationMlDsa65Pk: encodeBase64(home.keys.publicKey, 'base64url'),
         installationXWingPk: encodeBase64(machine.installationXWingPublicKey, 'base64url') } });
     if (!installationBinding) throw new Error('Missing fixture installation binding');
     await db.machine.update({ where: { id: home.machineId }, data: { installationBinding } });

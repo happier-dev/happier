@@ -934,7 +934,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
   it.each(['committed', 'refused', 'no requester'] as const)('holds one requester TARGET path for the whole creation (%s)', async settlement => {
     const context = { signal: new AbortController().signal, callerAuthority: 'present_user' as const };
     const requesterTarget = { context, admittedTarget: { machineId: 'machine_target', rootPath: '/target' },
-      physicalEndpoint: { machineId: 'machine_target', installationId: 'target-installation', installationPublicKey: 'target-key' },
+      physicalEndpoint: { machineId: 'machine_target', installationId: 'target-installation', installationMlDsa65PublicKey: 'target-key' },
       cleanupContext: { signal: new AbortController().signal, callerAuthority: 'present_user' as const } };
     const prepareRequesterTarget = vi.fn(async () => requesterTarget);
     const harness = createHarness({ prepareRequesterTarget });

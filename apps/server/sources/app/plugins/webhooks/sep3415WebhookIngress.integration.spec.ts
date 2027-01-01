@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import {
@@ -533,10 +533,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
 
     it.skipIf(process.platform === "win32")("renews a Machine grant without reconnecting when Home roles are split", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const target = { accountId: fixture.account.id, machineId: fixture.machineId, installationId: "declaring-installation" };
         await db.machine.update({ where: { id: fixture.machineId }, data: {
-            installationId: target.installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+            installationId: target.installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
         } });
         const directory = await mkdtemp(join(tmpdir(), "split-renewal-"));
         const socketPath = join(directory, "api.sock");
@@ -1470,7 +1470,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             const controller = await db.machine.create({ data: {
                 id: randomUUID(), accountId, metadata: encodePlainMachineStoredContent({}),
                 dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                installationId: randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+                installationId: randomUUID(), installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
             } });
             const poolId = randomUUID();
             await db.machinePool.create({ data: {

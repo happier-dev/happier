@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import tweetnacl from 'tweetnacl';
 import type { ExpoPushMessage } from 'expo-server-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -416,7 +416,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         let clockMs = Date.now();
         const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
             nativeResource: { sandboxId: `sbx-${managed.id}` },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         const wakeStoppedSpy = vi.fn(async () => undefined);
         const stopSpy = vi.fn(async () => undefined);
@@ -661,7 +661,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
 
         const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
             nativeResource: { sandboxId: `sbx-${managed.id}` },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         const stopSpy = vi.fn(async () => undefined);
         const wakeSpy = vi.fn(async () => undefined);
@@ -1353,7 +1353,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: async () => undefined,
             destroyHostedMachine: destroySpy,
@@ -1405,7 +1405,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: stop,
         });
@@ -1459,7 +1459,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         let clockMs = Date.now();
         const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
             nativeResource: { sandboxId: `sbx-${managed.id}` },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         const stopSpy = vi.fn(async () => undefined);
         const wakeSpy = vi.fn(async () => undefined);
@@ -1616,7 +1616,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: async () => undefined,
             wakeStoppedMachine: async () => {
@@ -1677,7 +1677,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: async () => undefined,
             wakeStoppedMachine: async () => undefined,
@@ -1743,7 +1743,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(now),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: async () => undefined,
             onError: vi.fn(),
@@ -1810,7 +1810,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: stopSpy,
             wakeStoppedMachine: async ({ managedId }) => {
@@ -1875,7 +1875,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             stopHostedMachine: stopSpy,
             destroyHostedMachine: destroySpy,

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -97,11 +98,11 @@ const requestId = 'acquire-request-1';
 
 async function computer(seedByte: number, installationId: string) {
   const seed = new Uint8Array(32).fill(seedByte);
-  const signer = deriveEd25519KeyPair(seed);
+  const signer = installationKeyPairFixture(seed);
   const recipient = await createXWingDraft11Recipient(seed);
-  const facts = { installationId, installationEd25519Pk: b64url(signer.publicKey), installationXWingPk: b64url(recipient.publicKey) };
+  const facts = { installationId, installationMlDsa65Pk: b64url(signer.publicKey), installationXWingPk: b64url(recipient.publicKey) };
   recipient.secretKey.fill(0);
-  return { seed, facts, identity: { version: 1 as const, installationId, publicKey: facts.installationEd25519Pk,
+  return { seed, facts, identity: { version: 1 as const, installationId, publicKey: facts.installationMlDsa65Pk,
     privateKey: b64url(signer.secretKey), createdAt: 1 } };
 }
 type Computer = Awaited<ReturnType<typeof computer>>;
@@ -151,7 +152,7 @@ async function setup(mode: 'e2ee' | 'plain' = 'e2ee') {
   await updateMachineRegistration(() => ({ machineId: 'controller-1', accountId, ...(signed ? { installationBindingByMachineId: { 'controller-1': pairing } } : {}) }));
   await db.machine.create({ data: { id: 'controller-1', accountId, accessClass: 'full', metadata: '{}', signInId: 'signin-controller-1',
     active: true, installationId: controller.facts.installationId, ...(signed ? { installationBinding: pairing } : {}),
-    installationPublicKey: Buffer.from(controller.facts.installationEd25519Pk, 'base64url'),
+    installationMlDsa65PublicKey: Buffer.from(controller.facts.installationMlDsa65Pk, 'base64url'),
     installationXWingPublicKey: Buffer.from(controller.facts.installationXWingPk, 'base64url') } });
   await db.managedMachine.create({ data: { id: managedId, homeId, custodianAccountId: accountId, controllerMachineId: 'controller-1',
     controllerInstallationId: controller.facts.installationId, admittedActionRequestId: requestId, admittedInput: {}, presetId: 'preset-1', presetRevision: 1,
@@ -188,7 +189,7 @@ async function create(world: Setup, encryption: StoredCredentials['encryption'] 
       });
       registration = restrictedEnrollment.kind === 'issue-machine-plain' ? { kind: 'hosted-plain', managedId, token,
         machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: guest.facts.installationId }),
-        installationId: guest.facts.installationId, installationEd25519Pk: guest.facts.installationEd25519Pk,
+        installationId: guest.facts.installationId, installationMlDsa65Pk: guest.facts.installationMlDsa65Pk,
       } : { kind: 'machine', managedId, token, installationId: guest.facts.installationId,
         installationBinding: restrictedEnrollment.installationBinding, accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk };
       throw Object.assign(new Error('The new computer starts here'), { code: 'test_guest_boundary' });
@@ -281,13 +282,13 @@ async function signInByHand(app: Awaited<ReturnType<typeof openHome>>, { account
       headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
     expect(response.statusCode, response.body).toBe(200);
   };
-  const { payload: _signed, ...rePair } = await resolveMachineRegistrationIdentity({ machineId, token, rePairInstallation: guest.identity });
+  const { payload: _signed, ...rePair } = await resolveMachineRegistrationIdentity({ row: null, machineId, token, rePairInstallation: guest.identity });
   await register({ ...rePair, rePairSignIn: true });
   const paired = await read();
-  const { payload: _again, ...started } = await resolveMachineRegistrationIdentity({ machineId, token });
+  const { payload: _again, ...started } = await resolveMachineRegistrationIdentity({ row: null, machineId, token });
   await register({ ...started, ...(encrypted ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot,
     randomBytes: length => new Uint8Array(randomBytes(length)), target: { homeId, accountId, machineId, installationId: guest.facts.installationId,
-      installationPublicKey: Buffer.from(guest.facts.installationEd25519Pk, 'base64url'),
+      installationMlDsa65PublicKey: Buffer.from(guest.facts.installationMlDsa65Pk, 'base64url'),
       installationXWingPublicKey: Buffer.from(guest.facts.installationXWingPk, 'base64url') } }) } : {}) });
   return { paired, started: await read() };
 }
@@ -337,12 +338,12 @@ describe('creating a Restricted computer on an encrypted Account', () => {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json();
     expect(machine).toMatchObject({ id: machineId, accessClass: 'restricted' });
     const published = (row: typeof machine) => ({ homeId, accountId, contentRoot, machine: {
-      id: row.id, installationId: row.installationId, installationPublicKey: row.installationPublicKey,
+      id: row.id, installationId: row.installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey,
       installationXWingPublicKey: row.installationXWingPublicKey ?? guest.facts.installationXWingPk,
       installationKeySelfBindingV1: row.installationKeySelfBindingV1 } });
     const recognize = (row: typeof machine) => readOwnMachineRecipientV1(published(row));
     expect(recognize(machine)).toEqual({ machineId, installationId: guest.facts.installationId,
-      installationPublicKey: guest.facts.installationEd25519Pk, installationXWingPublicKey: guest.facts.installationXWingPk });
+      installationMlDsa65PublicKey: guest.facts.installationMlDsa65Pk, installationXWingPublicKey: guest.facts.installationXWingPk });
     expect(recognize({ ...machine, id: 'another-computer' })).toBeNull();
     // Its keys are the person's own, but whatever a Home calls it, it never counts as one for their sign-in.
     expect(readOwnMachineExecutorKeyPinV1(published({ ...machine, accessClass: 'full' }))).toBeNull();

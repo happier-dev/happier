@@ -41,6 +41,7 @@ import { matchesRestrictedPressedWorkflowRunV1 } from '@happier-dev/protocol/aut
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
@@ -552,7 +553,7 @@ async function preparePlainPressedWorkflowSessionStart(
     environment, startSkills: brought?.startSkills });
   const publish = selected.length > 0 || teamModelPick ? prepareWorkflowStepSessionPublication({ authorization, authority,
     // The verified start places this Session here. Seal its grants to this installation's own registered keys.
-    installation: { installationId: installation.installationId, installationPublicKey: installation.publicKey,
+    installation: { installationId: installation.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
       installationXWingPublicKey: await readInstallationXWingPublicKey(installation) },
     selected, teamModelPick, poolName, enrolled: true, run: input,
   }) : undefined;

@@ -1,13 +1,12 @@
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { Server as SocketIoServer } from 'socket.io';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalRequestSchema, AutomationV3RunMutationResponseSchema, accountSettingsParse, decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -40,12 +39,12 @@ describe('signed root Action lifetime', () => {
   afterEach(() => vi.unstubAllEnvs());
 
   it.each(['cli', 'mcp'] as const)('admits managed Stop, Start and Delete at Home before local Ask on %s', async surface => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
     const machine = { id: 'machine-local', kind: 'persistent', active: true, installationId: 'installation-local',
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'account', displayName: 'Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const target = { kind: 'machine' as const, machineId: machine.id };

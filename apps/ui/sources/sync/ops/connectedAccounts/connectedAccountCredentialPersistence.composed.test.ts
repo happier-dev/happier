@@ -1,3 +1,5 @@
+import { computeMachineInstallationKeyFingerprintV1, MachineInstallationBindingPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Children, createElement, type ReactElement } from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -275,9 +277,9 @@ it.each([
     const terminalPublicKey = new Uint8Array(32).fill(67);
     const installationId = 'installed-full-computer';
     const machineId = 'machine-paired-by-app';
-    const installationPublicKey = deriveEd25519KeyPair(new Uint8Array(32).fill(56)).publicKey;
+    const installationMlDsa65PublicKey = installationKeyPairFixture(new Uint8Array(32).fill(56)).publicKey;
     const candidate = tagMachineInstallationPairingCandidateV1({ terminalPublicKey, pairingSecret,
-        candidate: { v: 1, machineId, installationId, installationEd25519Pk: encodeBase64(installationPublicKey, 'base64url'),
+        candidate: { v: 1, machineId, installationId, installationMlDsa65Pk: encodeBase64(installationMlDsa65PublicKey, 'base64url'),
             installationXWingPk: pin.wrappingKey.publicKey, supportsAccountSigningKeyPin: true } });
     let machinePaired = false;
     let pairedBinding: ReturnType<typeof MachineInstallationBindingV1Schema.parse> | undefined;
@@ -317,7 +319,7 @@ it.each([
             const machine = machinePaired && { id: machineId, installationId, managedMachineRef: null,
                 metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, active: false, accessClass: 'full',
                 access: { custodian: { accountId, displayName: 'Test' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
-                installationPublicKey: encodeBase64(installationPublicKey), installationXWingPublicKey: candidate.installationXWingPk,
+                installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'), installationXWingPublicKey: candidate.installationXWingPk,
                 installationBinding: pairedBinding, ...(removed ? { revokedAt: 1 } : {}) };
             if (path === '/v1/machines') return Response.json(machine ? [machine] : []);
             if (path === `/v1/machines/${machineId}` && machine) return Response.json({ machine });
@@ -498,12 +500,27 @@ it.each([
         })).resolves.toBe('approved');
 
         const persistence = createUiConnectedAccountCredentialPersistence(account);
+        // A permission counts for the key it names: the same key keeps it, another key of the same computer replaces it.
+        const pairedComputer = MachineInstallationBindingPayloadV1Schema.parse({ v: 1, homeId, accountId, machineId, installationId,
+            installationMlDsa65Pk: candidate.installationMlDsa65Pk, installationXWingPk: candidate.installationXWingPk });
+        const paired = await persistence.readBrokerCredentialSnapshot(ref);
+        if (!paired) throw new Error('Pairing did not keep the account');
+        const keptAtPairing = await persistence.openBrokerCredential(paired);
+        await broker.computerPermissions.paired(pairedComputer);
+        expect((await persistence.readBrokerCredential(ref))?.machinePermissions).toEqual(keptAtPairing.machinePermissions);
+        await persistence.writeBrokerCredential({ ref, metadata: paired.metadata, expectedCredentialRevision: paired.credentialRevision,
+            expectedConfigurationRevision: paired.configurationRevision, kept: { ...keptAtPairing, machinePermissions:
+                keptAtPairing.machinePermissions?.map(permission => ({ ...permission, installationKeyFingerprint: 'A'.repeat(43) })) } });
+        await broker.computerPermissions.paired(pairedComputer);
+
         const first = await persistence.readBrokerCredential(ref);
         const pinned = first?.machinePermissions?.[0];
         if (!pinned || !saved) throw new Error('Pairing did not persist its permission');
         const { permission: original } = pinned;
+        expect(original.permissionId).not.toBe(keptAtPairing.machinePermissions?.[0]?.permission.permissionId);
         const enrollment = permissions.get(original.permissionId);
         expect(first?.machinePermissions).toEqual([{ installationId, permission: original,
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationMlDsa65PublicKey),
             receiptPublicKey: enrollment?.permission.receiptPublicKey }]);
         expect(enrollment?.permission).toMatchObject({
             subject: { kind: 'machine', binding: { homeId, accountId, machineId, installationId } },

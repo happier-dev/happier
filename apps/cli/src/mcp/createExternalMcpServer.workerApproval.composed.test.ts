@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -283,10 +284,10 @@ it.skipIf(process.platform !== 'linux').each(['create', 'recover', 'retire', 're
     serverIdentityId: setup.installed.homeServerIdentityId, accountId: sourceCustodian,
     ...(sourceCustodian !== 'member-a' ? { manageGranteeAccountId: 'member-a' } : {}),
     machineId: setup.installed.machineId, installationId: setup.installed.installation.installationId,
-    installationPublicKey: Buffer.from(setup.installed.installation.publicKey, 'base64url'),
+    installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(setup.installed.installation), 'base64url'),
     workspaceSyncTarget: { accountId: targetCustodian, machineId: 'target-parent',
       installationId: setup.targetInstallation.installationId,
-      installationPublicKey: Buffer.from(setup.targetInstallation.publicKey, 'base64url') },
+      installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(setup.targetInstallation), 'base64url') },
     dispatch: async (packet, { signal }) => {
       const receive = machineReceivers.get(packet.method);
       if (receive) return receive({ ...packet, signal });

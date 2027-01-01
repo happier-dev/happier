@@ -1,12 +1,14 @@
+import nacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { projectConnectedAccountActionFormOptions, readDeclaredConnectedAccountActionSelection } from '@happier-dev/cli-common/connectedAccounts';
 import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { readTeamCredentialDiscoveryInTx } from './resourceRead';
 import { setTeamCredentialAudienceInTx } from './resourceAudience';
-import nacl from 'tweetnacl';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -183,11 +185,11 @@ describe('finite Team Action single-use Home admission', () => {
             recipientAccountId: shared.recipient.id, seedRecipientDeclaration: false });
         if (!shared.broker || !other.broker) throw new Error('Missing fixture broker');
         const brokerIds = new Set([shared.broker.id, other.broker.id]);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         await db.machine.update({ where: { id: shared.machine.id }, data: {
             accountId: shared.custodian.id, accessClass: 'restricted', installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         } });
         await db.accountPluginIntent.update({
             where: { accountId_pluginId: { accountId: shared.recipient.id, pluginId: shared.manifest.id } },
@@ -262,7 +264,7 @@ describe('finite Team Action single-use Home admission', () => {
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: verified.effectiveAuthority }),
                 readCurrentPresence: async () => ({ initiatorPresence: { state: 'known', machineIds: new Set([shared.machine.id]) },
                     brokerPresence: { state: 'known', machineIds: brokerIds } }),
-                nowMs: Date.now(), grantId: crypto.randomUUID(), signingKey: { keyId: 'test-home', secretKey: keys.secretKey },
+                nowMs: Date.now(), grantId: crypto.randomUUID(), signingKey: { keyId: 'test-home', secretKey: nacl.sign.keyPair().secretKey },
             });
         };
         await expect(open('providerAccountId', crypto.randomUUID())).resolves.toBeNull();
@@ -417,10 +419,10 @@ describe('finite Team Action single-use Home admission', () => {
             deliveryMode: 'brokered',
         });
         if (!shared.broker) throw new Error('Missing fixture broker');
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         await db.machine.update({ where: { id: shared.machine.id }, data: {
-            installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         } });
         const serverId = await getOrCreateServerIdentityId();
         const target = { kind: 'machine' as const, machineId: shared.machine.id };

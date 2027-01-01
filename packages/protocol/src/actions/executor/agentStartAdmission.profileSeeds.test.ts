@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from '../externalActionMachineSignature.js';
 import type { SessionCrewRosterV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { ActionsSettingsV1Schema } from '../actionSettings.js';
@@ -6,10 +8,9 @@ import { ApprovalRequestSchema, type ApprovalRequest } from '../../approvals/app
 import { ApprovalRequestGetResultV1Schema, ApprovalRequestPublicReadSchema } from '../../approvals/approvalRequestPublicRead.js';
 import { describeApprovalActionFields, projectApprovalRequestForPublicRead } from '../actionApprovalPresentation.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '../actionExecutor.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionExecutionAuthorization.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { createEmptyActionAutomationPortV1 } from './actionAutomationAdmission.testkit.js';
 import { createProfileActionExecuteV1 } from '../../profiles/profileActionsV1.js';
@@ -109,7 +110,7 @@ describe('Preset capabilities at new Session admission', () => {
       sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: 'default', requestId,
         causalPermissionAuthority: context.causalPermissionAuthority, agentStartAdmission: preSign.operation.agentStartAdmission },
     } });
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(29));
     const result = await executor.execute(actionId, normalized, { ...context, actionRequestId: requestId, originalActionEnvelope,
       ...preSign.operation.admittedSessionBirth, externalActionTarget: target, externalActionExecutionAuthorization: authorization,
       signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ actionId: args.actionId, input: args.input,

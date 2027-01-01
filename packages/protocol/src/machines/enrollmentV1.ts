@@ -98,7 +98,7 @@ export type ManagedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedRe
 
 /** A plain Account has no signing key for an installation binding: Home issued this sign-in for exactly this computer, ordinary or Restricted. */
 export const ManagedHostedPlainEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('hosted-plain'), managedId: id(), machineId: id(), installationId: id(), installationEd25519Pk: id(), token: id(),
+  kind: z.literal('hosted-plain'), managedId: id(), machineId: id(), installationId: id(), installationMlDsa65Pk: id(), token: id(),
 }));
 export type ManagedHostedPlainEnrollmentRegistrationV1 = z.infer<typeof ManagedHostedPlainEnrollmentRegistrationV1Schema>;
 
@@ -159,7 +159,7 @@ type SealedBootstrapFacts = Omit<ManagedSealedBootstrapRegistrationV1, 'kind' | 
 function sealedBootstrapContext(facts: SealedBootstrapFacts): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(['happier:managed-bootstrap-registration:v1',
     facts.homeId, facts.managedId, facts.operationId, facts.installationId, facts.expiresAt,
-    facts.machineId, facts.installationEd25519Pk, facts.installationXWingPk]));
+    facts.machineId, facts.installationMlDsa65Pk, facts.installationXWingPk]));
 }
 
 function matchesSealedBootstrapRegistration(
@@ -168,12 +168,12 @@ function matchesSealedBootstrapRegistration(
 ): boolean {
   if (facts.managedId !== registration.managedId || facts.installationId !== registration.installationId) return false;
   if (registration.kind === 'hosted-plain') {
-    return facts.machineId === registration.machineId && facts.installationEd25519Pk === registration.installationEd25519Pk;
+    return facts.machineId === registration.machineId && facts.installationMlDsa65Pk === registration.installationMlDsa65Pk;
   }
   const { installationBinding } = registration;
   return facts.homeId === installationBinding.homeId && facts.machineId === installationBinding.machineId
     && facts.installationId === installationBinding.installationId
-    && facts.installationEd25519Pk === installationBinding.installationEd25519Pk
+    && facts.installationMlDsa65Pk === installationBinding.installationMlDsa65Pk
     && facts.installationXWingPk === installationBinding.installationXWingPk;
 }
 

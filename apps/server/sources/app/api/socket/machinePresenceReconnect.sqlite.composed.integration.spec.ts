@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from 'node:crypto';
 import { createMachineSocketToken } from '@/app/api/testkit/machineSocketCredential.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -44,7 +45,7 @@ describe('Machine presence and RPCs after reconnect (real SQLite)', () => {
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
             const installation = await readOrCreateInstallationIdentity();
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
-                installationId: installation.installationId, installationPublicKey: Uint8Array.from(decodeBase64(installation.publicKey, 'base64url')), active: false,
+                installationId: installation.installationId, installationMlDsa65PublicKey: Uint8Array.from(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))), active: false,
                 metadata: encodePlainMachineStoredContent({ host: 'reconnect-fixture', platform: 'linux',
                     happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                 dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),

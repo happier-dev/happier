@@ -1,8 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
@@ -10,7 +12,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
   decodeExternalActionHttpBodyV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveRestrictedSpawnSessionCreationTagV1, projectConnectedServiceSessionGrantContentV1,
   sealRestrictedSpawnSelectedGrantsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -25,7 +26,6 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1,
   SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
@@ -43,7 +43,7 @@ const binding = {
 
 describe('installed Restricted Session birth', () => {
   it('only opens revision-pinned Saved Secrets for the just-born Session through its signed grant read', async () => {
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const seed = new Uint8Array(32).fill(23);
     const recipient = await createXWingDraft11Recipient(seed);
     recipient.secretKey.fill(0);
@@ -136,7 +136,7 @@ describe('installed Restricted Session birth', () => {
   });
 
   it('signs and sends the lead with the admitted spawn tag and preserves Home’s refusal', async () => {
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const authorization = {
       v: 1,
       token: 'fixture-action',
@@ -223,7 +223,7 @@ describe('installed Restricted Session birth', () => {
     const seed = new Uint8Array(32).fill(41);
     const recipient = await createXWingDraft11Recipient(seed);
     recipient.secretKey.fill(0);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const { serverIdentityId: homeId, accountId, custodianAccountId, installationId } = binding;
     const managedId = 'ac65d270-0da8-4734-a083-42598d4bdf73';
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: custodianAccountId, managedId, installationId });
@@ -232,7 +232,7 @@ describe('installed Restricted Session birth', () => {
       authentication: { kind: 'account', tokenEpoch: 1 } } as const;
     const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
     const sessionId = 'rented-session';
-    const facts = { installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+    const facts = { installationId, installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') };
     const credential = { kind: 'connectedService' as const, accountId: 'rented-account',
       service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } };
@@ -240,7 +240,7 @@ describe('installed Restricted Session birth', () => {
       ref: { service: credential.service, accountId: credential.accountId }, authenticationModeId: 'oauth',
       brokerId: 'broker', operationId: 'f948908b-3752-4e16-a619-76eb82e3372f',
       entryDigest: Buffer.alloc(32, 3).toString('base64url'),
-      installationEd25519Pk: facts.installationPublicKey, installationXWingPk: facts.installationXWingPublicKey };
+      installationMlDsa65Pk: facts.installationMlDsa65PublicKey, installationXWingPk: facts.installationXWingPublicKey };
     const payload = { v: 1 as const, values: { accessToken: 'rented-access' } };
     const sealedCredential = await sealBrokerRentalSessionSignInV1({
       scope, credential: payload, recipientXWingPublicKey: recipient.publicKey, randomBytes,
@@ -298,7 +298,7 @@ describe('installed Restricted Session birth', () => {
     const seed = new Uint8Array(32).fill(29);
     const recipient = await createXWingDraft11Recipient(seed);
     recipient.secretKey.fill(0);
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const sessionId = 'lent-session';
     const nowMs = Date.UTC(2026, 11, 14);
     const expiresAtMs = String(nowMs + 3_600_000);
@@ -328,7 +328,7 @@ describe('installed Restricted Session birth', () => {
     });
     const set = await sealRestrictedSpawnSelectedGrantsV1({ sessionCipher: null, binding: signed, sessionId, selected, randomBytes,
       installation: { installationId: binding.installationId,
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
+        installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
         installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') } });
     if (!set) throw new Error('Expected the picked accounts to seal');
     const server = createServer((_req, res) => {

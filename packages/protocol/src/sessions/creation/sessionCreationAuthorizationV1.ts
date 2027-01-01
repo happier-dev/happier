@@ -6,7 +6,7 @@ import { RPC_METHODS } from '../../rpc/methods.js';
 import { MachineInstallationProofV1Schema } from '../../machines/identity/installationIdentity.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
-import { decodeBase64, decodeCanonicalPaddedBase64, encodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionExecutionAuthorizationV1, RequesterRunTeamCredentialSelectionV1 } from '../../actions/externalActionApi.js';
 import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { isSessionActionChildCreationRootV1 } from './sessionCreationActionIdsV1.js';
@@ -16,9 +16,8 @@ import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferen
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, SecretReferenceOverlayV1Schema, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
-import { MachineInstallationXWingPublicKeySchema,
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationXWingPublicKeySchema,
   type MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
-import { ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey } from '../../crypto/ed25519.js';
 import type { InstallationRecipientV1 } from './sessionRequesterBootstrapV1.js';
 import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
@@ -156,7 +155,7 @@ export async function verifyInstallationRecipientV1({ binding, installation, man
   const expected: MachineInstallationBindingPayloadV1 = {
     v: 1, homeId: binding.serverIdentityId, accountId: binding.custodianAccountId,
     machineId: binding.machineId, installationId: binding.installationId,
-    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+    installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey,
   };
   if (!custodianRecipient || !installationBinding) return { expected };
   const { verifyAccountPqCurrentBinding } = await import('../../crypto/accountPqCurrentBinding.js');
@@ -174,26 +173,23 @@ export async function verifyInstallationRecipientV1({ binding, installation, man
 
 /** An installation's published keys (base64url) in the form every installation sealer takes. */
 export async function loadInstallationKeysV1(keys: Readonly<{
-  installationPublicKey: string; installationXWingPublicKey: string;
+  installationMlDsa65PublicKey: string; installationXWingPublicKey: string;
 }>): Promise<InstallationRecipientV1> {
   const { loadXWingDraft11 } = await import('../../crypto/xWingDraft11.js');
-  return { installationPublicKey: decodeBase64(keys.installationPublicKey, 'base64url'),
+  return { installationMlDsa65PublicKey: decodeBase64(keys.installationMlDsa65PublicKey, 'base64url'),
     installationXWing: { publicKey: decodeBase64(keys.installationXWingPublicKey, 'base64url'), kem: await loadXWingDraft11() } };
 }
 
 /** Read the published keys from an exact Machine row. */
 function readMachineRowRecipientKeysV1(row: Readonly<{
   installationId?: string | null;
-  installationPublicKey?: unknown;
+  installationMlDsa65PublicKey?: unknown;
   installationXWingPublicKey?: unknown;
 }>) {
-  if (!row.installationId || typeof row.installationPublicKey !== 'string') return null;
+  const mlDsa = MachineInstallationMlDsa65PublicKeySchema.safeParse(row.installationMlDsa65PublicKey);
   const xWing = MachineInstallationXWingPublicKeySchema.safeParse(row.installationXWingPublicKey);
-  if (!xWing.success) return null;
-  const publicKey = decodeCanonicalPaddedBase64(row.installationPublicKey, ED25519_PUBLIC_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES);
-  if (!publicKey || !isValidEd25519PublicKey(publicKey)) return null;
-  return { installationId: row.installationId, installationPublicKey: encodeBase64(publicKey, 'base64url'),
-    installationXWingPublicKey: xWing.data };
+  if (!row.installationId || !mlDsa.success || !xWing.success) return null;
+  return { installationId: row.installationId, installationMlDsa65PublicKey: mlDsa.data, installationXWingPublicKey: xWing.data };
 }
 
 /** Convert an exact Machine row into the common installation sealing input. */
@@ -206,7 +202,7 @@ export async function loadMachineRowRecipientV1(row: Parameters<typeof readMachi
 /** The verified recipient in the form every installation sealer takes. */
 export async function loadInstallationRecipientV1({ expected }:
   NonNullable<Awaited<ReturnType<typeof verifyInstallationRecipientV1>>>): Promise<InstallationRecipientV1> {
-  return loadInstallationKeysV1({ installationPublicKey: expected.installationEd25519Pk,
+  return loadInstallationKeysV1({ installationMlDsa65PublicKey: expected.installationMlDsa65Pk,
     installationXWingPublicKey: expected.installationXWingPk });
 }
 
@@ -227,8 +223,8 @@ export async function readBackgroundStartRecipientV1({ binding, installationReci
     { kind: 'available'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
   > {
   if (!installationRecipient) return { kind: 'missing' };
-  const installationPublicKey = decodeBase64(installationRecipient.installationPublicKey, 'base64url');
-  if (installationRecipient.installationId !== binding.installationId || !isValidEd25519PublicKey(installationPublicKey)) return { kind: 'invalid' };
+  if (installationRecipient.installationId !== binding.installationId
+    || !MachineInstallationMlDsa65PublicKeySchema.safeParse(installationRecipient.installationMlDsa65PublicKey).success) return { kind: 'invalid' };
   const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
   return verified ? { kind: 'available', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
 }

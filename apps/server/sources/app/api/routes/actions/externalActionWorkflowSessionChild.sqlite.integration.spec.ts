@@ -1,15 +1,18 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
     bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     prepareExternalActionResponseEnvelopeV1, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
@@ -50,14 +53,14 @@ async function startSessionChildServer() {
         } });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const createMachine = async (accountId: string) => {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId,
                 metadata: encodePlainMachineStoredContent({ host: 'leaf', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/users/worker', happyHomeDir: '/users/worker/.happier' }),
                 dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-                installationId: randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey) } });
+                installationId: randomUUID(), installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey) } });
             return { id: machine.id, installationId: machine.installationId!, keys };
         };
         const machine = await createMachine(account.id);

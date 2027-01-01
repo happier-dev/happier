@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import nacl from 'tweetnacl';
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
@@ -140,7 +141,7 @@ async function createHandoff() {
     }),
     isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
       accountId, machineId, serverId, resolveCurrentMachineExecutionOriginContext, resolveTarget,
-      externalActionMachinePublicKey: decodeBase64(installation.publicKey, 'base64url'),
+      externalActionMachinePublicKey: readInstallationMlDsa65PublicKey(installation),
       verifyExternalExecutionAuthorization: async () => true, // Home network boundary
       isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
       isPluginInstalled: pluginId => pluginId === action.pluginId,

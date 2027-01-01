@@ -1,4 +1,7 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyReply } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi, beforeEach } from 'vitest';
@@ -37,9 +40,20 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema,
-    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    DeploymentReceiptResultV1Schema, signMachineInstallationProof, createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodePlainMachineStoredContent,
+  DeploymentEnvironmentCreateResultV1Schema,
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  DeploymentReceiptResultV1Schema,
+  createActionExecutor,
+  decodePlainArtifactStoredContent,
+  encodePlainArtifactStoredContent,
+  sealEncryptedDataKeyEnvelopeV1,
+  sealSessionDataKeyBundleV0,
+} from '@happier-dev/protocol';
 import { createDeploymentVariableBindingV1, createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
@@ -54,10 +68,13 @@ import { DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVAT
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
-    signExternalActionApprovalInputV1, type ActionExecutorContext,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  type ActionExecutorContext,
 } from '@happier-dev/protocol/actions';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -135,7 +152,6 @@ import { seedCurrentTarget } from '@/app/plugins/webhooks/deliveryStore.testkit'
 import { executeManagedRepairAction } from '@/app/machines/managed/managedRepairActions';
 import { prepareSignedManagedRepairSetupFixture } from '@/app/machines/managed/managedRepairSetup.testkit';
 import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import * as ssh from '@happier-dev/cli-common/ssh';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
@@ -2364,14 +2380,14 @@ describe('hosted deployment admission', () => {
                     .toMatchObject({ state: 'succeeded', errorCode: null });
 
                 const installationId = randomUUID();
-                const keys = deriveEd25519KeyPair(randomBytes(32));
+                const keys = installationKeyPairFixture(randomBytes(32));
                 const repairRequest = { actorAccountId: account.id, machineId, signal: new AbortController().signal };
                 const successfulSsh = { status: 0, stdout: '', stderr: '' };
                 const sshCommand = vi.spyOn(ssh, 'runOpenSshCommand').mockResolvedValue(successfulSsh);
                 const sshRemote = vi.spyOn(ssh, 'runOpenSshRemoteCommand').mockResolvedValue(successfulSsh);
                 onTestFinished(() => { sshCommand.mockRestore(); sshRemote.mockRestore(); });
                 await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}',
-                    installationId, installationPublicKey: Uint8Array.from(keys.publicKey) } });
+                    installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey) } });
                 await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(account.id, machineId), value: 'alwaysOn' } });
                 const finishRepair = await prepareSignedManagedRepairSetupFixture(
                     { ...repairRequest, address: '127.0.0.1', port: 2222 },
@@ -2786,7 +2802,8 @@ describe('hosted deployment admission', () => {
             const custodianToken = await auth.createToken(custodian.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const installation = await readOrCreateInstallationIdentity();
             const installationId = installation.installationId;
-            const keys = { publicKey: decodeBase64(installation.publicKey, 'base64url'), privateKey: installation.privateKey };
+            const keys = { publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url')), privateKey: installation.privateKey };
+            const installationKeys = { installationPublicKey: installation.publicKey, installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') };
             const machineId = randomUUID();
             const compatibilityHeaders = buildAccountStoredContentCompatibilityHttpHeadersV1(
                 CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -2794,12 +2811,12 @@ describe('hosted deployment admission', () => {
             try {
                 const registered = await app.inject({ method: 'POST', url: '/v1/machines',
                     headers: { authorization: `Bearer ${custodianToken}`, ...compatibilityHeaders },
-                    payload: { id: machineId, installationId, installationPublicKey: installation.publicKey,
+                    payload: { id: machineId, installationId, ...installationKeys,
                         metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
                             homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                         installationProof: signMachineInstallationProof({
-                            payload: { version: 1, accountId: custodian.id, machineId, installationId },
+                            payload: { version: 1, accountId: custodian.id, machineId, installationId, ...installationKeys },
                             privateKey: keys.privateKey,
                         }),
                     },
@@ -3045,7 +3062,7 @@ describe('hosted deployment admission', () => {
             expect(await db.machine.count()).toBe(0);
             if (mode === 'e2ee') {
                 const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
-                    installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey) } });
+                    installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
                 try {
                     const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = environment;
                     expect((await post(path, { serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
@@ -3070,10 +3087,10 @@ describe('hosted deployment admission', () => {
             const input = { serverId, environmentId: env.environmentId, targetLinkId, hostedCredential: credential, commitSha: sha, requestKey: randomUUID() };
             const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
             const admit = async (requester: typeof account) => {
-                const keys = nacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const installationId = randomUUID();
                 const machine = await db.machine.create({ data: {
-                    id: randomUUID(), accountId: requester.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+                    id: randomUUID(), accountId: requester.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
                     metadata: encodePlainMachineStoredContent({ host: 'session-host', platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                     dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -4060,10 +4077,10 @@ describe('hosted deployment admission', () => {
         await withHostedDeploymentFixture(async ({ account, app, linkTarget, credential }) => {
             const signed = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
             const other = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const installationId = randomUUID();
             const machine = await db.machine.create({ data: {
-                id: randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+                id: randomUUID(), accountId: account.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'run-host', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -4253,7 +4270,7 @@ describe('hosted deployment admission', () => {
             if (!currentRecipient) throw new Error('Expected the current Account Artifact recipient');
             const recipient = { contentRoot: rotated.rotatedRoot, bindingFingerprint: currentRecipient.recipient.bindingFingerprint };
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey) } });
+                installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
             const machineEnv = await post('/v1/deployments/environments', {
                 ...await environmentPayload(source.source.id, recipient), controllerMachineId: machine.id,
             });

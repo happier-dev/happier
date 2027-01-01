@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import React from 'react';
 import {
   afterAll,
@@ -755,14 +756,16 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
 
       // The same Account's computer still holds its 0.2 sign-in, key and installation, and reaches the Home by its own address.
       const machineId = randomUUID();
-      const installationKey = nacl.sign.keyPair();
+      const installationKey = installationKeyPairFixture();
       const identity = { version: 1 as const, installationId: randomUUID(), createdAt: 1,
-        publicKey: encodeBase64(installationKey.publicKey, 'base64url'), privateKey: encodeBase64(installationKey.secretKey, 'base64url') };
+        publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installationKey.secretKey, 'base64url') };
       await homeDb.machine.create({ data: { id: machineId, accountId, active: false,
         // 0.2 sealed a computer's details with the Account's secret.
         metadata: encodeCliBase64(encryptLegacy({ host: 'predecessor-host', platform: 'linux', happyCliVersion: '0.2.28', homeDir: '/home/predecessor', happyHomeDir: '/home/predecessor/.happier' }, released.secret)),
         installationKeyIsPredecessor: true, installationId: identity.installationId,
-        installationPublicKey: new Uint8Array(installationKey.publicKey) } });
+        // The computer registered its ML-DSA-65 key when it connected, before it asks for its content key.
+        installationPublicKey: new Uint8Array(installationKey.ed25519PublicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey) } });
       const terminalToken = await releasedTokenGenerator.new({ user: accountId, extras: { session: randomUUID() } });
       await withConfiguredDaemonTestHome({ prefix: 'home-without-address-cli-', machineId,
         env: { HAPPIER_SERVER_URL: listeningUrl, HAPPIER_WEBAPP_URL: listeningUrl } }, async () => {
@@ -1438,11 +1441,11 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     async function prepareFirstMessage(answerChallenge: () => Promise<Response | null>, queueOffline = false) {
       const home = await focusHome();
       const released = await seedReleasedAccount(home.id);
-      const installationPublicKey = nacl.sign.keyPair().publicKey;
+      const installationMlDsa65PublicKey = installationKeyPairFixture().publicKey;
       const machine = {
         ...createPlainMachineRowFixture({ id: queueOffline ? randomUUID() : 'machine-1', accountId: released.accountId }),
         installationId: 'installation-1',
-        installationPublicKey: encodeBase64(installationPublicKey, 'base64url'),
+        installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'),
         access: { custodian: { accountId: released.accountId, displayName: 'Owner' }, role: 'manage' as const,
           resourceMode: 'e2ee' as const, accessState: 'ready' as const },
       };
@@ -1463,7 +1466,7 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
       if (queueOffline) {
         await homeDb.machine.create({ data: {
           id: machine.id, accountId: released.accountId, active: false, metadata: 'offline',
-          installationId: machine.installationId, installationPublicKey,
+          installationId: machine.installationId, installationMlDsa65PublicKey,
           operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
           operationProtocolCapabilitiesRevision: 1,
         } });
@@ -1519,11 +1522,12 @@ describe('one-time exchange of a released 0.2 Home credential (real Home routes)
     it('sends with the renewed sign-in and delivers the waiting computer its key with key login disabled', async () => {
       const { home, released, sent, send, readBearer, sessionId } = await prepareFirstMessage(async () => null, true);
       const machineId = randomUUID();
-      const installation = nacl.sign.keyPair();
+      const installation = installationKeyPairFixture();
       const identity = { version: 1 as const, installationId: randomUUID(), createdAt: 1,
-        publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
+        publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
       await homeDb.machine.create({ data: { id: machineId, accountId: released.accountId, active: false, metadata: 'predecessor',
-        installationKeyIsPredecessor: true, installationId: identity.installationId, installationPublicKey: installation.publicKey } });
+        installationKeyIsPredecessor: true, installationId: identity.installationId, installationPublicKey: installation.ed25519PublicKey,
+        installationMlDsa65PublicKey: new Uint8Array(installation.publicKey) } });
       await enrollFromAnotherDevice(home.id, released);
       database.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0' });
       await withConfiguredDaemonTestHome({ prefix: 'key-login-off-cli-', machineId,

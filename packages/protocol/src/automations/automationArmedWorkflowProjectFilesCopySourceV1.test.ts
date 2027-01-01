@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { expect, it } from 'vitest';
 
 import { encodeBase64 } from '../crypto/base64.js';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
-import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { signRestrictedArmingDelegationV1 } from '../deployments/machineSecretGrantV1.js';
@@ -21,14 +21,14 @@ it('verifies exactly the signed plain source operand and V2 receiver, then refus
   const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(accountSigningSeed), 'base64url');
   const delegateSigningSeed = new Uint8Array(32).fill(2);
   const actionKeySeed = new Uint8Array(32).fill(3);
-  const receiverEd25519 = deriveEd25519KeyPair(new Uint8Array(32).fill(4));
+  const receiverInstallation = installationKeyPairFixture(new Uint8Array(32).fill(4));
   const receiverXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
-  const sourceEd25519 = deriveEd25519KeyPair(new Uint8Array(32).fill(6));
+  const sourceInstallation = installationKeyPairFixture(new Uint8Array(32).fill(6));
   const sourceXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
   const expected = {
     homeId: 'srv_copy-source', accountId: 'owner',
     sourceRecipient: { machineId: 'source', installationId: 'source-installation',
-      installationPublicKey: encodeBase64(sourceEd25519.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(sourceInstallation.publicKey, 'base64url'),
       installationXWingPublicKey: encodeBase64(sourceXWing.publicKey, 'base64url') },
     runId: 'run', managedId: 'managed', receiverMachineId: 'receiver', receiverInstallationId: 'receiver-installation',
   };
@@ -52,7 +52,7 @@ it('verifies exactly the signed plain source operand and V2 receiver, then refus
       templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
       runId: expected.runId, automationRunId: expected.runId, managedId: expected.managedId,
       machineId: expected.receiverMachineId, installationId: expected.receiverInstallationId,
-      installationEd25519Pk: encodeBase64(receiverEd25519.publicKey, 'base64url'),
+      installationMlDsa65Pk: encodeBase64(receiverInstallation.publicKey, 'base64url'),
       installationXWingPk: encodeBase64(receiverXWing.publicKey, 'base64url') } as const;
   const binding = await signMachineInstallationBindingV2({
     delegation, delegateSigningSeed, randomBytes, scope: receiverScope,

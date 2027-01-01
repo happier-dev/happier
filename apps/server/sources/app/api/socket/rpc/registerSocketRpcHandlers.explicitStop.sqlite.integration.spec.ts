@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Socket } from "socket.io";
-import tweetnacl from "tweetnacl";
 
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { RPC_ERROR_CODES, RPC_METHODS } from "@happier-dev/protocol/rpc";
@@ -383,7 +383,7 @@ describe("explicit machine stop RPC on SQLite", () => {
     it("lets a person stop their own Session after their Machine access ended, and opens nothing else", async () => {
         const [owner, person, stranger] = await Promise.all([0, 1, 2].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner!.id, active: true,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: "shared", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/shared", happyHomeDir: "/home/shared/.happier" }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } });

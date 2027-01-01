@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -13,7 +13,6 @@ import { readProjectManifestDocument } from '@happier-dev/protocol/workspaces/pr
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
-import nacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -33,7 +32,7 @@ beforeEach(() => {
   });
 });
 const workspace = { serverId: 'srv_finite_home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' };
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(4));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(4));
 const signedTransport = { externalActionMachineRequestPrivateKey: installation.secretKey,
   externalActionMachineInstallationId: 'source-installation', serverIdentityId: 'srv_finite_home' };
 // These tests cover the already Home-admitted signed sender, not original
@@ -84,7 +83,7 @@ describe('Project finite Actions through exact Machine transport', () => {
       if (url.endsWith('/v1/account/encryption')) return reply({ mode: 'plain', updatedAt: 1 });
       if (url.endsWith('/v1/machines')) return reply([machine]);
       if (url.endsWith(`/v1/machines/${machine.id}`)) return reply({ machine: { ...machine,
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } });
+        installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url') } });
       throw new Error(`Unexpected ports Home read: ${url}`);
     });
     const posts = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
@@ -175,7 +174,7 @@ describe('Project finite Actions through exact Machine transport', () => {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
       if (url.endsWith('/v1/machines')) return reply([machine]);
       if (url.endsWith(`/v1/machines/${machine.id}`)) return reply({ machine: { ...machine,
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } });
+        installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url') } });
       throw new Error(`Unexpected Home read: ${url}`);
     });
     const invocations: unknown[] = [];
@@ -385,7 +384,7 @@ describe('Project finite Actions through exact Machine transport', () => {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       });
       if (url.endsWith('/v1/machines/selected-worker')) return reply({ machine: { ...installed,
-        installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } });
+        installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url') } });
       if (url.endsWith(`/v1/machines/${source.id}`)) {
         if (!sourceListed) return { status: 404, data: { error: 'machine_not_found' } };
         return reply({ machine: source });

@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPersistentToken } from '../../../../../packages/privacy-kit/src/index';
 import { onTestFinished, expect, vi } from 'vitest';
@@ -18,7 +20,7 @@ import { ExternalActionAccountServerPrincipalV1Schema, ExternalActionTerminalSer
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
@@ -255,7 +257,7 @@ export function registerMachineActionAuthorizationHomeHttp(app: FastifyInstance,
         authentication: { kind: provenance.provenance.kind, tokenEpoch: readCredentialEpochFromToken(input.credentials.token) },
     });
     expect(principal.accountId).toBe(input.accountId);
-    const publicKey = decodeBase64(input.installation.publicKey, 'base64url');
+    const publicKey = decodeBase64(readInstallationMlDsa65PublicKey(input.installation), 'base64url');
     const actionId = input.actionId ?? 'approval.request.decide';
     const issued = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
     const admittedSessions = new Map<string, unknown>();
@@ -356,7 +358,9 @@ export async function registerMachineActionHomeHttp(app: FastifyInstance, input:
 }>) {
     const { actionId, principal, issue, issued } = registerMachineActionAuthorizationHomeHttp(app, input);
     // This computer opens with the X-Wing key its Home names for it.
-    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+    // A reader that names this computer without its secret still finds the keys of the one this Home answers for.
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async identity =>
+        await readMachineSecretGrantTestSeedForIdentity(identity.publicKey === input.installation.publicKey ? input.installation : identity));
     const privateKey = decodeBase64(input.installation.privateKey, 'base64url');
     const lifetime = new AbortController();
     const readInstalledAccount = input.readInstalledAccount ?? (() => input);

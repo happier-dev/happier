@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import axios from 'axios';
 import fastify from 'fastify';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -500,7 +501,8 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
         role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     });
     app.get('/v1/machines/machine-1', async () => ({ machine: { ...machine,
-      installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url'), 'base64') } }));
+      installationPublicKey: encodeBase64(decodeBase64(installation.publicKey, 'base64url'), 'base64'),
+      installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation) } }));
 
     let latestArtifactId = '';
     app.addHook('preHandler', async request => {

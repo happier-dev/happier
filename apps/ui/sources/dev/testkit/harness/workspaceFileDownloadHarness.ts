@@ -436,7 +436,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             serverIdentityId: 'srv_workspace_download', accountId, machineId: machine.id, actionId, tokenEpoch: 0,
             execute: (input, { target }) => owner.machineRPC(machine.id, actionId, createTargetedActionRpcRequestV1(input, target)),
         })));
-    const admittedMachineRow = { ...machineRow, installationPublicKey: actionBoundaries[0]!.machine.installationPublicKey };
+    const admittedMachineRow = { ...machineRow, installationMlDsa65PublicKey: actionBoundaries[0]!.machine.installationMlDsa65PublicKey };
     homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: admittedMachineRow } });
     homes.answer(serverId, '/v1/machines', { body: [admittedMachineRow] });
     homes.answer(serverId, '/v1/machines?includeRevoked=true', { body: [admittedMachineRow] });

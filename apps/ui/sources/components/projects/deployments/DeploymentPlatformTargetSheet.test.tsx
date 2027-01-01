@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -1262,13 +1263,13 @@ it.each(['empty', 'denied', 'missing project', 'new project'] as const)('settles
       },
     });
     const { encryption } = await context.resolveAccountEncryption();
-    const installationPublicKey = boundary.machine.installationPublicKey;
-    if (!encryption || !installationPublicKey) throw new Error('Expected the encrypted Account and Machine');
+    const installationMlDsa65PublicKey = boundary.machine.installationMlDsa65PublicKey;
+    if (!encryption || !installationMlDsa65PublicKey) throw new Error('Expected the encrypted Account and Machine');
     const encryptor = await encryption.openEncryption(null);
-    const metadata = createMachineMetadataFixture({ installationPublicKey });
+    const metadata = createMachineMetadataFixture(machineMetadataKeysFixture(installationMlDsa65PublicKey));
     boundary.machine.metadata = encodeBase64((await encryptor.encrypt([metadata]))[0]!, 'base64');
     await publishMachineInventoryForTest(context.accountLifetime.scope, [createMachineFixture({ id: machineId, installationId,
-      installationPublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
+      installationMlDsa65PublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
       dataEncryptionKey: boundary.machine.dataEncryptionKey, access: boundary.machine.access })]);
 
     const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
@@ -1456,13 +1457,13 @@ it('offers New Project in the non-card Railway editor New mode for a broker-only
       },
     });
     const { encryption } = await context.resolveAccountEncryption();
-    const installationPublicKey = boundary.machine.installationPublicKey;
-    if (!encryption || !installationPublicKey) throw new Error('Expected the encrypted Account and Machine');
+    const installationMlDsa65PublicKey = boundary.machine.installationMlDsa65PublicKey;
+    if (!encryption || !installationMlDsa65PublicKey) throw new Error('Expected the encrypted Account and Machine');
     const encryptor = await encryption.openEncryption(null);
-    const metadata = createMachineMetadataFixture({ installationPublicKey });
+    const metadata = createMachineMetadataFixture(machineMetadataKeysFixture(installationMlDsa65PublicKey));
     boundary.machine.metadata = encodeBase64((await encryptor.encrypt([metadata]))[0]!, 'base64');
     await publishMachineInventoryForTest(context.accountLifetime.scope, [createMachineFixture({ id: machineId, installationId,
-      installationPublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
+      installationMlDsa65PublicKey, metadata, activeAt: Date.now(), storageMode: 'e2ee',
       dataEncryptionKey: boundary.machine.dataEncryptionKey, access: boundary.machine.access })]);
 
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);

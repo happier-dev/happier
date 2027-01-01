@@ -1,6 +1,12 @@
+import { installationKeyPairFixture } from './installationRecipientV1.testkit.js';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from './installationProof.js';
+import { computeMachineInstallationKeyFingerprintV1 } from './installationKeySchemas.js';
+import { deriveMachineInstallationMlDsa65PublicKey } from './installationSignature.js';
+import { signExternalActionMachineRpcRequestV1 } from '../../actions/externalActionMachineSignature.js';
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { projectExternalActionMachineRuntimeDemandV1 } from '../../actions/actionSpecs.js';
 import tweetnacl from 'tweetnacl';
+import { signEd25519Message } from '../../crypto/ed25519.js';
 import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '../../crypto/base64.js';
@@ -9,23 +15,75 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '../../actions/exte
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { sealExternalActionRequestV2 } from '../../actions/externalActionEncryption.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '../../actions/externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
 import {
-    MachineInstallationIdentityV1Schema,
-    MachineInstallationPublicKeySchema,
-    MachineInstallationProofPayloadV1Schema,
-    MachineInstallationProofV1Schema,
-    buildMachineInstallationProofPayloadBytes,
-    computeContentPublicKeyFingerprint,
-    signMachineInstallationProof,
-    verifyMachineInstallationProof,
+  MachineInstallationIdentityV1Schema,
+  MachineInstallationPublicKeySchema,
+  MachineInstallationProofPayloadV1Schema,
+  MachineInstallationProofV1Schema,
+  buildMachineInstallationProofPayloadBytes,
+  computeContentPublicKeyFingerprint,
+  signMachineInstallationPredecessorProof,
+  verifyMachineInstallationPredecessorProof,
 } from './installationIdentity.js';
 
 const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
+/** Both keys as a registration names them. */
+const registrationKeys = (keys: ReturnType<typeof installationKeyPairFixture>) => ({
+    installationPublicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
+});
+
 describe('machine installation identity protocol', () => {
+    it('refuses the key of another computer, a 0.2 proof and another algorithm', () => {
+        const keys = installationKeyPairFixture();
+        const other = installationKeyPairFixture();
+        const payload = { version: 1 as const, machineId: 'machine', installationId: 'installation', ...registrationKeys(keys) };
+        const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
+        const verify = (change: Partial<Parameters<typeof verifyMachineInstallationProof>[0]>) =>
+            verifyMachineInstallationProof({ payload, proof, publicKey: keys.publicKey, ...change });
+        expect(verify({})).toBe(true);
+        expect(verify({ publicKey: other.publicKey })).toBe(false);
+        expect(verify({ payload: { ...payload, ...registrationKeys(other) } })).toBe(false);
+        expect(verify({ publicKey: keys.ed25519PublicKey })).toBe(false);
+        const old = signMachineInstallationPredecessorProof({ payload, privateKey: keys.secretKey });
+        expect(verify({ proof: old as never })).toBe(false);
+        expect(verify({ proof: { ...proof, algorithm: 'ed25519' } as never })).toBe(false);
+        expect(MachineInstallationProofV1Schema.safeParse(old).success).toBe(false);
+    });
+
+    it('registers the ML-DSA-65 key of a 0.2 computer with its Ed25519 key, and nothing else', () => {
+        const keys = installationKeyPairFixture();
+        const other = installationKeyPairFixture();
+        const payload = { version: 1 as const, machineId: 'machine', installationId: 'installation', ...registrationKeys(keys) };
+        const proof = signMachineInstallationPredecessorProof({ payload, privateKey: keys.secretKey });
+        const verify = (change: Partial<Parameters<typeof verifyMachineInstallationPredecessorProof>[0]>) =>
+            verifyMachineInstallationPredecessorProof({ payload, proof, publicKey: keys.ed25519PublicKey, ...change });
+        expect(verify({})).toBe(true);
+        expect(verify({ publicKey: other.ed25519PublicKey })).toBe(false);
+        expect(verify({ payload: { ...payload, installationMlDsa65PublicKey: registrationKeys(other).installationMlDsa65PublicKey } })).toBe(false);
+
+        // Any other statement needs the ML-DSA-65 key, also when its Ed25519 signature holds.
+        const statement = { version: 1 as const, machineId: 'machine', installationId: 'installation' };
+        expect(() => signMachineInstallationPredecessorProof({ payload: statement, privateKey: keys.secretKey })).toThrow();
+        const signature = encodeBase64(signEd25519Message(buildMachineInstallationProofPayloadBytes(statement), keys.secretKey), 'base64url');
+        expect(verify({ payload: statement, proof: { version: 1, algorithm: 'ed25519', signature } })).toBe(false);
+        for (const missing of ['installationPublicKey', 'installationMlDsa65PublicKey'] as const) {
+            expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload, [missing]: undefined }).success).toBe(false);
+        }
+    });
+
+    it('derives one ML-DSA-65 key from the whole stored secret', () => {
+        const { secretKey, publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(7));
+        expect(computeMachineInstallationKeyFingerprintV1(publicKey)).toBe('b4rFSNuwAAP0faZNJvS86Oe6GQjksFpsMh0N5m_dB4o');
+        // The second half of the file is part of the secret, so a cut or altered file gives another key or none.
+        const altered = Uint8Array.from(secretKey, (byte, index) => index === 63 ? byte ^ 1 : byte);
+        expect(deriveMachineInstallationMlDsa65PublicKey(altered)).not.toEqual(publicKey);
+        expect(() => deriveMachineInstallationMlDsa65PublicKey(secretKey.subarray(0, 32))).toThrow();
+    });
+
     it('authenticates the registered installation X-Wing public key without changing the prior registration transcript', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const predecessor = { version: 1 as const, machineId: 'machine', installationId: 'installation' };
         const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(17), 'base64url');
         const registered = { ...predecessor, installationXWingPublicKey };
@@ -45,7 +103,7 @@ describe('machine installation identity protocol', () => {
         }).success).toBe(false);
     });
     it('binds personal stream source admission to Home, person and exact installed source occurrence', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const liveStreamSourceAdmission = { homeServerIdentityId: 'home', actorAccountId: 'guest',
             streamFamily: 'screen', sourceId: 'personal-source', sourceOccurrenceId: 'occurrence' };
         const payload = { version: 1 as const, machineId: 'machine', installationId: 'installation',
@@ -62,7 +120,7 @@ describe('machine installation identity protocol', () => {
                 machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } } }).success).toBe(false);
     });
     it('binds a native credential binding read to one installed requester and refuses combined proof purposes', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const parsed = MachineInstallationProofPayloadV1Schema.safeParse({ version: 1,
             machineId: 'enrolled-guest', installationId: 'guest-installation', accountId: 'requester',
             nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } });
@@ -83,7 +141,7 @@ describe('machine installation identity protocol', () => {
             managedPolicyCensus: { homeId: 'home' } }).success).toBe(false);
     });
     it('binds private Environment grant reads to the installed receiver and exact launch body', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const payload = { version: 1 as const, machineId: 'guest', installationId: 'installation', accountId: 'owner',
             deploymentSecretLaunch: { requestBodyDigest: 'a'.repeat(43) } };
         const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
@@ -97,7 +155,7 @@ describe('machine installation identity protocol', () => {
             managedPolicyCensus: { homeId: 'home' } }).success).toBe(false);
     });
     it('binds native deployment settlement to its exact installed operation, revision and transition body', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const deploymentTransition = { serverId: 'home', environmentId: 'staging', deploymentId: 'receipt-a',
             actionOperationId: 'operation-a', expectedRevision: 2, requestBodyDigest: 'a'.repeat(43) };
         const payload = { version: 1 as const, machineId: 'guest', installationId: 'guest-installation',
@@ -114,8 +172,8 @@ describe('machine installation identity protocol', () => {
             managedPolicyCensus: { homeId: 'home' } }).success).toBe(false);
     });
     it('signs only the exact retained Section archive Stop child for receiver currentness', () => {
-        const sourceKeys = tweetnacl.sign.keyPair();
-        const receiverKeys = tweetnacl.sign.keyPair();
+        const sourceKeys = installationKeyPairFixture();
+        const receiverKeys = installationKeyPairFixture();
         const originalActionEnvelope = { v: 1 as const, requestId: 'archive-root',
             target: { kind: 'machine' as const, machineId: 'source' }, input: { folderId: 'section' } };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', binding: {
@@ -150,7 +208,7 @@ describe('machine installation identity protocol', () => {
             publicKey: receiverKeys.publicKey })).toBe(false);
     });
     it('binds the selected native receiver to one exact Session creation body and retained source child', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const payload = { version: 1 as const, machineId: 'selected-model', installationId: 'model-installation', accountId: 'custodian',
             sessionCreation: { sourceExecutionDigest: 'a'.repeat(43), requestBodyDigest: 'b'.repeat(43) } };
         const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
@@ -161,7 +219,7 @@ describe('machine installation identity protocol', () => {
         expect(MachineInstallationProofPayloadV1Schema.safeParse({ ...payload, sessionCreation: { ...payload.sessionCreation, unexpected: true } }).success).toBe(false);
     });
     it.each([1, 2] as const)('retains the complete original Project envelope v%s in the existing physical SOURCE proof without inventing a Session', version => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const homeId = `srv_${'a'.repeat(32)}`;
         const target = { kind: 'machine' as const, machineId: 'chosen-target' };
         const input = { serverId: homeId, machineId: target.machineId, source: { kind: 'workspace', workspaceId: 'source-ref' },
@@ -196,8 +254,8 @@ describe('machine installation identity protocol', () => {
         expect(workspaceSyncSourceRouting.operationId).not.toBe(callerInputAuthorization.binding.requestId);
     });
     it('binds the original installed TARGET packet adjacent to SOURCE routing in the existing installation proof', () => {
-        const targetKey = tweetnacl.sign.keyPair();
-        const writerKey = tweetnacl.sign.keyPair();
+        const targetKey = installationKeyPairFixture();
+        const writerKey = installationKeyPairFixture();
         // Canonical wire input only: the SQLite test separately proves genuine
         // Home issuance and current installed-D authentication.
         const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'wire-project-root', binding: {
@@ -230,7 +288,7 @@ describe('machine installation identity protocol', () => {
             { ...workspaceSyncSourceExecution, requestId: callerInputAuthorization.binding.requestId },
             { ...workspaceSyncSourceExecution, method: 'another-writer:materialize' },
             { ...workspaceSyncSourceExecution, params: 'another-source-body' },
-            { ...workspaceSyncSourceExecution, externalActionExecution: { ...externalActionExecution, machineSignature: 'A'.repeat(86) } },
+            { ...workspaceSyncSourceExecution, externalActionExecution: { ...externalActionExecution, machineSignature: 'A'.repeat(4_412) } },
         ]) expect(verifyMachineInstallationProof({ payload: { ...payload, rpcAdmission: { ...payload.rpcAdmission,
             workspaceSyncSourceExecution: packet } }, proof, publicKey: writerKey.publicKey })).toBe(false);
         const { workspaceSyncSourceExecution: _packet, ...withoutPacket } = payload.rpcAdmission;
@@ -266,7 +324,7 @@ describe('machine installation identity protocol', () => {
             method: `physical-writer:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE}` } }).success).toBe(false);
     });
     it('binds the complete original handoff root in the existing physical SOURCE installation proof', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         // This is the canonical wire/crypto fixture, not a claim that this token
         // is Home-authenticated; the real issuer/HTTP test owns that boundary.
         const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-root', binding: {
@@ -310,7 +368,7 @@ describe('machine installation identity protocol', () => {
             rpcAdmission: { context, purpose: { kind: 'requester_session_currentness', sessionId: 'moved-session' }, callerInputAuthorization } }).success).toBe(false);
     });
     it('binds requester Session currentness without granting a declared RPC method', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const context = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
             installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const };
         const raw = { version: 1, installationId: 'installation', machineId: 'machine', accountId: 'alice',
@@ -331,7 +389,7 @@ describe('machine installation identity protocol', () => {
         }
     });
     it('binds the actual Session Action origin to its exact installed controller and original acquisition envelope', () => {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
             caller: { kind: 'session', sessionId: 'source', starterDepth: 1, turnDepth: 2 }, sourceTurnId: 'turn',
             callerPermissionMode: 'safe-yolo', causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
@@ -362,7 +420,7 @@ describe('machine installation identity protocol', () => {
                 origin: { ...origin, requestId: 'different-origin-request' } } }).success).toBe(false);
     });
     it('binds committed guest idle evidence before automatic retention submission', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const context = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'guest', installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
         const managedTarget = { homeId: 'home', managedId: 'retained', expectedRevision: 2, controller: { machineId: 'controller', installationId: 'controller-installation' } };
         const payload = { version: 1 as const, installationId: context.installationId, machineId: context.machineId, accountId: 'alice', rpcAdmission: { context, method: 'guest:managed.admission.drain.confirm', managedTarget, managedIdleDecision: { kind: 'idle' as const, since: 10, confirmedAt: 30 } } };
@@ -371,7 +429,7 @@ describe('machine installation identity protocol', () => {
         expect(verifyMachineInstallationProof({ payload: { ...payload, rpcAdmission: { ...payload.rpcAdmission, managedIdleDecision: { ...payload.rpcAdmission.managedIdleDecision, since: 0 } } }, proof, publicKey: keyPair.publicKey })).toBe(false);
     });
     it.each([false, true])('distinguishes reversible drain release with controller present=%s', (hasController) => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const context = { actorAccountId: 'company', custodianAccountId: 'member', machineId: 'guest', installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
         const managedTarget = { homeId: 'home', managedId: 'retained', expectedRevision: 2,
             ...(hasController ? { controller: { machineId: 'controller', installationId: 'controller-installation' } } : {}), action: 'resume' as const };
@@ -384,7 +442,7 @@ describe('machine installation identity protocol', () => {
         expect(verifyMachineInstallationProof({ payload: changed, proof, publicKey: keyPair.publicKey })).toBe(false);
     });
     it.each([false, true])('binds exact managed currentness with controller present=%s in the existing guest installation proof', (hasController) => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const context = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'guest', installationId: 'guest-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
         const controller = { machineId: 'controller', installationId: 'controller-installation' };
         const managedTarget = { homeId: 'home', managedId: 'retained', expectedRevision: 2, ...(hasController ? { controller } : {}) };
@@ -396,7 +454,7 @@ describe('machine installation identity protocol', () => {
         }
     });
     it('binds the access-loss subject in the existing installation proof', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const context = { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine',
             installationId: 'installation', role: 'manage' as const, encryptionMode: 'plain' as const };
         const payload = { version: 1 as const, installationId: 'installation', machineId: 'machine', accountId: 'alice',
@@ -412,7 +470,7 @@ describe('machine installation identity protocol', () => {
             installationId: 'installation', actorAccountId: 'forged' }).success).toBe(false);
     });
     it('binds requester, custodian, installation and method for final Machine admission', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const context = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
             installationId: 'installation', role: 'use' as const, encryptionMode: 'e2ee' as const };
         const payload = { version: 1 as const, installationId: 'installation', machineId: 'machine', accountId: 'alice',
@@ -441,21 +499,21 @@ describe('machine installation identity protocol', () => {
         forgedSignature[0] = 1;
         const publicKey = encodeBase64(identityPoint, 'base64url');
         const params = {
-            payload: { version: 1, installationId: 'installation', machineId: 'machine', accountId: 'account' },
+            payload: { version: 1, installationId: 'installation', machineId: 'machine', accountId: 'account', ...registrationKeys(installationKeyPairFixture()) },
             proof: { version: 1, algorithm: 'ed25519', signature: encodeBase64(forgedSignature, 'base64url') },
         } as const;
-        expect(verifyMachineInstallationProof({ ...params, publicKey })).toBe(false);
-        expect(verifyMachineInstallationProof({ ...params, publicKey: identityPoint })).toBe(false);
+        expect(verifyMachineInstallationPredecessorProof({ ...params, publicKey })).toBe(false);
+        expect(verifyMachineInstallationPredecessorProof({ ...params, publicKey: identityPoint })).toBe(false);
         expect(MachineInstallationPublicKeySchema.safeParse(publicKey).success).toBe(false);
     });
 
     it('validates persisted installation key material lengths at parse time', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const valid = {
             version: 1,
             installationId: 'installation-1',
             createdAt: 1,
-            publicKey: encodeBase64(keyPair.publicKey, 'base64url'),
+            publicKey: encodeBase64(keyPair.ed25519PublicKey, 'base64url'),
             privateKey: encodeBase64(keyPair.secretKey, 'base64url'),
         };
 
@@ -503,7 +561,7 @@ describe('machine installation identity protocol', () => {
     });
 
     it('verifies proof signatures and rejects changed bound fields', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const payload = MachineInstallationProofPayloadV1Schema.parse({
             version: 1,
             installationId: 'installation-1',
@@ -525,28 +583,28 @@ describe('machine installation identity protocol', () => {
         expect(verifyMachineInstallationProof({ payload: { ...payload, replacementReason: 'rotation' }, proof, publicKey })).toBe(false);
     });
 
-    it('validates proof signatures as unpadded base64url encoded Ed25519 signatures', () => {
-        const validSignature = encodeBase64(new Uint8Array(tweetnacl.sign.signatureLength), 'base64url');
+    it('validates proof signatures as unpadded base64url encoded ML-DSA-65 signatures', () => {
+        const validSignature = encodeBase64(new Uint8Array(3_309), 'base64url');
 
         expect(MachineInstallationProofV1Schema.safeParse({
             version: 1,
-            algorithm: 'ed25519',
+            algorithm: 'ml-dsa-65',
             signature: validSignature,
         }).success).toBe(true);
         expect(MachineInstallationProofV1Schema.safeParse({
             version: 1,
-            algorithm: 'ed25519',
+            algorithm: 'ml-dsa-65',
             signature: `+${validSignature.slice(1)}`,
         }).success).toBe(false);
         expect(MachineInstallationProofV1Schema.safeParse({
             version: 1,
-            algorithm: 'ed25519',
-            signature: encodeBase64(new Uint8Array(tweetnacl.sign.signatureLength - 1), 'base64url'),
+            algorithm: 'ml-dsa-65',
+            signature: encodeBase64(new Uint8Array(3_309 - 1), 'base64url'),
         }).success).toBe(false);
     });
 
     it('strictly validates string keys passed to proof helpers before decoding them', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const payload = MachineInstallationProofPayloadV1Schema.parse({
             version: 1,
             installationId: 'installation-1',
@@ -565,7 +623,7 @@ describe('machine installation identity protocol', () => {
     });
 
     it('returns false instead of throwing for invalid verification payloads', () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const payload = MachineInstallationProofPayloadV1Schema.parse({
             version: 1,
             installationId: 'installation-1',

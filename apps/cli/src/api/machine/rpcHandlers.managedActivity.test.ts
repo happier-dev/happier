@@ -1,11 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { describe, expect, it } from 'vitest';
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { createManagedActivityInventory, type LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import { registerManagedActivityRpcHandlers } from './rpcHandlers.managedActivity';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, ManagedActivityBridgeResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import nacl from 'tweetnacl';
 import type { ManagedActivityRpcOwner } from './rpcHandlers.managedActivity';
 import { ManagedCommittedIdleEvidenceV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -113,7 +113,7 @@ describe('managed guest activity bridge', () => {
         } finally { activity.dispose(); }
     });
     it('signs the guest-clock evidence of a question with admission open, and of a close only with it closed', async () => {
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
         const closed: [string, boolean][] = [];
         const owner = setup((managedTarget, idle, context, call) => {
             closed.push([call, owner.drain.isQuiescing()]);

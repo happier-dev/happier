@@ -1,3 +1,4 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionRequestEnvelopeSchema,
@@ -5,7 +6,6 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionReque
 import { startWorkflowSharedMachineServer } from '@/testkit/workflowSharedMachineServer.testkit';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';

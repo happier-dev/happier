@@ -345,7 +345,7 @@ describe('Happier SDK client', () => {
             target: { kind: 'machine', machineId: target.machineId },
           },
         },
-        signExternalActionApprovalInput: () => 's'.repeat(86),
+        signExternalActionApprovalInput: () => 's'.repeat(4_412),
       });
       return responseForRequest(init, { v: 1, actionId, execution });
     }));

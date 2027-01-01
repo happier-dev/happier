@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -33,7 +32,7 @@ const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testk
 
 const secret = new Uint8Array(32).fill(71);
 const sealing = { material: { type: 'legacy' as const, secret }, randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
 const [machineId, installationId, serverIdentityId, accountId, workspaceId] = ['machine-1', 'their-installation', 'srv_home', 'guest', 'guest-checkout'];
 const ref = { kind: 'repo' as const, machineId, workspaceId, path: '.happier/designs/launch/work.json' };
 
@@ -67,7 +66,7 @@ describe("the Designs in an encrypted person's own Project on another person's c
         } });
         const access = { role: 'manage' as const, accessState: 'ready' as const, resourceMode: 'e2ee' as const, custodian: { accountId: 'custodian', displayName: 'Owner' } };
         homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
-            installationId, installationPublicKey: encodeBase64(installation.publicKey), access } } });
+            installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), access } } });
         homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1), { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             const contribution = projectExternalActionContributedActionEnvelopeV1({ actionId: ACTION_INVOKE_ACTION_ID_V1, envelope });

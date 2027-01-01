@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
@@ -26,7 +28,6 @@ import { rpcHandler } from '@/app/api/socket/rpcHandler';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerPeerMediationGrantRoutes } from '@/app/api/routes/machines/peer/mediation/registerPeerMediationGrantRoutes';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
@@ -1028,8 +1029,8 @@ describe('Machine current access (real SQLite)', () => {
             } });
         }
         await db.machine.update({ where: { id: f.machine.id }, data: { active: true } });
-        const installation = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.machine.id }, data: { installationPublicKey: new Uint8Array(installation.publicKey) } });
+        const installation = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationMlDsa65PublicKey: new Uint8Array(installation.publicKey) } });
         const session = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain', active: true } });
         const accountStoredContentCompatibility = evaluateAccountStoredContentCompatibility({ status: 'valid',
             declaration: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION });
@@ -1404,8 +1405,8 @@ describe('Machine current access (real SQLite)', () => {
         const guest = await account();
         const other = await account();
         await grant(f.owner.id, f.machine.id, guest.id, 'view');
-        const installation = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, installationPublicKey: new Uint8Array(installation.publicKey) } });
+        const installation = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey) } });
         const homeServerIdentityId = await getOrCreateServerIdentityId();
         if (!homeServerIdentityId) throw new Error('Home identity unavailable');
         const payload = { version: 1 as const, machineId: f.machine.id, installationId: 'install', accountId: f.owner.id,

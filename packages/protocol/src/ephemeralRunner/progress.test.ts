@@ -1,5 +1,6 @@
+import { signRunnerActivationProgressUpdateV1, verifyRunnerActivationProgressUpdateV1 } from './runnerStatements.js';
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
 
 import {
@@ -7,8 +8,6 @@ import {
 } from './progress.js';
 import {
   RunnerActivationProgressUpdateV1Schema,
-  signRunnerActivationProgressUpdateV1,
-  verifyRunnerActivationProgressUpdateV1,
 } from './progressProof.js';
 
 describe('Runner activation progress', () => {
@@ -23,7 +22,7 @@ describe('Runner activation progress', () => {
 
   it('rejects unknown phases and unknown proof fields', () => {
     expect(RunnerActivationProgressPhaseV1Schema.safeParse('preparing_session').success).toBe(false);
-    const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(14));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(14));
     const update = signRunnerActivationProgressUpdateV1({
       payload: {
         v: 1,
@@ -44,7 +43,7 @@ describe('Runner activation progress', () => {
   });
 
   it('binds the phase and current activation identity to the claimed installation', () => {
-    const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(14));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(14));
     const payload = {
       v: 1 as const,
       purpose: 'happier.ephemeral-session-runner.activation-progress' as const,
@@ -61,7 +60,7 @@ describe('Runner activation progress', () => {
     const verification = {
       update,
       expectedPayload: payload,
-      installationPublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
     };
     const verify = (expectedPayload: unknown) => verifyRunnerActivationProgressUpdateV1({
       ...verification,
@@ -74,10 +73,10 @@ describe('Runner activation progress', () => {
     expect(RunnerActivationProgressUpdateV1Schema.safeParse({ ...update, payload: changedIdentity }).success).toBe(true);
     expect(verify(changedIdentity)).toBeNull();
     expect(verify({ ...payload, activationId: '00000000-0000-4000-8000-000000000014' })).toBeNull();
-    const otherKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(15));
+    const otherKey = installationKeyPairFixture(new Uint8Array(32).fill(15));
     expect(verifyRunnerActivationProgressUpdateV1({
       ...verification,
-      installationPublicKey: encodeBase64(otherKey.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(otherKey.publicKey, 'base64url'),
     })).toBeNull();
   }, 15_000);
 });

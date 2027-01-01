@@ -68,7 +68,7 @@ describe('NEON-REPROFILE-1208 DN7 + D17 Server Deployments Performance (SQLite)'
                     happyHomeDir: '/home/test/.happier',
                 }),
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(32).fill(7),
+                installationMlDsa65PublicKey: new Uint8Array(32).fill(7),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             },
         });

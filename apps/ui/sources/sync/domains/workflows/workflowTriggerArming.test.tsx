@@ -1,3 +1,5 @@
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -21,7 +23,6 @@ import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { attestTeamControllerArmingKeyV1, type TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -1646,10 +1647,10 @@ describe('saving an unattended trigger held by Happier', () => {
         serveSavedWorkflows(home.serverId);
         const ownFacts = { signedXWingRecipient: home.signedXWingRecipient, recipientEd25519Pk: home.binding.ed25519Pk };
         const computers = new Map(await Promise.all(controllers.map(async (controller, index) => {
-            const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49 + index));
+            const signer = installationKeyPairFixture(new Uint8Array(32).fill(49 + index));
             const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(60 + index));
             const installation = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId, ...controller,
-                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'), installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
+                installationMlDsa65Pk: encodeBase64(signer.publicKey, 'base64url'), installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
             recoverySecret: home.recoverySecret, accountMlDsa65Pk: home.binding.mlDsa65Pk, randomBytes: getRandomBytes });
             if (!installation) throw new Error('Expected the installation binding fixture');
             const method: string = `${controller.machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`;
@@ -1691,10 +1692,10 @@ describe('saving an unattended trigger held by Happier', () => {
                 ed25519Pk: encodeBase64(deriveEd25519KeyPair(strangerSecret).publicKey, 'base64url'),
                 mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(strangerSeed), 'base64url'),
                 xWingDraft11Pk: encodeBase64(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(strangerSecret)), 'base64url') };
-            const strangerSigner = deriveEd25519KeyPair(new Uint8Array(32).fill(77));
+            const strangerSigner = installationKeyPairFixture(new Uint8Array(32).fill(77));
             const strangerOpener = await createXWingDraft11Recipient(new Uint8Array(32).fill(78));
             const strangerInstallation = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId: 'stranger', ...controllers[0]!,
-                installationEd25519Pk: encodeBase64(strangerSigner.publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(strangerSigner.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(strangerOpener.publicKey, 'base64url') },
             recoverySecret: strangerSecret, accountMlDsa65Pk: strangerBinding.mlDsa65Pk, randomBytes: getRandomBytes });
             if (!strangerInstallation) throw new Error('Expected the installation binding fixture');
@@ -1740,12 +1741,12 @@ describe('saving an unattended trigger held by Happier', () => {
     it('arms a preset with a controller on that verified computer, which the Account classifies as the person\'s own', async () => {
         const controller = { machineId: 'own-computer', installationId: 'own-installation' };
         const home = await createArmingHome('e2ee', controller);
-        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const signer = installationKeyPairFixture(new Uint8Array(32).fill(49));
         const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
         opener.secretKey.fill(0);
         const installation = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId, accountId, ...controller,
-                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(signer.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
             recoverySecret: home.recoverySecret, accountMlDsa65Pk: home.binding.mlDsa65Pk, randomBytes: getRandomBytes,
         });
@@ -2126,9 +2127,9 @@ describe('saving an unattended trigger held by Happier', () => {
     function answerOfflineRestrictedMachine(serverId: string) {
         const machineId = 'restricted-computer';
         const installationId = 'restricted-installation';
-        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const signer = installationKeyPairFixture(new Uint8Array(32).fill(49));
         const machine = createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner', machine: createMachineFixture({
-            id: machineId, active: false, accessClass: 'restricted', installationId, installationPublicKey: encodeBase64(signer.publicKey),
+            id: machineId, active: false, accessClass: 'restricted', installationId, installationMlDsa65PublicKey: encodeBase64(signer.publicKey, 'base64url'),
             access: { custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
         }) });
@@ -2191,9 +2192,9 @@ describe('saving an unattended trigger held by Happier', () => {
         const machineId = 'full-computer';
         const ownerId = 'machine-owner';
         const installationId = 'full-installation';
-        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const signer = installationKeyPairFixture(new Uint8Array(32).fill(49));
         const machine = createPlainMachineRowFixture({ id: machineId, accountId: ownerId, machine: createMachineFixture({
-            id: machineId, accessClass: 'full', installationId, installationPublicKey: encodeBase64(signer.publicKey),
+            id: machineId, accessClass: 'full', installationId, installationMlDsa65PublicKey: encodeBase64(signer.publicKey, 'base64url'),
             access: { custodian: { accountId: ownerId, displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
         }) });

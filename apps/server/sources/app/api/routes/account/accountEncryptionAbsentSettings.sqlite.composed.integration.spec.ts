@@ -750,7 +750,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             const machineEnvelope = encodeBase64(await encryption.encryptEncryptionKey(machineKey, { suite: 'legacy', purpose: 'machine' }));
             const machine = await db.machine.create({ data: { id: machineId, accountId: account.id,
                 metadata: await machineCipher.encryptMetadata(machineMetadata), installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(32).fill(7), dataEncryptionKey: decodeBase64(machineEnvelope) } });
+                installationMlDsa65PublicKey: new Uint8Array(32).fill(7), dataEncryptionKey: decodeBase64(machineEnvelope) } });
             const encryptedMachineRows: readonly AccountEncryptionMigrationMachineRow[] = [{ id: machine.id, metadata: machine.metadata,
                 metadataVersion: machine.metadataVersion, daemonState: machine.daemonState, daemonStateVersion: machine.daemonStateVersion,
                 dataEncryptionKey: machineEnvelope }];

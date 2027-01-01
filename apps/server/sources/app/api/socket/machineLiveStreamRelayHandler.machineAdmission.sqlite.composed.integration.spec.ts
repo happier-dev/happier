@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import { Server } from 'socket.io';
 import { MachineLiveStreamRelayAuthorizationV1Schema, MachineLiveStreamRelayEnvelopeV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonMachineLiveStreamSourceAdmitResponseV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import { MACHINE_VITALS_STREAM_FAMILY, MACHINE_VITALS_STREAM_SOURCES } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
@@ -72,11 +73,11 @@ describe('Live stream current Machine admission (real SQLite)', () => {
                 sessionId: session.id, createdByAccountId: owner.id, accountId: actor.id,
                 accessLevel: path === 'shared-edit-browser' || path === 'downgraded-session-browser' ? 'edit' : 'view',
             } });
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const installationId = randomUUID();
             const machine = await db.machine.create({ data: {
                 id: randomUUID(), accountId: owner.id, installationId, active: true,
-                installationPublicKey: new Uint8Array(installation.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
                 metadata: encodePlainMachineStoredContent({ host: 'stream-owner', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/stream', happyHomeDir: '/home/stream/.happier' }),
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1,
@@ -139,7 +140,7 @@ describe('Live stream current Machine admission (real SQLite)', () => {
                 } }, { machineId: machine.id, resolveComputer: () => null, resolveBrowser: () => browser,
                     readHomeServerIdentityId: () => homeServerIdentityId,
                     readInstallationIdentity: () => ({ version: 1, installationId, createdAt: 0,
-                        publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') }) });
+                        publicKey: Buffer.from(installation.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') }) });
                 const result = DaemonMachineLiveStreamSourceAdmitResponseV1Schema.parse(await raw);
                 expect(result).toMatchObject({ result: { ok: true } });
                 if (!result.result.ok) throw new Error('Browser source admission refused');

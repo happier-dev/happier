@@ -281,7 +281,7 @@ it.each([
             const machineId = randomUUID();
             const installationId = randomUUID();
             await db.machine.create({ data: { id: machineId, accountId: owner.accountId, metadata: '{}',
-                installationId, installationPublicKey: randomBytes(32) } });
+                installationId, installationMlDsa65PublicKey: randomBytes(32) } });
             await db.simpleCache.create({ data: { key: managedServerEnrollmentKey(owner.accountId, machineId), value: '1' } });
             return { machineId, installationId };
         };

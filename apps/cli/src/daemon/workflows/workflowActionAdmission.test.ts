@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { createAutomaticApprovalContinuation } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
@@ -11,7 +12,7 @@ import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_EFFECT_ACTION_HEA
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
@@ -329,7 +330,7 @@ describe('accepted Workflow Action approval replay', () => {
       directory: { kind: 'path', path: h.placement.directory },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
     const asks: ReturnType<typeof ApprovalRequestV2Schema.parse>[] = [];
-    const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const launches: Array<Readonly<{ creationTag: string | undefined; permissionMode: string | undefined }>> = [];
     const spawn: NonNullable<Parameters<typeof createActionExecutor>[0]['sessionSpawnNew']> = async args => {
       expect(args.environmentVariables).toEqual(h.environmentVariables);
@@ -508,7 +509,7 @@ describe('accepted Workflow Action approval replay', () => {
     const executor = createCliActionExecutorFromCredentials({ credentials,
       serverId: 'home', serverIdentityId: 'identity', serverApiUrl: 'https://home.example',
       externalActionMachineInstallationId: 'installation',
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(9)).secretKey,
       pluginActionExecutionOwner: 'current_process', workflowAcceptedAuthorizationCurrentness: isCurrent,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({
         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'deployments.teardown': ['agent'] } },
@@ -600,7 +601,7 @@ describe('accepted Workflow Action approval replay', () => {
       principal: { accountId: h.accountId, authority: 'account_automation', authentication: { kind: 'account', tokenEpoch: 0 },
         workflowActionOrigin: { runId: h.runId, requestId: binding.requestId } },
       currentMachineId: 'host', currentAccountId: h.accountId, currentInstallationId: 'installation', currentServerId: 'identity',
-      verifyExecutionAuthorization, externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+      verifyExecutionAuthorization, externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(9)).secretKey,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
       // The native restore is beyond this fixture. The receiver opens the actual stored invocation and resolves its policy.
       executor: { execute: async (actionId, input, context) => {
@@ -711,7 +712,7 @@ describe('accepted Workflow Action approval replay', () => {
       return marked === '1' && role !== 'manage' ? { status: 403,
         data: { error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' } } : { status: 200, data: { ok: true } };
     });
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const origin = buildApprovalExecutionOriginV1({ actionId: h.actionId, input: h.actionInput, targetSessionId: null,
       context: { actionRequestId: h.context.actionRequestId, externalActionExecutionAuthorization: root, surface: 'agent',
         authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: h.runId,
@@ -746,7 +747,7 @@ describe('accepted Workflow Action approval replay', () => {
 
   it('compares signed host replay against the accepted ceiling rather than editable approval content', async () => {
     const h = await pausedWorkflow();
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const origin = buildApprovalExecutionOriginV1({ actionId: h.actionId, input: h.actionInput, targetSessionId: null,
       context: { ...h.context, surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
         serverId: 'home', serverIdentityId: 'identity', runtimeAccountId: h.accountId, callerPermissionMode: 'default',
@@ -819,7 +820,7 @@ describe('received Workflow Session Team access', () => {
       currentServerId: 'away-local-profile', currentServerHttpBaseUrl: 'https://home.example',
       receivingCustody: { ...testAccountActionCustody, readOwnWorkflowRunCredentials: id => id === h.accountId ? credentials : undefined },
       verifyExecutionAuthorization: async () => true,
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(9)).secretKey,
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
       executor: createActionExecutor({ sessionSpawnNew: spawn,
         actionAutomations: createActionAutomationPortV1({ accountId: h.accountId,

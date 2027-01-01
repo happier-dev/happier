@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   afterEach,
   beforeEach,
@@ -9,7 +9,6 @@ import {
 } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import tweetnacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import {
@@ -89,7 +88,7 @@ afterEach(async () => {
 });
 
 function installOwnerMachine(custodian: 'owner' | 'guest' = 'owner') {
-  const installation = tweetnacl.sign.keyPair.fromSeed(
+  const installation = installationKeyPairFixture(
     new Uint8Array(32).fill(9),
   );
   // The guest holds Use on a Machine another person (the owner) holds, or holds its own Machine.
@@ -98,7 +97,7 @@ function installOwnerMachine(custodian: 'owner' | 'guest' = 'owner') {
       ? createPlainSharedMachineRowFixture({ id: 'owner-machine', custodianAccountId: 'owner', role: 'use' })
       : createPlainMachineRowFixture({ id: 'owner-machine', accountId: 'guest' })),
     installationId: 'owner-installation',
-    installationPublicKey: encodeBase64(installation.publicKey),
+    installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
   };
   homes.answer(serverId, '/v1/machines', { body: [machine] });
   homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine } });

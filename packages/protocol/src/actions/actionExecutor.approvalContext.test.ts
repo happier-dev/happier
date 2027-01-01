@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
@@ -19,8 +21,6 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../providers/connection
 import { createPersonalSavedSecretActionExecuteV1 } from '../account/settings/personalSavedSecretActionsV1.js';
 import { ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import type { ActionExecutorContext } from './executor/types.js';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
-import tweetnacl from 'tweetnacl';
 
 describe('approval captured canonical context', () => {
   it.each([true, false])('summarizes the proposed Crew rows against the requested revision: %s', async revisionMatches => {
@@ -140,7 +140,7 @@ describe('approval captured canonical context', () => {
       ...credential, serverIdentityId: 'home', machineId, custodianAccountId: accountId, installationId: 'installation',
       actionId, requestId: 'pat-request', requestEnvelopeDigest: 'a'.repeat(43), target,
     } } as const;
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(8));
     let stored: ApprovalRequestV2 | null = null;
     const effects: unknown[] = [];
     const recordEffect = (input: unknown, context: ActionExecutorContext) => {

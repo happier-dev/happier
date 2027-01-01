@@ -245,7 +245,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     ...(opened.content.secretAnchor ? { secretAnchor: opened.content.secretAnchor } : {}),
                     bindings: backupBindings, previousBindings: backupBindings, existingGrants: [],
                     recipientProof: proofFor([recipient.machineId], { ownOnly: true }),
-                    runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url'),
+                    runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.mlDsa65PublicKey, 'base64url'),
                         xWingPublicKey: decodeBase64(recipient.xWingPublicKey, 'base64url') }],
                     ...(operation ? { materializer: async () => {
                         if (!await operation.isCurrent(context.signal)) return refuse('action_forbidden');
@@ -541,7 +541,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 return admitted.materializer;
             } : patArtifacts ? async () => refuse('client_required') : settingsWithheld ? async () => refuseWithheldSettings() : undefined;
             const decodeInstallation = (installation: typeof retainedAdmission.bindingPreparation.runtimeInstallations[number]) => ({
-                ...installation, publicKey: decodeBase64(installation.publicKey, 'base64url'),
+                ...installation, publicKey: decodeBase64(installation.mlDsa65PublicKey, 'base64url'),
                 xWingPublicKey: decodeBase64(installation.xWingPublicKey, 'base64url'),
             });
             const buildInstallation = retainedAdmission.bindingPreparation.proposedBuildInstallation

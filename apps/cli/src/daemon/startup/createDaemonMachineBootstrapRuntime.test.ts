@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { connect } from 'node:net';
 import { request as requestHttp } from 'node:http';
 import {
@@ -346,7 +347,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
         const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
         const recipient = { ...f.scope, accountId: f.custodianAccountId,
-          installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+          installationMlDsa65Pk: installed.installationMlDsa65Pk, installationXWingPk: installed.installationXWingPk };
         const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
         if (!paired) throw new Error('Missing installation pairing');
         await installed.install({ binding: paired, token: f.credentials.token, accountMlDsa65PublicKey });
@@ -464,7 +465,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
           const accountMlDsa65Pk = Buffer.from(accountMlDsa65PublicKey).toString('base64url');
           const recipient = { ...f.scope, accountId: f.custodianAccountId,
-            installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+            installationMlDsa65Pk: installed.installationMlDsa65Pk, installationXWingPk: installed.installationXWingPk };
           const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
           if (!paired) throw new Error('Missing installation pairing');
           await installed.install({ binding: paired, token: f.credentials.token, accountMlDsa65PublicKey });
@@ -846,7 +847,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         ...(custodian === undefined ? {} : { access: {
           custodian: { accountId: custodian, displayName: 'Source owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
         } }),
-      }), installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64') });
+      }), installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation) });
       await mkdir(join(root, '.happier'));
       await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1,
         scripts: { check: { source: { kind: 'command', command: 'must-not-run' }, execution: 'portable',
@@ -1112,7 +1113,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       modelId: 'gpt-5',
       initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
       target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-      installationSignature: 'A'.repeat(86),
+      installationSignature: 'A'.repeat(4_412),
     };
     const authorization = {
       v: 1 as const,

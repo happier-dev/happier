@@ -1,4 +1,6 @@
 import { workflowTriggerRequiresAsk } from '@/daemon/workflows/sessionStepAsk';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { configuration } from '@/configuration';
 import { resolveMachineControlLocalityProof } from '@/session/machineControlLocality';
 import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -32,7 +34,6 @@ import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1, readWorkflowTaskTakeApprovalInvocationRecordIdV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
-import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { bindPluginPermissionGrantCallerToApprovalInputV1 } from '@happier-dev/protocol/plugins/permissions/actions';
 import { ApprovalExecutionOriginV1Schema, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -702,7 +703,7 @@ export function createDaemonApprovalExecutionOriginCurrentnessFromCredentials(in
     },
     ...(installationIdentity
       ? {
-          externalActionMachinePublicKey: installationIdentity.publicKey,
+          externalActionMachinePublicKey: readInstallationMlDsa65PublicKey(installationIdentity),
           verifyExternalExecutionAuthorization: async ({
             authorization, effectActionId, target, retainedDiscussionSource, approvedAskReplay, onSessionSourceNotCurrent, signal,
           }) =>

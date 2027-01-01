@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { KLIPY_MEDIA_SOURCE_PATHS_V1 } from '@happier-dev/protocol/plugins/contributions/media-source';
@@ -11,10 +13,9 @@ import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourc
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import tweetnacl from 'tweetnacl';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { decodeReviewedActionChildHttpProofV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -220,7 +221,7 @@ it.each([
                 accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
                 resolveEncryption: async () => null, refreshAccountSettings: isCurrent, subscribeEnvironmentAccess: () => () => undefined,
                 retain: () => async () => undefined, dispose: async () => undefined });
-            const machineSigningKey = tweetnacl.sign.keyPair().secretKey;
+            const machineSigningKey = installationKeyPairFixture().secretKey;
             const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted, serverId,
                 serverIdentityId: homeServerIdentityId, serverHttpBaseUrl, target, installationId: 'shared-installation',
                 privateKey: machineSigningKey, rootAdmitted: true, isCurrent });

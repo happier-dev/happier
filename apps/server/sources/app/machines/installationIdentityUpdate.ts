@@ -3,7 +3,7 @@ import { getActivePrismaRuntime } from "@/storage/db";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { readMachineAccessKeySessionBindingsInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { eventRouter } from "@/app/events/eventRouter";
-import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { machineInstallationPublicKeysEqual, matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { isPlainMachineDataKeyMarker } from '@happier-dev/protocol/machines/machineStoredContent';
 import { AccountStatus, TeamMembershipStatus } from "@/storage/enums.generated";
 import { invalidateManagedMachinesInTx, readManagedAdmissionState } from "./managed/managedRows";
@@ -24,14 +24,19 @@ export function resolveMachineContentPublicKeyFingerprintForStorage(params: Read
 
 type InstallationIdentityWrites = Extract<InstallationIdentityUpdateResolution, { ok: true }>["data"];
 
-export function changesMachineInstallationKey(data: InstallationIdentityWrites): boolean {
-    return data.installationId !== undefined || data.installationPublicKey !== undefined;
+/** Whether another installation takes over the row. The first ML-DSA-65 key of the same installation changes nothing else. */
+export function changesMachineInstallationKey(
+    machine: Pick<ExistingMachineInstallationIdentity, 'installationPublicKey' | 'installationMlDsa65PublicKey'>, data: InstallationIdentityWrites,
+): boolean {
+    return data.installationId !== undefined || (data.installationPublicKey !== undefined && !!machine.installationPublicKey)
+        || (data.installationMlDsa65PublicKey !== undefined && !!machine.installationMlDsa65PublicKey);
 }
 
 type ExistingMachineInstallationIdentity = Readonly<{
     dataEncryptionKey: Uint8Array | null;
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
+    installationMlDsa65PublicKey?: Uint8Array | null;
     installationXWingPublicKey?: Uint8Array | null;
     installationBinding?: unknown;
     installationKeySelfBindingV1?: Uint8Array | null;
@@ -44,7 +49,8 @@ export type InstallationIdentityUpdateResolution =
         ok: true;
         data: {
             installationId?: string;
-            installationPublicKey?: Uint8Array<ArrayBuffer>;
+            installationPublicKey?: Uint8Array<ArrayBuffer> | null;
+            installationMlDsa65PublicKey?: Uint8Array<ArrayBuffer>;
             installationXWingPublicKey?: Uint8Array<ArrayBuffer> | null;
             installationBinding?: MachineInstallationStoredBinding | null;
             installationKeySelfBindingV1?: Uint8Array<ArrayBuffer> | null;
@@ -78,8 +84,12 @@ export function resolveInstallationIdentityUpdate(
         contentPublicKeyFingerprint: identity.contentPublicKeyFingerprint,
     });
     const changesInstallationId = machine.installationId !== identity.installationId;
-    const changesSigningKey = !machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
-    const replacingInstallation = changesInstallationId || changesSigningKey;
+    const replacingInstallation = !matchesMachineInstallationIdentity(machine, identity);
+    const becomesFull = holdsAccountSignIn && machine.accessClass === 'restricted';
+    // A Full computer that Home created still lacks the name its content-root upgrade goes by.
+    const writesName = replacingInstallation
+        ? !machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey)
+        : !machine.installationPublicKey && identity.installationPublicKey !== null && (becomesFull || machine.accessClass !== 'restricted');
     const adoptsCurrentFingerprint = !replacingInstallation && keyReplacementRePairFingerprint !== null
         && incomingFingerprint === keyReplacementRePairFingerprint;
     if (
@@ -95,15 +105,19 @@ export function resolveInstallationIdentityUpdate(
         && !machineInstallationPublicKeysEqual(machine.installationXWingPublicKey, identity.installationXWingPublicKey)) {
         return { ok: false, reason: "installation_xwing_recipient_conflict" };
     }
+    if (!replacingInstallation && machine.installationMlDsa65PublicKey
+        && !machineInstallationPublicKeysEqual(machine.installationMlDsa65PublicKey, identity.installationMlDsa65PublicKey)) {
+        return { ok: false, reason: "installation_signing_key_conflict" };
+    }
+    const writesSigningKey = replacingInstallation || !machine.installationMlDsa65PublicKey;
     const writesRecipient = replacingInstallation || (!machine.installationXWingPublicKey && !!identity.installationXWingPublicKey);
     // The signed binding names exactly these keys: a new signature replaces it,
-    // and a replaced installation without one leaves no binding to accept.
+    // and a new signing key without one leaves no binding to accept.
     const storedBinding = machine.installationBinding ?? null;
-    const becomesFull = holdsAccountSignIn && machine.accessClass === 'restricted';
     // Another computer or an arming signed for the Restricted computer; that doesn't speak for the Full one.
     const signedAsRestricted = becomesFull && !MachineInstallationBindingV1Schema.safeParse(storedBinding).success;
     const nextBinding = identity.installationBinding !== undefined
-        ? identity.installationBinding : (replacingInstallation || signedAsRestricted ? null : storedBinding);
+        ? identity.installationBinding : (writesSigningKey || signedAsRestricted ? null : storedBinding);
     const writesBinding = nextBinding === null
         ? storedBinding !== null
         : storedBinding === null || createCanonicalJsonSigningInput(storedBinding) !== createCanonicalJsonSigningInput(nextBinding);
@@ -119,7 +133,8 @@ export function resolveInstallationIdentityUpdate(
         data: {
             ...(becomesFull ? { accessClass: 'full' as const } : {}),
             ...(changesInstallationId ? { installationId: identity.installationId } : {}),
-            ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
+            ...(writesName ? { installationPublicKey: identity.installationPublicKey } : {}),
+            ...(writesSigningKey ? { installationMlDsa65PublicKey: identity.installationMlDsa65PublicKey } : {}),
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
             ...(writesBinding ? { installationBinding: nextBinding as MachineInstallationStoredBinding | null } : {}),
             ...(writesSelfBinding ? { installationKeySelfBindingV1: incomingSelfBinding } : {}),
@@ -183,7 +198,7 @@ export async function updateMachineInstallationIdentityInTx(
     machine: ExistingMachineInstallationIdentity & Readonly<{ id: string; accountId: string }>,
     data: InstallationIdentityWrites,
 ) {
-    const changesKey = changesMachineInstallationKey(data);
+    const changesKey = changesMachineInstallationKey(machine, data);
     const { installationBinding, ...keys } = data;
     // Data keys sealed to the previous installation recipient can no longer open
     // on this Machine; clearing them lets the trusted owner re-deliver.

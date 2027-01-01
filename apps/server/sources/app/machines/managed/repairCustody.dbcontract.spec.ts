@@ -1,9 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { managedComputerNoticeAccountPrefix } from '@/app/activity/managedComputerNoticeEpisodes';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
     computeMachineRepairSetupReceiptDigestV1,
     ManagedRepairPublicKeyV1Schema,
@@ -88,10 +88,10 @@ it.each(['plain', 'e2ee'] as const)('keeps %s repair keys sealed and refuses a l
     const outsider = await db.account.create({ data: { publicKey: randomUUID() } });
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const keys = deriveEd25519KeyPair(randomBytes(32));
+    const keys = installationKeyPairFixture(randomBytes(32));
     await db.machine.create({ data: {
         id: machineId, accountId: owner.id, metadata: '{}', installationId,
-        installationPublicKey: Uint8Array.from(keys.publicKey),
+        installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
     } });
     const enrollment = managedServerEnrollmentKey(owner.id, machineId);
     await db.simpleCache.create({ data: { key: enrollment, value: 'alwaysOn' } });

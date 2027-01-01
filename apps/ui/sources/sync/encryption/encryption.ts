@@ -145,7 +145,7 @@ export type MachineEncryptionContextInput = Readonly<{
     resourceMode?: 'plain' | 'e2ee';
     accessState?: 'ready' | 'key_pending' | 'refused' | 'unavailable';
     installationId?: string | null;
-    installationPublicKey?: string | null;
+    installationMlDsa65PublicKey?: string | null;
     contentPublicKeyFingerprint?: string | null;
     custodianAccountId?: string | null;
     accessRole?: 'use' | 'manage' | null;

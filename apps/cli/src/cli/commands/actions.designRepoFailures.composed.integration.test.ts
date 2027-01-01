@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { createOtherComputerSignInToken, registerOtherComputerSignInRoute } from '@/testkit/http/otherComputerSignIn';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -334,7 +335,7 @@ it('preserves repo failures and admits retained Explore and Keep best through pu
     const installedCredentials = credentials(installedId);
     const machine = {
         id: machineId, kind: 'persistent', active: true, installationId: installation.installationId,
-        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
+        installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
         revokedAt: null, replacedByMachineId: null,
         access: { custodian: { accountId: installedId, displayName: 'Machine custodian' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready' },

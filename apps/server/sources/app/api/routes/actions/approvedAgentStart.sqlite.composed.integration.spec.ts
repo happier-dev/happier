@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { randomUUID } from 'node:crypto';
@@ -7,14 +9,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Server } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
-import nacl from 'tweetnacl';
 import { expect, it, beforeEach, vi } from 'vitest';
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, SessionAgentSpawnPolicyV1Schema,
-    signMachineInstallationProof } from '@happier-dev/protocol';
+import {
+  decodeBase64,
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  SessionAgentSpawnPolicyV1Schema,
+} from '@happier-dev/protocol';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -76,12 +79,12 @@ it.each(['their own computer', "another person's computer"] as const)('starts th
         const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const person = await createAccount();
         const owner = place === 'their own computer' ? person : await createAccount();
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = randomUUID();
         const machineMetadata = { host: 'agent-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: join(directory, '.happier') };
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true, lastActiveAt: new Date(),
             metadata: encodePlainMachineStoredContent(machineMetadata),
-            metadataVersion: 1, daemonStateVersion: 0, installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+            metadataVersion: 1, daemonStateVersion: 0, installationId, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), } });
         if (owner !== person) {
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
@@ -134,7 +137,6 @@ it.each(['their own computer', "another person's computer"] as const)('starts th
             results: { 'cli.claude': { ok: false, error: { code: 'unknown-capability' } } } }));
         const socket = computer = connectSocket(serverHttpBaseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
             auth: { token: daemonToken, clientType: 'machine-scoped', machineId: machine.id, installationId,
-                installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: machine.id, installationId, accountId: owner.id },
                     privateKey: keys.secretKey }), ...currentAccountStoredContentCompatibilitySocketAuth } });
         socket.on(SOCKET_RPC_EVENTS.REQUEST, (request, acknowledge) => { void rpc.handleRequest(request, undefined, 'authenticated_home_socket').then(acknowledge); });

@@ -1,3 +1,4 @@
+import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import Fastify, { type FastifyInstance } from "fastify";
 import rateLimit from "@fastify/rate-limit";
 import { randomUUID } from "node:crypto";
@@ -19,7 +20,6 @@ import { wrapApiTokenEncryptionAccessV2 } from "@happier-dev/protocol/crypto/api
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
 import { sealRunnerPacketV1 } from "@happier-dev/protocol/ephemeralRunner/sealedPacketV1";
 import { RunnerRuntimeBootstrapV1Schema } from "@happier-dev/protocol/ephemeralRunner/bootstrap";
-import { signRunnerEndpointProjectionProofV1 } from "@happier-dev/protocol/ephemeralRunner/endpointProjection";
 import {
     createPlainSessionOwnerMetadataEnvelopeV1,
     createSessionOwnerMetadataV1,

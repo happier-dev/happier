@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -11,9 +13,8 @@ import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAd
 import { createActionAutomationInvocationV1, type ActionSettlementV1 } from './executor/actionSettlement.js';
 import { automationSubjectKeyV1 } from '../automations/automationSubjectV1.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
-import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { createDeploymentCandidatePublicationV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import { DeploymentReviewV1Schema, type DeploymentReviewV1 } from '../deployments/deploymentReviewV1.js';
 
@@ -1240,7 +1241,7 @@ describe('createActionExecutor execution interception', () => {
         },
       },
     });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const context: ActionExecutorContext = {
       surface: 'ui',
       authority: 'present_user',

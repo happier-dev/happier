@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -8,7 +10,7 @@ import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -29,7 +31,7 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { installationRecipientFixture, installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { installationKeyRefusedMessage } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
 import { openRestrictedProjectCopyReceiverV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -59,12 +61,12 @@ function makeJwtForAccount(accountId: string): string {
   ].join('.');
 }
 
-function makeInstallationIdentity(installationId: string, key: tweetnacl.SignKeyPair) {
+function makeInstallationIdentity(installationId: string, key: Readonly<{ ed25519PublicKey: Uint8Array; secretKey: Uint8Array }>) {
   return {
     version: 1 as const,
     installationId,
     createdAt: 1,
-    publicKey: Buffer.from(key.publicKey).toString('base64url'),
+    publicKey: Buffer.from(key.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(key.secretKey).toString('base64url'),
   };
 }
@@ -156,8 +158,8 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
   const targetInstallationId = '11111111-1111-4111-8111-111111111111';
   const sourceInstallationId = '22222222-2222-4222-8222-222222222222';
 
-  const targetKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
-  const sourceKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+  const targetKey = installationKeyPairFixture(new Uint8Array(32).fill(31));
+  const sourceKey = installationKeyPairFixture(new Uint8Array(32).fill(32));
   const targetIdentity = makeInstallationIdentity(targetInstallationId, targetKey);
   const sourceIdentity = makeInstallationIdentity(sourceInstallationId, sourceKey);
 
@@ -198,7 +200,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
     })));
     onTestFinished(() => { vi.unstubAllGlobals(); });
 
-    const { installationPublicKey: _sourcePublicKey, ...sourceRecipient } = installationKeysAnswerFixture(sourceKey, sourceInstallationId);
+    const { installationMlDsa65PublicKey: _sourcePublicKey, ...sourceRecipient } = installationKeysAnswerFixture(sourceKey, sourceInstallationId);
     const postSpy = vi.spyOn(axios, 'post').mockImplementation(async (url) => {
       if (String(url).endsWith('/admission/verify')) {
         return {
@@ -209,7 +211,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
             destinationInstallation: {
               machineId: sourceMachineId,
               installationId: sourceInstallationId,
-              installationPublicKey: sourceIdentity.publicKey,
+              installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(sourceIdentity),
             },
             destinationRecipient: {
               ...sourceRecipient,
@@ -257,7 +259,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
       return { status: 200, data: { machine: { id: sourceMachineId, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
         storageMode: 'e2ee', installationId: sourceInstallationId, ...machineRowKeysFixture(sourceKey),
         ...(sourceRow === 'own_confirmed' ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-          target: { homeId, accountId: custodianAccountId, machineId: sourceMachineId, installationId: sourceInstallationId, installationPublicKey: sourceKey.publicKey,
+          target: { homeId, accountId: custodianAccountId, machineId: sourceMachineId, installationId: sourceInstallationId, installationMlDsa65PublicKey: sourceKey.publicKey,
             installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKey.publicKey) },
           contentRoot: new Uint8Array(32).fill(78), randomBytes: tweetnacl.randomBytes }) } : {}),
         access: { custodian: { accountId: sourceOwner, displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } } };
@@ -364,7 +366,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
         resolveCurrentServerIdentityId: () => homeId,
         readWorkspaceSyncParentMachine: async (_credentials, machineId) => {
           if (config.sourceContentKey === 'unreadable') return null;
-          const key = config.sourceContentKey === 'another' ? tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61)).publicKey : null;
+          const key = config.sourceContentKey === 'another' ? installationKeyPairFixture(new Uint8Array(32).fill(61)).publicKey : null;
           return { ...machine, id: machineId, encryptionMode: 'e2ee', metadata: { host: 'source', platform: 'linux', happyCliVersion: '0.3.0',
             happyHomeDir: '/home', homeDir: '/home', ...machineMetadataKeysFixture(key ? Buffer.from(key).toString('base64url') : sourceIdentity.publicKey) } };
         },

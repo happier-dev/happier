@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -135,7 +136,7 @@ async function materializeThroughProductionEndpoint() {
     homeDirectory: '/runner-home',
     binding,
     activationSecretKey: activationSigningKeyPair.secretKey,
-    installation: { privateKey: encodeBase64(tweetnacl.sign.keyPair().secretKey, 'base64url') },
+    installation: { privateKey: encodeBase64(installationKeyPairFixture().secretKey, 'base64url') },
     signal,
   } as never);
 

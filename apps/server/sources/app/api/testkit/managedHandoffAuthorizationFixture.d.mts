@@ -12,7 +12,7 @@ export function withManagedHandoffAuthorizationServerFixture(
     input: Readonly<{
         actionId: 'session.handoff';
         requestId: string;
-        installationPublicKey: Uint8Array;
+        installationMlDsa65PublicKey: Uint8Array;
         createSessionRecord(ids: Readonly<{ sessionId: string; machineId: string }>): SessionCurrentProjectionRecordV1;
     }>,
     run: (fixture: Readonly<{

@@ -1,3 +1,4 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { computeAccountPqBindingDigest, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { sealRestrictedWorkflowRunDeliveryV1, type RestrictedWorkflowFirstStart } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readDueStartSignIns } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
@@ -56,7 +57,8 @@ export async function signManagedEnrollmentInstallation(input: Readonly<{
   const secretKey = Buffer.from(identity.privateKey, 'base64url');
   let installationBinding;
   try {
-    installationBinding = signMachineInstallationBindingV3({ payload: expected, approver, approverEd25519SecretKey: secretKey });
+    installationBinding = signMachineInstallationBindingV3({ payload: expected, approver,
+      approverInstallationSecretKey: secretKey, signMessage: signCliMachineInstallationMessage });
   } finally {
     secretKey.fill(0);
   }
@@ -66,7 +68,7 @@ export async function signManagedEnrollmentInstallation(input: Readonly<{
   }
   return { installationBinding, installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, restricted: true,
     target: { homeId, accountId, machineId, installationId: installation.installationId,
-      installationPublicKey: Buffer.from(installation.installationEd25519Pk, 'base64url'),
+      installationMlDsa65PublicKey: Buffer.from(installation.installationMlDsa65Pk, 'base64url'),
       installationXWingPublicKey: Buffer.from(installation.installationXWingPk, 'base64url') } }) };
 }
 
@@ -85,7 +87,7 @@ export async function signRestrictedPairingAnswer(input: Readonly<{
   }
   const signed = await signManagedEnrollmentInstallation({ homeId, accountId, machineId: waiting.machineId,
     accountMlDsa65Pk: binding.mlDsa65Pk, accountXWingPk: binding.xWingDraft11Pk, credentials, controller: { machineId, installationId },
-    installation: { installationId: waiting.installationId, installationEd25519Pk: waiting.installationEd25519Pk,
+    installation: { installationId: waiting.installationId, installationMlDsa65Pk: waiting.installationMlDsa65Pk,
       installationXWingPk: waiting.installationXWingPk } });
   return { ...signed, accountPqBindingDigest: computeAccountPqBindingDigest(binding) };
 }
@@ -104,7 +106,7 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
   grant: AccountArmedWorkflowGrantV1;
   accountBinding: AccountPqCurrentBindingProof;
   controller: MachineInstallationBindingPayloadV1;
-  installationEd25519SecretKey: Uint8Array;
+  installationSecretKey: Uint8Array;
   installationXWingSeed: Uint8Array;
   placement: Readonly<{ runId: string; automationRunId: string; managedId: string; machineId: string }>;
   installation: MachineInstallationPublicFactsV1;
@@ -120,7 +122,7 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
   const result = await useTeamArmedWorkflowFirstStart({
     grant, frozenInputs: input.frozenInputs,
     teamController: { presetId, installation: controller, requesterBinding: input.accountBinding },
-    installationEd25519SecretKey: input.installationEd25519SecretKey,
+    installationSecretKey: input.installationSecretKey,
     installationXWingSeed: input.installationXWingSeed, randomBytes,
     use: async (start, { delegation, delegateSigningSeed }) => {
       const scope = {

@@ -1037,11 +1037,11 @@ describe('finite host operation custody', () => {
     const proof = createDeploymentChildExecutionProofV1({ method: `receiver:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`, originalActionEnvelope,
       requestId: 'member-request', params: StrictJsonValueSchema.parse(job), externalActionExecution: { v: 1, authorization: root,
         effectActionId: 'deployments.deploy', target: root.binding.target, installationId: 'controller-install',
-        machineSignature: 'a'.repeat(86), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
+        machineSignature: 'a'.repeat(4412), deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
       { environmentId: 'environment', deploymentId: 'deployment', holderMachineId: 'holder', holderInstallationId: 'holder-install' });
     const packet = { method: `holder:${RPC_METHODS.DAEMON_FILESYSTEM_DOWNLOAD}`, requestId: 'download-request', params: {},
       externalActionExecution: { v: 1 as const, authorization: root, effectActionId: 'daemon.filesystem.download' as const,
-        target: root.binding.target, installationId: 'receiver-install', machineSignature: 'a'.repeat(86), deploymentChildExecution: proof } };
+        target: root.binding.target, installationId: 'receiver-install', machineSignature: 'a'.repeat(4412), deploymentChildExecution: proof } };
     const context = { callerInputAuthorization: root, workspaceSyncSourceExecution: packet,
       machineAdmission: { actorAccountId: 'ann', custodianAccountId: 'holder-owner', machineId: 'holder',
         installationId: 'holder-install', role: 'use' as const, encryptionMode: 'plain' as const },

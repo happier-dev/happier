@@ -1,6 +1,6 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -101,15 +101,15 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
     const machine = await tx.machine.findUnique({
         where: { id: input.machineId },
         select: {
-            accountId: true, revokedAt: true, replacedByMachineId: true, installationId: true, installationPublicKey: true,
+            accountId: true, revokedAt: true, replacedByMachineId: true, installationId: true, installationMlDsa65PublicKey: true,
             managedResource: { select: { id: true, homeId: true, presetId: true, admittedInput: true,
                 custodianAccountId: true, archivedAt: true, allocation: true, creationState: true } },
         },
     });
-    if (!machine?.installationId || !machine.installationPublicKey || machine.revokedAt || machine.replacedByMachineId) return null;
+    if (!machine?.installationId || !machine.installationMlDsa65PublicKey || machine.revokedAt || machine.replacedByMachineId) return null;
     const payload = buildManagedSessionBirthProofPayloadV1({ accountId, machineId: input.machineId,
         installationId: machine.installationId, body: input.body });
-    if (!verifyMachineInstallationProof({ payload, proof: input.proof, publicKey: machine.installationPublicKey })) return null;
+    if (!verifyMachineInstallationProof({ payload, proof: input.proof, publicKey: machine.installationMlDsa65PublicKey })) return null;
     const row = machine.managedResource;
     const preset = row?.presetId && row.archivedAt === null && row.allocation === 'bound' && row.creationState === 'active'
         && isCurrentMachineManagedEnrollment(row, machine, await readCurrentServerIdentityId(process.env, tx)) ? row : null;

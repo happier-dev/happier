@@ -1111,7 +1111,7 @@ export function createWorkspaceSyncTargetAuthority(
     const publicController = child?.managedMachine?.controllerAccess;
     const physicalEndpoint = child && publicController && resolveWorkspaceSyncExecutionMachineIdV1(mapped.endpoint) !== machineId
       ? { machineId: child.controller.machineId, installationId: child.controller.installationId,
-        installationPublicKey: publicController.installationPublicKey,
+        installationMlDsa65PublicKey: publicController.installationMlDsa65PublicKey,
         ...(publicController.recipient ? { recipient: publicController.recipient } : {}) } : undefined;
     return { machineId: resolveWorkspaceSyncExecutionMachineIdV1(mapped.endpoint), rootPath: mapped.endpoint.rootPath,
       approvalRoot: mapped.endpoint.id === workspace.ref.id ? null : workspace.ref.rootPath,

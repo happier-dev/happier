@@ -4,7 +4,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 // Transform the Account host graph during collection; the test clock measures execution.
@@ -96,9 +96,9 @@ describe('paired terminal Action admission', () => {
                 executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' },
                 agentTarget: { kind: 'agent', identity: agentIdentity }, crewId: launch.crewId, crewRowId: launch.crewRowId,
                 discussionParticipant: participant });
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId, displayName: 'Owner' },
                     role: 'manage', resourceMode: 'e2ee', accessState: 'ready' }) };
@@ -216,9 +216,9 @@ describe('paired terminal Action admission', () => {
             const input = { machineId, connectionId: 'pc_owned' };
             const home = 'https://home.test';
             const target = { kind: 'machine', machineId } as const;
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                installationId: 'provider-installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'provider-installation', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId, displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
@@ -459,9 +459,9 @@ describe('paired terminal Action admission', () => {
                 ...(!omitTarget ? { executionTarget: { serverId: configuration.activeServerId, machineId: 'own-machine' } } : {}),
                 directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
             const transported: unknown[] = [];
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: 'own-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
@@ -551,9 +551,9 @@ describe('paired terminal Action admission', () => {
                 controlToken: 'fixture-control-token', machineId: 'own-machine', accountId: 'owner' });
             const { expected, settings } = homeAdmittedActions[actionId];
             const input = getActionSpec(actionId).inputSchema.parse(homeAdmittedActions[actionId].input);
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: 'own-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
@@ -818,9 +818,9 @@ describe('paired terminal Action admission', () => {
             // Only Home/daemon HTTP is substituted. Account placement, credential
             // provenance, target selection and both Action factories stay real.
             const homeRequests: unknown[] = [];
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const selectedMachine = { id: 'selected-machine', active: true, activeAt: Date.now(), kind: 'persistent',
-                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 revokedAt: null, replacedByMachineId: null, access: { custodian: { accountId: 'owner', displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
@@ -998,9 +998,9 @@ describe('paired terminal Action admission', () => {
             });
             const requesterRow = privatePreset ? createProfileRow('guest-preset', 'guest-secret') : undefined;
             const custodianRow = privatePreset ? createProfileRow('custodian-preset', 'custodian-secret') : undefined;
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: 'remote-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 // Home names the person's access class; a start on another person's Machine needs it.
                 accessClass: 'full',
@@ -1159,9 +1159,9 @@ describe('paired terminal Action admission', () => {
             const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'terminal-create',
                 executionTarget: { serverId, machineId: 'own-machine' }, directory: { kind: 'managed' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: 'own-machine', kind: 'persistent', active: !('machineInitiallyOffline' in scenario), revokedAt: null, replacedByMachineId: null,
-                installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: 'installed', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
                     role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };

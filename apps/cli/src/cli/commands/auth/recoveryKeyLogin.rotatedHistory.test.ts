@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -142,7 +143,7 @@ async function recoveryHome() {
     const binding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
       accountMlDsa65Pk: Buffer.from(accountMlDsa65PublicKey).toString('base64url'),
       payload: { v: 1, homeId, accountId, machineId, installationId: installation.installationId,
-        installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation) } });
+        installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation), installationXWingPk: await readInstallationXWingPublicKey(installation) } });
     expect(await recordPairedInstallationBinding({ binding, token, homeServerIdentityId: homeId, accountMlDsa65PublicKey })).toBe(true);
   };
 

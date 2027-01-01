@@ -67,7 +67,7 @@ it.each([
     onTestFinished(() => installed.dispose());
     const machineId = shared.machine.id;
     await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
-        id: machineId, installationId, installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+        id: machineId, installationId, installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
         storageMode: accountMode, activeAt: Date.now(),
     })]);
     const teamResource = { teamId: shared.team.id, selection: { source: 'team_resource', resourceId: shared.resource.id,

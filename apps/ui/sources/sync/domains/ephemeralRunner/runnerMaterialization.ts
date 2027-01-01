@@ -12,7 +12,6 @@ import {
 import {
     createRunnerEndpointFactsBoxContextV1,
     RunnerEndpointFactsContentV1Schema,
-    verifyRunnerEndpointFactsV1,
 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import {
     RunnerLaunchManifestV1Schema,
@@ -42,8 +41,6 @@ import {
     type RunnerCredentialSelectionBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/review';
 import { runnerArtifactTargetPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
-import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
-import { verifyRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -118,12 +115,13 @@ export type ConsentedRunnerActivationProjectionV1 = Omit<
 }>;
 
 /** Rechecks that retained reviewed custody still describes the exact current activation. */
-export function assertRunnerMaterializationCurrentnessV1(input: Readonly<{
+export async function assertRunnerMaterializationCurrentnessV1(input: Readonly<{
     projection: unknown;
     custody: RunnerReviewCustodyV1;
-}>): ConsentedRunnerActivationProjectionV1 {
+}>): Promise<ConsentedRunnerActivationProjectionV1> {
     const projection = RunnerActivationProjectionV1Schema.parse(input.projection);
     const { binding, preparedAuthoring, launchManifest, review } = input.custody;
+    const { verifyRunnerConsentV1, verifyRunnerReadinessV1 } = await import('@happier-dev/protocol/ephemeralRunner/runnerStatements');
     if ((projection.state !== 'consented' && projection.state !== 'materialized') || !projection.claim
         || !projection.review || !projection.consent || !projection.readiness
         || !exactJson(runnerActivationProjectionBindingV1(projection), binding)
@@ -184,6 +182,7 @@ async function openEndpointFacts(input: Readonly<{
     if (endpointFacts?.status !== 'available' || !input.projection.claim) {
         throw new RunnerMaterializationPreparationError('runner_endpoint_facts_unavailable');
     }
+    const { verifyRunnerEndpointFactsV1 } = await import('@happier-dev/protocol/ephemeralRunner/runnerStatements');
     const verified = verifyRunnerEndpointFactsV1({
         endpointFacts: endpointFacts.facts,
         claim: input.projection.claim,
@@ -400,7 +399,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
     assertCurrent(): void;
     teamCredentialBindings?: RunnerMaterializationRequestV1['session']['teamCredentialBindings'];
 }>): Promise<RunnerMaterializationRequestV1> {
-    const projection = assertRunnerMaterializationCurrentnessV1({ projection: input.projection, custody: input.custody });
+    const projection = await assertRunnerMaterializationCurrentnessV1({ projection: input.projection, custody: input.custody });
     const { binding, preparedAuthoring, launchManifest } = input.custody;
     const mode = binding.endpointFactsRecipient.mode;
     const reviewedMetadata = deriveRunnerMaterializationMetadataV1({

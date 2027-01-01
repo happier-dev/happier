@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -8,7 +9,7 @@ import { readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/cre
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingSeedFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingSeedFixture, machineRowKeysFixture, installationKeyPairFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -657,7 +658,7 @@ it('opens the latest, older, and catch-up pages of a stopped Session with its ow
     const machineId = 'guest-machine';
     const installationId = 'guest-installation';
     const custodian = { accountId: 'host-owner' };
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(63));
     const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
         suite: 'self', contentRoot, purpose: 'session', dataKey: key, randomBytes: getRandomBytes,
     }));
@@ -704,7 +705,7 @@ it('opens the latest, older, and catch-up pages of a stopped Session with its ow
         await expect(executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user',
             machineCustody: { accountMode: 'e2ee', sessionReceiverMachineId: machineId,
-                installationId, installationPublicKey: installation.publicKey, custodian, accessClass: 'full' },
+                installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian, accessClass: 'full' },
         })).resolves.toEqual({ ok: true, result });
     }
 });
@@ -732,7 +733,7 @@ it.each([
     const access = { custodian: { accountId: 'publisher', displayName: 'Machine owner' },
         role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'publisher' }), access,
-        accessClass: 'full', installationId, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
+        accessClass: 'full', installationId, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? machine : null).json(),
     }) });
@@ -803,7 +804,7 @@ it.each(['reviewed start', 'project-scoped', 'pressed restart', 'pressed restart
         rows: selection === 'project-scoped' || pressedRestart ? [{ key, revision: 0, content: cipher.seal({ key, value: folder }) }] : [] } });
 
     const installationId = 'installation-1';
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const custodian = { accountId: 'publisher' };
     const selectionRef = { kind: 'manifest', name: 'app' } as const;
     const targetId = createProjectServiceDeclarationTargetIdV1({ ...workspace, id: workspace.workspaceId }, selectionRef);
@@ -937,7 +938,7 @@ it.each(['reviewed start', 'project-scoped', 'pressed restart', 'pressed restart
         input: pressedRestart ? { requestId: route.requestId, action: 'restart_managed', force: false,
             target: { kind: 'managed_service', managedServiceId: 'running-1', machineId: workspace.machineId, workspaceId: workspace.workspaceId } } : request,
         ...(!pressedRestart && selection !== 'project-scoped' ? { nativeServiceStartApproval: review } : {}), authority: 'present_user', sentRequest,
-        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey,
+        machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             custodian, accessClass: 'full' },
     });
     const envelope = ExternalActionRequestEnvelopeV2Schema.parse(offeredEnvelope);
@@ -1567,7 +1568,7 @@ it.each(['plain', 'e2ee'] as const)('seals the mounted selection and operands wh
     const input = { action, input: { target, recordKey: 'private-record', sourceSelection } };
     const route = { ...binding, actionId: 'action.invoke' as const, requestId: 'protected-read' };
     const actionPath = '/v1/actions/action.invoke';
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const mountedBinding = { pluginId: action.pluginId, contributionLocalId: 'database-workbench',
         occurrenceId: 'mounted-occurrence', sourceCustody };
     const selection = { carrier, input };
@@ -1596,7 +1597,7 @@ it.each(['plain', 'e2ee'] as const)('seals the mounted selection and operands wh
         invocation: { caller: { kind: 'plugin', ...mountedBinding }, surface: 'ui',
             authority: 'account_automation', selectedActionInput: selection },
         machineCustody: { accountMode, installationId: 'installation-1',
-            installationPublicKey: installation.publicKey, custodian: { accountId: route.accountId } } }))
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: route.accountId } } }))
         .toEqual({ ok: true, result: 'accepted' });
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(forwarded);
     expect(JSON.stringify(request.envelope)).not.toMatch(/private-record|private-source-occurrence/u);
@@ -1711,11 +1712,11 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';
         const custodian = { accountId: 'custodian', displayName: 'Custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
-                accessClass: 'full', installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey),
+                accessClass: 'full', installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
             } : null).json(),
         }) });
@@ -1739,9 +1740,9 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'installation-1';
         const custodian = { accountId: 'custodian', displayName: 'Custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const xWing = installationXWingFixture(installation.secretKey).recipient;
-        const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+        const installationMlDsa65PublicKey = encodeBase64(installation.publicKey, 'base64url');
         const actionId = 'session.spawn_new';
         const actionPath = `/v1/actions/${actionId}`;
         let accessClass: 'restricted' | 'full' = 'restricted';
@@ -1766,7 +1767,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
-                accessClass, installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                accessClass, installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', ...(accessClass === 'restricted' ? { sessionStart: 'scoped' as const } : {}) },
             } : null).json(),
         }) });
@@ -1779,7 +1780,7 @@ describe('captured Account Action response decoding', () => {
                 ...(accessClass === 'restricted' || startsWithoutSignIn ? { restrictedTarget: true } : {}),
                 ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, fromMachineId: 'old', fromInstallationId: 'old-installation', atSeq: 1 } } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-                installationRecipient: { installationId, installationPublicKey,
+                installationRecipient: { installationId, installationMlDsa65PublicKey,
                     installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') } } };
         } });
         homes.answer(serverId, actionPath, { select: body => {
@@ -1837,11 +1838,11 @@ describe('captured Account Action response decoding', () => {
     it('asks the Home for no sign-in when a Restricted Machine takes none, as when its page lists terminals', async () => {
         const machineId = 'machine-1';
         const custodian = { accountId: 'custodian', displayName: 'Custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
-                accessClass: 'restricted', installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey),
+                accessClass: 'restricted', installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
             } : null).json(),
         }) });
@@ -1866,12 +1867,12 @@ describe('captured Account Action response decoding', () => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';
         let custodian = { accountId: 'distinct-custodian', displayName: 'Custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
                 accessClass: 'restricted', installationId: 'installation-1',
-                installationPublicKey: encodeBase64(installation.publicKey),
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
             } : null).json(),
         }) });
@@ -1991,7 +1992,7 @@ describe('captured Account Action response decoding', () => {
             const asks = new Headers(init?.headers).get(MACHINE_ACCESS_CLASS_HTTP_HEADER_V1) === '1';
             return { body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: 'custodian' }), ...(asks ? { accessClass } : {}),
-                installationId: 'installation-1', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).publicKey),
+                installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(17)).publicKey, 'base64url'),
                 access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
                     ...(asks && runsWithoutSignIn ? { sessionStart: 'scoped' as const } : {}) },
             } : null).json() };
@@ -2186,7 +2187,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'installation';
         const custodian = { accountId: 'other-person', displayName: 'Machine custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
         const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
         machineProjectionRpc.describe = answerMachineProjectionDescribeAtRpcBoundary(() => ({ supported: false, reason: 'not-supported' }));
@@ -2216,7 +2217,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
-                installationId, installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full',
+                installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), accessClass: 'full',
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
             } : null).json(),
         }) });
@@ -2285,7 +2286,7 @@ describe('captured Account Action response decoding', () => {
         const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
         const root = { ...binding, actionId, requestId: runId };
         const custodian = { accountId: 'other-account' };
-        const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+        const installedEd = installationKeyPairFixture(getRandomBytes(32));
         const installation = installationRecipientAnswerFixture(installedEd, installationId);
         const homeId = binding.serverIdentityId;
         let installationRecipient: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['installationRecipient'];
@@ -2305,7 +2306,7 @@ describe('captured Account Action response decoding', () => {
                 accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
                 payload: { v: 1, homeId, accountId: custodian.accountId, machineId,
                     installationId: recipient === 'a signed installation' ? installationId : 'another-installation',
-                    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+                    installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey },
             });
             if (!installationBinding) throw new Error('Expected the signed installation fixture');
             installationRecipient = { ...installation, accessClass: 'restricted', installationBinding, custodianRecipient };
@@ -2513,7 +2514,7 @@ describe('captured Account Action response decoding', () => {
         const captured = await captureEncryptedActionHome(requesterSecret, unfinishedUpgrade ? null : 1);
         const custodianSecret = foreground || ownPoolComputer ? requesterSecret : new Uint8Array(32).fill(72);
         const custodianEd = nacl.sign.keyPair.fromSeed(custodianSecret);
-        const installedEd = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+        const installedEd = installationKeyPairFixture(new Uint8Array(32).fill(73));
         const installedXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
         const custodianXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(75));
         const installedKem = await loadXWingDraft11();
@@ -2533,12 +2534,12 @@ describe('captured Account Action response decoding', () => {
         const creationSetup = { preset: { id: 'authored-cloud-preset', revision: 8, setupRevision: 7 },
             setup: { scripts: [{ body: 'test -n "$SETUP_LOGIN"' }], secretRefs: { v: 1 as const, bindings: { SETUP_LOGIN: setupSecret } } } };
         const foregroundCreationSetup = { ...managedCreation, creationSetup };
-        const installationPublicKey = encodeBase64(installedEd.publicKey, 'base64url');
+        const installationMlDsa65PublicKey = encodeBase64(installedEd.publicKey, 'base64url');
         const installationXWingPublicKey = encodeBase64(installedXWing.publicKey, 'base64url');
         const sentSecrets = { machineId, installationId, installationXWingPublicKey, resourceIds: ['own-tool-key'] };
         const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: custodianSecret,
             accountMlDsa65Pk, randomBytes: getRandomBytes, payload: { v: 1, ...recipient,
-                installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+                installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
         if (!installationBinding) throw new Error('Expected the direct installation binding');
         const current = { v: 1 as const, homeId, accountId: recipient.accountId,
             ed25519Pk: encodeBase64(custodianEd.publicKey, 'base64url'), mlDsa65Pk: accountMlDsa65Pk,
@@ -2548,7 +2549,7 @@ describe('captured Account Action response decoding', () => {
             possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(current), signingSeed, getRandomBytes), 'base64url'),
         } };
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess || fullMove ? 'full' as const : 'restricted' as const,
-            installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
+            installationId, installationMlDsa65PublicKey: encodeBase64(installedEd.publicKey, 'base64url'), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
                 role: fullMove ? 'manage' : 'use', resourceMode: foreground || ownPoolComputer || brokerRental ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
             ...(foreground || brokerRental ? { managedMachineRef: managedCreation } : {}),
             ...(helperStart ? { operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } } } : {}) };
@@ -2582,7 +2583,7 @@ describe('captured Account Action response decoding', () => {
                 ...(teamPick && !reviewer || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-                installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey,
+                installationRecipient: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey,
                     ...(withoutCustodianSignature ? { accessClass: 'full' } : { installationBinding, custodianRecipient,
                         ...(foreground || ownPoolComputer || brokerRental ? { accessClass: 'restricted' } : {}) }),
                     ...(fullMove ? { accessClass: 'full' } : {}) } } };
@@ -3430,7 +3431,7 @@ describe('captured Account Action response decoding', () => {
                 homes.answer(serverId, 'GET /v1/features/authenticated', { body: features });
                 primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
                 await publishMachineInventoryForTest(captured.accountLifetime.scope, [createMachineFixture({
-                    id: machineId, installationId, installationPublicKey: row.installationPublicKey, accessClass: 'restricted',
+                    id: machineId, installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey, accessClass: 'restricted',
                     managedMachineRef: managedCreation, active: true, activeAt: Date.now(),
                     access: { role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped',
                         custodian: { accountId: custodianAccountId, displayName: 'Custodian' } },
@@ -3440,7 +3441,7 @@ describe('captured Account Action response decoding', () => {
                 expect(rentalOpens).toEqual(['rented-access']);
                 homes.answer(serverId, `GET ${grantPath}/lent`, { body: { lent: { homeId, custodianAccountId,
                     subjects: [rentalSubject],
-                    installation: { installationId, installationPublicKey, installationXWingPublicKey,
+                    installation: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey,
                         accessClass: 'restricted', installationBinding, custodianRecipient },
                 } } });
                 const pendingPath = `/v2/sessions/${sessionId}/pending`;
@@ -3572,7 +3573,7 @@ describe('captured Account Action response decoding', () => {
             // The Home keeps a moved Session's own record, so the App writes there what this start sent.
             expect(onSecretsSent.mock.calls).toEqual(moves && !otherMoved ? [[sentSecrets]] : []);
             expect(recordedInstallation).toEqual(sessionDataKey && !moves
-                ? { machineId, ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: installedEd.publicKey,
+                ? { machineId, ...computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: installedEd.publicKey,
                     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url') }) }
                 : undefined);
             if (caller === 'composer, Full access') {
@@ -3649,15 +3650,15 @@ describe('captured Account Action response decoding', () => {
         const custodianAccountId = 'rental-owner';
         const managedMachineRef = { homeId, managedId: 'ac65d270-0da8-4734-a083-42598d4bdf73' };
         const machineId = deriveManagedRestrictedMachineIdV1({ ...managedMachineRef, accountId: custodianAccountId, installationId });
-        const installationEd25519 = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+        const installationEd25519 = installationKeyPairFixture(new Uint8Array(32).fill(73));
         const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
         const installation = { installationId, accessClass: 'restricted' as const,
-            installationPublicKey: encodeBase64(installationEd25519.publicKey, 'base64url'),
+            installationMlDsa65PublicKey: encodeBase64(installationEd25519.publicKey, 'base64url'),
             installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodianAccountId }), managedMachineRef, installationId,
-                accessClass: installation.accessClass, installationPublicKey: encodeBase64(installationEd25519.publicKey),
+                accessClass: installation.accessClass, installationMlDsa65PublicKey: encodeBase64(installationEd25519.publicKey, 'base64url'),
                 access: { custodian: { accountId: custodianAccountId, displayName: 'Rental owner' },
                     role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
             } : null).json(),
@@ -3671,7 +3672,7 @@ describe('captured Account Action response decoding', () => {
             const job = BrokerJobV1Schema.parse(body);
             expect(job).toMatchObject({ press: { request: { requester: { accountId: captured.accountId }, entries: [{ entryDigest }] } },
                 input: { sessionId, machineId, installationId, managedId: managedMachineRef.managedId,
-                    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey } });
+                    installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey } });
             return { status: 409, body: { ok: false, errorCode: 'connected_account_own_machine_required',
                 error: 'connected_account_own_machine_required' } };
         } });
@@ -3687,7 +3688,7 @@ describe('captured Account Action response decoding', () => {
         const brokerRequests = homes.requestsFor(HOME_BROKER_JOBS_PATH_V1).length;
         await expect(readUiRentedSessionSignIns(captured, [ref], {
             kind: 'rental-session-sign-in', managedId: managedMachineRef.managedId, machineId, installationId, sessionId,
-            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+            installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey,
         }, undefined)).rejects.toMatchObject({ errorCode: 'broker_operation_unavailable' });
         expect(homes.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toHaveLength(brokerRequests);
     });
@@ -3710,14 +3711,14 @@ describe('captured Account Action response decoding', () => {
         const target = { machineId: 'machine-1', installationId: 'installation-1' };
         const sessionId = 'plain-restricted-session';
         const custodian = { accountId: whose === 'their own' ? guest.accountId : 'custodian', displayName: 'Custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
         const installationRecipient = { installationId: target.installationId, accessClass: 'restricted' as const,
-            installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') };
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === target.machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }), accessClass: 'restricted',
-                installationId: target.installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                installationId: target.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
             } : null).json(),
         }) });
@@ -3895,12 +3896,12 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
         homes.answer(serverId, 'POST /v1/kv', { body: { success: true, results: [{ key: requesterMachineNoticeKey(target.machineId), version: 0 }] } });
 
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === target.machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }), accessClass: 'restricted',
-                installationId: target.installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                installationId: target.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } },
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
             } : null).json(),
@@ -3909,7 +3910,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-spawn-proof', installationRecipient: { installationId: target.installationId, accessClass: 'restricted',
-                installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') },
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') },
             binding: { ...binding, ...target, actionId: 'session.spawn_new', requestId: envelope.requestId, target: envelope.target,
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', machineRuntimeDemand: 'required', restrictedTarget: true,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
@@ -3971,12 +3972,12 @@ describe('captured Account Action response decoding', () => {
         const sessionId = 'plain-team-model-session';
         const custodian = { accountId: 'custodian', displayName: 'Custodian' };
         const homeId = binding.serverIdentityId;
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === target.machineId ? {
                 ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }), accessClass: 'restricted',
-                installationId: target.installationId, installationPublicKey: encodeBase64(installation.publicKey),
+                installationId: target.installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' },
             } : null).json(),
         }) });
@@ -3984,7 +3985,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             return { body: { v: 1, token: 'home-spawn-proof', installationRecipient: { installationId: target.installationId, accessClass: 'restricted',
-                installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') },
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: encodeBase64(xWing.publicKey, 'base64url') },
             binding: { ...binding, ...target, actionId: 'session.spawn_new', requestId: envelope.requestId, target: envelope.target,
                 custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', machineRuntimeDemand: 'required', restrictedTarget: true,
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
@@ -4066,7 +4067,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'guest-resume-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const root = { ...binding, actionId: 'session.open' as const, requestId: 'guest-encrypted-resume' };
         const path = `/v1/actions/${root.actionId}`;
         // This device still holds the older Direct choice; the Home has the newer saved one.
@@ -4120,7 +4121,7 @@ describe('captured Account Action response decoding', () => {
         } });
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input: { sessionId: result.sessionId, intent: 'resume' }, authority: 'present_user',
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
         if (saved === 'off') {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'action_disabled' });
@@ -4198,7 +4199,7 @@ describe('captured Account Action response decoding', () => {
             subjects: [...(kind.startsWith('only a Project') || asksSecret && !differentKey || renewsSignIn ? [] : [subject]), ...(asksSecret ? [secretSubject] : []), ...(batch ? [deletedSecretSubject] : []), ...(kind.includes('Project') || differentKey ? [projectSubject] : []),
                 ...(offersSignIn ? [signInSubject] : [])],
             installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
-                installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
+                installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
                 installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } });
         homes.answer(serverId, `POST ${path}`, { body: { ok: true, grants: [] } });
         const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -4295,16 +4296,16 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'foreign-provider-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const differentKey = admission === 'Full with different Machine metadata';
         if (differentKey || admission === 'Full with matching Machine metadata') {
             const priorStorage = storage.getState();
             onTestFinished(() => storage.setState(priorStorage, true));
-            const key = differentKey ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)).publicKey : installation.publicKey;
+            const key = differentKey ? installationKeyPairFixture(new Uint8Array(32).fill(24)).publicKey : installation.publicKey;
             storage.setState({ profileScope: captured.accountLifetime.scope });
             storage.getState().applyMachines([createMachineFixture({
                 id: machineId, installationId, storageMode: 'e2ee',
-                metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(key, 'base64url') }),
+                metadata: createMachineMetadataFixture(machineMetadataKeysFixture(encodeBase64(key, 'base64url'))),
             })]);
         }
         const root = { ...binding, actionId: PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, requestId: 'foreign-describe' };
@@ -4344,9 +4345,8 @@ describe('captured Account Action response decoding', () => {
             } } });
         }
         if (mountedAsk || concurrentCollection) {
-            // Home's Machine rows publish installation keys in standard base64.
             const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId }),
-                accessClass: 'full', installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+                accessClass: 'full', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                 access: { custodian: { ...custodian, displayName: 'Machine owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
             };
             homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
@@ -4405,7 +4405,7 @@ describe('captured Account Action response decoding', () => {
             expect(isExternalActionInvocationTransportFrameV2(request.payload.c)).toBe(true);
             expect(openExternalActionRequestV2({ envelope: request, binding: encryptionBinding, material: accountMaterial,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toBeNull();
-            const otherInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(98));
+            const otherInstallation = installationKeyPairFixture(new Uint8Array(32).fill(98));
             expect(openManagedControllerActionCodecV1({ ...recipient, installationXWing: installationXWingFixture(otherInstallation.secretKey) })).toBeNull();
             if (!material) throw new Error('Expected installed recipient transport');
             openedInput = openExternalActionRequestV2({ envelope: request, binding: encryptionBinding, material,
@@ -4480,7 +4480,7 @@ describe('captured Account Action response decoding', () => {
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root, input,
             authority: 'present_user', invocation: supplied,
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian,
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian,
                 ...(restricted ? { sessionStart: 'scoped' } : {}) },
         });
         const mintPath = `${path}/execution-authorization`;
@@ -4574,9 +4574,9 @@ describe('captured Account Action response decoding', () => {
         const daemonIdentity = await readOrCreateInstallationIdentity();
         const installationId = daemonIdentity.installationId;
         const installationPrivateKey = decodeBase64(daemonIdentity.privateKey, 'base64url');
-        const installationPublicKey = decodeBase64(daemonIdentity.publicKey, 'base64url');
+        const installationMlDsa65PublicKey = deriveMachineInstallationMlDsa65PublicKey(installationPrivateKey);
         const installationXWingPublicKey = await readInstallationXWingPublicKey(daemonIdentity);
-        const installationRecipient = { installationId, installationPublicKey: daemonIdentity.publicKey,
+        const installationRecipient = { installationId, installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'),
             installationXWingPublicKey, accessClass: 'full' as const };
 
         if (guestMode === 'e2ee') {
@@ -4599,7 +4599,7 @@ describe('captured Account Action response decoding', () => {
             ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId }),
             ...(ownerMode === 'plain' ? { dataEncryptionKey: null }
                 : incompatibleAccess ? { dataEncryptionKey: null, metadata: null, daemonState: null } : {}),
-            installationId, installationPublicKey: encodeBase64(installationPublicKey), accessClass: 'full' as const,
+            installationId, installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'), accessClass: 'full' as const,
             access: { custodian: { ...custodian, displayName: 'Machine custodian' }, role: 'use' as const,
                 resourceMode: ownerMode,
                 ...(incompatibleAccess ? { accessState: 'refused' as const, reason: 'recipient_encryption_incompatible' as const }
@@ -4613,15 +4613,14 @@ describe('captured Account Action response decoding', () => {
                 applyMachines: machines => storage.getState().applyMachines(machines),
             });
             expect(storage.getState().machines[machineId]).toMatchObject({
-                storageMode: 'plain', availability: { kind: 'available' }, installationPublicKey: encodeBase64(installationPublicKey), isShared: true,
+                storageMode: 'plain', availability: { kind: 'available' }, installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'), isShared: true,
             });
         } else if (!incompatibleAccess && key !== 'unopened') {
             storage.getState().applyMachines([createMachineFixture({
                 id: machineId, installationId, storageMode: 'e2ee',
                 metadata: createMachineMetadataFixture(key === 'missing' ? {} : {
-                    installationPublicKey: key === 'different'
-                        ? encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22)).publicKey, 'base64url')
-                        : daemonIdentity.publicKey,
+                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(key === 'different'
+                        ? installationKeyPairFixture(new Uint8Array(32).fill(22)).publicKey : installationMlDsa65PublicKey),
                     installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(installationXWingPublicKey, 'base64url')),
                 }),
             })]);
@@ -4812,7 +4811,7 @@ describe('captured Account Action response decoding', () => {
             })
             : await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
                 binding: root, input, authority: 'present_user',
-                machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey, custodian },
+                machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: installationRecipient.installationMlDsa65PublicKey, custodian },
             });
         if (payer === 'withdrawn pool') {
             expect(dispatched).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
@@ -4876,13 +4875,13 @@ describe('captured Account Action response decoding', () => {
             signedXWingRecipient, accountScopedWriteV2At: 1,
         } });
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const priorStorage = storage.getState();
         onTestFinished(() => storage.setState(priorStorage, true));
         storage.setState({ profileScope: captured.accountLifetime.scope });
         storage.getState().applyMachines([createMachineFixture({
             id: machineId, installationId, storageMode: 'e2ee',
-            metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(installation.publicKey, 'base64url') }),
+            metadata: createMachineMetadataFixture(machineMetadataKeysFixture(installation.publicKey)),
         })]);
         const actionId = REVIEW_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
@@ -5031,7 +5030,7 @@ describe('captured Account Action response decoding', () => {
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user',
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
 
         if (saved === 'off') {
@@ -5098,7 +5097,7 @@ describe('captured Account Action response decoding', () => {
         storage.setState({ profileScope: captured.accountLifetime.scope });
         storage.getState().applyMachines([{ ...createMachineFixture({ id: machineId, installationId: 'installation-1' }), access, accessClass }]);
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: scenario.owner }), ...(accessClass ? { accessClass } : {}),
-            installationId: 'installation-1', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64'), access };
+            installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'), access };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
         }) });
@@ -5162,7 +5161,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'guest-review-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(24));
         const discussionId = 'the-guests-discussion';
         const discussionKey = new Uint8Array(32).fill(75);
         const contentRoot = deriveAccountContentRootV2(secret);
@@ -5232,7 +5231,7 @@ describe('captured Account Action response decoding', () => {
 
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user', ...(scenario.request === 'round' || followUp ? { reviewDiscussionId: discussionId } : {}),
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
 
         if ('refused' in scenario) {
@@ -5331,7 +5330,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'guest-workflow-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-workflow' };
         const approvalChoice = variant === 'chosen Ask' || variant === 'chosen Allow' ? variant : undefined;
@@ -5745,7 +5744,7 @@ describe('captured Account Action response decoding', () => {
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
             ...(reviewChild || reviewReplay ? { reviewDiscussionId: reviewId } : {}),
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
 
         if (sharedPoolModel) {
@@ -6040,7 +6039,7 @@ describe('captured Account Action response decoding', () => {
                     input: readWorkflowRunStartForNewComputer({ runId: nextId, ...rerunStart }),
                     authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
                     ...(reviewWithReceipt ? { reviewDiscussionId: reviewId } : {}),
-                    machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+                    machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
                 });
                 const rerunResult = await runAgain(nextRunId);
                 expect(received, JSON.stringify(rerunResult)).toHaveBeenCalledTimes(2);
@@ -6298,9 +6297,9 @@ describe('captured Account Action response decoding', () => {
         const daemonIdentity = await readOrCreateInstallationIdentity();
         const installationId = daemonIdentity.installationId;
         const installationPrivateKey = decodeBase64(daemonIdentity.privateKey, 'base64url');
-        const installationPublicKey = decodeBase64(daemonIdentity.publicKey, 'base64url');
+        const installationMlDsa65PublicKey = deriveMachineInstallationMlDsa65PublicKey(installationPrivateKey);
         const installationXWingPublicKey = await readInstallationXWingPublicKey(daemonIdentity);
-        const installationRecipient = { installationId, installationPublicKey: daemonIdentity.publicKey,
+        const installationRecipient = { installationId, installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'),
             installationXWingPublicKey, accessClass: 'full' as const };
 
         const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
@@ -6318,7 +6317,7 @@ describe('captured Account Action response decoding', () => {
         storage.setState({ profileScope: captured.accountLifetime.scope });
         storage.getState().applyMachines([createMachineFixture({
             id: machineId, installationId, storageMode: 'e2ee',
-            metadata: createMachineMetadataFixture({ installationPublicKey: daemonIdentity.publicKey,
+            metadata: createMachineMetadataFixture({ installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationMlDsa65PublicKey),
                 installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(installationXWingPublicKey, 'base64url')) }),
         })]);
         const actionId = 'review.new_round';
@@ -6394,7 +6393,7 @@ describe('captured Account Action response decoding', () => {
             firstPacket(opened.runSignIns.reviewChoicesReceipt);
             return { body: {} };
         } });
-        const custody = { accountMode: 'e2ee' as const, installationId, installationPublicKey, custodian };
+        const custody = { accountMode: 'e2ee' as const, installationId, installationMlDsa65PublicKey: installationRecipient.installationMlDsa65PublicKey, custodian };
         await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: first, input: { target: { kind: 'detached' }, cwd: directory, instructions: 'Review the change.', reviewers: [chosenReviewer] },
             authority: 'present_user', machineCustody: custody });
@@ -6508,6 +6507,7 @@ describe('captured Account Action response decoding', () => {
         const installed = await readOrCreateInstallationIdentity();
         const { installationId } = installed;
         const installationPrivateKey = decodeBase64(installed.privateKey, 'base64url');
+        const installationMlDsa65PublicKey = encodeBase64(deriveMachineInstallationMlDsa65PublicKey(installationPrivateKey), 'base64url');
         const installationXWingPublicKey = await readInstallationXWingPublicKey(installed);
         const machineId = 'machine-1';
         const custodian = { accountId: 'custodian' };
@@ -6519,7 +6519,7 @@ describe('captured Account Action response decoding', () => {
             return { body: { v: 1, token: 'home-plain-review-proof', binding: { ...root, machineId, installationId,
                 custodianAccountId: custodian.accountId, admittedMachineRole: 'manage', accountEncryptionMode: 'plain',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
-            installationRecipient: { installationId, installationPublicKey: installed.publicKey, installationXWingPublicKey,
+            installationRecipient: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey,
                 accessClass: 'full' },
             } };
         } });
@@ -6534,7 +6534,7 @@ describe('captured Account Action response decoding', () => {
         await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
             ...takeNamedReviewV1(actionId, { target: { kind: 'detached' }, runId: 'prior-plain-round', continuedReviewId: 'plain-discussion' }),
             authority: 'present_user', machineCustody: { accountMode: 'plain', installationId,
-                installationPublicKey: decodeBase64(installed.publicKey, 'base64url'), custodian } });
+                installationMlDsa65PublicKey, custodian } });
         if (!roundAuthorization) throw new Error('Expected the App’s admitted plain round');
         await expect(readGuestRoundRolesOnComputer({ authorization: roundAuthorization, installationPrivateKey,
             currentness, plainReviewer: changedReviewer })).resolves.toMatchObject({
@@ -6578,7 +6578,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'guest-run-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(22));
         const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-older-key-run' };
         homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
@@ -6600,7 +6600,7 @@ describe('captured Account Action response decoding', () => {
                 connectedServices: { v: 2, bindingsByServiceId: {} },
                 backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
                 retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' },
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
 
         expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
@@ -6629,7 +6629,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'guest-run-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const actionId = EXECUTION_RUN_SEND_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-encrypted-resume' };
         const runId = 'guest-run';
@@ -6695,7 +6695,7 @@ describe('captured Account Action response decoding', () => {
         const machineAnswer = variant === 'readable selection' ? { runResumeSelection: selector } : { runResumeReceipt: receipt };
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input: { machineId, runId, message: 'Continue', delivery: 'prompt', resume: true }, authority: 'present_user',
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
             ...machineAnswer,
         });
 
@@ -6744,7 +6744,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'voice-run-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const reopening = variant === 'reopen';
         const actionId = reopening ? EXECUTION_RUN_ENSURE_ACTION_ID_V1 : EXECUTION_RUN_START_ACTION_ID_V1;
         const root = { ...binding, actionId, requestId: 'guest-voice-run' };
@@ -6796,7 +6796,7 @@ describe('captured Account Action response decoding', () => {
         const beforeDispatch = homes.requests.length;
         const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
         });
         expect(received, JSON.stringify({ dispatched,
             routes: homes.requests.slice(beforeDispatch).map(({ method, path }) => [method, path]) })).toHaveBeenCalledOnce();
@@ -6845,7 +6845,7 @@ describe('captured Account Action response decoding', () => {
         const machineId = 'machine-1';
         const installationId = 'guest-run-installation';
         const custodian = { accountId: 'custodian' };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const isResume = variant === 'reopen Provider Run' || variant === 'send to kept Provider Run';
         const actionId = variant === 'reopen Provider Run' ? EXECUTION_RUN_ENSURE_ACTION_ID_V1
             : variant === 'send to kept Provider Run' ? EXECUTION_RUN_SEND_ACTION_ID_V1 : EXECUTION_RUN_START_ACTION_ID_V1;
@@ -6913,7 +6913,7 @@ describe('captured Account Action response decoding', () => {
                 recoverySecret, randomBytes: getRandomBytes,
                 accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
                 payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
-                    installationEd25519Pk: installationIdentity.installationPublicKey, installationXWingPk: installationIdentity.installationXWingPublicKey },
+                    installationMlDsa65Pk: installationIdentity.installationMlDsa65PublicKey, installationXWingPk: installationIdentity.installationXWingPublicKey },
             });
             if (!installationBinding) throw new Error('Expected the signed installation fixture');
             homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
@@ -6951,7 +6951,7 @@ describe('captured Account Action response decoding', () => {
         const dispatch = () => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
             binding: root, input, authority: 'present_user', sentRequest,
             ...(isResume ? { runResumeModelSelection: modelSelection } : {}),
-            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian,
+            machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian,
                 ...(restricted ? { accessClass: 'restricted', sessionStart: 'scoped', role: 'use' } as const : {}) },
         });
         const dispatched = await dispatch();
@@ -7106,9 +7106,9 @@ describe('captured Account Action response decoding', () => {
             const caller = new AbortController();
             const signal = caller.signal;
             const captured = await captureLazyActionAccountContext(serverId, signal);
-            const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
             const row = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'custodian' }),
-                installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey), accessClass: 'full' as const,
+                installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), accessClass: 'full' as const,
                 access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } };
             homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
                 body: await createMachineReadBatchResponseFixture(body, id => id === row.id ? row : null).json(),
@@ -7352,7 +7352,7 @@ describe('captured Account Action response decoding', () => {
         }
         const { encryption } = await account.resolveAccountEncryption();
         const material = encryption ? { type: 'dataKey' as const, machineKey: encryption.getContentPrivateKey() } : undefined;
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(37));
         const actionId = intent === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set';
         const requestId = 'managed-control';
         const input = { homeId: binding.serverIdentityId, managedId: 'created-guest', when: 'now',
@@ -7396,7 +7396,7 @@ describe('captured Account Action response decoding', () => {
         const requestParse = vi.spyOn(ExternalActionExecutionAuthorizationRequestV1Schema, 'parse');
         const result = await executeOriginalAccountActionTransport({ account, accountMode, binding: { ...binding, actionId, requestId }, input,
             authority: 'present_user', invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
-            machineCustody: { accountMode, installationId: 'installation-1', installationPublicKey: keys.publicKey,
+            machineCustody: { accountMode, installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
                 custodian: { accountId: 'custodian' } },
         }).finally(() => {
             const parsedRequestCount = requestParse.mock.calls.length;
@@ -7452,10 +7452,10 @@ describe('captured Account Action response decoding', () => {
         answerNoAgentDefaults();
         const machineId = 'machine-1';
         const installationId = 'installation-1';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const installationSeed = installationXWingSeedFixture(installation.publicKey);
         const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }), accessClass, installationId,
-            installationPublicKey: encodeBase64(installation.publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
                 ...(accessClass === 'restricted' ? { sessionStart: 'scoped' as const } : {}) } };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
@@ -7528,13 +7528,13 @@ describe('captured Account Action response decoding', () => {
 
     it.each(['preset', 'shared', 'shared-unclassified', 'full-guest', 'owned-spawn', 'delegated-accepted', 'delegated-automation'] as const)('dispatches Home-admitted finite custody without controller inventory or a consent step (%s)', async recipient => {
         if (!account) throw new Error('Expected captured Account');
-        const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
-        const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+        const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(17));
+        const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(29));
         const guestSeed = installationXWingSeedFixture(guestKeys.publicKey);
         const guest = recipient === 'shared' || recipient === 'shared-unclassified' || recipient === 'full-guest';
         const row = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: guest ? 'custodian' : 'owner' }),
             accessClass: recipient === 'shared' ? 'restricted' as const : recipient === 'shared-unclassified' ? undefined : 'full' as const,
-            installationId: 'installation-1', installationPublicKey: encodeBase64(guestKeys.publicKey),
+            installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(guestKeys.publicKey, 'base64url'),
             ...(recipient === 'owned-spawn' ? { managedMachineRef: { homeId: binding.serverIdentityId, managedId: 'managed-guest' } } : {}),
             access: { custodian: { accountId: guest ? 'custodian' : 'owner', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
                 ...(recipient === 'shared' ? { sessionStart: 'scoped' as const } : {}) } };
@@ -7673,7 +7673,7 @@ describe('captured Account Action response decoding', () => {
                 sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {},
                     managedPresetAcquisition: { selection: { kind: 'preset' as const, homeId: binding.serverIdentityId, id: 'selected-preset', revision: 1 },
                         controller: { machineId: row.id, installationId: row.installationId } },
-                    managedPresetControllerAccess: { installationPublicKey: encodeBase64(guestKeys.publicKey, 'base64url'), custodian: { accountId: row.access.custodian.accountId } },
+                    managedPresetControllerAccess: { installationMlDsa65PublicKey: encodeBase64(guestKeys.publicKey, 'base64url'), custodian: { accountId: row.access.custodian.accountId } },
                 } } } : {}),
             authority: recipient === 'delegated-automation' ? 'account_automation' : 'present_user',
             machineId: row.id, input: !spawn ? { workspace: { serverId, workspaceId: 'workspace', machineId: row.id, rootPath: '/tmp' },
@@ -7762,7 +7762,7 @@ describe('captured Account Action response decoding', () => {
     });
     it("sends a Team Preset's start with the member's own Action settings and no sign-in", async () => {
         if (!account) throw new Error('Expected captured Account');
-        const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+        const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(29));
         const actionId = 'session.spawn_new';
         const actionPath = `/v1/actions/${actionId}`;
         const homeId = binding.serverIdentityId;
@@ -7789,7 +7789,7 @@ describe('captured Account Action response decoding', () => {
         const result = await executeOriginalAccountMachineAction({ account, actionId, requestId: binding.requestId, authority: 'present_user',
             machineId: controller.machineId, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
                 sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: {}, managedPresetAcquisition: acquisition,
-                    managedPresetControllerAccess: { installationPublicKey: encodeBase64(controllerKeys.publicKey, 'base64url'),
+                    managedPresetControllerAccess: { installationMlDsa65PublicKey: encodeBase64(controllerKeys.publicKey, 'base64url'),
                         custodian: { accountId: 'custodian' } } } },
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-start',
                 executionTarget: { serverId, machineId: controller.machineId }, directory: { kind: 'managed' }, permissionMode: 'default',
@@ -7865,7 +7865,7 @@ describe('captured Account Action response decoding', () => {
         const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {}, authority: 'present_user',
             ...(stage === 'mint' ? { machineCustody: { accountMode: 'plain' as const,
                 installationId: 'installation-1', custodian: { accountId: 'foreign-owner' },
-                installationPublicKey: nacl.box.keyPair().publicKey } } : {}) });
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey } } : {}) });
         expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false, failureCause });
         expect(disclosureConsent).not.toHaveBeenCalled();
         if (stage === 'mint') expect(homes.requestsFor(path)).toHaveLength(0);
@@ -7941,7 +7941,7 @@ describe('captured Account Action response decoding', () => {
         const input = { serverId, machineId: 'machine-1' };
         // The front door carries a requester invocation for machine services (82d48c39aab), which seals to the installation key.
         const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }), installationId: 'installation-1',
-            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+            installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         answerOwnedMachine();
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
@@ -8039,7 +8039,7 @@ describe('captured Account Action response decoding', () => {
         const actionId = 'machines.services.logs.read';
         const input = { serverId, machineId: 'machine-1', serviceId: 'worker' };
         const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }), installationId: 'installation-1',
-            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+            installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -8153,7 +8153,7 @@ describe('captured Account Action response decoding', () => {
         const input = { serverId, machineId: 'machine-1', serviceId: 'worker' };
         const machineServiceLogsGeneration = { expectedGeneration: 'selected-native-generation' };
         const row = { ...createPlainMachineRowFixture({ id: input.machineId, accountId: 'owner' }),
-            installationId: 'installation-1', installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+            installationId: 'installation-1', installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, () => row).json(),
         }) });
@@ -8236,7 +8236,7 @@ describe('captured Account Action response decoding', () => {
             params: { machineId: input.machineId, resource } };
         const machineServiceLogsGeneration = { expectedGeneration: resource.expectedGeneration };
         const actionPath = `/v1/actions/${logsBinding.actionId}`;
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         let mintedEnvelope: unknown;
         let receivedEnvelope: unknown;
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
@@ -8254,7 +8254,7 @@ describe('captured Account Action response decoding', () => {
         } });
         const request = { account, accountMode: 'plain' as const, binding: logsBinding, input, resourceContinuation, machineServiceLogsGeneration,
             machineCustody: { accountMode: 'plain' as const, installationId: 'installation-1',
-                installationPublicKey: installation.publicKey, custodian: { accountId: 'owner' } } };
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'owner' } } };
         expect(await executeOriginalAccountActionTransport(request)).toEqual({ ok: true, result: { accepted: true } });
         expect(mintedEnvelope).toMatchObject({ input, resourceContinuation, machineServiceLogsGeneration });
         expect(receivedEnvelope).toEqual(mintedEnvelope);
@@ -8265,7 +8265,7 @@ describe('captured Account Action response decoding', () => {
         const appBinding = { ...binding, actionId: 'registries.updates.check', requestId: 'app-update' };
         const input = { kind: 'app', environments: [{ environmentId: 'selected', expectedRevision: 3 }] };
         const actionPath = '/v1/actions/registries.updates.check';
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         let variant: 'missing' | 'substituted' | 'current' = 'missing';
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
@@ -8281,7 +8281,7 @@ describe('captured Account Action response decoding', () => {
             requestId: appBinding.requestId, execution: { ok: true, result: { checkedAt: 1, results: [] } } } });
         const captured = account;
         const call = () => executeOriginalAccountActionTransport({ account: captured, accountMode: 'plain', binding: appBinding, input,
-            machineCustody: { accountMode: 'plain', installationId: 'installation-1', installationPublicKey: keys.publicKey,
+            machineCustody: { accountMode: 'plain', installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
                 custodian: { accountId: 'custodian' } } });
         for (const invalid of ['missing', 'substituted'] as const) {
             variant = invalid;
@@ -8325,7 +8325,7 @@ describe('captured Account Action response decoding', () => {
         const machines = Array.from({ length: 100 }, (_, index) => createPlainMachineRowFixture({ id: `machine-${index}`, accountId: 'owner' }));
         const actionProjection = 'application/json;happier-machine-projection=action-bootstrap';
         const representations: Array<string | null> = [];
-        let installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(34));
+        let installation = installationKeyPairFixture(new Uint8Array(32).fill(34));
         homes.answer(serverId, '/v1/machines', { body: machines });
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async (body, { init }) => {
             const projection = new Headers(init?.headers).get('accept');
@@ -8334,7 +8334,7 @@ describe('captured Account Action response decoding', () => {
                 const machine = machines.find(candidate => candidate.id === id);
                 if (!machine) return null;
                 return projection === actionProjection ? { ...machine, metadata: null, daemonState: null,
-                    installationId: 'same-installation', installationPublicKey: encodeBase64(installation.publicKey) } : machine;
+                    installationId: 'same-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') } : machine;
             }).json() };
         } });
         if (!account?.readTransport) throw new Error('Expected captured Account');
@@ -8347,7 +8347,7 @@ describe('captured Account Action response decoding', () => {
             readOriginalAccountActionMachine(account, 'machine-43'),
             readMachineRows({ readTransport: account.readTransport, machineIds: ['machine-42'] }),
         ]);
-        expect(first).toMatchObject({ id: 'machine-42', installationId: 'same-installation', installationPublicKey: installation.publicKey });
+        expect(first).toMatchObject({ id: 'machine-42', installationId: 'same-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') });
         expect(duplicate).toEqual(first);
         expect(second).toMatchObject({ id: 'machine-43' });
         expect(full.get('machine-42')).toMatchObject({ metadata: expect.any(String) });
@@ -8357,9 +8357,9 @@ describe('captured Account Action response decoding', () => {
         expect(requests).toContainEqual([actionProjection, { machineIds: ['machine-42', 'machine-43'] }]);
         expect(requests).toContainEqual(['application/json;happier-machine-projection=presence-events-v1', { machineIds: ['machine-42'] }]);
 
-        installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(35));
+        installation = installationKeyPairFixture(new Uint8Array(32).fill(35));
         expect(await readOriginalAccountActionMachine(account, 'machine-42')).toMatchObject({
-            installationId: 'same-installation', installationPublicKey: installation.publicKey,
+            installationId: 'same-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         });
         expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(3);
     });
@@ -8753,7 +8753,7 @@ it.each([{ code: 'target_not_local', stage: 'effect' }, { code: 'credential_scop
     if (!account) throw new Error('Expected captured Account');
     const result = stage === 'mint' ? await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding, input: {}, authority: 'present_user',
         machineCustody: { accountMode: 'plain', installationId: 'installation-1', custodian: { accountId: 'foreign-owner' },
-            installationPublicKey: nacl.box.keyPair().publicKey } }) : await execute();
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') } }) : await execute();
     expect(result).toMatchObject({ ok: false, errorCode: code, requestId: binding.requestId, failureCause,
         ...(code === 'target_not_local' ? { details: { phase: 'target_installation' } } : {}) });
 });
@@ -8833,7 +8833,7 @@ it('continues a retained Workflow press when the controller has no published acc
     homes.answer(serverId, managedMachineActionEndpointPathV1('machines.managed.get'), { body: row });
     homes.answer(serverId, `/v1/machines/${controller.machineId}`, { body: { machine: {
         ...createPlainMachineRowFixture({ id: controller.machineId, accountId: 'custodian' }),
-        installationId: controller.installationId, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey),
+        installationId: controller.installationId, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
     } } });
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
     const refusal = projectExternalActionHttpError('target_not_local', retainedBinding.requestId);
@@ -8962,7 +8962,7 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
     homes.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { body: { v: 1, rows: [] } });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
-    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installedEd = installationKeyPairFixture(getRandomBytes(32));
     const installation = installationRecipientAnswerFixture(installedEd, installationId);
     const homeId = binding.serverIdentityId;
     let installationRecipient: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['installationRecipient'];
@@ -8980,7 +8980,7 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
             recoverySecret, randomBytes: getRandomBytes,
             accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
             payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
-                installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+                installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey },
         });
         if (!installationBinding) throw new Error('Expected the signed installation fixture');
         installationRecipient = { ...installation, accessClass: 'restricted', installationBinding, custodianRecipient };
@@ -9150,14 +9150,14 @@ it.each([
     }
     const machineId = 'machine-1';
     const installationId = 'restricted-run-installation';
-    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installedEd = installationKeyPairFixture(getRandomBytes(32));
     const installation = installationRecipientAnswerFixture(installedEd, installationId);
     const custodian = { accountId: own ? captured.accountId : 'custodian', displayName: 'Machine custodian' };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
             ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
             // The Home names what this person may do there, also when the installation itself is Full.
-            accessClass: 'restricted', installationId, installationPublicKey: encodeBase64(installedEd.publicKey),
+            accessClass: 'restricted', installationId, installationMlDsa65PublicKey: encodeBase64(installedEd.publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready',
                 sessionStart: 'scoped' },
         } : null).json(),
@@ -9172,7 +9172,7 @@ it.each([
         recoverySecret, randomBytes: getRandomBytes,
         accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
         payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
-            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+            installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey },
     });
     if (!installationBinding) throw new Error('Expected the signed installation fixture');
     const root = { ...binding, actionId, requestId: 'restricted-run-action' };
@@ -9443,7 +9443,7 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
     const machineId = 'machine-1';
     const installationId = 'run-custodian-installation';
     const custodian = { accountId: 'custodian' };
-    const installedEd = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+    const installedEd = installationKeyPairFixture(new Uint8Array(32).fill(42));
     const recipient = installationRecipientAnswerFixture(installedEd, installationId);
     const root = { ...binding, actionId, requestId: 'list-detached-runs' };
     homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: raw => {
@@ -9485,7 +9485,7 @@ it.each([false, true])('reads recovery history only when a detached Run list omi
     } });
     const outcome = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
         binding: root, input: { sessionId: null }, authority: 'present_user',
-        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installedEd.publicKey, custodian },
+        machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installedEd.publicKey, 'base64url'), custodian },
     });
     expect(outcome).toMatchObject({ ok: true, result: { runs: selected } });
     expect(homes.requestsFor(actionPath)).toHaveLength(retry ? 2 : 1);
@@ -9567,7 +9567,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
     const machineId = 'machine-1';
     const installationId = 'restricted-workflow-installation';
     const custodian = { accountId: 'custodian' };
-    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installedEd = installationKeyPairFixture(getRandomBytes(32));
     const installation = installationRecipientAnswerFixture(installedEd, installationId);
     const custodianSecret = getRandomBytes(32);
     const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
@@ -9579,7 +9579,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay', 'expli
         recoverySecret, randomBytes: getRandomBytes,
         accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
         payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
-            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+            installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey },
     });
     if (!installationBinding) throw new Error('Expected the signed installation fixture');
     const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
@@ -9883,7 +9883,7 @@ it('checks the starter owns the Workflow computer returned by managed acquisitio
     const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
     const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
     const root = { ...binding, actionId, requestId: runId };
-    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installedEd = installationKeyPairFixture(getRandomBytes(32));
     const installationId = 'workflow-computer-installation';
     const installation = installationRecipientAnswerFixture(installedEd, installationId);
     const signingSeed = deriveAccountSigningSeedV2(secret);
@@ -9895,7 +9895,7 @@ it('checks the starter owns the Workflow computer returned by managed acquisitio
         recoverySecret: secret, randomBytes: getRandomBytes,
         accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url'),
         payload: { v: 1, homeId, accountId, machineId, installationId,
-            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+            installationMlDsa65Pk: installation.installationMlDsa65PublicKey, installationXWingPk: installation.installationXWingPublicKey },
     });
     if (!installationBinding) throw new Error('Expected the signed installation fixture');
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
@@ -9911,7 +9911,7 @@ it('checks the starter owns the Workflow computer returned by managed acquisitio
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
             ...createPlainMachineRowFixture({ id, accountId: machineOwner }),
-            accessClass: 'restricted', installationId, installationPublicKey: encodeBase64(installedEd.publicKey),
+            accessClass: 'restricted', installationId, installationMlDsa65PublicKey: encodeBase64(installedEd.publicKey, 'base64url'),
             access: { custodian: { accountId: machineOwner, displayName: machineOwner }, role: machineOwner === accountId ? 'manage' : 'use',
                 resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' },
         } : null).json(),
@@ -9985,7 +9985,7 @@ it.each(['apply', 'rollout'] as const)('seals a Full encrypted guest’s confirm
     const machineId = 'machine-1';
     const installationId = 'guest-setup-installation';
     const custodian = { accountId: 'custodian' };
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const requestId = 'guest-confirmed-setup';
     const homeId = binding.serverIdentityId;
     const target = { homeId, machineId };
@@ -10023,7 +10023,7 @@ it.each(['apply', 'rollout'] as const)('seals a Full encrypted guest’s confirm
 
     const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
         binding: root, input, authority: 'present_user', invocation,
-        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationPublicKey: installation.publicKey, custodian },
+        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
     });
 
     expect(mint).toHaveBeenCalledWith(deriveMachineSetupCombinedRunIdV1({ actionId, homeId, accountId: captured.accountId, requestId }));
@@ -10045,7 +10045,7 @@ it('sends only the selected checkout when an encrypted guest opens repository De
     const root = { ...binding, actionId, requestId: 'guest-project-designs', target: { kind: 'machine' as const, machineId } };
     const installationId = 'custodian-installation';
     const custodian = { accountId: 'custodian' };
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const crypto = { material: { type: 'legacy' as const, secret }, writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, randomBytes: getRandomBytes };
     const selected = { id: 'guest-checkout', serverId: root.serverIdentityId, machineId, rootPath: '/guest-project', createdAtMs: 1 };
     const other = { ...selected, id: 'other-checkout', rootPath: '/other-project' };
@@ -10080,7 +10080,7 @@ it('sends only the selected checkout when an encrypted guest opens repository De
     const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
         input: { action, input: { workspaceId: selected.id, machineId } },
         authority: 'present_user',
-        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationPublicKey: installation.publicKey, custodian },
+        machineCustody: { accountMode: 'e2ee', accessClass: 'full', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian },
     });
 
     expect(received, dispatched.ok ? undefined : dispatched.errorCode).toHaveBeenCalledOnce();
@@ -10125,7 +10125,7 @@ describe("a Sync link of an encrypted person on another person's computer", () =
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
                 payload: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } } },
             }) } } });
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const root = { ...binding, actionId, requestId: 'sync-press' };
         const installationId = 'custodian-installation';
         homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
@@ -10146,7 +10146,7 @@ describe("a Sync link of an encrypted person on another person's computer", () =
         return { opening, readLinks, root, answer: (select: Parameters<typeof homes.answer>[2]) => homes.answer(serverId, `/v1/actions/${actionId}`, select),
             execute: (input: unknown) => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root, input,
                 authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-                machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } }) };
+                machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'custodian' } } }) };
     }
 
     it('sends the two folders of a new link without a key and takes the link back when the computer refuses it', async () => {
@@ -10206,16 +10206,16 @@ it.each([
     const sourceMachineId = 'guest-source';
     const targetMachineId = 'borrowed-receiver';
     const targetInstallationId = 'borrowed-receiver-installation';
-    const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(57));
+    const targetKeys = installationKeyPairFixture(new Uint8Array(32).fill(57));
     const custodian = { accountId: 'target-owner', displayName: 'Target owner' };
     const source = mode === 'e2ee'
         ? await createOwnMachineRowFixture({ homeId, accountId: captured.accountId, contentRoot: deriveAccountContentRootV2(secret),
             machineId: sourceMachineId, fill: 56 })
         : { ...createPlainMachineRowFixture({ id: sourceMachineId, accountId: captured.accountId }),
             installationId: 'installation-guest-source',
-            ...machineRowKeysFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(56)), 'installation-guest-source') };
+            ...machineRowKeysFixture(installationKeyPairFixture(new Uint8Array(32).fill(56)), 'installation-guest-source') };
     const target = { ...createPlainMachineRowFixture({ id: targetMachineId, accountId: custodian.accountId }),
-        installationId: targetInstallationId, installationPublicKey: encodeBase64(targetKeys.publicKey, 'base64'), accessClass: 'restricted',
+        installationId: targetInstallationId, installationMlDsa65PublicKey: encodeBase64(targetKeys.publicKey, 'base64url'), accessClass: 'restricted',
         access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready', sessionStart: 'scoped' } };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === source.id

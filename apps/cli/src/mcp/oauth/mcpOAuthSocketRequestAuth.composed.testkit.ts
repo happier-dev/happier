@@ -1,3 +1,4 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -19,7 +20,6 @@ import {
   CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD,
   CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD,
   encodeBase64,
-  signMachineInstallationProof,
   McpServerCatalogSnapshotV1Schema,
   buildAccountStoredContentCompatibilitySocketAuthV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -285,7 +285,7 @@ export async function exerciseMcpOAuthSocketRequestAuth(options?: Readonly<{ tes
 
   const machineSocket = io(homeUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
     auth: { token: harness.terminalToken, clientType: 'machine-scoped', machineId: machine.id, installationId,
-      installationPublicKey: encodeBase64(keys.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url'),
       installationProof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId: machine.id,
         accountId: homeAccount.id }, privateKey: keys.secretKey }),
       ...currentAccountStoredContentCompatibilitySocketAuth } });

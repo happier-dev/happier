@@ -2,8 +2,7 @@ import { serializeModelVisibilityRefV1 } from '@happier-dev/protocol/providers/s
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -128,7 +127,7 @@ beforeEach(async () => {
   ).serverId;
 });
 
-const somebodyElsesMachine = () => ({ isShared: true, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey),
+const somebodyElsesMachine = () => ({ isShared: true, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
   access: { custodian: { accountId: 'picker-owner', displayName: 'Machine owner' },
     role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } });
 
@@ -490,7 +489,7 @@ describe('SessionModelPicker source browsing', () => {
     await account.reset();
     const connectionId = ProviderConnectionIdSchema.parse('pc_member_deepseek');
     const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), accessClass: 'restricted',
-      installationId: 'member-restricted-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey),
+      installationId: 'member-restricted-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
       managedMachineRef: { homeId: 'srv_provider_own_restricted', managedId: 'member-container' } });
     rpc.state.machines.splice(0, rpc.state.machines.length, machine);
     let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
@@ -541,11 +540,11 @@ describe('SessionModelPicker source browsing', () => {
     const template = buildCustomProviderTemplate({ ...createCustomProviderDraft('openai-responses'),
       name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
     const e2eeSecret = new Uint8Array(32).fill(17);
-    const guestMachineKeys = nacl.sign.keyPair();
+    const guestMachineKeys = installationKeyPairFixture();
     const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(), installationId: 'restricted-installation',
       ...somebodyElsesMachine(), accessClass: 'restricted',
       managedMachineRef: { homeId: 'srv_provider_restricted_picker', managedId: 'team-container' },
-      installationPublicKey: encodeBase64(guestMachineKeys.publicKey) });
+      installationMlDsa65PublicKey: encodeBase64(guestMachineKeys.publicKey, 'base64url') });
     const custodianConnection = ProviderConnectionIdSchema.parse('pc_custodian_models');
     const otherMemberConnection = ProviderConnectionIdSchema.parse('pc_other_member_models');
     describeProviderModels.mockResolvedValue(createProviderModelProjectionFixture({ agentTargetKey: AGENT, groups:
@@ -674,10 +673,10 @@ describe('SessionModelPicker source browsing', () => {
         name: 'Guest models', baseUrl: 'https://models.example/v1', requiresApiKey: false });
       const disabledId = ProviderConnectionIdSchema.parse('pc_guest_disabled');
       const e2eeSecret = new Uint8Array(32).fill(17);
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const machine = createMachineFixture({ id: CUSTOM_PROVIDER_MACHINE, activeAt: Date.now(),
         ...somebodyElsesMachine(), accessClass: 'full', installationId: 'full-installation',
-        installationPublicKey: encodeBase64(keys.publicKey) });
+        installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') });
       let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
         displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,

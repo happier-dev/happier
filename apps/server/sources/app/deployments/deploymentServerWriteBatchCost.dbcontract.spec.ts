@@ -92,7 +92,7 @@ async function createMachine(accountId: string) {
             id: randomUUID(),
             accountId,
             installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({
                 host: 'WriteBatch',
                 platform: 'linux',
@@ -458,7 +458,7 @@ describe('Deployment server write batching query-cost contracts', () => {
             },
         });
 
-        const controllerPubKeyB64 = Buffer.from(controller.installationPublicKey!).toString('base64url');
+        const controllerPubKeyB64 = Buffer.from(controller.installationMlDsa65PublicKey!).toString('base64url');
         const nativeDomainIds = ['dom-native-1', 'dom-native-2', 'dom-native-3'];
         const providerDomainIds = ['dom-provider-1', 'dom-provider-2'];
 

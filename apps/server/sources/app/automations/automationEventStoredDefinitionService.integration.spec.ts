@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
@@ -23,8 +25,6 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { ensureAutomationEventCatalogStateTx } from "./automationCrudService";
 import { transitionDeploymentInTx } from '@/app/deployments/deploymentService';
 import { computeDeploymentTransitionRequestDigestV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import nacl from 'tweetnacl';
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
 import { unlinkDeploymentTargetInTx } from '@/app/deployments/deploymentDispositionService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -396,8 +396,8 @@ describe("Automation Event stored-definition projection", () => {
         if (!moved.ok) throw new Error('Expected controller move');
         let withdrawn;
         if (withdrawal === 'teardown') {
-            const keys = nacl.sign.keyPair();
-            await db.machine.update({ where: { id: nextMachineId }, data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+            const keys = installationKeyPairFixture();
+            await db.machine.update({ where: { id: nextMachineId }, data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
             const receipt = await db.deployment.create({ data: { ...reference, environmentId, targetLinkId: link.id,
                 operation: 'teardown', state: 'running', requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
                 requestedByAccountId: ACCOUNT_ID, acceptedControllerMachineId: nextMachineId,

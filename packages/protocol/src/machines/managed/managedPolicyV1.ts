@@ -6,12 +6,11 @@ import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, MACHINE_RECIPIENT_ACCESS_C
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { MachineInstallationProofV1Schema, MachineInstallationProofPayloadV1Schema, signMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '../identity/installationIdentity.js';
+import { MachineInstallationProofV1Schema, MachineInstallationProofPayloadV1Schema } from '../identity/installationIdentity.js';
 import { ManagedControllerCurrentnessV1Schema, ManagedCommittedIdleEvidenceV1Schema, ManagedNativeCredentialBindingV1Schema } from './actionsV1.js';
 export { ManagedPolicyAdmissionOutputV1Schema } from './actionsV1.js';
 import { ManagedPresetAcquisitionWakeV1Schema, ManagedWakeTargetV1Schema } from './managedIntentV1.js';
-import { ManagedResourceV1Schema, ManagedNativeOperationReferenceV1Schema, type ManagedResourceV1, type ManagedNativeOperationReferenceV1 } from './providerFactsV1.js';
-import { ManagedControllerV1Schema, ManagedMachineV1Schema, type ManagedControllerV1, type ManagedMachineV1 } from './managedMachineV1.js';
+import { ManagedControllerV1Schema, ManagedMachineV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '../../actions/externalActionApi.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from './managedMachinePresetContentCarrierV1.js';
@@ -134,11 +133,7 @@ export const ManagedPresetRunBindOutputV1Schema = createAnswerReadSchema(lazyZod
   alreadyBound: z.optional(z.boolean()),
 })));
 export type ManagedPresetRunBindOutputV1 = z.infer<typeof ManagedPresetRunBindOutputV1Schema>;
-export function createManagedPolicyCensusProofV1(input: Readonly<{ homeId: string; controller: ManagedControllerV1; custodianAccountId: string; privateKey: string | Uint8Array }>) {
-  return signMachineInstallationProof({ payload: { version: 1, machineId: input.controller.machineId, installationId: input.controller.installationId,
-    accountId: input.custodianAccountId, managedPolicyCensus: { homeId: input.homeId } }, privateKey: input.privateKey });
-}
-const ManagedPolicyProofPurposeV1Schema = lazyZodSchema(() => z.union([
+export const ManagedPolicyProofPurposeV1Schema = lazyZodSchema(() => z.union([
   ManagedPolicyPurposeV1Schema,
   z.strictObject({ kind: z.literal('target-power-observation') }),
   z.strictObject({ kind: z.literal('workspace-cli-installed') }),
@@ -171,31 +166,6 @@ export function isManagedCreationCleanupV1(machine: Pick<ManagedMachineV1, 'crea
     && machine.archivedAt === undefined && (machine.allocation === 'bound' || machine.allocation === 'may-exist');
 }
 
-export function createManagedPolicyProofV1(input: Readonly<{
-  correlation: Omit<ManagedPolicyAdmissionInputV1, 'purpose'>; purpose: ManagedPolicyProofPurposeV1;
-  custodianAccountId: string; path: string; body: unknown; privateKey: string | Uint8Array;
-  actionOrigin?: ExternalActionExecutionAuthorizationV1;
-}> & (Readonly<{ resource: ManagedResourceV1; nativeOperation?: never }>
-  | Readonly<{ resource?: never; nativeOperation: ManagedNativeOperationReferenceV1 }>
-  | Readonly<{ resource?: never; nativeOperation?: never }>)): ManagedPolicyProofV1 {
-  const purpose = ManagedPolicyProofPurposeV1Schema.parse(input.purpose);
-  const correlation = z.extend(ManagedControllerCurrentnessV1Schema, { controller: ManagedControllerV1Schema }).parse(input.correlation);
-  const actionOrigin = input.actionOrigin === undefined ? undefined : ExternalActionExecutionAuthorizationV1Schema.parse(input.actionOrigin);
-  const nativeTarget = input.resource !== undefined ? ManagedResourceV1Schema.parse(input.resource)
-    : input.nativeOperation !== undefined ? ManagedNativeOperationReferenceV1Schema.parse(input.nativeOperation) : null;
-  if (input.nativeOperation !== undefined && purpose.kind !== 'creation-cleanup' && purpose.kind !== 'target-power-observation') {
-    throw new Error('This managed policy proof requires a bound native resource or a sealed preset.');
-  }
-  const payload: MachineInstallationProofPayloadV1 = { version: 1,
-    machineId: correlation.controller.machineId, installationId: correlation.controller.installationId,
-    accountId: input.custodianAccountId, managedPolicy: {
-      ...correlation, purpose: purpose.kind, resourceDigest: managedPolicyDigestV1('resource', nativeTarget),
-      purposeDigest: managedPolicyPurposeDigestV1(purpose, actionOrigin), method: 'POST', path: input.path,
-      bodyDigest: managedPolicyDigestV1('body', input.body),
-    },
-  };
-  return { payload, purpose, ...(actionOrigin ? { actionOrigin } : {}), proof: signMachineInstallationProof({ payload, privateKey: input.privateKey }) };
-}
 export function encodeManagedPolicyProofV1(value: ManagedPolicyProofV1): string {
   return encodeBase64(new TextEncoder().encode(createCanonicalJsonSigningInput(ManagedPolicyProofV1Schema.parse(value))), 'base64url');
 }

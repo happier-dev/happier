@@ -443,7 +443,7 @@ async function issueHostedPlainEnrollmentInTx(tx: Tx, input: Readonly<{
         signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
     });
     return { kind: 'hosted-plain', managedId, machineId, installationId: installation.installationId,
-        installationEd25519Pk: installation.installationEd25519Pk, token };
+        installationMlDsa65Pk: installation.installationMlDsa65Pk, token };
 }
 
 /**
@@ -455,7 +455,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     job: HostedPresetControllerJobCapability;
     managedId: string;
     nativeResource: Prisma.InputJsonValue;
-    installationPublicKey: Uint8Array;
+    installationMlDsa65PublicKey: Uint8Array;
     metadata?: Readonly<Record<string, unknown>>;
     retireBootstrapSsh?: true;
     /** Exact public facts returned by the Home worker over the pinned native connection. */
@@ -535,7 +535,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         managedId: row.id, admittedInput: privateAdmission,
     }) : undefined;
     if (privateReceipt && (privateReceipt.kind !== 'verified' || retained.data?.t !== 'encrypted' || restricted || input.hostedInstallation
-        || privateReceipt.receipt.installation.installationEd25519Pk !== encodeBase64(input.installationPublicKey, 'base64url')
+        || privateReceipt.receipt.installation.installationMlDsa65Pk !== encodeBase64(input.installationMlDsa65PublicKey, 'base64url')
         || privateReceipt.receipt.nativeResult.kind !== 'bound'
         || !sameManagedInput(privateReceipt.receipt.nativeResult.resource.value, input.nativeResource))) {
         throw new ManagedMachineError('automation_rearm_required');
@@ -566,14 +566,14 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         const { installationBinding, hostedRunDelivery } = scheduledRental;
         const { homeId, requesterAccountId: accountId, requestId: runId, presetId } = job;
         const { armingGrantId, automationId, templateVersion, resources, accountSigningPublicKey: accountMlDsa65Pk } = scheduledStart;
-        const { installationId, installationXWingPk, installationEd25519Pk, delegation: armingDelegation } = installationBinding;
+        const { installationId, installationXWingPk, installationMlDsa65Pk, delegation: armingDelegation } = installationBinding;
         if (retained.data?.t !== 'encrypted'
-            || installationEd25519Pk !== encodeBase64(input.installationPublicKey, 'base64url')) {
+            || installationMlDsa65Pk !== encodeBase64(input.installationMlDsa65PublicKey, 'base64url')) {
             throw new ManagedMachineError('automation_rearm_required');
         }
         const managedId = row.id;
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-        const installation = { homeId, accountId, machineId, installationId, installationXWingPk, installationEd25519Pk };
+        const installation = { homeId, accountId, machineId, installationId, installationXWingPk, installationMlDsa65Pk };
         const scope = { automationId, templateVersion, armingGrantId, managedId, runId };
         const expected = { v: 1 as const, ...installation };
         const delegated = {
@@ -607,7 +607,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     } else if (hostedPlacement || restricted) {
         const installation = MachineInstallationPublicFactsV1Schema.safeParse(input.hostedInstallation ?? restricted?.installation);
         if (!installation.success
-            || Buffer.from(input.installationPublicKey).toString('base64url') !== installation.data.installationEd25519Pk) {
+            || Buffer.from(input.installationMlDsa65PublicKey).toString('base64url') !== installation.data.installationMlDsa65Pk) {
             throw new ManagedMachineError('admission_unavailable');
         }
         accountRecipientAdmission = (await readAccountResourceRecipientAdmissionsInTx(tx, [job.requesterAccountId])).get(job.requesterAccountId);
@@ -649,7 +649,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     if (row.enrolledMachineId !== null) {
         const existingGuest = await tx.machine.findUnique({
             where: { id: row.enrolledMachineId },
-            select: { id: true, accountId: true, accessClass: true, signInId: true, installationId: true, installationPublicKey: true,
+            select: { id: true, accountId: true, accessClass: true, signInId: true, installationId: true, installationMlDsa65PublicKey: true,
                 installationXWingPublicKey: true, installationBinding: true, installationDataEncryptionKey: true,
                 revokedAt: true, replacedByMachineId: true },
         });
@@ -659,8 +659,8 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             || classifyMachineAvailabilityState(existingGuest) !== 'available'
             || !existingGuest.installationId
             || (existingGuest.accessClass === 'restricted') !== Boolean(verifiedRestricted)
-            || ((!existingGuest.installationPublicKey
-                || !Buffer.from(existingGuest.installationPublicKey).equals(input.installationPublicKey)))
+            || ((!existingGuest.installationMlDsa65PublicKey
+                || !Buffer.from(existingGuest.installationMlDsa65PublicKey).equals(input.installationMlDsa65PublicKey)))
         ) {
             throw new ManagedMachineError('enrollment_retired');
         }
@@ -764,7 +764,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             accountId: job.requesterAccountId,
             installationId,
             active: false,
-            installationPublicKey: new Uint8Array(input.installationPublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(input.installationMlDsa65PublicKey),
             ...(verifiedRestricted ? {
                 accessClass: 'restricted' as const,
                 installationBinding: verifiedRestricted.binding,
@@ -786,6 +786,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
             replacedByMachineId: true,
             installationId: true,
             installationPublicKey: true,
+            installationMlDsa65PublicKey: true,
         },
     });
     const plainSignInId = plainGuest ? await createAccountSignInInTx(tx, {

@@ -1,3 +1,5 @@
+import { signMachineInstallationProof } from './identity/installationProof.js';
+import { installationKeyPairFixture } from './identity/installationRecipientV1.testkit.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeBase64 } from '../crypto/base64.js';
@@ -12,7 +14,6 @@ import {
   signRunnerMachineContentKeyBindingV1,
 } from '../ephemeralRunner/machineContentKeyBinding.js';
 import { signRunnerClaimV1 } from '../ephemeralRunner/endpoint.js';
-import { signMachineInstallationProof } from './identity/installationIdentity.js';
 import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
   decodePlainMachineStoredContent,
@@ -644,7 +645,7 @@ describe('machineStoredContent', () => {
 
   it('binds a Session-selected Runner only through its activation-signed claim for that exact Session', () => {
     const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
-    const installationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+    const installationSigning = installationKeyPairFixture(new Uint8Array(32).fill(8));
     const dataKey = new Uint8Array(32).fill(11);
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(21) };
     const activationId = '11111111-1111-4111-8111-111111111111';
@@ -674,7 +675,7 @@ describe('machineStoredContent', () => {
           },
           installation: {
             installationId: 'installation-one',
-            publicKey: encodeBase64(installationSigning.publicKey, 'base64url'),
+            publicKey: encodeBase64(installationSigning.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationSigning.publicKey, 'base64url'),
             installationXWingPublicKey: runnerXWingPublicKey,
             proof: signMachineInstallationProof({
               payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation-one', machineId, accountId: 'account-one' },

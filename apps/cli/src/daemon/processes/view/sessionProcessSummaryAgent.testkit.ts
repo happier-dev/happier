@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -12,8 +13,10 @@ import {
     ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1,
-    verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeExternalActionHttpBodyV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionMachineReachDeniedV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -41,7 +44,7 @@ export function createSessionProcessSummaryAgentFixture({ view, target }: Readon
 }>) {
     const app = fastify();
     const { serverId, machineId, installationId, custodianAccountId } = target;
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const credentialsFor = (accountId: string) => ({
         token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
         encryption: null,

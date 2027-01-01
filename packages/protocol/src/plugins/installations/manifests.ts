@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MachineInstallationStatementSignatureSchema } from '../../machines/identity/installationKeySchemas.js';
 import { ExternalActionRequestIdV1Schema } from '../../actions/externalActionRequestId.js';
 
 export const PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 = 'x-happier-plugin-installation-manifest-publisher' as const;
@@ -13,7 +14,7 @@ export type PluginInstallationPublisherRequesterOperationV1 = z.infer<typeof Plu
 
 export const PluginInstallationManifestPublisherProofV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  alg: z.literal('ed25519-machine-installation-v1'),
+  alg: z.literal('ml-dsa-65-machine-installation-v1'),
   machineId: z.string().check(z.trim(), z.minLength(1)),
   installationId: z.string().check(z.trim(), z.minLength(1)),
   issuedAt: z.number().check(z.int(), z.nonnegative()),
@@ -21,7 +22,7 @@ export const PluginInstallationManifestPublisherProofV1Schema = lazyZodSchema(()
   method: z.enum(['GET', 'POST']),
   path: z.string().check(z.trim(), z.minLength(1)),
   bodySha256Base64Url: z.string().check(z.trim(), z.minLength(1)),
-  signatureBase64Url: z.string().check(z.trim(), z.minLength(1)),
+  signatureBase64Url: MachineInstallationStatementSignatureSchema,
 }));
 export type PluginInstallationManifestPublisherProofV1 = z.infer<typeof PluginInstallationManifestPublisherProofV1Schema>;
 

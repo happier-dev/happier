@@ -1,6 +1,7 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import tweetnacl from "tweetnacl";
-import { encodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from "@happier-dev/protocol";
+import { encodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createSessionMachineAccessKeyInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
@@ -52,7 +53,7 @@ describe("Machine transaction-composable mutations (SQLite integration)", () => 
 
     it("validates installation proof and creates the ordinary Machine through the canonical owner", async () => {
         const account = await createAccount(null);
-        const installationKeyPair = tweetnacl.sign.keyPair();
+        const installationKeyPair = installationKeyPairFixture();
         const payload = {
             version: 1 as const,
             installationId: "installation-1",
@@ -61,9 +62,9 @@ describe("Machine transaction-composable mutations (SQLite integration)", () => 
         };
         const validated = validateMachineInstallationProof({
             accountId: account.id,
-            machineId: payload.machineId,
+            machineId: payload.machineId, machine: null,
             installationId: payload.installationId,
-            installationPublicKey: encodeBase64(installationKeyPair.publicKey, "base64url"),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPair.publicKey, "base64url"),
             installationProof: signMachineInstallationProof({
                 payload,
                 privateKey: installationKeyPair.secretKey,
@@ -96,7 +97,7 @@ describe("Machine transaction-composable mutations (SQLite integration)", () => 
             active: false,
             installationId: payload.installationId,
         });
-        expect(created.machine.installationPublicKey).toEqual(installationKeyPair.publicKey);
+        expect(created.machine.installationMlDsa65PublicKey).toEqual(installationKeyPair.publicKey);
         expect(created.machineReplacement).toBeNull();
         const stored = await db.machine.findUniqueOrThrow({ where: { id: payload.machineId },
             select: { active: true, lastActiveAt: true } });

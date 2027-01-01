@@ -40,6 +40,7 @@ export async function readWorkspaceSyncTargetEndpointOnDevice(
             try { value = await legacy.read(machine.daemonState); }
             finally { legacy.dispose(); }
         }
+        const { verifyMachineInstallationStatement } = await import('@happier-dev/protocol/machines/identity/installationSignature');
         account.assertCurrent();
         ownedSignal?.throwIfAborted();
 
@@ -49,8 +50,9 @@ export async function readWorkspaceSyncTargetEndpointOnDevice(
         const { endpoint: { endpointId }, endpointProof: proof } = iroh;
         if (verifyMachineEndpointProofV1({
             facts: { accountId, machineId, endpointId }, proof, accountKeys,
-            readInstallationPublicKey: () => accountKeys.contentRoot
-                ? readOwnMachineRecipientV1({ homeId, accountId, contentRoot: accountKeys.contentRoot, machine })?.installationPublicKey
+            verifyStatement: verifyMachineInstallationStatement,
+            readInstallationMlDsa65PublicKey: () => accountKeys.contentRoot
+                ? readOwnMachineRecipientV1({ homeId, accountId, contentRoot: accountKeys.contentRoot, machine })?.installationMlDsa65PublicKey
                 : undefined,
         })) return endpointId;
         throw createActionExecuteFailureError({ ok: false, errorCode: MACHINE_ENDPOINT_PROOF_REQUIRED,

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { BotTemplateDraftV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
@@ -7,7 +8,6 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { createExternalActionHomeProcessForTests } from '../../../../server/sources/testkit/externalActionExecution.testkit.mjs';
 import { prepareExternalActionRequesterAccountAuthorizationResult } from '@/api/externalActionExecutionAuthorization';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -108,12 +108,12 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
       ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: encryption, ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(23) })
       : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) }) });
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
   const installation = { version: 1 as const, installationId: 'template-installation', createdAt: 1,
-    publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+    publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
   const home = host === 'signed_daemon' ? await createExternalActionHomeProcessForTests({
     accountId, machineId: 'template-machine', serverIdentityId: 'srv_template_home',
-    installationId: installation.installationId, installationPublicKey: keys.publicKey, authentication: 'present_user',
+    installationId: installation.installationId, installationMlDsa65PublicKey: keys.publicKey, authentication: 'present_user',
     session: { id: sessionId, metadataLayoutVersion: 1, metadata: row.metadata!, ownerMetadata: row.ownerMetadata,
       agentState: row.agentState ?? null, metadataVersion: row.metadataVersion, agentStateVersion: row.agentStateVersion ?? 0 },
     dispatch: async () => { throw new Error('Unexpected Home dispatch'); },

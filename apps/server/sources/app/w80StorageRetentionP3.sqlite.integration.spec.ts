@@ -265,7 +265,7 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
                 job,
                 managedId: admitted.machine.id,
                 nativeResource: { machineId: "fly-vm-w80" },
-                installationPublicKey: randomBytes(32),
+                installationMlDsa65PublicKey: randomBytes(32),
             }));
             expect(enrolled.managedId).toBe(admitted.machine.id);
             expect(enrolled.enrolledMachineId).toBeTruthy();

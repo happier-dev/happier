@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -14,7 +16,6 @@ import {
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerDaemonMachineGuardRpcHandlers } from '@/rpc/handlers/daemonMachineGuard';
@@ -95,7 +96,7 @@ describe('SDK / API-token machine reads (machines.guard.get & machines.processes
     serverHttpBaseUrl: string;
     environmentReadable?: boolean;
   }>) {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(41));
     const credentials = { token: createJwt(params.custodianAccountId), encryption: null };
     const handlers = new Map<string, RpcHandler<any, any>>();
     const registrar: RpcHandlerRegistrar = {

@@ -1,6 +1,6 @@
-import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, buildApprovalRequestArtifactHeaderV1, encodePlainArtifactStoredContent,
   FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalExecutionOriginV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { findCompiledActionCliCommand } from '@/cli/actions/compiledCommands';
@@ -156,7 +156,7 @@ it.each([
     const causalPermissionAuthority = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const };
     const actionRequestAttributionV1 = { requestRef: 'guest-request', requester: { serverId, accountId: 'alice' },
       persona: { serverId, sessionId }, origin: null };
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId,
       runtimeAccountId: 'owner', actionRequestId: requestId, actionCaller: caller, defaultSessionId: sessionId,
       callerPermissionMode: 'default', causalPermissionAuthority, actionRequestAttributionV1, externalActionTarget: target,
@@ -222,7 +222,7 @@ it('reads Browser bridge status on the explicit remote Machine through the frien
     const target = { kind: 'machine', machineId } as const;
     const { default: nacl } = await import('tweetnacl');
     const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationId, ...machineRowKeysFixture(nacl.sign.keyPair(), installationId), storageMode: 'plain', dataEncryptionKey: null, runnerContentKeyBinding: null,
+      installationId, ...machineRowKeysFixture(installationKeyPairFixture(), installationId), storageMode: 'plain', dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -301,7 +301,7 @@ it('returns a signed-in terminal its approved Provider refresh while keeping the
         executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
           accountId, serverId, serverIdentityId, target, machineId, actionId, requestId },
       }) });
-      const installationKeys = nacl.sign.keyPair();
+      const installationKeys = installationKeyPairFixture();
       const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
         installationId, ...machineRowKeysFixture(installationKeys, installationId), storageMode: 'plain',
         access: { custodian: { accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
@@ -410,7 +410,7 @@ it('skips approval probes on ordinary read-only actions, keeps live_only reads o
         notifyLiveOnlyProbe?.();
       });
 
-      const installation = nacl.sign.keyPair();
+      const installation = installationKeyPairFixture();
       const machine = { id: 'worker-1', kind: 'persistent', active: true, activeAt: Date.now(), metadata: null, metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0, seq: 1, createdAt: 1, updatedAt: 1, revokedAt: null, replacedByMachineId: null,
         installationId: 'inst-1', ...machineRowKeysFixture(installation, 'inst-1'), storageMode: 'plain',

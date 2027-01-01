@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -131,11 +132,11 @@ describe('an Account KV write from an App holding the Account identity', () => {
                     ? fetch(new URL(url.pathname + url.search, endpointUrl), init) : homes.request(input, init);
             });
             const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
-            const key = tweetnacl.sign.keyPair();
+            const key = installationKeyPairFixture();
             const installationId = crypto.randomUUID();
             const machine = await db.machine.create({ data: {
                 id: crypto.randomUUID(), accountId, metadata: 'test', active: true,
-                installationId, installationPublicKey: key.publicKey,
+                installationId, installationMlDsa65PublicKey: key.publicKey,
             } });
             const environmentId = crypto.randomUUID();
             const projectSourceId = newProjectSourceIdV1(environmentId);

@@ -6,6 +6,9 @@ import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secret
 import { rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/crews/crewActionsV1';
 import type { CrewActionIdV1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
@@ -66,8 +69,9 @@ import tweetnacl from 'tweetnacl';
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
 import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -381,7 +385,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const machineId = 'local-machine';
     const installationId = 'installation';
     const target = { kind: 'machine' as const, machineId };
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const actionId = REPORTS_BOARD_DIGEST_ACTION_ID_V1;
     const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
     const credentials = { token: tokenFor(accountId), encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
@@ -533,7 +537,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentPublicKey = encodeBase64(publicKey);
     const wrappingSecret = new Uint8Array(32).fill(7);
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
     const tokenId = '22222222-2222-4222-8222-222222222222';
     const accountId = 'setup-requester';
@@ -631,7 +635,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const machineKey = new Uint8Array(32).fill(31);
     const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(5);
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
     const tokenId = '44444444-4444-4444-8444-444444444444';
     const serverIdentityId = 'srv_view-home';
@@ -705,7 +709,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const accountId = 'view-recipient';
     const serverIdentityId = 'srv_view-home';
     const home = 'https://view-home.test';
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const viewerCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) } };
     const recipient = await createArtifactOwnerRecipientFixture({ homeId: serverIdentityId, accountId,
       accountSecret: viewerCredentials.encryption.secret });
@@ -812,7 +816,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const host = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', mode: 'plain',
       ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl,
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation' });
     const executor = createActionExecutor(host);
     const run = (actionId: ActionId, input: unknown) => executor.execute(actionId, input, { surface: 'agent' as const,
       authority: 'account_automation' as const, approvedActionReplay: {},
@@ -964,7 +968,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(await executor.execute('inbox.get', {}, context)).toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
   });
   it('uses the captured Doc decision proof for read-only Artifact preparation and the encoded decision packet', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const accountId = 'doc-owner';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const target = { kind: 'machine' as const, machineId: 'executor-machine' };
@@ -1024,7 +1028,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
   });
   it('refuses reading or changing a Team-shared E2EE Doc for another person before reading it or asking anyone', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const aliceToken = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     const aliceContentKey = new Uint8Array(32).fill(17);
     const aliceCredentials: StoredCredentials = { token: aliceToken, encryption: { type: 'dataKey',
@@ -1106,7 +1110,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(readAuthorizations).toEqual([]);
   });
   it('keeps source grants and their reads under the original signed second-opinion invocation', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const accountId = 'source-owner';
     const currentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
@@ -1232,7 +1236,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain',
       ctx: null, serverId: 'crew-home', serverIdentityId: 'srv_crew-home', serverHttpBaseUrl: 'https://crew-token.test',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' }));
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation' }));
     const run = async (actionId: CrewActionIdV1, input: unknown) => {
       calls.length = 0;
       const requestId = `token-${actionId}`;
@@ -1370,7 +1374,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     }
     const host = createCliActionDeps({ token: daemonToken, credentials: { token: daemonToken, encryption: null },
       sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverIdentityId, serverHttpBaseUrl: home,
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: installationId });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: installationId });
     const artifactAction = host.artifactAction;
     if (!artifactAction || !authorization) throw new Error('Expected the requester Artifact host and custody');
     const context = { surface: 'agent', authority: 'account_automation', approvedActionReplay: {},
@@ -1488,7 +1492,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     });
     const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'locked-delete', serverIdentityId: 'srv_locked', serverHttpBaseUrl: 'https://locked-delete.test',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation' }));
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation' }));
     const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', bypassApprovals: true };
     const credential = { accountId: 'manager', principalId: 'token', credentialId: '33333333-3333-4333-8333-333333333333', grant: API_TOKEN_FULL_GRANT_V1 };
     const target = { kind: 'machine' as const, machineId: 'local-machine' };
@@ -2911,7 +2915,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(rows.size).toBe(2);
     await persistPlacement(directory);
     const installationKey = {
-      publicKey: Buffer.from(installation.publicKey, 'base64url'),
+      publicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url'),
       secretKey: Buffer.from(installation.privateKey, 'base64url'),
     };
     const channel = mode === 'e2ee' ? await createRequesterCurrentnessSocketHarness() : undefined;

@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { recordHomeComputerResourceInTx, sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
@@ -20,7 +21,6 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { type ManagedControllerStoppedObservationV1, type ManagedPolicyAdmissionInputV1, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -205,14 +205,14 @@ export async function requireManagedPolicyPurposeInTx(tx: Tx, row: StoredManaged
     if (context.custodianAccountId !== enrollmentAccountId || context.actorAccountId !== row.custodianAccountId
         || row.enrolledMachineId !== context.machineId || context.role !== 'manage'
         || !guest || guest.accountId !== enrollmentAccountId || guest.installationId !== context.installationId
-        || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationPublicKey
+        || classifyMachineAvailabilityState(guest) !== 'available' || !guest.installationMlDsa65PublicKey
         || method !== `${context.machineId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`
         || managedTarget.homeId !== row.homeId || managedTarget.managedId !== row.id
         || !sameManagedInput(managedTarget.controller, machine.controller)
         || (options.admission && managedTarget.expectedRevision !== row.intentRevision)
         || !verifyMachineInstallationProof({ payload: { version: 1, machineId: context.machineId, installationId: context.installationId,
             accountId: context.custodianAccountId, rpcAdmission: { context, method, managedTarget, managedIdleDecision: decision } }, proof,
-            publicKey: guest.installationPublicKey })) throw new ManagedMachineError('permission_denied');
+            publicKey: guest.installationMlDsa65PublicKey })) throw new ManagedMachineError('permission_denied');
     const account = await tx.account.findUnique({ where: { id: enrollmentAccountId }, select: { encryptionMode: true } });
     if (account?.encryptionMode !== context.encryptionMode || decision.confirmedAt - decision.since < machine.retention.afterMs) throw new ManagedMachineError('intent_changed');
     return await retentionIntent(machine.retention.effect);
@@ -1688,7 +1688,7 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
             id: true,
             accountId: true,
             installationId: true,
-            ...(brokerRental ? { installationBinding: true, installationPublicKey: true, installationXWingPublicKey: true, accessClass: true } : {}),
+            ...(brokerRental ? { installationBinding: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, accessClass: true } : {}),
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -1710,8 +1710,8 @@ export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollment
         if ('installation' in enrollment) {
             const expected = enrollment.installation;
             if (machine.accessClass !== 'restricted' || machine.installationBinding || machine.id !== expected.machineId
-                || machine.installationId !== expected.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey
-                || Buffer.from(machine.installationPublicKey).toString('base64url') !== expected.installationEd25519Pk
+                || machine.installationId !== expected.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey
+                || Buffer.from(machine.installationMlDsa65PublicKey).toString('base64url') !== expected.installationMlDsa65Pk
                 || Buffer.from(machine.installationXWingPublicKey).toString('base64url') !== expected.installationXWingPk) {
                 throw new ManagedMachineError('enrollment_retired');
             }

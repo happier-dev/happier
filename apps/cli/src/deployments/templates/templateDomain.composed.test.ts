@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
@@ -7,11 +10,22 @@ import { readHomeRequestArtifactReference } from '../homeRequestBody.testkit';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { delimiter, join } from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { createActionExecutor, type ActionExecutorContext, DeploymentTemplateInstantiateInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema,
-    DeploymentActionInputSchemasV1, DeploymentDomainHeaderV1Schema, DeploymentDomainMachineTopologyV1Schema,
-    DeploymentChildRpcV1Schema, ProjectDeploymentDefaultsOutputV1Schema, HomeConnectionDescriptorV1Schema,
-    deploymentDomainObservationProofPayloadV1, signMachineInstallationProof, FeaturesResponseSchema,
-    DeploymentDomainAddAdmissionInputV1Schema, ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol';
+import {
+  createActionExecutor,
+  type ActionExecutorContext,
+  DeploymentTemplateInstantiateInputV1Schema,
+  DeploymentEnvironmentCreateIntentInputV1Schema,
+  DeploymentActionInputSchemasV1,
+  DeploymentDomainHeaderV1Schema,
+  DeploymentDomainMachineTopologyV1Schema,
+  DeploymentChildRpcV1Schema,
+  ProjectDeploymentDefaultsOutputV1Schema,
+  HomeConnectionDescriptorV1Schema,
+  deploymentDomainObservationProofPayloadV1,
+  FeaturesResponseSchema,
+  DeploymentDomainAddAdmissionInputV1Schema,
+  ArtifactJsonUpdateHttpInputV1Schema,
+} from '@happier-dev/protocol';
 import { PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -19,8 +33,10 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeReviewedActionChildHttpProofV1,
-    verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeReviewedActionChildHttpProofV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -205,7 +221,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
                     effectActionId: 'deployments.domains.add', target: { kind: 'machine', machineId },
                     installationId: identity.installationId, requestId: 'template-domain-root', method: 'POST', path, body,
                     reviewedChild: proof, signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? ''),
-                    publicKey: identity.publicKey });
+                    publicKey: readInstallationMlDsa65PublicKey(identity) });
                 if (!signedDomainChild || admission === 'denied Domain') return { status: 401,
                     data: { error: 'invalid_token', authorizationRefusal: 'deployment_preparation' } };
                 expect(trace).toContain('deployed');
@@ -277,7 +293,7 @@ it.each(['allowed', 'denied Domain', 'occupied Caddy port', 'approved Create rep
             const admitted = rootAuthorization && rootInput && verifyExternalActionMachineRpcRequestV1({ ...execution,
                 authorizationToken: execution.authorization.token, requesterAccountContext: execution.authorization.requesterAccountContext,
                 event: SOCKET_RPC_EVENTS.CALL, method: call.method, requestId: call.requestId, params: call.params,
-                signature: execution.machineSignature, publicKey: identity.publicKey })
+                signature: execution.machineSignature, publicKey: readInstallationMlDsa65PublicKey(identity) })
                 && doesDeploymentChildInputMatchRootV1({ rootInput, rootActionId: rootAuthorization.binding.actionId,
                     rootRequestId: rootAuthorization.binding.requestId,
                     rootBinding: rootAuthorization.binding, rootPreparationAdmission: rootAuthorization.binding.deploymentPreparationAdmission,

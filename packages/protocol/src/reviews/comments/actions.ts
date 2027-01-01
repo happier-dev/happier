@@ -32,16 +32,16 @@ import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContent
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkflowSessionScopeV1Schema, type WorkflowSessionScopeV1 } from '../../workflows/workflowSessionScopeV1.js';
+import { MachineInstallationStatementSignatureSchema } from '../../machines/identity/installationKeySchemas.js';
 import { reviewFindingSeverityGroup } from '../reviewFindingSeverityGroup.js';
+export { REVIEW_COMMENT_PRINCIPAL_HEADER_V1 } from '../../actions/externalActionHttpTransportV1.js';
 export { isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1 } from '../../workflows/workflowSessionScopeV1.js';
 
 export const REVIEW_COMMENT_ACTION_IDS_V1 = Object.freeze(ACTION_ID_FAMILIES_V1.review_comments);
 
-export const REVIEW_COMMENT_PRINCIPAL_HEADER_V1 = 'x-happier-review-comment-principal' as const;
-
 export const ReviewCommentPrincipalProofV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  alg: z.literal('ed25519-machine-installation-v1'),
+  alg: z.literal('ml-dsa-65-machine-installation-v1'),
   machineId: z.string().check(z.trim(), z.minLength(1)),
   installationId: z.string().check(z.trim(), z.minLength(1)),
   issuedAt: z.number().check(z.int(), z.nonnegative()),
@@ -49,7 +49,7 @@ export const ReviewCommentPrincipalProofV1Schema = lazyZodSchema(() => z.strictO
   method: z.enum(['GET', 'POST', 'PATCH']),
   path: z.string().check(z.trim(), z.minLength(1)),
   bodySha256Base64Url: z.string().check(z.trim(), z.minLength(1)),
-  signatureBase64Url: z.string().check(z.trim(), z.minLength(1)),
+  signatureBase64Url: MachineInstallationStatementSignatureSchema,
 }));
 export type ReviewCommentPrincipalProofV1 = z.infer<typeof ReviewCommentPrincipalProofV1Schema>;
 

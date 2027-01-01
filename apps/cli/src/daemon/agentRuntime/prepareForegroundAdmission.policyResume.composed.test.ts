@@ -1,12 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { join } from 'node:path';
 
 import type { OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { configuration } from '@/configuration';
@@ -239,7 +239,7 @@ describe('foreground resume under organization policy', () => {
       const homeServerIdentityId = 'srv_guest_home';
       const guest = { token: accountToken('guest'), encryption: null };
       const custodian = { token: accountToken('custodian'), encryption: null };
-      const installation = tweetnacl.sign.keyPair();
+      const installation = installationKeyPairFixture();
       const attribution = { accountId: 'guest', serverId, machineId, installationId: 'installation' };
       const boundary = { machineId, daemonToken: custodian.token, isHomeCurrent: () => true,
         getObservedServerIdentityId: () => homeServerIdentityId,

@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { SignKeyPair } from 'tweetnacl';
@@ -10,7 +11,6 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ApprovalExecutionV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AutomationDefinitionListResponseSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReportActionInputV1Schema,
     PluginAvailabilityMaterializationsReportActionOutputV1Schema, PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
@@ -86,7 +86,7 @@ it('enrolls generic failure and success observers after a real Home-admitted Clo
     // The installation key file is the OS boundary, not a substitute for the
     // server-issued authorization or the private reviewed-child proof.
     const installation = { version: 1 as const, createdAt: 1,
-        installationId: machine.installationId, publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+        installationId: machine.installationId, publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'),
         privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);

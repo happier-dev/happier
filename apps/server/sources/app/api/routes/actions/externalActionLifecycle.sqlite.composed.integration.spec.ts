@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -14,7 +15,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { createCliWorkflowRunStorage } from '../../../../../../cli/src/session/actions/workflowRunStorage';
 import { resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import * as currentMachineInstallation from '../../../../../../cli/src/daemon/identity/currentMachineInstallation';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
@@ -46,11 +47,11 @@ describe('installed Session signed lifecycle scope', () => {
 
     async function fixture(actionId: 'session.stop' | 'session.archive' | 'session.unarchive' | 'session.open' | 'discussion.second_opinion.start' | 'review.start' | 'review.new_round' | 'review.prepare_round' | 'review.settle_round' | 'usage.recap.compose' | 'usage.recap.export' | 'usage.recap.deliver' | 'usage.coach.dismiss' | 'usage.coach.snooze' | 'usage.coach.apply' | 'usage.coach.undo' | 'artifact.get' | 'action.operations.cancel' | 'scm.commit.create', installed = true, sessionTarget = false, projectDirectory?: string, guest = false) {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'fixture', platform: 'linux',
                 happyCliVersion: '0.3.0', homeDir: '/fixture', happyHomeDir: '/fixture' })), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: keys.publicKey } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: keys.publicKey } });
         // A guest's own Session on the owner's Machine is signed for the guest.
         const requester = guest ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : account;
         if (guest) await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: requester.id,
@@ -264,7 +265,7 @@ describe('installed Session signed lifecycle scope', () => {
         expect(await f.verifyRequest('GET', `/v2/sessions/${f.root.id}`, undefined,
             f.root.id, 'session.transcript.get', 'session.transcript.get')).toBeNull();
         // Cross-person negative: another Account's installation key cannot sign under the requester's Review token.
-        const foreignKeys = nacl.sign.keyPair();
+        const foreignKeys = installationKeyPairFixture();
         expect(await verifyExternalActionDomainExecutionRequest({
             authorizationToken: f.authorization.token,
             effectActionId: 'review.start',

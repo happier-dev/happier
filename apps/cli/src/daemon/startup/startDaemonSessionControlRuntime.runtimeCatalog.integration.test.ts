@@ -1,7 +1,11 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
@@ -80,9 +84,8 @@ import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profil
 import { ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectAdmittedManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, ManagedPolicyCensusInputV1Schema, MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, decodeManagedPolicyProofV1, managedPolicyDigestV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, ManagedPolicyCensusInputV1Schema, MANAGED_POLICY_PROOF_HEADER, decodeManagedPolicyProofV1, managedPolicyDigestV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedControllerIntentReportV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { AgentProviderBindingAdapter, AgentSessionRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -214,7 +217,6 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -2531,7 +2533,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
         let childInput: unknown;
         let childReached = false;
-        const creationGuest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(75));
+        const creationGuest = installationKeyPairFixture(new Uint8Array(32).fill(75));
         let creationAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
         let creationCodecMaterial: { type: 'dataKey'; machineKey: Uint8Array } | undefined;
         const childCodecKeys: Uint8Array[] = [];
@@ -2577,7 +2579,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     authorizationToken: 'root-machines.managed.acquire', effectActionId: 'machines.managed.acquire',
                     target: { kind: 'machine', machineId }, installationId: installation.installationId,
                     requestId: 'codec-machines.managed.acquire', method: 'POST', path, body,
-                    publicKey: installation.publicKey, signature,
+                    publicKey: readInstallationMlDsa65PublicKey(installation), signature,
                 })).toBe(true);
             }
             // Home's installation-signed policy endpoints authenticate the
@@ -2668,7 +2670,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
                     expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: 'private-root',
                         effectActionId: 'machines.managed.acquire', target: rootTarget, installationId: installation.installationId,
-                        requestId: 'private-acquire', method: 'POST', path, body, publicKey: installation.publicKey, signature })).toBe(true);
+                        requestId: 'private-acquire', method: 'POST', path, body, publicKey: readInstallationMlDsa65PublicKey(installation), signature })).toBe(true);
                 }
                 if (!request.envelope.requestId) throw new Error('Expected a setup request identity');
                 const binding = { serverIdentityId: homeId, accountId: requesterAccountId,
@@ -2920,14 +2922,14 @@ describe('startDaemonSessionControlRuntime', () => {
             const wakeTarget = { homeId, managedId: enrolled.id, enrolledMachineId: enrolled.enrolledMachineId!,
                 expectedIntentRevision: enrolled.intentRevision, controller: enrolled.controller,
                 origin: { kind: 'finite-command' as const, actionRequestId: 'private-finite' }, reason: 'admitted-work' as const };
-            const guest = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+            const guest = installationKeyPairFixture(new Uint8Array(32).fill(44));
             const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-finite-root', binding: {
                 accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: requesterMode,
                 serverIdentityId: homeId, machineId: 'private-guest', installationId: 'guest-installation', actionId: sealedSend ? 'session.message.send' : 'projects.prepare',
                 requestId: 'private-finite', target: { kind: 'machine', machineId: 'private-guest' },
                 requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'manage',
                 ...(sealedSend ? { machineRuntimeDemand: 'required' } : {}),
-            }, managedFiniteWake: { target: wakeTarget, installationPublicKey: installation.publicKey,
+            }, managedFiniteWake: { target: wakeTarget, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
                 installationXWingPublicKey: await readInstallationXWingPublicKey(installation) } });
             const guestCarrier = sealExternalActionRequesterAccountContextV1({ authorization: root, credentials: await encodeRequesterCredentials(bob), accountProofKeys: resolveAccountProofKeys(bob),
                 purpose: { kind: 'external_action' }, ...installationRecipientFixture(guest), randomBytes: tweetnacl.randomBytes,
@@ -3482,7 +3484,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 activationFailures.push(body);
                 const proof = decodeManagedPolicyProofV1(String(options?.headers?.[MANAGED_POLICY_PROOF_HEADER]));
                 expect(proof?.purpose).toEqual({ kind: 'accepted-input-start', target: wakeTarget });
-                expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof, publicKey: installation.publicKey })).toBe(true);
+                expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof, publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
                 return { status: 200, data: { ok: true, didFail: true } };
             }
             if (path.endsWith('/report-intent')) {
@@ -3516,7 +3518,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const census = ManagedPolicyCensusInputV1Schema.parse(body);
                 expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: policyController.machineId,
                     installationId: installation.installationId, accountId: machine.custodianAccountId, managedPolicyCensus: { homeId } },
-                    proof: census.proof, publicKey: installation.publicKey })).toBe(true);
+                    proof: census.proof, publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
                 policyCensusReads += 1;
                 return { status: 200, data: { machines: exposePolicy ? [projectPolicyMachine(), ...cleanupPeers] : [], targets: [],
                     retentionContinuations: admittedRetention?.managedId === machine.id ? [admittedRetention] : [] } };
@@ -3545,7 +3547,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         resourceDigest: managedPolicyDigestV1('resource', opaqueCleanup ? null : machine.resource),
                         purposeDigest: managedPolicyDigestV1('purpose', admission.purpose) });
                     expect(proof && verifyMachineInstallationProof({ payload: proof.payload, proof: proof.proof,
-                        publicKey: installation.publicKey })).toBe(true);
+                        publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
                     if (opaqueCleanup) machine = ManagedMachineV1Schema.parse({ ...machine, intentRevision: machine.intentRevision + 1 });
                 }
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({ machine: projectPolicyMachine(),

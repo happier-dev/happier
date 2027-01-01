@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionModelSelectionV1Schema} from '@happier-dev/protocol/providers/selection/v1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -288,7 +288,7 @@ describe('session resume and fork routing through the Home and Account boundary'
         setSession(sessionId, { active: false,
             metadata: metadata.MetadataSchema.parse({ path: '/tmp', host: 'guest.local', machineId, flavor: 'claude', claudeSessionId: 'native-session' }) });
         const machine = { ...machineFixtures.createPlainMachineRowFixture({ id: machineId, accountId: 'machine-owner' }), accessClass: 'full' as const,
-            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') };
         const originalHttp = respondHttp;
         let opened = false;
         let brokerAvailable = false;
@@ -309,7 +309,7 @@ describe('session resume and fork routing through the Home and Account boundary'
             if (path === `/v1/machines/${machineId}`) return Response.json({ machine });
             if (path === '/v1/actions/session.open/execution-authorization') {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                return Response.json({ v: 1, token: 'home-resume-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: Buffer.from(machine.installationPublicKey, 'base64') }, machine.installationId!), binding: {
+                return Response.json({ v: 1, token: 'home-resume-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: Buffer.from(machine.installationMlDsa65PublicKey, 'base64url') }, machine.installationId!), binding: {
                     serverIdentityId, accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
                     actionId: 'session.open', requestId: request.envelope.requestId, target: { kind: 'machine', machineId },
                     machineId, installationId: machine.installationId, custodianAccountId: 'machine-owner',

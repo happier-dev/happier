@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { machineMetadataKeysFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -689,7 +690,7 @@ describe('plugin install approval Artifact rejoin', () => {
       publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
       contentRoot: deriveAccountContentRootV2(machineKey),
     } : null;
-    const installationPublicKey = Buffer.from(installation.publicKey, 'base64url');
+    const installationMlDsa65PublicKey = Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url');
     const installationKeys = machineRowKeysFixture(installation, installation.installationId);
     const machineContentKey = new Uint8Array(32).fill(13);
     const machineContent = {
@@ -697,7 +698,7 @@ describe('plugin install approval Artifact rejoin', () => {
         encryptionKey: machineContentKey, encryptionVariant: 'dataKey',
       } : { encryptionMode: 'plain' }).encodeStored({
         host: 'Saved Home receiver', platform: process.platform, happyCliVersion: 'test',
-        homeDir: root, happyHomeDir, ...machineMetadataKeysFixture(installation.publicKey),
+        homeDir: root, happyHomeDir, ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(installation)),
       }),
       dataEncryptionKey: encryption?.type === 'dataKey' ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
         purpose: 'machine',
@@ -722,7 +723,7 @@ describe('plugin install approval Artifact rejoin', () => {
       // This command includes the person's --yes decision. The real issuer,
       // rather than a schema-shaped terminal grant, supplies that authority.
       ...(entry === 'cold-dev' ? {} : { authentication: 'present_user' as const }),
-      installationId: installation.installationId, installationPublicKey, machineStoredContent: machineContent,
+      installationId: installation.installationId, installationMlDsa65PublicKey, machineStoredContent: machineContent,
       dispatch: async (packet, { signal }) => {
         const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
         expect(request.executionAuthorization?.binding.accountEncryptionMode).toBe(accountMode);

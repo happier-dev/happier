@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '../../actions/externalActionApi.js';
@@ -23,7 +23,7 @@ it('seals and opens requester custody only for the receiver a Backup configure r
     actionId: 'deployments.backups.configure', requestId: 'backup-request', requestEnvelopeDigest: 'A'.repeat(43), target,
     environmentId: 'environment', deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', rootInput),
   } });
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const credentials = { token: 'person-private' };
   const purpose = (machineId: string) => {
     const params = { homeId, machineId };

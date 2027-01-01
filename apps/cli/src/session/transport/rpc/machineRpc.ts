@@ -501,7 +501,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
         id?: unknown;
         kind?: 'persistent' | 'ephemeral_session_runner';
         installationId?: string | null;
-        installationPublicKey?: unknown;
+        installationMlDsa65PublicKey?: unknown;
         installationXWingPublicKey?: unknown;
         installationKeySelfBindingV1?: unknown;
         operationProtocolCapabilities?: unknown;
@@ -581,7 +581,7 @@ async function resolveMachineRpcContentCodec(params: Readonly<{
       : {}),
   });
   return { codec, access, accessClass, kind: actualMachineKind, installationId: raw?.installationId,
-    installationPublicKey: raw?.installationPublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
+    installationMlDsa65PublicKey: raw?.installationMlDsa65PublicKey, installationXWingPublicKey: raw?.installationXWingPublicKey,
     installationKeySelfBindingV1: raw?.installationKeySelfBindingV1,
     machineRpcAuthorization: requesterHeaders?.ok ? requesterHeaders.machineRpcAuthorization : undefined,
     operationProtocolCapabilities: raw?.operationProtocolCapabilities,

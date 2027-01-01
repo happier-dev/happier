@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -19,7 +21,6 @@ import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol';
 
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -448,7 +449,7 @@ describe('Account Data for an API-token root', () => {
     const machineKey = new Uint8Array(32).fill(31);
     const contentPublicKey = encodeBase64(tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey);
     const wrappingSecret = new Uint8Array(32).fill(9);
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(5));
     const installationId = 'installation';
     const { requesterHttpProjection: _stub, ...wire } = tokenRoot('e2ee');
     const series = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;

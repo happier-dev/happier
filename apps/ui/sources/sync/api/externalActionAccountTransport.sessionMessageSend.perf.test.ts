@@ -27,7 +27,7 @@ import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/m
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 as ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
-import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture, installationKeyPairFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { standardCleanup } from '@/dev/testkit';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -96,7 +96,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
 
   if (options?.authorizationAccountMode && options.authorizationAccountMode !== mode) {
     const authPath = `POST /v1/actions/${ACTION_ID}/execution-authorization`;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(51));
     homes.answer(serverId, authPath, {
       select: (body) => {
         const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -138,7 +138,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
         active: true,
         activeAt: Date.now(),
         installationId: liveInstallationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         managedMachineRef,
         access: {
           role: 'manage',
@@ -149,7 +149,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
       }),
     }),
     installationId: liveInstallationId,
-    installationPublicKey: boundary.machine.installationPublicKey,
+    installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
     managedMachineRef,
   };
 
@@ -172,10 +172,7 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
   }
 
   if (options?.publishOwnMachine) {
-    const installedKeyBase64Url = encodeBase64(
-      Uint8Array.from(Buffer.from(boundary.machine.installationPublicKey!, 'base64')),
-      'base64url',
-    );
+    const installedKeyBase64Url = boundary.machine.installationMlDsa65PublicKey!;
     await publishMachineInventoryForTest(scope, [
       createMachineFixture({
         id: machineId,
@@ -183,8 +180,8 @@ async function setupSessionSendHome(name: string, options?: Readonly<{
         activeAt: Date.now(),
         storageMode: resourceMode,
         installationId: options.staleInstallationId ?? liveInstallationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
-        metadata: createMachineMetadataFixture({ installationPublicKey: installedKeyBase64Url }),
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
+        metadata: createMachineMetadataFixture(machineMetadataKeysFixture(installedKeyBase64Url)),
         managedMachineRef,
         access: {
           role: 'manage',
@@ -444,10 +441,7 @@ it('keeps live currentness (once), execution-authorization, and own-computer key
     execute: () => ({ status: 'accepted', localId: 'local-e2ee-datakey' }),
   });
 
-  const installedKeyBase64Url = encodeBase64(
-    Uint8Array.from(Buffer.from(boundary.machine.installationPublicKey!, 'base64')),
-    'base64url',
-  );
+  const installedKeyBase64Url = boundary.machine.installationMlDsa65PublicKey!;
   await publishMachineInventoryForTest(scope, [
     createMachineFixture({
       id: machineId,
@@ -455,8 +449,8 @@ it('keeps live currentness (once), execution-authorization, and own-computer key
       activeAt: Date.now(),
       storageMode: 'e2ee',
       installationId,
-      installationPublicKey: boundary.machine.installationPublicKey,
-      metadata: createMachineMetadataFixture({ installationPublicKey: installedKeyBase64Url }),
+      installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
+      metadata: createMachineMetadataFixture(machineMetadataKeysFixture(installedKeyBase64Url)),
       managedMachineRef: null,
       access: {
         role: 'manage',
@@ -497,7 +491,7 @@ it('keeps live currentness (once), execution-authorization, and own-computer key
       activeAt: Date.now(),
       storageMode: 'e2ee',
       installationId,
-      installationPublicKey: boundary.machine.installationPublicKey,
+      installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
       metadata: createMachineMetadataFixture({}),
       managedMachineRef: null,
       access: {
@@ -554,9 +548,8 @@ it('still runs readOwnSignInExecutorKeyPin before sealing/posting when activeCon
   const machineId = 'machine-active-root';
   const installationId = 'inst-active-root';
   const sessionId = 'session-active-root';
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(64));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(64));
   const xWingPublicKey = installationXWingPublicKeyFixture(keys.publicKey);
-  const pubBase64 = encodeBase64(keys.publicKey);
   const pubBase64Url = encodeBase64(keys.publicKey, 'base64url');
   let bindSelfSeal = false;
 
@@ -566,14 +559,14 @@ it('still runs readOwnSignInExecutorKeyPin before sealing/posting when activeCon
         ...createPlainMachineRowFixture({ id: machineId, accountId: scope.accountId }),
         accessClass: 'full' as const,
         installationId,
-        installationPublicKey: pubBase64,
+        installationMlDsa65PublicKey: pubBase64Url,
         installationXWingPublicKey: encodeBase64(xWingPublicKey, 'base64url'),
         access: { custodian: { accountId: scope.accountId, displayName: 'Owner' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const },
         ...(bindSelfSeal ? {
           installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
             contentRoot,
             randomBytes: getRandomBytes,
-            target: { homeId: serverIdentityId, accountId: scope.accountId, machineId, installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: xWingPublicKey },
+            target: { homeId: serverIdentityId, accountId: scope.accountId, machineId, installationId, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey: xWingPublicKey },
           }),
         } : {}),
       })).json(),
@@ -616,8 +609,8 @@ it('still runs readOwnSignInExecutorKeyPin before sealing/posting when activeCon
       activeAt: Date.now(),
       storageMode: 'e2ee',
       installationId,
-      installationPublicKey: pubBase64,
-      metadata: createMachineMetadataFixture({ installationPublicKey: pubBase64Url }),
+      installationMlDsa65PublicKey: pubBase64Url,
+      metadata: createMachineMetadataFixture(machineMetadataKeysFixture(pubBase64Url)),
       access: { role: 'manage', custodian: { accountId: scope.accountId, displayName: 'Owner' }, resourceMode: 'e2ee', accessState: 'ready' },
     }),
   ]);

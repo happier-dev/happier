@@ -1,7 +1,6 @@
-import { machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { initialMachineMetadata, refreshMachineMetadataForCurrentDaemon } from './metadata';
 import { MachinePublishedMetadataV1Schema, StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -69,14 +68,14 @@ describe('initialMachineMetadata', () => {
     const current = { ...initialMachineMetadata, displayName: 'Build box' };
     const fields = { host: current.host, platform: current.platform, happyCliVersion: current.happyCliVersion,
       homeDir: current.homeDir, happyHomeDir: current.happyHomeDir, happyLibDir: current.happyLibDir,
-      ...machineMetadataKeysFixture(tweetnacl.sign.keyPair().publicKey) };
+      ...machineMetadataKeysFixture(installationKeyPairFixture().publicKey) };
     const published = refreshMachineMetadataForCurrentDaemon(current, fields);
     expect(MachinePublishedMetadataV1Schema.parse(published)).toMatchObject({ displayName: 'Build box',
-      installationPublicKey: fields.installationPublicKey, installationXWingKeyFingerprint: fields.installationXWingKeyFingerprint });
+      installationKeyFingerprint: fields.installationKeyFingerprint, installationXWingKeyFingerprint: fields.installationXWingKeyFingerprint });
     expect(refreshMachineMetadataForCurrentDaemon(published, fields)).toBe(published);
-    const reinstalled = { ...fields, ...machineMetadataKeysFixture(tweetnacl.sign.keyPair().publicKey) };
+    const reinstalled = { ...fields, ...machineMetadataKeysFixture(installationKeyPairFixture().publicKey) };
     expect(refreshMachineMetadataForCurrentDaemon(published, reinstalled)).toMatchObject({
-      installationPublicKey: reinstalled.installationPublicKey, installationXWingKeyFingerprint: reinstalled.installationXWingKeyFingerprint });
+      installationKeyFingerprint: reinstalled.installationKeyFingerprint, installationXWingKeyFingerprint: reinstalled.installationXWingKeyFingerprint });
   });
   it('reads the fallback host name when metadata is consumed, not at module load', () => {
     const hostname = vi.spyOn(os, 'hostname').mockReturnValue('renamed-host.local');

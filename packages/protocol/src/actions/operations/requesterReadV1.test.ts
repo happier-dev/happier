@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../externalActionExecutionAuthorization.js';
@@ -8,8 +8,8 @@ import { openManagedControllerActionCodecV1 } from '../../sessions/creation/sess
 import { executeRequesterActionOperationV1, readRequesterActionOperationV1, readRequesterOperationAddressV1, readRequesterOperationRequestV1 } from './requesterReadV1.js';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from './actionIdsV1.js';
 
-const executor = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
-const substitute = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
+const executor = installationKeyPairFixture(new Uint8Array(32).fill(51));
+const substitute = installationKeyPairFixture(new Uint8Array(32).fill(52));
 
 function mintResponse(actionId: string, body: ExternalActionExecutionAuthorizationRequestV1, delivered: typeof executor, mintedMode: 'plain' | 'e2ee' = 'e2ee', named = {}) {
   return {

@@ -1,10 +1,14 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
-  type ExternalActionTargetV1 } from '@happier-dev/protocol/actions';
+import {
+  encodeExternalActionResolvedTargetV1,
+  type ExternalActionTargetV1,
+} from '@happier-dev/protocol/actions';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -73,12 +77,12 @@ const createSession = async (accountId: string, machineId?: string) => (await db
   encryptionMode: 'plain', metadata: JSON.stringify(machineId ? { machineId, host: 'controller', path: '/repo' } : { t: 'plain', v: {} }), agentState: null } })).id;
 
 async function createMachine(accountId: string) {
-  const keys = tweetnacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, metadataVersion: 1,
     metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), daemonState: null, daemonStateVersion: 0,
-    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+    installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
   return { id: machine.id, installationId: machine.installationId!, keys };
 }
 

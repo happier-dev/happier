@@ -43,7 +43,7 @@ describe('Project definition Actions through the UI executor', () => {
         } });
         // The real Action root discovers custody before retaining the own-Machine RPC path.
         const machine = { ...createPlainMachineRowFixture({ id: workspace.machineId, accountId: 'alice' }),
-            installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+            installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         harness.answer(serverId, '/v1/machines', { body: [machine] });
         harness.answer(serverId, 'GET /v1/machines/machine', { body: { machine } });
         // These cases exercise direct guarded editor outcomes, not Ask-first's mounted continuation.

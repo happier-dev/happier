@@ -118,7 +118,7 @@ it('connects the person’s browser from the Machine page without a Session, on 
     const [serverId, serverUrl, accountId] = ['srv_machine_navigation', 'https://machine-navigation.example.test', 'owner'];
     await prepareSessionDraftPersistenceStorage();
     const machine = createHydratedPlainMachineFixture({ id: 'navigation-machine', accountId, machine: { active: true, activeAt: Date.now(),
-        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() } });
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() } });
     const http = createHomeHubArtifactHttpBoundary(accountId, undefined, {
         machines: [createPlainMachineRowFixture({ id: machine.id, accountId, machine })],
     });

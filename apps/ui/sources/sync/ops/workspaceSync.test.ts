@@ -112,10 +112,10 @@ const features = {
     },
 };
 
-const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
 /** The controller as its Home lists it, with the installation key a reviewed Action seals to. */
 const controllerRow = () => createPlainMachineRowFixture({ id: 'machine-controller', accountId: 'workspace-sync-account',
-    machine: createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey }) });
+    machine: createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationMlDsa65PublicKey }) });
 
 describe('workspace sync UI operations', () => {
     let actionServerId: string;
@@ -455,7 +455,7 @@ describe('workspace sync UI operations', () => {
         ['settles', { endpoints: [{ workspaceRefId: 'workspace-beta', status: 'applied' as const }] }],
         ['carries the refusal of', null],
     ] as const)('%s a conflict on a computer somebody shared as this person\'s signed request', async (_label, resolution) => {
-        const shared = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, access: {
+        const shared = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationMlDsa65PublicKey, access: {
             custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
         getStorage().setState({ machines: { [shared.id]: shared }, machineListByServerId: { [actionServerId]: [shared] } });
         if (resolution) machineRpcWithServerScope.mockResolvedValueOnce(resolution);
@@ -475,7 +475,7 @@ describe('workspace sync UI operations', () => {
         ['disable', { enabled: false }], ['enable', { enabled: true }], ['flush', { status }], ['terminate', { terminated: true }],
     ] as const)('sends %s of a link on a computer somebody shared as this person\'s signed request', async (operation, receipt) => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, access: {
+        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationMlDsa65PublicKey, access: {
             custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
         getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [actionServerId]: [machine] } });
         const actionId = `workspace.sync.relationship.${operation}` as const;
@@ -495,7 +495,7 @@ describe('workspace sync UI operations', () => {
     ] as const)('settles a conflict on %s that a tool on another computer asked for, when the person approves it', async (_controller, method) => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const shared = method === 'workspace.sync.conflict.resolve';
-        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, ...(shared ? { access: {
+        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationMlDsa65PublicKey, ...(shared ? { access: {
             custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } } : {}) });
         getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [actionServerId]: [machine] } });
         machineRpcWithServerScope.mockResolvedValueOnce({ endpoints: [{ workspaceRefId: 'workspace-beta', status: 'applied' }] });
@@ -528,7 +528,7 @@ describe('workspace sync UI operations', () => {
         // The person allowed Agents to settle conflicts; for this conflict nobody was asked.
         accountActionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workspace.sync.conflict.resolve': ['agent'] } });
         getStorage().getState().applySettingsLocal({ actionsSettingsV1: ActionsSettingsV1Schema.parse(accountActionsSettings) });
-        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, access: {
+        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationMlDsa65PublicKey, access: {
             custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
         getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [actionServerId]: [machine] } });
         machineRpcWithServerScope.mockResolvedValueOnce(theirAnswer);

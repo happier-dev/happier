@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -52,10 +52,10 @@ it.each([
 ] as const)('uses the privately admitted $actor $kind requester for a contributed Action presence child', async ({ actor, kind }) => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const requester = actor === 'owner' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId: owner.id, installationId, installationPublicKey: Uint8Array.from(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
+        id: randomUUID(), accountId: owner.id, installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'owner-machine', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), active: true,
@@ -71,7 +71,7 @@ it.each([
     if (kind === 'terminal') {
         const callerMachineId = randomUUID();
         await createTrustedMachineInstallation({ accountId: requester.id, machineId: callerMachineId,
-            installationId: randomUUID(), keyPair: tweetnacl.sign.keyPair() });
+            installationId: randomUUID(), keyPair: installationKeyPairFixture() });
         requesterToken = await createMachineTerminalTokenForTests({ accountId: requester.id, machineId: callerMachineId });
     } else {
         requesterToken = await auth.createToken(requester.id, undefined, { signIn: { none: "readiness" }, kind, authority: 'present_user' });

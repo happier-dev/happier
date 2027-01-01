@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import nacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -61,7 +62,7 @@ async function createdComputer() {
       const xwing = { installationId: installed.installationId,
         installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') };
       const envelope = sealManagedCreationActionCodecV1({ authorization: parent, actionId, continuation, envelope: base, material,
-        recipient: { ...xwing, machineId, installationPublicKey: installed.publicKey },
+        recipient: { ...xwing, machineId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed) },
         kem: recipient.installationXWing.kem, randomBytes: nacl.randomBytes });
       const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child', binding: {
         ...frame, custodianAccountId: accountId, machineId, installationId: installed.installationId, accountEncryptionMode: 'e2ee',

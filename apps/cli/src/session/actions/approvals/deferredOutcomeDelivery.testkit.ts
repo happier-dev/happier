@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect } from 'vitest';
-import nacl from 'tweetnacl';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -18,7 +18,7 @@ export async function createDeferredOutcomeDeliveryBoundary(input: Readonly<{
   readReceiver(): Pick<ReturnType<typeof createActionExecutor>, 'replayApprovedApprovalRequest'>;
 }>) {
   const currentness = await createRequesterCurrentnessSocketHarness();
-  const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
   const retained = new Map<string, ReturnType<typeof SessionMessageContentSchema.parse>>();
   const admittedInputs: ReturnType<typeof UserMessageSchema.parse>[] = [];
   const delivered = new Set<string>();
@@ -63,7 +63,7 @@ export async function createDeferredOutcomeDeliveryBoundary(input: Readonly<{
   return { currentness, installation, machineAdmissionTransport, admittedInputs, delivered, replayArtifacts,
     readMachineAdmissionRequests: () => machineAdmissionRequests,
     machine: { id: input.machineId, kind: 'persistent', active: true, installationId: 'installation',
-      installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: encodeBase64(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       storageMode: 'plain', access: { custodian: { accountId: input.accountId, displayName: 'Owner' }, role: 'manage',
         resourceMode: 'plain', accessState: 'ready' } },
     readRetainedContent: (localId: string) => retained.get(localId),

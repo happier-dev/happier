@@ -78,7 +78,7 @@ describe('daemon Session visual Account-policy admission', () => {
           ...context,
           runtimeAccountId: 'owner',
           serverIdentityId: 'srv_visual',
-          signExternalActionApprovalInput: () => 'a'.repeat(86),
+          signExternalActionApprovalInput: () => 'a'.repeat(4_412),
         });
         return { execute: (id, actionInput, context) => executor.execute(id, actionInput, withOwner(context)),
           prepare: (id, actionInput, context, options) => executor.prepare(id, actionInput, withOwner(context), options) };

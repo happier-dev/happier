@@ -470,7 +470,7 @@ describe("eventRouter payloads (protocol container)", () => {
                 daemonStateVersion: 1,
                 dataEncryptionKey: null,
                 installationId: "install-1",
-                installationPublicKey: new Uint8Array([1, 2, 3]),
+                installationMlDsa65PublicKey: new Uint8Array([1, 2, 3]),
                 contentPublicKeyFingerprint: "content-public-key-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 replacedByMachineId: "m-current",
                 replacedAt: new Date(2),
@@ -490,7 +490,7 @@ describe("eventRouter payloads (protocol container)", () => {
         expect(UpdateContainerSchema.safeParse(payload).success).toBe(true);
         expect(payload.body).toEqual(expect.objectContaining({
             installationId: "install-1",
-            installationPublicKey: Buffer.from([1, 2, 3]).toString("base64"),
+            installationMlDsa65PublicKey: Buffer.from([1, 2, 3]).toString("base64"),
             contentPublicKeyFingerprint: "content-public-key-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             replacedByMachineId: "m-current",
             replacedAt: new Date(2).getTime(),

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -6,7 +8,6 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDiscussionParticipantLaunchSaltV1, discussionParticipantLaunchTagV1,
   projectDiscussionModelParticipantDisplayV1, projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -19,7 +20,7 @@ import * as owner from './installedWorkflowActionAuthorization';
 afterEach(() => vi.restoreAllMocks());
 
 it('continues the admitted Session leaf with its exact child, requester and installed source proof', async () => {
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const caller = { kind: 'session' as const, sessionId: 'leaf-session', starterDepth: 2, turnDepth: 3 };
   const attribution = { requestRef: 'original-input', requester: { serverId: 'home', accountId: 'requester' },
     persona: { serverId: 'home', sessionId: 'origin-session' }, origin: null };
@@ -73,7 +74,7 @@ it.each([
   ['ended', 401, { error: 'invalid_token' }],
   ['valid', 200, { ok: true }],
 ] as const)('asks Home before each step of a setup that a token started, and begins none once it has ended (token %s)', async (state, status, data) => {
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const actionId = 'machines.setup.apply', runId = 'run', requestId = 'run/setup-1/0';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'person', tokenEpoch: 7 })).toString('base64url')}.signature`;
   const target = { kind: 'machine' as const, machineId: 'computer' };
@@ -104,7 +105,7 @@ it.each([
 });
 
 it.each(['plain', 'e2ee', 'foreign receiver'] as const)('uses the committed Workflow invocation for one requester-owned Session start (%s)', async mode => {
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const accountEncryptionMode = mode === 'e2ee' ? 'e2ee' : 'plain';
   const actionId = 'session.spawn_new';
   const requestId = 'run/launch/0';

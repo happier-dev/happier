@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 const ioMock = vi.hoisted(() => vi.fn());
@@ -42,9 +42,9 @@ describe('createMachineSocketTransport', () => {
 
     it('includes installation identity fields in machine-scoped socket auth when provided', async () => {
         const installationPublicKey = Buffer.from(
-            tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32)).publicKey,
+            installationKeyPairFixture(new Uint8Array(32)).ed25519PublicKey,
         ).toString('base64url');
-        const installationProofSignature = Buffer.from(new Uint8Array(64)).toString('base64url');
+        const installationProofSignature = Buffer.from(new Uint8Array(3309)).toString('base64url');
         const { createMachineSocketTransport } = await import('./createMachineSocketTransport');
 
         createMachineSocketTransport({
@@ -55,7 +55,7 @@ describe('createMachineSocketTransport', () => {
             installationPublicKey,
             installationProof: {
                 version: 1,
-                algorithm: 'ed25519',
+                algorithm: 'ml-dsa-65',
                 signature: installationProofSignature,
             },
             env: {},
@@ -69,7 +69,7 @@ describe('createMachineSocketTransport', () => {
                 installationPublicKey,
                 installationProof: {
                     version: 1,
-                    algorithm: 'ed25519',
+                    algorithm: 'ml-dsa-65',
                     signature: installationProofSignature,
                 },
             }),

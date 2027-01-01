@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Server } from 'socket.io';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1, bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionHttpErrorSchema, ExternalActionResponseEnvelopeV1Schema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionDaemonDispatchRequest } from '@happier-dev/protocol/actions';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -48,12 +48,12 @@ async function createActionRelayFixture(options: Readonly<{
 }>) {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const installationId = crypto.randomUUID();
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        installationId: options.withoutInstallation ? null : installationId, installationPublicKey: keys.publicKey,
+        installationId: options.withoutInstallation ? null : installationId, installationMlDsa65PublicKey: keys.publicKey,
         active: options.active ?? false,
         ...(options.withoutCapabilityPublication ? {} : {
             operationProtocolCapabilitiesRevision: 1,

@@ -1,14 +1,14 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { invokeHostAdmittedSignedReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createExternalActionSourceMachineRpcExecution, readExternalActionSourceMachineRpcSigner } from './externalActionExecutionAuthorization';
 
-const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(71));
 const target = { kind: 'machine' as const, machineId: 'guest' };
 const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'approved-spawn', binding: {
   serverIdentityId: 'srv_home', accountId: 'member', authentication: { kind: 'account', tokenEpoch: 2 },

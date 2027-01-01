@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
@@ -16,7 +17,7 @@ import {
 } from "@happier-dev/protocol";
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
 
 import { machinesRoutes } from "./machinesRoutes";
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
@@ -129,7 +130,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
                     Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
                 ),
                 installationId: "installation-1",
-                installationPublicKey: new Uint8Array([1, 2, 3]),
+                installationMlDsa65PublicKey: new Uint8Array([1, 2, 3]),
                 contentPublicKeyFingerprint: "sensitive-fingerprint",
                 replacedByMachineId: "machine-2",
                 active: false,
@@ -288,7 +289,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
         // the activation's persisted, activation-signed claim, never as a bare
         // Session id the Home could author.
         const activationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
-        const installationSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
+        const installationSigning = installationKeyPairFixture(new Uint8Array(32).fill(2));
         const activationSigningPublicKey = encodeBase64(activationSigning.publicKey, "base64url");
         const artifact = { product: "happier-runner", version: "0.3.0", target: "linux-x64", sha256: "c".repeat(64) } as const;
         const claim = signRunnerClaimV1({
@@ -312,7 +313,7 @@ describe("machinesRoutes API-token admission (integration)", () => {
                 },
                 installation: {
                     installationId: "installation-1",
-                    publicKey: encodeBase64(installationSigning.publicKey, "base64url"),
+                    publicKey: encodeBase64(installationSigning.ed25519PublicKey, "base64url"), mlDsa65PublicKey: encodeBase64(installationSigning.publicKey, "base64url"),
                     installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
                         payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: "installation-1", machineId: "runner-1", accountId: account.id },

@@ -1,3 +1,9 @@
+import { machineRegistrationKeys } from "../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { AutomationTriggerIdSchema, AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
@@ -22,14 +28,14 @@ import {
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
-import { createManagedPolicyCensusProofV1, MANAGED_PENDING_ACQUISITIONS_HEADER_V1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import { MANAGED_PENDING_ACQUISITIONS_HEADER_V1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1, type ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { claimTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64, encodeHex } from 'privacy-kit';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -45,8 +51,10 @@ import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/mac
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { db } from '@/storage/db';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 import * as inTxModule from '@/storage/inTx';
@@ -120,10 +128,10 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             }));
         const verified = await auth.verifyToken(hostToken);
         if (!verified?.signIn?.id) throw new Error('Expected a recorded controller sign-in');
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             signInId: verified.signIn.id, active: true, accessClass: 'full', installationId: randomUUID(),
-            installationPublicKey: keys.publicKey, pluginMaterializationRevision: 1n,
+            installationMlDsa65PublicKey: keys.publicKey, pluginMaterializationRevision: 1n,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
             ...(content ? { metadata: 'encrypted-controller', dataEncryptionKey: sealMachineKey(content.publicKey) } : {
                 metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux' }),
@@ -239,7 +247,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
 
         async function guest() {
             const pair = tweetnacl.box.keyPair();
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machineId = randomUUID();
             const installationId = randomUUID();
             const xwing = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
@@ -249,7 +257,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             const claimSecret = claimBytes.toString('base64url');
             const installationBindingCandidate = tagMachineInstallationPairingCandidateV1({
                 candidate: { v: 1, machineId, installationId,
-                    installationEd25519Pk: encodeProtocolBase64(keys.publicKey, 'base64url'),
+                    installationMlDsa65Pk: encodeProtocolBase64(keys.publicKey, 'base64url'),
                     installationXWingPk: encodeProtocolBase64(xwing.publicKey, 'base64url') },
                 pairingSecret: secret, terminalPublicKey: pair.publicKey,
             });
@@ -338,8 +346,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
                 dataEncryptionKey: encodeBase64(sealMachineKey(contentBinding.contentPublicKey)),
                 contentPublicKey: encodeBase64(contentBinding.contentPublicKey), contentPublicKeySig: encodeBase64(contentBinding.contentPublicKeySig),
             } : { metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux' }),
-                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }), installationId, installationPublicKey: encodeProtocolBase64(guest.keys.publicKey, 'base64url'),
-                installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: id, installationId,
+                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }), installationId, ...machineRegistrationKeys(guest.keys),
+                installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(guest.keys), machineId: id, installationId,
                     accountId: f.account.id, ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : {}) }, privateKey: overrides.invalidProof ? tweetnacl.sign.keyPair().secretKey : guest.keys.secretKey }),
                 ...(overrides.managedEnrollment === null ? {} : { managedEnrollment: overrides.managedEnrollment ?? f.correlation }) } });
     }
@@ -754,7 +762,7 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
             const xwing = await createXWingDraft11Recipient(randomBytes(32));
             const approver = await signMachineInstallationBindingV1({
                 payload: { v: 1, homeId, ...controller,
-                    installationEd25519Pk: Buffer.from(publicKey).toString('base64url'),
+                    installationMlDsa65Pk: Buffer.from(publicKey).toString('base64url'),
                     installationXWingPk: Buffer.from(xwing.publicKey).toString('base64url') },
                 // The rotated Account fixture uses seed + 12 for its replacement recovery key.
                 recoverySecret: new Uint8Array(32).fill(seed + 12), accountMlDsa65Pk: mlDsa65Pk, randomBytes,
@@ -799,16 +807,16 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
 
         const installationId = randomUUID();
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const xwing = await createXWingDraft11Recipient(randomBytes(32));
         const expected = { v: 1 as const, homeId, accountId, machineId, installationId,
-            installationEd25519Pk: Buffer.from(keys.publicKey).toString('base64url'),
+            installationMlDsa65Pk: Buffer.from(keys.publicKey).toString('base64url'),
             installationXWingPk: Buffer.from(xwing.publicKey).toString('base64url') };
         const installationBinding = signMachineInstallationBindingV3({
-            payload: expected, approver, approverEd25519SecretKey: f.installationKeys.secretKey });
+            payload: expected, approver, approverInstallationSecretKey: f.installationKeys.secretKey, signMessage: signMachineInstallationMessage });
         const issued = await f.signed(path, { ...f.correlation, restrictedEnrollment: { kind: 'issue-machine', installationBinding,
             installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: rotatedRoot, randomBytes, restricted: true,
-                target: { homeId, accountId, machineId, installationId, installationPublicKey: keys.publicKey,
+                target: { homeId, accountId, machineId, installationId, installationMlDsa65PublicKey: keys.publicKey,
                     installationXWingPublicKey: xwing.publicKey } }) } });
         expect(issued.statusCode, issued.body).toBe(200);
         const { token } = issued.json<{ token: string }>();
@@ -826,8 +834,8 @@ describe('managed guest pairing by a terminal-paired Full controller', () => {
         const registered = await f.app.inject({ method: 'POST', url: '/v1/machines', headers: headers(token), payload: {
             id: machineId, metadata: 'encrypted-guest', dataEncryptionKey: encodeBase64(dataEncryptionKey),
             installationDataEncryptionKey: encodeBase64(installationDataEncryptionKey), installationBinding, installationId,
-            installationPublicKey: expected.installationEd25519Pk, installationXWingPublicKey, contentPublicKeyFingerprint,
-            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId, accountId,
+            ...machineRegistrationKeys(keys), installationXWingPublicKey, contentPublicKeyFingerprint,
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(keys), machineId, installationId, accountId,
                 installationXWingPublicKey, contentPublicKeyFingerprint }, privateKey: keys.secretKey }),
             managedEnrollment: f.correlation,
         } });

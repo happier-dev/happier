@@ -1,14 +1,16 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { Server } from 'socket.io';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     ExternalActionDaemonDispatchRequestSchema, createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1,
@@ -51,12 +53,12 @@ describe('Home-signed Environment metadata reads', () => {
     async function fixture(accountId?: string, telemetryEventsEnabled = false) {
         const account = accountId ? await db.account.findUniqueOrThrow({ where: { id: accountId } })
             : await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const metadata = MachinePublishedMetadataV1Schema.parse({ host: 'Domain reader', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/reader', happyHomeDir: '/home/reader/.happier' });
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            active: true, lastActiveAt: new Date(), installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            active: true, lastActiveAt: new Date(), installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         async function content(kind: string) {

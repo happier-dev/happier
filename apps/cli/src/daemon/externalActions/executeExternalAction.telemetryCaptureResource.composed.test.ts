@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -86,10 +86,10 @@ it.each([['worktree', 'endpoints', 'retained producer'], ['environment', 'endpoi
     const databaseTarget = { kind: 'worktree', accountId: requesterId, installationId, projectKey: 'billing-api',
         workspace: { serverId: serverIdentityId, machineId, workspaceId: 'selected-folder', rootPath: '/project' },
         source: { kind: 'service', serviceId: 'postgres', variable: 'DATABASE_URL' } } satisfies DatabaseWorktreeTargetV1;
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     if (view === 'queries') {
         const identity = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({
-            version: 1, installationId, createdAt: 1, publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+            version: 1, installationId, createdAt: 1, publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(installation.secretKey).toString('base64url'),
         });
         onTestFinished(() => { identity.mockRestore(); });

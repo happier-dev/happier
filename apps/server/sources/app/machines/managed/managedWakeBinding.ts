@@ -30,7 +30,7 @@ const WAKE_MACHINE_SELECT = {
     accountId: true,
     kind: true,
     installationId: true,
-    installationPublicKey: true,
+    installationMlDsa65PublicKey: true,
     active: true,
     lastActiveAt: true,
     revokedAt: true,
@@ -187,7 +187,7 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     const machineIds = [...new Set([...guestIds, ...rows.flatMap(row => row.controllerMachineId ? [row.controllerMachineId] : [])])];
     const machines: WakeMachine[] = [];
     if (dialect === 'postgres') machines.push(...await tx.$queryRawUnsafe<WakeMachine[]>(
-        `SELECT m."id", m."accountId", m."kind", m."installationId", m."installationPublicKey",
+        `SELECT m."id", m."accountId", m."kind", m."installationId", m."installationMlDsa65PublicKey",
                 m."active", m."lastActiveAt", m."revokedAt", m."replacedByMachineId", m."replacedAt",
                 jsonb_build_object('status', a."status") AS "account"
          FROM "Machine" m

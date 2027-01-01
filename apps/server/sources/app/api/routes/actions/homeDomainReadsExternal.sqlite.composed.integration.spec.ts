@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -34,13 +37,16 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
-    computeExternalActionRequestEnvelopeDigestV1, type ExternalActionRequestEnvelopeV1,
-    bindExternalActionExecutionAuthorizationHttpPathV1, encodeExternalActionResolvedTargetV1,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema, signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  type ExternalActionRequestEnvelopeV1,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  encodeExternalActionResolvedTargetV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { SESSION_CAPABILITIES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
@@ -895,16 +901,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
             devinCredentialBoundary.sendThrows = sendThrows;
             devinCredentialBoundary.cancellationUnsupported = 'control' in delivery && delivery.control === 'unsupported';
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const installation = {
                 version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
-                publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
+                publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
             };
             const machineAccount = firstFollowUp === 'guest Project'
                 ? await db.account.create({ data: { encryptionMode: 'plain' } }) : owner;
             const followUpMachine = firstFollowUp ? await db.machine.create({ data: {
                 id: randomUUID(), accountId: machineAccount.id, active: true,
-                installationId: installation.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                installationId: installation.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'follow-up-fixture', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',
@@ -5251,11 +5257,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
 
             const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
             await connectFixture(installed.id, installedCanary);
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const installationId = randomUUID();
             const machine = await db.machine.create({ data: {
                 id: randomUUID(), accountId: installed.id, installationId,
-                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'signed-agent-fixture', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier',

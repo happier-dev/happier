@@ -1039,7 +1039,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
     const { servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
     const controllerAccess = {
-      installationPublicKey: encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url'),
+      installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(),
       custodian: { accountId: teamPreset ? foreign.accountId : scope.accountId },
     };
     const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'Sandbox', choices: {} };

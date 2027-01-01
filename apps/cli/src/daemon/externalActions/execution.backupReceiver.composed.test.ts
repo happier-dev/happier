@@ -1,4 +1,5 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -20,7 +21,7 @@ import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdo
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import * as installationStore from '@/daemon/identity/store';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -82,10 +83,10 @@ it.each([
   const rpcMethod = getActionSpec(child.action).bindings?.rpcMethod;
   if (!rpcMethod) throw new Error('Setup must expose its production Machine RPC binding');
   const method = `${machineId}:${rpcMethod}`;
-  const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-  const receiverKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+  const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(11));
+  const receiverKeys = installationKeyPairFixture(new Uint8Array(32).fill(13));
   const installation = { version: 1 as const, installationId: `${machineId}-installation`, createdAt: 1,
-    publicKey: encodeBase64(receiverKeys.publicKey, 'base64url'), privateKey: encodeBase64(receiverKeys.secretKey, 'base64url') };
+    publicKey: encodeBase64(receiverKeys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(receiverKeys.secretKey, 'base64url') };
   vi.spyOn(currentInstallation, 'readCurrentMachineInstallation').mockResolvedValue({ machineId, identity: installation });
   const operations = createHostActionOperationRuntime({ machineId, serverId: homeId, resolveAccountId: async () => 'bob',
     custodyBinding: { serverId: homeId, installationId: installation.installationId } });

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -14,7 +15,6 @@ import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
 import { McpServer } from "@modelcontextprotocol/server";
 import { markRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1008,7 +1008,7 @@ describe('canonical Session creation admission', () => {
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
     const settings = accountSettingsParse({ memoryUpkeepInNewBots: false });
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const custodyHome = await mkdtemp(join(tmpdir(), 'managed-trigger-custody-'));
     const targetHome = await mkdtemp(join(tmpdir(), 'managed-trigger-target-'));
     onTestFinished(async () => { await rm(custodyHome, { recursive: true, force: true }); await rm(targetHome, { recursive: true, force: true }); });
@@ -1028,7 +1028,7 @@ describe('canonical Session creation admission', () => {
     const publishedMachine = createPlainPublishedMachineFixture({
       ...machineSnapshot,
       installationId: 'installation-1',
-      installationPublicKey: Buffer.from(signing.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(signing.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(signing.publicKey).toString('base64url'),
       operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3, 4] } },
     });
     readOtherHomeRoute.mockImplementation(async url => {

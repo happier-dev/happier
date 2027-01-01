@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -71,7 +73,7 @@ import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerTeamCredentialProviderBrokerRoutes } from './providerBrokerRoutes';
 import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialResourceRoutes';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -564,18 +566,18 @@ describe('Team credential Provider broker admission', () => {
                     poolIncarnation: group.id }),
             } });
         }
-        const brokerInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const brokerInstallation = installationKeyPairFixture(new Uint8Array(32).fill(19));
         const brokerRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(61));
-        const workerInstallation = tweetnacl.sign.keyPair();
+        const workerInstallation = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         await db.machine.update({ where: { accountId_id: { accountId: fixture.requester.id, id: fixture.worker.id } }, data: {
-            installationId, installationPublicKey: new Uint8Array(workerInstallation.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(workerInstallation.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });
         await db.machine.update({ where: { accountId_id: { accountId: fixture.custodian.id, id: fixture.broker.id } }, data: {
-            installationPublicKey: new Uint8Array(brokerInstallation.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(brokerInstallation.publicKey),
             installationXWingPublicKey: Uint8Array.from(brokerRecipient.publicKey),
             operationProtocolCapabilities: {
                 irohMachineEndpoint: { protocolVersions: [1], endpointId: '2'.repeat(64) },
@@ -849,7 +851,7 @@ describe('Team credential Provider broker admission', () => {
                     const secondBroker = await db.machine.create({ data: {
                         id: `second-broker-${fixture.custodian.id}`, accountId: fixture.custodian.id, metadata: '{}',
                         kind: 'persistent', active: true, operationProtocolCapabilitiesRevision: 1,
-                        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20)).publicKey),
+                        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture(new Uint8Array(32).fill(20)).publicKey),
                         installationXWingPublicKey: Uint8Array.from((await createXWingDraft11Recipient(new Uint8Array(32).fill(62))).publicKey),
                         operationProtocolCapabilities: {
                             irohMachineEndpoint: { protocolVersions: [1], endpointId: '3'.repeat(64) },
@@ -3863,7 +3865,7 @@ describe('Team credential Provider broker admission', () => {
                 authoringCommitment: Buffer.alloc(32, 12).toString('base64url'),
                 launchManifestCommitment: Buffer.alloc(32, 13).toString('base64url'),
                 endpointFactsProof: {
-                    installationSignature: Buffer.alloc(64, 15).toString('base64url'),
+                    installationSignature: Buffer.alloc(3_309, 15).toString('base64url'),
                 },
                 agentTargetKey: application.agentTargetKey,
                 machineContentKeyBinding: null,

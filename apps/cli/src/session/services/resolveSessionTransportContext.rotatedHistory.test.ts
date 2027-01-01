@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -1351,8 +1352,8 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       onTestFinished(installAxiosFastifyAdapter({ app: f.home.app, origin: f.home.origin, restoreSignedRequests: true }));
       const { default: tweetnacl } = await import('tweetnacl');
       const { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } = await import('@happier-dev/protocol/actions/externalActionApi');
-      const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
-      const keys = tweetnacl.sign.keyPair();
+      const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
+      const keys = installationKeyPairFixture();
       const installationId = 'installation';
       const requestId = 'signed-title-request';
       const authorizationToken = 'terminal-action-proof';

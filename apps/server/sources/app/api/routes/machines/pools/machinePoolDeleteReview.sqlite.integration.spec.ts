@@ -1,14 +1,17 @@
+import { installationKeyPairFixture } from '../../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { injectJson } from "@/testkit/injectJson";
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import {
-    bindExternalActionExecutionAuthorizationHttpPathV1,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema,
-    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { machinePoolActionEndpointPathV1, openMachinePoolActionOutputV1, MachinePoolWireOutputSchemasV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
@@ -32,10 +35,10 @@ describe('Machine Pool delete consent through the Action and Home (SQLite)', () 
 
     it('accepts signed terminal preparation on the admitted delete transport', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: owner.id, installationId: crypto.randomUUID(),
-            installationPublicKey: Buffer.from(keyPair.publicKey),
+            installationMlDsa65PublicKey: Buffer.from(keyPair.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             metadataVersion: 1, dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

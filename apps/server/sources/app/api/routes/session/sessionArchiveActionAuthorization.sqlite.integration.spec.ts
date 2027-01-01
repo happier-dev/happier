@@ -1,15 +1,19 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import {
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
-    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -333,12 +337,12 @@ afterAll(async () => {
 
 async function createFixture() {
     const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const keyPair = nacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
         id: crypto.randomUUID(), accountId: account.id,
         metadata: encodePlainMachineStoredContent({}), metadataVersion: 1,
         dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-        installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey),
+        installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
     } });
     return { account, machine, keyPair };
 }

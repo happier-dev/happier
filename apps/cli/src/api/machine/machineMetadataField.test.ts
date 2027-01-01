@@ -1,5 +1,5 @@
-import { mutateMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import tweetnacl from 'tweetnacl';
+import { mutateMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MachineMetadataSchema, type Machine } from '../types';
@@ -51,7 +51,7 @@ describe('Machine metadata field publication', () => {
     const port = createMachineMetadataFieldPort({ machineId: machine.id, readMachine: async () => machine, updateMetadata });
     const snapshot = await port.read();
     if (snapshot.status !== 'ready') throw new Error(`Expected ready metadata, got ${snapshot.status}`);
-    snapshot.metadata.installationPublicKey = 'bad-key';
+    snapshot.metadata.installationKeyFingerprint = 'bad-key';
     await expect(port.compareAndSwap({ metadata: snapshot.metadata, expectedMetadataVersion: snapshot.metadataVersion }))
       .rejects.toMatchObject({ retryable: false });
     expect(updateMetadata).not.toHaveBeenCalled();

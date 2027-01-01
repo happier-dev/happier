@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,7 +9,6 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -115,9 +115,9 @@ describe('Private hosted preset enrollment', () => {
                 await expect(admitHostedPresetSandbox({ job })).resolves.toMatchObject({ machine: { id: managedId }, replayed: true });
             }
             expect(await db.hostedSandboxLease.count({ where: { managedMachineId: managedId } })).toBe(0);
-            const installationPublicKey = deriveEd25519KeyPair(randomBytes(32)).publicKey;
+            const installationMlDsa65PublicKey = installationKeyPairFixture(randomBytes(32)).publicKey;
             const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
-            const installation = { installationId: randomUUID(), installationEd25519Pk: base64(installationPublicKey),
+            const installation = { installationId: randomUUID(), installationMlDsa65Pk: base64(installationMlDsa65PublicKey),
                 installationXWingPk: base64(guestRecipient.publicKey) };
             const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: installation.installationId });
             const nativeResource = { sandboxId: 'exact-native-guest' };
@@ -147,7 +147,7 @@ describe('Private hosted preset enrollment', () => {
             const { receiptSignature: _receiptSignature, ...body } = receipt;
             const { installationBinding, installation: { installationId } } = receipt;
             const enroll = (privateReceipt = receipt) => {
-                const request = { job, managedId, nativeResource, installationPublicKey,
+                const request = { job, managedId, nativeResource, installationMlDsa65PublicKey,
                     privateProvision: { arm, scheduledFor: scheduledAt, receipt: privateReceipt } };
                 return inTx(tx => enrollHostedPresetSandboxInTx(tx, request));
             };

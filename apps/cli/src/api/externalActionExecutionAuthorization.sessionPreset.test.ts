@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -89,9 +89,9 @@ it.each([
   ['plain', 'preset'], ['e2ee', 'preset'], ['plain', 'hidden'], ['e2ee', 'hidden'], ['plain', 'offline'],
 ] as const)('dispatches %s Session spawn when the target is %s', async (mode, targetState) => {
   const presetBacked = targetState === 'preset';
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(79));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(79));
   const controller = { machineId: 'hidden-controller', installationId: 'controller-installation' };
-  const controllerAccess = { custodian: { accountId: 'company' }, installationPublicKey: encodeBase64(keys.publicKey, 'base64url') };
+  const controllerAccess = { custodian: { accountId: 'company' }, installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') };
   const acquisition = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId: 'srv_home', id: 'team-preset', revision: 3 }, controller });
   const target = { kind: 'machine' as const, machineId: controller.machineId };
   const input = SessionSpawnNewInputV2Schema.parse({ executionTarget: { serverId: 'srv_home', machineId: target.machineId },

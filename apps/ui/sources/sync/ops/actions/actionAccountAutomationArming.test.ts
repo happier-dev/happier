@@ -1,3 +1,5 @@
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -7,7 +9,6 @@ import { createHostedChannelsArmingSigningInputV1 } from '@happier-dev/protocol/
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { DeploymentBrokerEnrollmentPackageV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import {
@@ -77,7 +78,7 @@ async function fixture() {
         armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae', presetId: 'preset',
     };
     const selector = { kind: 'teamController', accountId, machineId: 'machine', installationId: 'installation' } as const;
-    const controller = deriveEd25519KeyPair(new Uint8Array(32).fill(24));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(24));
     const contentRoot = deriveAccountContentRootV2(recoverySecret);
     const installation = { homeId, accountId, machineId: selector.machineId, installationId: selector.installationId };
     const unsignedScope = { ...expectedScope, v: 1, resources: [], capability: 'restrictedEnrollmentAndFirstRun',
@@ -199,13 +200,13 @@ describe('scoped Account Automation arm preparation', () => {
         const ownerAccountId = kind === 'personal-device' ? accountId : 'controller';
         const ownerSecret = kind === 'personal-device' ? recoverySecret : new Uint8Array(32).fill(54);
         const ownerProof = kind === 'personal-device' ? requesterBinding : await enrolledBinding(ownerAccountId, ownerSecret);
-        const signer = deriveEd25519KeyPair(new Uint8Array(32).fill(49));
+        const signer = installationKeyPairFixture(new Uint8Array(32).fill(49));
         const opener = await createXWingDraft11Recipient(new Uint8Array(32).fill(50));
         opener.secretKey.fill(0);
         const controller = { machineId: 'machine', installationId: 'installation' };
         const installation = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId, accountId: ownerAccountId, ...controller,
-                installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(signer.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(opener.publicKey, 'base64url') },
             recoverySecret: ownerSecret, accountMlDsa65Pk: ownerProof.binding.mlDsa65Pk, randomBytes,
         });

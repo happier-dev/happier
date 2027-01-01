@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -12,7 +15,6 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
     ExternalActionRequestEnvelopeV1Schema, ExternalActionDaemonDispatchRequestSchema,
     createExternalActionDaemonDispatchResponse, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindDiscussionActionHttpRequestV1, discussionActionHttpWireInputSchemaV1, type DiscussionActionIdV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -24,7 +26,7 @@ import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/
 import { buildItemSharesKvKeyV1, type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/discussions/secondOpinion';
 import { ArtifactAccessGrantSetInputV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
@@ -798,9 +800,9 @@ describe('signed Account Discussion HTTP admission', () => {
                 expect(omittedTarget.statusCode, omittedTarget.body).toBe(401);
             }
             const forged = makeProof(body);
-            forged.proof = signMachineInstallationProof({ privateKey: tweetnacl.sign.keyPair().secretKey,
+            forged.proof = signMachineInstallationProof({ privateKey: installationKeyPairFixture().secretKey,
                 payload: buildSessionActionChildCreationProofPayloadV1({ machineAdmission, sourceExecution: forged.sourceExecution, body }) });
-            const own = makeProof(body), otherComputer = tweetnacl.sign.keyPair();
+            const own = makeProof(body), otherComputer = installationKeyPairFixture();
             const fromOtherComputer = (installationId: string): SessionActionChildCreationProofV1['sourceExecution'] => {
                 const { method, requestId, params, externalActionExecution } = own.sourceExecution;
                 return { ...own.sourceExecution, externalActionExecution: { ...externalActionExecution, installationId,

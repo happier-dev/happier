@@ -1,13 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import {
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   ExternalActionExecutionAuthorizationV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 as action } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -18,7 +18,7 @@ afterEach(() => vi.restoreAllMocks());
 it('lists shared folders on the selected Home for the original Session requester', async () => {
   const actionId = action.list;
   const target = { kind: 'machine' as const, machineId: 'serving-machine' };
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const serverHttpBaseUrl = 'https://shared-folders.test';
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-admission', binding: {
     accountId: 'requester', custodianAccountId: 'installer', authentication: { kind: 'account', tokenEpoch: 0 },

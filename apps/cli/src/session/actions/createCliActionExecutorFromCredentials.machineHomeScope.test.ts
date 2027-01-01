@@ -1,9 +1,8 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -41,9 +40,9 @@ it.each([
             },
         });
         if (actionId === 'machines.reboot') {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machine = { id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                installationId: extra.expectedInstallationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                installationId: extra.expectedInstallationId, installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
             // Reboot's original-Account admission uses Home before the daemon receives it.

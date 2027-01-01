@@ -1,3 +1,5 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { Server } from 'socket.io';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { forwardRpcCall } from '@/app/api/socket/rpc/forwardRpcCall';
@@ -17,8 +19,11 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { buildBotTemplateMachineSetupPlanInputV1, prepareBotTemplateSetupV1 } from '@happier-dev/protocol/bots/templates/templateSetupV1';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    encodeReviewedActionChildHttpProofV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  encodeReviewedActionChildHttpProofV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -33,7 +38,6 @@ import { db } from '@/storage/db';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
@@ -433,7 +437,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                     effectActionId, reviewedChildAdmission: reviewedChild });
                 expect(response.json()).toEqual({ sources });
                 const unsigned = await f.app.inject({ method: 'POST', url: request.path, payload: resolve,
-                    headers: { ...headers, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'A'.repeat(86) } });
+                    headers: { ...headers, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: 'A'.repeat(4412) } });
                 expect(unsigned.statusCode).toBe(401);
                 expect(unsigned.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
                 // The generic reviewed-child owner binds the signed child action; role labels are descriptive.
@@ -593,7 +597,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             expect(refused.statusCode).toBe(403);
             const invalidProof = await f.app.inject({ method: 'POST', url: path,
                 headers: { authorization: `Bearer ${f.presentUserToken}` }, payload: { ...buildRequest(f.account.id),
-                    installationProof: { ...buildRequest(f.account.id).installationProof, signature: 'A'.repeat(86) } } });
+                    installationProof: { ...buildRequest(f.account.id).installationProof, signature: 'A'.repeat(4412) } } });
             expect(invalidProof.statusCode).not.toBe(200);
             for (const payload of [
                 buildRequest(f.account.id, { ...workflowActionOrigin, runId: randomUUID() }),

@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { randomBytes } from 'node:crypto';
@@ -574,7 +574,7 @@ describe('daemon.externalSessions.link.ensure (integration)', () => {
       readCredentialsMock.mockResolvedValue(otherCredentials);
       setActiveAccountSettingsSnapshot({ ...requesterSettings, scopeKey: resolveAccountSettingsScopeKey(otherCredentials) });
       const { configuration } = await import('@/configuration');
-      const installation = nacl.sign.keyPair();
+      const installation = installationKeyPairFixture();
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
         v: 1, token: 'fixture-authorization', binding: {
           accountId: 'account-1', custodianAccountId: 'account-1', serverIdentityId: 'fixture-home',

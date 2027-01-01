@@ -1,5 +1,6 @@
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { verifyRunnerConsentV1, type RunnerConsentV1 } from "@happier-dev/protocol/ephemeralRunner/consent";
+import type { RunnerConsentV1 } from "@happier-dev/protocol/ephemeralRunner/consent";
+import { verifyRunnerConsentV1, verifyRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { type RunnerReadinessV1 } from "@happier-dev/protocol/ephemeralRunner/readiness";
 import { RunnerActivationReviewV1Schema, type RunnerActivationReviewV1 } from "@happier-dev/protocol/ephemeralRunner/review";
 import { RunnerClaimV1Schema, RunnerEndpointFactsV1Schema } from "@happier-dev/protocol/ephemeralRunner/endpoint";
@@ -10,7 +11,6 @@ import {
 } from "@happier-dev/protocol/ephemeralRunner/progress";
 import {
     RunnerActivationProgressUpdateV1Schema,
-    verifyRunnerActivationProgressUpdateV1,
     type RunnerActivationProgressUpdateV1,
 } from "@happier-dev/protocol/ephemeralRunner/progressProof";
 
@@ -137,7 +137,7 @@ function verifyProgressUpdateForRow(row: Pick<ActivationRow, "id" | "sessionId" 
             creatorTokenEpoch: row.creatorTokenEpoch,
             phase: parsed.data.payload.phase,
         },
-        installationPublicKey: claim.data.payload.installation.publicKey,
+        installationMlDsa65PublicKey: claim.data.payload.installation.mlDsa65PublicKey,
     });
 }
 

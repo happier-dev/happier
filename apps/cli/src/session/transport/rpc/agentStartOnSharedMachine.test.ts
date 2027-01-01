@@ -1,8 +1,8 @@
 import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -54,18 +54,18 @@ afterEach(() => { home.get.mockReset(); home.post.mockReset(); });
 async function createInstallation() {
   const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient('srv_home', 'alice', 72, randomBytes);
   if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Expected the enrolled owner');
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(3));
   const recipient = await createXWingDraft11Recipient(randomBytes(32));
   const installationId = 'alice-installation';
-  const installationPublicKey = Buffer.from(signing.publicKey).toString('base64url');
+  const installationMlDsa65PublicKey = Buffer.from(signing.publicKey).toString('base64url');
   const installationXWingPublicKey = Buffer.from(recipient.publicKey).toString('base64url');
   const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
     accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes,
     payload: { v: 1, homeId: 'srv_home', accountId: 'alice', machineId: 'alice-machine', installationId,
-      installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+      installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
   if (!installationBinding) throw new Error('Expected the signed installation');
   return { signing, xWing: { recipient, kem: await loadXWingDraft11() },
-    published: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+    published: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding,
       custodianRecipient: { recipientEd25519Pk, signedXWingRecipient } } };
 }
 
@@ -127,7 +127,7 @@ it.each([
       ...(mode === 'e2ee' ? { contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint } : {}) }),
       accountScopedWriteV2At: 1 } };
     return { status: 200, data: { machine: { storageMode: 'plain', id: 'alice-machine', kind: 'persistent', active: true, revokedAt: null,
-      replacedByMachineId: null, installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.signing.publicKey), accessClass: 'full', access,
+      replacedByMachineId: null, installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.signing.publicKey, 'base64url'), accessClass: 'full', access,
       dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))) } } };
   });
   const asked: unknown[] = [];
@@ -214,7 +214,7 @@ it.each([
   const source = mode === 'e2ee' ? {
     machineId: 'source-machine',
     installationId: 'source-installation',
-    privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey,
     origin: { v: 1 as const, caller: agent, sourceTurnId: 'source-turn', callerPermissionMode: null, requestId: 'start-on-share' },
   } : undefined;
   const start = (placeSessionId?: string) => dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,

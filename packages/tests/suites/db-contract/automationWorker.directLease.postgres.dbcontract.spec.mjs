@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { createHash, randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
@@ -51,12 +52,12 @@ it.each(['retained', 'other-machine', 'released', 'omitted-deadline'])(
         const identity = await readOrCreateInstallationIdentity();
         expect((await readCurrentMachineInstallation())?.machineId).toBe(machineId);
         await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}',
-            installationId: identity.installationId, installationPublicKey: Buffer.from(identity.publicKey, 'base64url') } });
+            installationId: identity.installationId, installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(identity.privateKey, 'base64url')) } });
         const runMachineId = scenario === 'other-machine' ? randomUUID() : machineId;
         const runInstallationId = scenario === 'other-machine' ? randomUUID() : identity.installationId;
         if (runMachineId !== machineId) await db.machine.create({ data: { id: runMachineId, accountId: account.id,
             metadata: '{}', installationId: runInstallationId,
-            installationPublicKey: Buffer.from(identity.publicKey, 'base64url') } });
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(identity.privateKey, 'base64url')) } });
         const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: account.id }, select: automationAccountCurrentnessSelect,
         }));
@@ -219,7 +220,7 @@ it.each(['deleted', 'live'])('reclaims accepted Automation custody after causal 
         const identity = await readOrCreateInstallationIdentity();
         await db.machine.createMany({ data: [machineId, otherMachineId].map(id => ({ id, accountId: account.id,
             metadata: '{}', installationId: id === machineId ? identity.installationId : randomUUID(),
-            installationPublicKey: Buffer.from(identity.publicKey, 'base64url') })) });
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(identity.privateKey, 'base64url')) })) });
         const definition = { version: 1, blocks: [{ kind: 'wait', id: 'answer',
             document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } }] };
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1,

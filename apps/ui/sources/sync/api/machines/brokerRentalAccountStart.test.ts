@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,7 +10,6 @@ import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
@@ -102,7 +102,7 @@ async function start(presetLaunch?: typeof sshPreset, approval: 'exact' | 'diffe
     const operand = JSON.parse(new TextDecoder().decode(opened));
     const managedId = deriveHomeBrokerRentalManagedIdV1(homeId, accountId, operationId, 0);
     const installation = { installationId: 'test-installation',
-        installationEd25519Pk: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(51)).publicKey, 'base64url'),
+        installationMlDsa65Pk: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(51)).publicKey, 'base64url'),
         installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') };
     const receipt: BrokerRentalReceiptV1 = { v: 1, homeId, brokerId, operationId, managedId, entryDigest: entries[0]!.entryDigest,
         size: 'small', retention: { kind: 'computer', storageMs: 300_000 }, installation };
@@ -252,7 +252,7 @@ it('sends Computer sign-in only to the same installation verified by a second Ap
                     const row = createPlainMachineRowFixture({ id: machineId, accountId });
                     if (registeredInstallation === 'wrong') return Response.json({ machine: { ...row, installationId: 'other-installation' } });
                     return Response.json({ machine: { ...row, installationId: receipt.installation.installationId,
-                        installationPublicKey: encodeBase64(decodeBase64(receipt.installation.installationEd25519Pk, 'base64url')),
+                        installationMlDsa65PublicKey: receipt.installation.installationMlDsa65Pk,
                         installationXWingPublicKey: receipt.installation.installationXWingPk, installationKeySelfBindingV1: selfBinding } });
                 }
                 case '/v1/machines/managed/controller/enrollment-context': {

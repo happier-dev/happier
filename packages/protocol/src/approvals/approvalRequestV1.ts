@@ -14,6 +14,7 @@ import { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema } from './ap
 export { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema, isApprovalRequestV2InFlightStatus, isApprovalRequestV2TerminalStatus, type ApprovalRequestStatus } from './approvalRequestStatus.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { MachineInstallationStatementSignatureSchema } from '../machines/identity/installationKeySchemas.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import { ActionApprovalSchema, resolveActionApprovalFlow } from '../actions/actionApprovalMetadata.js';
@@ -370,7 +371,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   originalActionEnvelope: zMini.optional(ExternalActionRequestEnvelopeSchema),
   /** Private encrypted evidence of the original Account request. */
   proposalKeyEvidence: zMini.optional(ExternalActionRequestEnvelopeV2Schema),
-  externalActionInputSignature: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u))),
+  externalActionInputSignature: z.optional(MachineInstallationStatementSignatureSchema),
   workflowSessionStartDirectory: z.optional(z.string().check(z.minLength(1))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   /** Original host corpus binding; current resource admission remains mandatory. */

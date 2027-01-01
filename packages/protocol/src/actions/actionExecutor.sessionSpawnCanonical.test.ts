@@ -102,7 +102,7 @@ function createExternalSpawnApprovalContext(requestId: string) {
         target,
       },
     },
-    signExternalActionApprovalInput: () => 'a'.repeat(86),
+    signExternalActionApprovalInput: () => 'a'.repeat(4_412),
   };
 }
 
@@ -1354,7 +1354,7 @@ describe('session.spawn_new canonical execution', () => {
 
   it('signs the exact materialized API spawn input persisted for deferred replay', async () => {
     const approvalsCreate = vi.fn(async () => ({ artifactId: 'approval-api-spawn' }));
-    const signExternalActionApprovalInput = vi.fn(() => 'a'.repeat(86));
+    const signExternalActionApprovalInput = vi.fn(() => 'a'.repeat(4_412));
     const executor = createActionExecutor({
       approvalsCreate,
       sessionSpawnNew: vi.fn(),

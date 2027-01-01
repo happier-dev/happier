@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   decodeExternalActionHttpBodyV1,
@@ -23,7 +25,6 @@ import {
   normalizeActionsSettingsV1,
   SessionAwarenessListResultV1Schema,
   wrapApiTokenEncryptionAccessV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -79,7 +80,7 @@ const projectedRoot = (installed: typeof rootMaterial) => ({
   resolveAuthenticatedOwnAccountId: async () => principal.accountId,
 });
 const target = { kind: 'machine' as const, machineId: 'machine-1' };
-const installationIdentity = tweetnacl.sign.keyPair();
+const installationIdentity = installationKeyPairFixture();
 const binding = { serverIdentityId: 'srv_test', accountId: principal.accountId, credentialId,
   actionId: 'action.spec.get', requestId: 'private-read', target };
 

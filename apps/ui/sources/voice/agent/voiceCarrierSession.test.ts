@@ -183,7 +183,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
     const rows = Object.entries(machines).map(([id, partial]) => ({ ...createPlainMachineRowFixture({ id, accountId: 'voice-account' }),
       ...partial as Parameters<typeof createMachineFixture>[0],
       installationId: actionHttpByMachine.get(id)?.machine.installationId,
-      installationPublicKey: actionHttpByMachine.get(id)?.machine.installationPublicKey,
+      installationMlDsa65PublicKey: actionHttpByMachine.get(id)?.machine.installationMlDsa65PublicKey,
       activeAt: (partial as ReturnType<typeof createMachineFixture>).activeAt ?? ((partial as ReturnType<typeof createMachineFixture>).active === false ? 0 : Date.now()),
       metadata: (partial as ReturnType<typeof createMachineFixture>).metadata === null ? null : encodePlainMachineStoredContent({ ...createMachineFixture().metadata, ...(partial as ReturnType<typeof createMachineFixture>).metadata }),
     }));

@@ -1,10 +1,17 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  ExternalActionExecutionAuthorizationV1Schema,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import {
@@ -42,12 +49,12 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'endOtherComputerSig
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
     const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const homeId = await getOrCreateServerIdentityId();
     const machineId = crypto.randomUUID();
     const installationId = crypto.randomUUID();
     await db.machine.create({ data: { id: machineId, accountId: owner.id, signInId: signIn.id,
-        accessClass: lowers ? 'full' : 'restricted', active: true, installationId, installationPublicKey: keys.publicKey,
+        accessClass: lowers ? 'full' : 'restricted', active: true, installationId, installationMlDsa65PublicKey: keys.publicKey,
         metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

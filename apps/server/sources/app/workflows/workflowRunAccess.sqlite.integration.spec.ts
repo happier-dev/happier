@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -248,8 +249,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
 
     it.each(['approve', 'stop', 'source disappears before reclaim'] as const)('parks an exact PR claim until %s', async decision => {
         const { owner, viewer, machine, runId } = await fixture();
-        const keyPair = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const keyPair = installationKeyPairFixture();
+        await db.machine.update({ where: { id: machine.id }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const workflow = { t: 'plain' as const, v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } };
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, workflow, triggerEvidence: null });
         if (recipe.kind !== 'available') throw new Error('Expected the plain Workflow recipe');
@@ -1165,8 +1166,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
 
     async function claimedReport(declared = true, frozenReportName?: string, ownerId?: string) {
         const { owner, viewer, machine, runId, originSession } = await fixture(false, undefined, 'account', ownerId, declared, frozenReportName);
-        const keyPair = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const keyPair = installationKeyPairFixture();
+        await db.machine.update({ where: { id: machine.id }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         await db.automationRunAssignment.update({ where: { runId_machineId: { runId, machineId: machine.id } },
             data: { admittedMachineInstallationId: machine.installationId } });
         const { run } = await claimAutomationRun({ accountId: owner.id, machineId: machine.id,
@@ -1518,13 +1519,13 @@ describe("Workflow Run live Team access (real SQLite)", () => {
 
     it.each(["requester", "restricted", "composed", "composed-ask", "quota"] as const)("stores an assigned Machine's film after the failed Run has settled (%s)", async authKind => {
         const { owner, machine, viewer, runId } = await fixture();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const homeId = await getOrCreateServerIdentityId();
         const signIn = authKind === 'restricted'
             ? await db.accountSignIn.create({ data: { accountId: viewer.id, kind: 'terminal', method: 'approval' } })
             : undefined;
         await db.machine.update({ where: { id: machine.id }, data: {
-            accountId: viewer.id, ...(signIn ? { signInId: signIn.id, accessClass: 'restricted' } : {}), installationPublicKey: new Uint8Array(keyPair.publicKey),
+            accountId: viewer.id, ...(signIn ? { signInId: signIn.id, accessClass: 'restricted' } : {}), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
         } });
         await db.automationRunAssignment.update({ where: { runId_machineId: { runId, machineId: machine.id } },
             data: { admittedMachineInstallationId: machine.installationId, ...(signIn ? {
@@ -2249,9 +2250,9 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const installationId = f.machine.installationId!;
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal', method: 'approval' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id, signInId: signIn.id,
-            accessClass: 'restricted', installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            accessClass: 'restricted', installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const serverIdentityId = await getOrCreateServerIdentityId();
         const token = await auth.createToken(custodian.id, { restrictedMachine: { v: 1, homeId: serverIdentityId,
             machineId: f.machine.id, installationId } }, { kind: 'restricted_machine', authority: 'account_automation',
@@ -2324,10 +2325,10 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const f = await fixture();
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = f.machine.installationId!;
         await db.machine.update({ where: { id: f.machine.id }, data: { accountId: custodian.id,
-            installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         await db.teamMembership.create({ data: { teamId: f.team.id, accountId: f.owner.id, role: 'owner' } });
         await db.team.update({ where: { id: f.team.id }, data: {
             authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'email_password' }] },

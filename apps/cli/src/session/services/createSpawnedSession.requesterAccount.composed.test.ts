@@ -1,8 +1,10 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import axios, { AxiosHeaders } from 'axios';
 import { randomBytes } from 'node:crypto';
-import nacl from 'tweetnacl';
 import { io } from 'socket.io-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createApiSessionSocketStub, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
@@ -11,7 +13,6 @@ import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema, SessionSpawnNewInputV2
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -95,7 +96,7 @@ it.each([
   }
   cancellation = new AbortController();
   const sessionId = `requester-${mode}-${credentialAccountId}-${quietMinutes}-session`;
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   // Socket.IO is the remote Machine boundary used for directory preflight.
   // The published Machine is Plain independently of the requester's Account mode.
   vi.mocked(io).mockImplementation(() => createApiSessionSocketStub({
@@ -394,11 +395,11 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
       sealedStart = sealManagedControllerActionCodecV1({ authorization: minted, restrictedSessionBirth: birth,
         material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) },
         invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-        ...await loadInstallationKeysV1({ installationPublicKey: installed.installationEd25519Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes });
+        ...await loadInstallationKeysV1({ installationMlDsa65PublicKey: installed.installationMlDsa65Pk, installationXWingPublicKey: installed.installationXWingPk }), randomBytes });
       const recoverySecret = randomBytes(32);
       const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
       const recipient = { v: 1 as const, homeId, machineId, installationId, accountId: 'machine-owner',
-        installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk };
+        installationMlDsa65Pk: installed.installationMlDsa65Pk, installationXWingPk: installed.installationXWingPk };
       const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });
       const sealSessionKey = async (key: Uint8Array) => {
         const sealed = paired && await sealMachineInstallationDataKeyEnvelopeV1({ dataKey: key, binding: paired, expected: recipient,
@@ -442,7 +443,7 @@ async function startAsGuest(mode: 'plain' | 'e2ee', options: { signedFirstInput?
       if (path.startsWith('/v2/sessions')) {
         const signature = AxiosHeaders.from(config?.headers).get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER);
         if (!signature || !verifyExternalActionMachineRequestV1({ authorizationToken: 'home-signed-start', effectActionId: 'session.spawn_new',
-          target, installationId, requestId: 'guest-request', publicKey: decodeBase64(installation.publicKey, 'base64url'),
+          target, installationId, requestId: 'guest-request', publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
           method: 'GET', path, signature: String(signature) })) {
           ownerReads.push(path);
           return { status: 404, data: { error: 'Session not found' } };

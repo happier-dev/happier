@@ -1,3 +1,5 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
@@ -107,10 +109,11 @@ describe("Session starts after the Account's recovery key was rotated", () => {
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.accountId, metadata: "{}",
             installationId: installation.installationId,
-            installationPublicKey: Buffer.from(installation.publicKey, "base64url") } });
+            installationPublicKey: Buffer.from(installation.publicKey, "base64url"),
+            installationMlDsa65PublicKey: Buffer.from(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, "base64url"))) } });
         await db.machine.update({ where: { id: machineId }, data: { contentRootUpgradeV1: await createReadyMachineContentRootSlot({
             accountId: account.accountId, machineId, installationId: installation.installationId,
-            installation: { publicKey: Buffer.from(installation.publicKey, "base64url"),
+            installation: { ed25519PublicKey: Buffer.from(installation.publicKey, "base64url"),
                 secretKey: Buffer.from(installation.privateKey, "base64url") },
             currentRecipient: account.currentRecipient,
         }) } });
@@ -462,7 +465,8 @@ describe("Session starts after the Account's recovery key was rotated", () => {
             sessionRoutes(app);
         }, async app => {
             const installation = await readOrCreateInstallationIdentity();
-            const keys = { publicKey: decodeBase64(installation.publicKey, "base64url"), secretKey: decodeBase64(installation.privateKey, "base64url") };
+            const secretKey = decodeBase64(installation.privateKey, "base64url");
+            const keys = { ed25519PublicKey: decodeBase64(installation.publicKey, "base64url"), publicKey: deriveMachineInstallationMlDsa65PublicKey(secretKey), secretKey };
             const machine = await registerLegacyFullMachine(app, {
                 accountId, legacySecret: predecessor.secretKey, installation: { id: installation.installationId, keys },
             });
@@ -549,6 +553,7 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                 const { accountId, rotatedRoot } = await createRotatedE2eeAccount({ seed, beforeRotation: async (ownerId, _retained, predecessorRecipient) => {
                     await db.machine.create({ data: { id: machineId, accountId: ownerId, installationId: installation.installationId,
                         installationPublicKey: Buffer.from(installation.publicKey, "base64url"),
+                        installationMlDsa65PublicKey: Buffer.from(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, "base64url"))),
                         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(predecessorRecipient.publicKey),
                         metadata: encodeBase64(encrypt(machineKey, "dataKey", initialMachineMetadata)),
                         dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "machine", dataKey: machineKey,
@@ -634,11 +639,11 @@ describe("Session starts after the Account's recovery key was rotated", () => {
         const account = await createRotatedE2eeAccount({ seed });
         const homeId = await getOrCreateServerIdentityId();
         const cloudMachine = async (name: string, row: Readonly<{ accessClass?: "restricted"; deploymentAppDeploymentId?: string }> = {}) => {
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const machineId = randomUUID();
             const installationId = `${name}-installation`;
             await db.machine.create({ data: { id: machineId, accountId: account.accountId, metadata: "{}", installationId,
-                installationPublicKey: Buffer.from(installation.publicKey), ...row } });
+                installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey), ...row } });
             await db.managedMachine.create({ data: { homeId, custodianAccountId: account.accountId, enrolledMachineId: machineId,
                 admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: "bound", wakeOnAcceptedMessage: false,
                 launch: { provider: { pluginId: "fixture.compute", localId: "compute" }, schemaVersion: 1, name, choices: {} },
@@ -682,10 +687,10 @@ describe("Session starts after the Account's recovery key was rotated", () => {
 
     it("still refuses a current-format Session key when the named computer is not admitted or not ready", async () => {
         const account = await createRotatedE2eeAccount({ seed: ++accountSeed });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const unreadyMachineId = randomUUID();
         await db.machine.create({ data: { id: unreadyMachineId, accountId: account.accountId, metadata: "{}",
-            installationId: "unready-installation", installationPublicKey: Buffer.from(installation.publicKey) } });
+            installationId: "unready-installation", installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey) } });
         await withAuthenticatedTestApp(sessionRoutes, async app => {
             const birth = (launch: Readonly<{ machineId: string; installationId: string }>) => postCurrentFormatBirth(app, {
                 accountId: account.accountId, contentRoot: account.rotatedRoot, dataKey: new Uint8Array(randomBytes(32)),

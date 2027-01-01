@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -91,7 +91,7 @@ import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit'
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
-const keyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
+const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(8));
 const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) };
 const predecessorPublicKey = nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
 const predecessorCredentials = { token: 'requester-token', encryption: { ...material, publicKey: predecessorPublicKey } };
@@ -667,7 +667,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 expect(config?.headers).toMatchObject({ Authorization: 'Bearer requester-token' });
                 return { status: 200, data: { machine: { id: 'guest', kind: 'persistent', storageMode: 'plain',
                     ...installationKeysAnswerFixture(keyPair, 'guest-installation'),
-                    installationId: 'guest-installation', installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'),
+                    installationId: 'guest-installation', installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'),
                     dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                     access: { custodian: { accountId: 'guest-owner', displayName: 'Guest owner' }, role,
                         resourceMode: 'plain', accessState: 'ready' } } } };
@@ -781,9 +781,9 @@ describe('managed continuation through the ordinary public Action transport', ()
         const rootMaterial = { type: 'dataKey' as const, machineKey: rootActionId === 'machines.setup.remove'
             ? nacl.randomBytes(32) : deriveAccountMachineKeyFromRecoverySecret(secret) };
         for (const [index, child] of targets.entries()) {
-            const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51 + index));
+            const keys = installationKeyPairFixture(new Uint8Array(32).fill(51 + index));
             const installation = { version: 1 as const, createdAt: 1, installationId: `${child.machineId}-installation`,
-                publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+                publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
             installed.mockReturnValue(installation);
             const sourceMachineId = rootActionId === 'machines.setup.remove' ? child.machineId : 'controller';
             const sourceInstallationId = rootActionId === 'machines.setup.remove' ? installation.installationId : 'installation';

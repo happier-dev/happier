@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -185,7 +185,7 @@ it.each([
     material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, randomBytes: nacl.randomBytes,
     ...await readOwnInstallationRecipient(h.f.installation) });
 
-  const guestInstallationPublicKey = Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url');
+  const guestInstallationPublicKey = Buffer.from(installationKeyPairFixture().publicKey).toString('base64url');
   const homePaths: string[] = [];
   const handovers: unknown[] = [];
   const reports: unknown[] = [];

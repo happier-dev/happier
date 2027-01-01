@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
 import { describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
@@ -119,7 +119,7 @@ describe('resume native startup observation', () => {
         }
     });
     it('keeps the admitted Session requester on postbirth HTTP effects instead of spending the daemon credential', async () => {
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
         const target = { kind: 'machine' as const, machineId: 'controller' };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-session-root', binding: {
             accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },

@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
@@ -95,7 +95,7 @@ describe('machinePresetPool resolveManagedPresetPool SQL cost (SQLite integratio
                     kind: 'persistent',
                     active: true,
                     installationId,
-                    installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
                 },
             });
             controllers.push({ machineId, installationId, expectedManagedId: `managed-early-${suffix}-${index}` });

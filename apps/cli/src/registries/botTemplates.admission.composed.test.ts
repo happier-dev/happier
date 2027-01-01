@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -12,7 +12,6 @@ import * as dns from 'node:dns/promises';
 import { Readable } from 'node:stream';
 import type { IncomingMessage } from 'node:http';
 import axios, { AxiosHeaders } from 'axios';
-import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { beforeEach, afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -133,9 +132,9 @@ it.each(['happier-npm', 'happier-catalog'] as const)('admits private %s template
   const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
   const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
   const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const keys = tweetnacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const machine = await db.machine.create({ data: { id: `template-${custodian.id}`, accountId: custodian.id,
-    installationId: 'installation', installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), active: true,
+    installationId: 'installation', installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), active: true,
     metadata: encodePlainMachineStoredContent({ host: 'template-host', platform: 'linux', happyCliVersion: 'test', homeDir: home, happyHomeDir: home }),
     daemonState: encodePlainMachineStoredContent({ status: 'running' }),
     dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });

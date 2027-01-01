@@ -379,7 +379,7 @@ describe('workflow Run Actions', () => {
         v: 1, token: 'signed-invocation', binding: { ...credential, actionId, requestId: 'workflow-shell-review',
           custodianAccountId: 'account-1', installationId: 'installed', serverIdentityId: 'home', machineId: 'machine-1',
           requestEnvelopeDigest: 'a'.repeat(43), target },
-      }, signExternalActionApprovalInput: () => 'a'.repeat(86) } : {}),
+      }, signExternalActionApprovalInput: () => 'a'.repeat(4_412) } : {}),
       ...(noAsk && !person ? { bypassApprovals: true } : {}),
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
         [requester === 'parent' ? commandActionId : actionId]: { approvalRequiredSurfaces: noAsk ? [] : [surface] },

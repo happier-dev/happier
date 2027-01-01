@@ -93,10 +93,10 @@ export function createWorkspaceSyncHarness(respond: (request: WorkspaceSyncRpcRe
             const profileId = await home.addHome({ name: 'Workspace Home', serverUrl: 'https://workspace-sync.test',
                 accountId, currentAccount: true, serverIdentityId });
             serverId = profileId;
-            const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+            const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
             const machineIds = ['machine-a', 'machine-b', 'machine-c', 'machine-z'];
             const rowOf = (id: string) => createPlainMachineRowFixture({ id, accountId,
-                machine: createMachineFixture({ id, activeAt: Date.now(), installationPublicKey }) });
+                machine: createMachineFixture({ id, activeAt: Date.now(), installationMlDsa65PublicKey }) });
             for (const id of machineIds) home.answer(profileId, `/v1/machines/${id}`, { body: { machine: rowOf(id) } });
             home.answer(profileId, 'POST /v1/machines/read-batch', { select: async input => ({
                 body: await createMachineReadBatchResponseFixture(input, id => machineIds.includes(id) ? rowOf(id) : null).json() }) });

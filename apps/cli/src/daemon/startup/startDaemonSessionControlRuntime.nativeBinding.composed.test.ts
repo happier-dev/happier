@@ -1,7 +1,8 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture, type InstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
@@ -10,7 +11,6 @@ import * as machineTransport from '@/api/machine/connection/createMachineSocketT
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { TeamCredentialNativeBindingReadRequestV1Schema, computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -40,7 +40,7 @@ for (const kind of ['normal', 'respawn-terminal'] as const) {
   it.each(phases)(
     `settles ${kind} native lifetime through real Home/controller transports (%s)`, async phase => {
     const homeId = 'srv_native_lifetime';
-    const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(77));
+    const controllerKeys = installationKeyPairFixture(new Uint8Array(32).fill(77));
     const payload = Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 2,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
     const requesterCredentials = { token: `e30.${payload}.signature`, encryption: null };
@@ -64,7 +64,7 @@ for (const kind of ['normal', 'respawn-terminal'] as const) {
     const machine = ManagedMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: 'company',
       enrollmentAccountId: 'requester', controller: { machineId: 'controller', installationId: 'controller-installation' },
       controllerAccess: { custodian: { accountId: 'company' },
-        installationPublicKey: Buffer.from(controllerKeys.publicKey).toString('base64url') },
+        installationMlDsa65PublicKey: Buffer.from(controllerKeys.publicKey).toString('base64url') },
       enrolledMachineId: 'machine', launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
       allocation: 'bound', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
       creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
@@ -96,7 +96,7 @@ for (const kind of ['normal', 'respawn-terminal'] as const) {
         observeRead();
         const { proof, ...request } = TeamCredentialNativeBindingReadRequestV1Schema.parse(body);
         expect(options?.headers?.Authorization).toBe(`Bearer ${requesterCredentials.token}`);
-        expect(verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof, payload: {
+        expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof, payload: {
           version: 1, accountId: 'requester', machineId: 'machine', installationId: h.f.installation.installationId,
           nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(request) },
         } })).toBe(true);

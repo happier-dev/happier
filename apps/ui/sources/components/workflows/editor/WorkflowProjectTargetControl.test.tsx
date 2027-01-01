@@ -188,7 +188,7 @@ beforeEach(async () => {
     }) };
     const machineRows = MACHINES.map(machine => ({
         ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine: { ...machine, activeAt: Date.now() } }),
-        ...(machine.id === 'machine-1' ? { installationPublicKey: readActions[0]!.machine.installationPublicKey } : {}),
+        ...(machine.id === 'machine-1' ? { installationMlDsa65PublicKey: readActions[0]!.machine.installationMlDsa65PublicKey } : {}),
         metadata: encodePlainMachineStoredContent(machine.metadata),
     }));
     account = await restoreServerAccountForTest({ serverUrl: 'https://workflow-where.test', serverIdentityId: HOME_ID, accountId: 'account-a',

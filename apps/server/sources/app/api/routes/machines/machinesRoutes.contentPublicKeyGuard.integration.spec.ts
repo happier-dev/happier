@@ -1,10 +1,18 @@
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { injectJson } from "@/testkit/injectJson";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { randomBytes } from "node:crypto";
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMachineInstallationProof, sealEncryptedDataKeyEnvelopeV1,
-    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
+import {
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    encodePlainMachineStoredContent,
+    sealEncryptedDataKeyEnvelopeV1,
+    buildAccountStoredContentCompatibilityHttpHeadersV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from "@happier-dev/protocol";
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -118,7 +126,7 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
     });
 
     it("rejects an existing-row identity update when the transactional reread has changed to the plain marker", async () => {
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = "installation-1";
         await withAuthenticatedTestApp(machinesRoutes, async (app: FastifyInstance) => {
             let observed!: () => void;
@@ -139,8 +147,8 @@ describe("machinesRoutes (contentPublicKey guard)", () => {
             const pending = app.inject({ method: "POST", url: "/v1/machines", headers: {
                 "x-test-user-id": accountId,
                 ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-            }, payload: { ...proposal(), installationId, installationPublicKey: Buffer.from(installation.publicKey).toString("base64url"),
-                installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: "m1", accountId, installationId }, privateKey: installation.secretKey }) } }).then(response => response);
+            }, payload: { ...proposal(), installationId, ...machineRegistrationKeys(installation),
+                installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installation), machineId: "m1", accountId, installationId }, privateKey: installation.secretKey }) } }).then(response => response);
             let current;
             try {
                 await Promise.race([read, pending.then(response => { throw new Error(`Registration missed the DB barrier: ${response.statusCode} ${response.body}`); })]);

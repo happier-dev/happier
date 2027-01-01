@@ -103,7 +103,7 @@ it.each([
     });
     await account.publishMachines(lifetime.scope.serverId, [createMachineFixture({ id: machineId, activeAt: Date.now(),
         access: boundary.machine.access, installationId: boundary.machine.installationId,
-        installationPublicKey: boundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
     })]);
 
     const condition = {

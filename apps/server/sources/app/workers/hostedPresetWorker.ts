@@ -1768,7 +1768,7 @@ async function provisionScheduledBrokerRental(
         const retained = await assertHostedPresetRunStillQueuedInTx(tx, run);
         const result = await enrollHostedPresetSandboxInTx(tx, {
             job, managedId, nativeResource: { brokerManagedId: managedId }, scheduledBrokerRental: admittedDelivery,
-            installationPublicKey: decodeBase64(admittedDelivery.installationBinding.installationEd25519Pk, 'base64url'),
+            installationMlDsa65PublicKey: decodeBase64(admittedDelivery.installationBinding.installationMlDsa65Pk, 'base64url'),
         });
         const placement = StrictJsonValueSchema.safeParse(retained.admittedPresetPlacement).data;
         if (isJsonObject(placement) && placement.brokerRentalEndsAt !== admittedDelivery.endsAt) {
@@ -1842,7 +1842,7 @@ async function provisionPrivateHostedPreset(
         }
         return enrollHostedPresetSandboxInTx(tx, {
             job, managedId, nativeResource,
-            installationPublicKey: decodeBase64(receipt.installation.installationEd25519Pk, 'base64url'),
+            installationMlDsa65PublicKey: decodeBase64(receipt.installation.installationMlDsa65Pk, 'base64url'),
             privateProvision: { arm, scheduledFor, receipt },
         });
     });

@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
     encodePlainMachineStoredContent,
@@ -167,7 +167,7 @@ describe('W5-4 — Batched recoverWorkflowInvocations and lean requester confirm
                 id: randomUUID(),
                 accountId: account.id,
                 installationId,
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
                 metadata: encodePlainMachineStoredContent({
                     host: 'workflow-recovery-test',
                     platform: 'linux',

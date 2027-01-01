@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { z } from 'zod/mini';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 
@@ -39,7 +40,7 @@ export async function readRestrictedMachineStartup(params: Readonly<{
   // Encrypted since this computer was created: nobody signed for it, so it gets no keys.
   if (!signed && row?.storageMode === 'e2ee') throw new MachineSignInRePairRequiredError();
   if (!row || row.id !== machineId || row.installationId !== installation.installationId
-    || row.installationPublicKey !== Buffer.from(installation.publicKey, 'base64url').toString('base64')
+    || row.installationMlDsa65PublicKey !== readInstallationMlDsa65PublicKey(installation)
     || row.storageMode !== storageMode || row.access?.resourceMode !== storageMode || row.access.accessState !== 'ready'
     || row.access.custodian.accountId !== accountId || row.revokedAt != null || row.replacedByMachineId != null) {
     throw new MachineContentKeyUnavailableError(machineId);

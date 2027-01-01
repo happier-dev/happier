@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { installationKeyFingerprintsFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -35,7 +35,6 @@ import { changeTextTestInstance, expandDisclosureAsync, pressTestInstanceAsync, 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary,
@@ -1940,16 +1939,16 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         const activeAt = Date.now();
         const watchers = connection.watcherMachines.map(row => createHydratedPlainMachineFixture({
             id: row.id, accountId, machine: {
-                active: true, activeAt, installationId, installationPublicKey: row.installationPublicKey, presenceProtocolVersion: 1,
+                active: true, activeAt, installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey, presenceProtocolVersion: 1,
             },
         }));
         await publishMachineInventoryForTest(lifetime.scope, watchers);
         // Pin both installed watchers in the saved Environment. These cases exercise saving
         // and reopening the trigger; savedHealthWatcherPinRecovery covers writing a new pin.
         const savedHealthWatcherPins = watchers.map(watcher => {
-            const key = readMachineInstallationPublicKey(watcher.installationPublicKey);
+            const key = watcher.installationMlDsa65PublicKey;
             if (!key) throw new Error('Expected the served watcher installation key');
-            return { machineId: watcher.id, installationId, ...installationKeyFingerprintsFixture(key) };
+            return { machineId: watcher.id, installationId, ...machineMetadataKeysFixture(key) };
         });
         const { content } = createDeploymentEnvironmentDetailV1({ environment });
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');

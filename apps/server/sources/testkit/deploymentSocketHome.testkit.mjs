@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
@@ -112,7 +113,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const daemonToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
         const signInId = (await auth.verifyToken(daemonToken))?.signIn?.id;
         if (!signInId) throw new Error('The deployment fixture requires a terminal sign-in for its controller Machine');
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         // As `installationXWingSeedFixture` makes it for every other test installation.
         const xWingSeed = new Uint8Array(createHash('sha256').update(keys.publicKey).digest());
         const xWingRecipient = await createXWingDraft11Recipient(xWingSeed);
@@ -124,7 +125,7 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const metadata = {
             host: 'S0 acquisition controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: harness.baseDir, happyHomeDir: harness.baseDir,
-            installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.publicKey),
             installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(xWingRecipient.publicKey),
         };
         let controllerProvisionerManifest;
@@ -134,11 +135,11 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const contentRoot = recoverySecret ? deriveAccountContentRootV2(recoverySecret) : contentKeys ? nacl.randomBytes(32) : null;
         const machine = await db.machine.create({ data: {
             id: machineId, accountId: account.id, signInId, active: true, installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey),
             ...(contentRoot ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: nacl.randomBytes,
                 target: { homeId: serverId, accountId: account.id, machineId, installationId,
-                    installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey) } }), 'base64')) } : {}),
+                    installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: new Uint8Array(xWingRecipient.publicKey) } }), 'base64')) } : {}),
             metadata: machineEncryptionKey ? await prepareMachineContent(machineEncryptionKey, metadata) : encodePlainMachineStoredContent(metadata),
             dataEncryptionKey: contentKeys && machineEncryptionKey ? sealEncryptedDataKeyEnvelopeV1({
                 purpose: 'machine',

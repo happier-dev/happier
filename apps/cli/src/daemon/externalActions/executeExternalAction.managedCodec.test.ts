@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +53,7 @@ describe('managed controller invocation codec', () => {
   it.each((['plain', 'e2ee'] as const).flatMap(accountEncryptionMode =>
     (['machines.managed.inspect', 'machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const)
       .map(actionId => ({ accountEncryptionMode, actionId }))))('opens only the fresh codec and retains the custodian executor ($accountEncryptionMode, $actionId)', async ({ accountEncryptionMode, actionId }) => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'company' })).toString('base64url')}.signature`, encryption: null };
     const target = { kind: 'machine' as const, machineId: 'company-controller' };
     const homeId = 'srv_managed_home';
@@ -233,9 +233,9 @@ describe('managed controller invocation codec', () => {
   it.each(['run custody held', 'run custody absent', 'installed lifetime ended'] as const)('gives a foreign reviewed Setup leaf its Run requester custody (%s)', async scenario => {
     const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
     const channel = await createRequesterCurrentnessSocketHarness();
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(29));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'owner-installation',
-      createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+      createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') });
     const fixtureToken = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub, tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const owner = { token: fixtureToken('owner'), encryption: null };

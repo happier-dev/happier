@@ -13,7 +13,7 @@ describe('plugin installation manifest contracts', () => {
   it('keeps publisher signing identity strict and signature-free', () => {
     const proof = {
       v: 1,
-      alg: 'ed25519-machine-installation-v1',
+      alg: 'ml-dsa-65-machine-installation-v1',
       machineId: 'machine_1',
       installationId: 'install_1',
       issuedAt: 1,
@@ -21,7 +21,7 @@ describe('plugin installation manifest contracts', () => {
       method: 'POST',
       path: '/v1/plugins/permissions/grants/request',
       bodySha256Base64Url: 'body-digest',
-      signatureBase64Url: 'signature',
+      signatureBase64Url: 'a'.repeat(4_412),
     } as const;
 
     expect(PluginInstallationManifestPublisherProofV1Schema.parse(proof)).toEqual(proof);
@@ -114,7 +114,7 @@ describe('plugin installation manifest contracts', () => {
   it('admits an exact GET publisher proof for bodyless machine-owned reads', () => {
     expect(PluginInstallationManifestPublisherProofV1Schema.parse({
       v: 1,
-      alg: 'ed25519-machine-installation-v1',
+      alg: 'ml-dsa-65-machine-installation-v1',
       machineId: 'machine_1',
       installationId: 'install_1',
       issuedAt: 1,
@@ -122,7 +122,7 @@ describe('plugin installation manifest contracts', () => {
       method: 'GET',
       path: '/v3/automations/worker/assignments',
       bodySha256Base64Url: 'null-body-digest',
-      signatureBase64Url: 'signature',
+      signatureBase64Url: 'a'.repeat(4_412),
     })).toMatchObject({ method: 'GET' });
   });
 

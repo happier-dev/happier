@@ -83,7 +83,7 @@ const previewSnapshot = () => ({ v: 1, machineId: 'machine-a', generatedAt: 3_00
     resources: [serviceResource], previews: [currentServicePreview()], diagnostics: [] });
 // The Home Action transport seals requester context to the installed Machine, then the
 // receiving boundary forwards the opened native input to this suite's daemon boundary.
-const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
 const actionBoundaries = new Map<string, Promise<Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>>>>();
 async function replyToMachineRpc(method: string, _input: unknown, machineId: string): Promise<unknown> {
     if (method.includes('localServices.')) serviceMethods.push(method);
@@ -164,7 +164,7 @@ const runtime = installSessionPaneRuntimeTestHarness({ sessionId: 'session-a',
             return (await boundary).handle(new URL(String(input)), init);
         }
         const readMachine = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: 'account-a',
-            ...(offlineMachine ? { machine: offlineMachine } : {}) }), installationPublicKey });
+            ...(offlineMachine ? { machine: offlineMachine } : {}) }), installationMlDsa65PublicKey });
         if (path === '/v1/machines') return Response.json([readMachine('machine-a')]);
         if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, readMachine);
         const exactMachine = /^\/v1\/machines\/([^/]+)$/.exec(path);

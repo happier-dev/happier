@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { logger } from '@/ui/logger';
 import * as persistence from '@/persistence';
 import { encodeStoredCredentials } from '@/persistence';
@@ -58,7 +59,7 @@ import { pathToFileURL } from 'node:url';
 import nacl from 'tweetnacl';
 import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { reloadConfiguration } from '@/configuration';
 import { createMachineProvisionerSpecializedPreparationAuthorFixture } from '../../../../../packages/plugin-sdk/fixtures/authoring-inference/machineProvisioners';
@@ -333,7 +334,7 @@ describe('Session-target authority for managed provider channel roles', () => {
             let presetReads = 0;
             const operations = createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
                 resolveAccountId: async () => 'owner', generateOperationId: () => startup ? `startup-image-${prepareCalls}` : 'new-image-operation' });
-            const installationKeys = nacl.sign.keyPair();
+            const installationKeys = installationKeyPairFixture();
             const installationId = machine.controller!.installationId;
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
                 const path = new URL(String(url)).pathname;
@@ -1028,7 +1029,7 @@ describe('Session placement on a managed target (driver)', () => {
         const row = ManagedMachineFullV1Schema.parse({ ...machine, bootstrapInstalled: true });
         const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { observed: true } });
         onTestFinished(() => posts.mockRestore());
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const driver = createManagedMachineAcquisitionDriver({ ...h.input,
             externalActionMachineRequestPrivateKey: keys.secretKey,
             readTargetCurrent: async (_id, request) => ({ machine: row, admitted: request.requesterAccountId === 'owner' }) });
@@ -1067,7 +1068,7 @@ describe('Session placement on a managed target (driver)', () => {
         const posts = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { observed: true } });
         onTestFinished(() => posts.mockRestore());
         const driver = createManagedMachineAcquisitionDriver({ ...h.input,
-            externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+            externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
             readTargetCurrent: async () => ({ machine: row, admitted: true }) });
         const workspace = { ...syncWorkspace, id: 'suspended-project-workspace' };
         await expect(projectPanelReads(workspace, lifetime, driver).readFiles())
@@ -1375,7 +1376,7 @@ describe('Session placement on a managed target (driver)', () => {
                 ...(alpha ? { guestCli: { source: 'home-payload', line: '0.3', channel: 'alpha' } } : {}),
                 ...(updateCli ? { bootstrapInstalled: true } : {}) })
             : machine;
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const admits: string[] = [];
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             expect(url).toBe(`https://home.example${MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1}`);
@@ -1658,7 +1659,7 @@ describe('Session placement on a managed target (driver)', () => {
             const request = body as { guestPath: string; bytesBase64: string };
             await writeFile(request.guestPath, Buffer.from(request.bytesBase64, 'base64'));
         } });
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(21));
         const target = { kind: 'machine' as const, machineId: machine.controller!.machineId };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'original-session-admission', binding: {
             accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
@@ -2134,7 +2135,7 @@ describe('Session placement on a managed target (driver)', () => {
                     ? target?.requesterAccountId === 'team-member' && (availableCursor === 0 || failure === 'unchanged')
                     : target?.requesterAccountId === 'owner' } };
             });
-            const privateKey = nacl.sign.keyPair().secretKey;
+            const privateKey = installationKeyPairFixture().secretKey;
             const driver = createManagedMachineAcquisitionDriver({ ...h.input,
                 subscribeManagedMachineChanges: listener => client.onManagedMachinePolicyInvalidated(listener),
                 readTargetCurrent: async (managedId, target, signal) => {
@@ -2341,7 +2342,7 @@ describe('Session placement on a managed target (driver)', () => {
                 retentionCapabilities: provisioner.retention, retention: row.retention, wakeOnAcceptedMessage: false },
             nativeResult: { kind: 'bound', resource: machine.resource } }) };
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(22));
         const admittedTarget = { kind: 'machine' as const, machineId: machine.controller!.machineId };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'session-context-admission', binding: {
             accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',

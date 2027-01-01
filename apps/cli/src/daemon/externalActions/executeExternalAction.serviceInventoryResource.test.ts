@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,7 +22,7 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 
 describe('credential-free shared service inventory Resource', () => {
   it.each(['plain', 'e2ee'] as const)('opens the same admitted %s codec for finite and Resource reads', async mode => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(18) };
     const principal = { accountId: 'grantee', authentication: { kind: 'account' as const, tokenEpoch: 0 },
       authority: 'present_user' as const };
@@ -56,7 +56,7 @@ describe('credential-free shared service inventory Resource', () => {
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } });
       const authorization = sealManagedControllerActionCodecV1({ authorization: admitted, material,
-        ...installationRecipientFixture(kind === 'wrong-recipient' ? tweetnacl.sign.keyPair() : installation),
+        ...installationRecipientFixture(kind === 'wrong-recipient' ? installationKeyPairFixture() : installation),
         randomBytes: tweetnacl.randomBytes });
       // Home signature verification and the receiving Resource RPC are genuine
       // transport boundaries. Crypto, operand binding and dispatch stay real.

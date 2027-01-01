@@ -113,7 +113,7 @@ type ManagedFirstStart = Readonly<{
   creationSetupRun?: { result?: Promise<string | null> };
 }> & (
   | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1; readGrant?: never;
-    installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
+    installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationMlDsa65Pk' | 'installationXWingPk'> }>
   | Readonly<{ hostedDelegation?: never;
     readGrant: (scope: RegisteredInstallation & Readonly<{ runId: string; automationRunId: string }>) => Promise<RunGrant | null> }>
 );

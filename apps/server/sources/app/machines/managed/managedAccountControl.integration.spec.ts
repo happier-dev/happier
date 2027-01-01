@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { createV2SessionOwnerRowSelect, mapV2SessionOwnerRow } from '@/app/session/listing/rows';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -16,8 +18,12 @@ import { createMachinePreset, getMachinePreset } from './machinePresetService';
 import { createManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, createManagedPolicyProofV1, encodeManagedPolicyProofV1,
-    MANAGED_POLICY_PROOF_HEADER } from '@happier-dev/protocol';
+import {
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  encodeManagedPolicyProofV1,
+  MANAGED_POLICY_PROOF_HEADER,
+} from '@happier-dev/protocol';
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -63,7 +69,7 @@ describe('Account-owned managed control without a controller', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const createMachine = () => db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
@@ -524,9 +530,9 @@ describe('Account-owned managed control without a controller', () => {
             const bootstrap = await post('create-bootstrap-credential', { ...current, credential });
             expect(bootstrap.statusCode, bootstrap.body).toBe(200);
             expect(bootstrap.json().machine).toMatchObject({ bootstrapCredentialRef: { kind: 'shared_resource', resourceId: credential.resourceId } });
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
             await db.managedMachine.update({ where: { id: machine.id }, data: { enrolledMachineId: guest.id,
@@ -625,7 +631,7 @@ describe('Account-owned managed control without a controller', () => {
     const securityMachine = async (accountId: string) => {
         const host = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(),
         pluginMaterializationRevision: BigInt(1),
-        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         await db.accountPluginIntent.upsert({ where: { accountId_pluginId: { accountId, pluginId: securityLaunch.provider.pluginId } },

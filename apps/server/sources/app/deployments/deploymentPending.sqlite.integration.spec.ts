@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import type { InjectOptions } from "fastify";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
@@ -15,12 +18,11 @@ import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/exter
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRequestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createDeploymentEnvironmentV1, createDeploymentV1 } from '@happier-dev/deployments/testing/v1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -79,7 +81,7 @@ describe('protected deployment pending storage', () => {
         if (!source.ok) throw new Error(source.error);
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
-        const installationKey = nacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const machineContentKey = nacl.randomBytes(32);
         const machineMetadata = { host: 'pending-controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' };
@@ -89,7 +91,7 @@ describe('protected deployment pending storage', () => {
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
                 : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineContentKey,
                     recipientPublicKey: accountKey.publicKey, randomBytes: nacl.randomBytes })), installationId,
-            installationPublicKey: new Uint8Array(installationKey.publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId } });
         if (replayActor) {
             const ownerEnvelope = machine.dataEncryptionKey;
@@ -183,10 +185,10 @@ describe('protected deployment pending storage', () => {
             // Insert another real Environment first so its same-ID pending
             // admission cannot shadow the cancellation Address below.
             const collision = mode === 'plain' ? await (async () => {
-                const key = nacl.sign.keyPair();
+                const key = installationKeyPairFixture();
                 const controller = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
                     metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
-                    installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey) } });
+                    installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey) } });
                 const environment = await app.inject({ method: 'POST', url: '/v1/deployments/environments', headers, payload: {
                     serverId, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
                     protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
@@ -403,10 +405,10 @@ describe('protected deployment pending storage', () => {
             }
             // A new installation on the same Machine receives fresh roots, but
             // cannot cancel an intent admitted to its predecessor installation.
-            const reinstalledKey = nacl.sign.keyPair();
+            const reinstalledKey = installationKeyPairFixture();
             const reinstalledId = crypto.randomUUID();
             await db.machine.update({ where: { id: machineId }, data: { installationId: reinstalledId,
-                installationPublicKey: new Uint8Array(reinstalledKey.publicKey) } });
+                installationMlDsa65PublicKey: new Uint8Array(reinstalledKey.publicKey) } });
             try {
                 const wrongInstallation = await signedColdCancel(latest.actionOperationId, {
                     accountId: owner.id, tokenEpoch: owner.tokenEpoch, token: accountToken, machineKey: accountKey.secretKey,
@@ -417,7 +419,7 @@ describe('protected deployment pending storage', () => {
                 expect(await read()).toMatchObject({ pendingDeploy: latest.pendingDeploy });
             } finally {
                 await db.machine.update({ where: { id: machineId }, data: { installationId,
-                    installationPublicKey: new Uint8Array(installationKey.publicKey) } });
+                    installationMlDsa65PublicKey: new Uint8Array(installationKey.publicKey) } });
             }
             const staleCancel = await signedCancel({ ...cancelPending, expectedRevision: cancelPending.expectedRevision - 1 });
             expect(staleCancel.json()).toEqual({ ok: false, error: 'deployment_conflict' });
@@ -439,7 +441,7 @@ describe('protected deployment pending storage', () => {
             // intent. Its original captured installation still owns cancellation.
             const replacementController = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
                 metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
-                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
             if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: replacementController.id } });
             const transferred = await app.inject({ method: 'POST', url: `${base}/controller`, headers, payload: {
                 serverId, environmentId, expectedRevision: replaced.json().revision, controllerMachineId: replacementController.id,

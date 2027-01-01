@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import { access, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
@@ -96,7 +97,7 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     if (!contentRoot || !controllerRow.installationXWingPublicKey) throw new Error('Expected encrypted controller key material');
     await db.machine.update({ where: { id: home.machineId }, data: { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(
         sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: nacl.randomBytes, target: { homeId: home.serverId, accountId: home.accountId,
-            machineId: home.machineId, installationId: home.installationId, installationPublicKey: home.keys.publicKey,
+            machineId: home.machineId, installationId: home.installationId, installationMlDsa65PublicKey: home.keys.publicKey,
             installationXWingPublicKey: new Uint8Array(controllerRow.installationXWingPublicKey) } }), 'base64')) } });
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(
@@ -301,7 +302,7 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
         metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: guestKey, encryptionVariant: 'dataKey' })
             .encodeStored({ host: 'Offline guest', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier', happyHomeDir: '/home/happier/.happier' }),
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: guestKey, recipientPublicKey: home.encryption!.publicKey,
-            randomBytes: nacl.randomBytes }), installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey } });
+            randomBytes: nacl.randomBytes }), installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey } });
     const identity = { kind: 'dedicatedDaemonUser' as const, username: 'happier' as const, serviceMode: 'user' as const,
         role: 'deployTarget' as const, adminAccessAtCreation: 'none' as const };
     const contributionRef = { pluginId: provisioner.manifest.id, localId: 'vm' };
@@ -322,7 +323,7 @@ async function createManagedExecFixture(initialPower: 'running' | 'stopped' = 'r
     };
     const adoptedGuest = await db.machine.create({ data: { id: randomUUID(), accountId: home.accountId, active: false,
         metadata: guest.metadata, dataEncryptionKey: guest.dataEncryptionKey,
-        installationId: randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey } });
+        installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey } });
     async function retainGuestFromPreset() {
         if (!home.encryption) throw new Error('Expected preset custodian encryption');
         const presetId = randomUUID();

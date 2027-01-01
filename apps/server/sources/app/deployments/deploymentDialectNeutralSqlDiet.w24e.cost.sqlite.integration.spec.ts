@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -9,7 +10,6 @@ import {
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -100,7 +100,7 @@ describe('W24-E Deployments Strictly Dialect-Neutral SQL Diet (SQLite)', () => {
 
     async function seedEnvironment(options?: Readonly<{ storedPersonalOwner?: boolean; deployerAccountId?: string }>) {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = randomUUID();
         const machine = await db.machine.create({
             data: {
@@ -109,7 +109,7 @@ describe('W24-E Deployments Strictly Dialect-Neutral SQL Diet (SQLite)', () => {
                 ...plainMachineContent,
                 active: true,
                 installationId,
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             },
         });
         let sourceId: string;

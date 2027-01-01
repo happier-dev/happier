@@ -1,3 +1,4 @@
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createConnectedAccountActionTeamResourceCatalogReader } from '@/daemon/connectedServices/purposeBindings/actionTeamResourceCatalog';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -5,7 +6,7 @@ import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1'
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { encodeTeamCredentialResourcesCursorV1, TeamCredentialResourceDiscoverInputV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -116,7 +117,7 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeExternalActionHttpBodyV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { formatSshCommandFailure, readSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '@/daemon/connectedServices/qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -295,7 +296,7 @@ describe('creation environment stage', () => {
         let heldCensus: Promise<void> | undefined;
         const censusKeys: Array<readonly string[] | undefined> = [];
         const contextKeys: string[] = [];
-        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: opaque.custodianAccountId })).toString('base64url')}.signature`;
         vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             const path = new URL(String(url)).pathname;
@@ -396,7 +397,7 @@ describe('creation environment stage', () => {
             }
             return { status: 200, data: { machine: retained, requestId: 'retained-request' } };
         });
-        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const observer = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home',
             controller, runtimeRegistry: native.runtimeRegistry, ...accountInputs,
             externalActionMachineRequestPrivateKey: privateKey });
@@ -447,7 +448,7 @@ describe('creation environment stage', () => {
         const retained = ManagedOpaquePresetMachineV1Schema.parse({ ...admission.machine,
             observation: { observedAt: 1, availability: 'present', power: 'stopped' } });
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
-        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const requests: string[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
@@ -490,7 +491,7 @@ describe('creation environment stage', () => {
             resource: { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: {} },
             observation: { observedAt: 1, availability: 'unavailable', reason: 'bootstrap.incomplete' } });
         const resource = retained.resource;
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const wire = { ...originAuthorization('srv_retained_report', 'retry-report'), binding: {
             ...originAuthorization('srv_retained_report', 'retry-report').binding, actionId: 'machines.managed.inspect' as const,
         } };
@@ -549,7 +550,7 @@ describe('creation environment stage', () => {
     });
     it('refuses E2EE bootstrap retry without a native transport before loading enrollment or isolation', async () => {
         const channel = await createRequesterCurrentnessSocketHarness();
-        const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(43) };
         const credentials = { token: 'requester-token', credentialProvenance: 'stored_session',
             encryption: { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } } satisfies StoredCredentials;
@@ -678,7 +679,7 @@ describe('creation environment stage', () => {
             if (path.endsWith('/actions/get')) return { status: 200, data: retained };
             return { status: 200, data: { machine: retained, ...(path.endsWith('/context') ? { requestId: 'creation-policy' } : {}) } };
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const recovery = createManagedMachineAcquisitionDriver({ ...accountInputs, token: 'token', serverUrl: 'https://home.example',
             homeId: 'srv_bootstrap_policy', controller, runtimeRegistry: native.runtimeRegistry, externalActionMachineRequestPrivateKey: keys.secretKey,
             homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: 'srv_bootstrap_policy', canonicalServerUrl: 'https://home.example',
@@ -755,7 +756,7 @@ describe('creation environment stage', () => {
         const childRequestId = isRetry ? 'retry-policy' : 'creation-policy';
         const original = originAuthorization('srv_bootstrap_policy', childRequestId);
         const wire = { ...original, binding: { ...original.binding, actionId: action } };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         let policyWritten = false;
         let isolationWritten = false;
         const isolationInputs: unknown[] = [];
@@ -888,7 +889,7 @@ describe('creation environment stage', () => {
 
     it.each(['mcp', 'agent'] as const)('refuses headless Ask before admission or native spend (%s)', async surface => {
         const wire = originAuthorization('srv_bootstrap_policy', 'headless-ask');
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
             if (String(url).endsWith('/verify')) return { status: 200, data: { ok: true } };
             throw new Error('Unexpected admission write');
@@ -1146,7 +1147,7 @@ esac
                         stdoutBase64: Buffer.from(result.stdout).toString('base64'), stderrBase64: '', stdoutTruncated: false, stderrTruncated: false };
                 } });
             vi.spyOn(Date, 'now').mockImplementation(() => nowMs);
-            const signing = tweetnacl.sign.keyPair();
+            const signing = installationKeyPairFixture();
             const rootAuthorization = opaque ? ExternalActionExecutionAuthorizationV1Schema.parse({ ...originAuthorization(homeId, 'creation'),
                 binding: { ...originAuthorization(homeId, 'creation').binding, accountEncryptionMode: 'e2ee' } }) : undefined;
             const authorization = rootAuthorization ? await projectExternalActionRequesterHttpAuthorization({ authorization: rootAuthorization,
@@ -1417,7 +1418,7 @@ it('exposes the remote workspace acquire receipt and SSH trust question before a
         target: { kind: 'machine' as const, machineId: controller.machineId }, input: acquisition });
     const wire = originAuthorization(homeId, requestId);
     const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: { ...wire,
         binding: { ...binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) } },
         serverId: 'daemon-local', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example',
@@ -1523,7 +1524,7 @@ it('exposes the remote workspace acquire receipt and SSH trust question before a
 it('reads a managed Machine using portable Home authority rather than the HTTP projection local profile label', async () => {
     const homeId = 'srv_managed_read';
     const wire = originAuthorization(homeId);
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId });
     let current = true;
     const reads: unknown[] = [];
@@ -1603,7 +1604,7 @@ it('reports an admitted resize with its signed root after requester source custo
     const original = originAuthorization(homeId);
     const wire = ExternalActionExecutionAuthorizationV1Schema.parse({ ...original,
         binding: { ...original.binding, actionId: 'machines.managed.resize' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId });
     let current = true;
     let currentReads = 0;
@@ -1812,7 +1813,7 @@ describe('opaque managed preset admission', () => {
         const hydrator = createManagedPresetHydrator({ credentials, serverUrl });
         const opened = await hydrator.open(carrier.admission.machine, carrier.admission.presetContent);
         const native = nativeFixture({ credentialPurposes: [] });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const wire = originAuthorization(homeId, requestId);
         const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...wire,
@@ -1869,7 +1870,7 @@ describe('opaque managed preset admission', () => {
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-workflow-root', binding: { ...binding,
             machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'owner',
             accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: root,
             serverId: 'profile', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example', target,
             installationId: controller.installationId, privateKey: keys.secretKey, rootAdmitted: true, isCurrent: async () => true });
@@ -2064,7 +2065,7 @@ describe('opaque managed preset admission', () => {
         const { sessionActionOrigin: _origin, sessionActionSource: _source, ...binding } = wire.binding;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...wire, binding: { ...binding, accountEncryptionMode: 'plain',
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const projectedAuthorization = await projectExternalActionRequesterHttpAuthorization({ authorization,
             serverId: 'daemon-local-profile', serverIdentityId: homeId, serverHttpBaseUrl: 'https://home.example',
             target: authorization.binding.target, installationId: controller.installationId, privateKey: keys.secretKey,
@@ -2236,7 +2237,7 @@ describe('opaque managed preset admission', () => {
             accountId: delegated ? 'team-member' : 'owner', accountEncryptionMode: mode,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
             ...(delegated ? { managedAcquireDelegation: true } : {}) } });
-        const signing = tweetnacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const admitted: unknown[] = [];
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             if (String(url).endsWith('/presets/get')) {
@@ -2313,7 +2314,7 @@ describe('opaque managed preset admission', () => {
             }
             throw new Error(`Unexpected Home POST ${String(url)}`);
         });
-        const signing = tweetnacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const driver = createManagedMachineAcquisitionDriver({ ...accountInputs, token: carrier.token,
             serverUrl: 'https://home.example', homeId, controller, runtimeRegistry, externalActionMachineRequestPrivateKey: signing.secretKey,
             credentials: mode === 'e2ee' ? { token: carrier.token, encryption: { type: 'dataKey',
@@ -2973,7 +2974,7 @@ describe('opaque managed preset admission', () => {
             target: 'linux', nativeImageId: 'private-team-image', ttlSeconds: 5400, idleTimeoutSeconds: 1800 } as const;
         const privateCrabboxResource = { backendId: 'local-container', transport: 'direct', namespace: 'private-team-namespace',
             leaseId: 'cbx_0123456789ab', nativeInstanceId: 'private-team-native-id' } as const;
-        const signing = tweetnacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const root = ExternalActionExecutionAuthorizationV1Schema.parse({ ...originAuthorization(homeId, 'team-e2ee-request'), binding: {
             ...originAuthorization(homeId, 'team-e2ee-request').binding,
             accountId: 'team-member', custodianAccountId: 'owner', accountEncryptionMode: 'e2ee',
@@ -3239,7 +3240,7 @@ describe('opaque managed preset admission', () => {
             credentialPurposes: [{ purpose: 'upstream', service }], referenceManifests: [nativeAccountReferenceManifest(['cloud'])] });
         const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'team-e2ee-brokered-machine', launch,
             allocation: 'unsubmitted', custodianAccountId: 'owner' });
-        const signing = tweetnacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const driverInput = { token: carrier.token, serverUrl: 'https://home.example', homeId, controller,
             runtimeRegistry: native.runtimeRegistry, managedProviderOperationAuthority: authority,
             guestCliFetch: accountInputs.guestCliFetch,
@@ -3495,7 +3496,7 @@ describe('scheduled managed acquisition refusals', () => {
         });
         const acquisition = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
             runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
-            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            installationIdentity: { installationId: controller.installationId, privateKey: installationKeyPairFixture().secretKey },
             ...accountInputs });
         await expect(acquisition.acquirePendingCreation({ managedId: retained.id, homeId: retained.homeId,
             expectedIntentRevision: retained.intentRevision, controller }, new AbortController().signal))
@@ -3522,7 +3523,7 @@ describe('scheduled managed acquisition refusals', () => {
         });
         const acquisition = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
             runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
-            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            installationIdentity: { installationId: controller.installationId, privateKey: installationKeyPairFixture().secretKey },
             ...accountInputs });
         await expect(acquisition.acquirePendingCreation({ managedId: retained.id, homeId: retained.homeId,
             expectedIntentRevision: retained.intentRevision, controller }, new AbortController().signal))
@@ -3535,7 +3536,7 @@ describe('scheduled managed acquisition refusals', () => {
         const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('A lost connection should not report a terminal refusal'));
         const client = createManagedMachineControllerClient({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
             runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
-            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            installationIdentity: { installationId: controller.installationId, privateKey: installationKeyPairFixture().secretKey },
             ...accountInputs }, { requestId: 'scheduled-run', scheduledCreation: true }, 'machines.managed.acquire');
         await client.reportScheduledCreationRefusal(machine, 'enrollment', new ManagedMachineControllerError('home_not_guest_reachable'));
         expect(post).not.toHaveBeenCalled();
@@ -3576,7 +3577,7 @@ describe('scheduled managed acquisition refusals', () => {
             referenceManifests: [nativeAccountReferenceManifest(['cloud'])] });
         const acquisition = createManagedMachineAcquisitionDriver({ ...accountInputs, credentials, token,
             serverUrl: 'https://home.example', homeId: 'home', controller, runtimeRegistry: native.runtimeRegistry,
-            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            installationIdentity: { installationId: controller.installationId, privateKey: installationKeyPairFixture().secretKey },
             readCredentialConfigurationRevision: payer.readCredentialConfigurationRevision,
         });
         const refusal = await acquisition.acquirePendingCreation({ managedId: retained.id, homeId: retained.homeId,
@@ -3596,7 +3597,7 @@ describe('scheduled managed acquisition refusals', () => {
         });
         const client = createManagedMachineControllerClient({ token: 'token', serverUrl: 'https://home.example', homeId: 'home', controller,
             runtimeRegistry: { contributes: createResolvedContributionRegistry({}) } as ResolvedExecutablePluginRuntimeRegistry,
-            installationIdentity: { installationId: controller.installationId, privateKey: tweetnacl.sign.keyPair().secretKey },
+            installationIdentity: { installationId: controller.installationId, privateKey: installationKeyPairFixture().secretKey },
             ...accountInputs }, { requestId: 'scheduled-run', scheduledCreation: true }, 'machines.managed.acquire');
         await client.reportScheduledCreationRefusal(machine, 'acquire', new PluginError({ code: 'plugin_connected_account_binding_unavailable', retryable }));
         expect(reports).toEqual(retryable ? [] : [{ homeId: 'home', managedId: machine.id, requestId: 'scheduled-run', controller,
@@ -3718,7 +3719,7 @@ describe('managed acquisition durable custody', () => {
         });
         const driverInput = { token: 'token', serverUrl: 'https://home.example', homeId, controller,
             runtimeRegistry: native.runtimeRegistry, ...accountInputs,
-            externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
+            externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
             prepareTeamCredentialNativeSource: async () => { throw new Error('An empty policy has no source to open'); },
             homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
                 canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }, authority: 'current_connection' }) };
@@ -3761,7 +3762,7 @@ describe('managed acquisition durable custody', () => {
         });
         const native = nativeFixture({ nativeCredentialDelivery: true, privateNative: true, credentialPurposes: [] });
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: opaque.custodianAccountId })).toString('base64url')}.signature`;
-        const privateKey = tweetnacl.sign.keyPair().secretKey;
+        const privateKey = installationKeyPairFixture().secretKey;
         const driver = createManagedMachineAcquisitionDriver({ ...accountInputs, token, credentials: { token, encryption: null },
             serverUrl: 'https://home.example', homeId, controller, runtimeRegistry: native.runtimeRegistry,
             externalActionMachineRequestPrivateKey: privateKey,
@@ -5360,7 +5361,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('retains an issued rebuild identity after its originating Session retires without authorizing new native work', async () => {
         const homeId = 'srv_rebuild_retired_origin';
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const authorization = originAuthorization(homeId, 'reviewed-rebuild');
         const wire = { ...authorization, binding: { ...authorization.binding, actionId: 'machines.managed.rebuild' as const } };
         let originCurrent = true;
@@ -5391,7 +5392,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
 
     it.each(['withdrawn', 'missing-projection'] as const)('refuses a %s originating Session before submitting native acquisition', async state => {
         const homeId = 'srv_origin';
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const authorization = originAuthorization(homeId);
         let current = true;
         const effects: string[] = [];
@@ -5420,7 +5421,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('withdraws native currentness when the originating Session retires during the row read', async () => {
         const homeId = 'srv_origin_current';
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const authorization = originAuthorization(homeId);
         let current = true;
         const retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId });
@@ -5444,7 +5445,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
     });
     it('issues no native acquisition when the originating Session custody is withdrawn before admission', async () => {
         const homeId = 'srv_origin_pre_issue';
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const authorization = originAuthorization(homeId);
         let originCurrent = true;
         let retained = ManagedMachinePublicFullV1Schema.parse({ ...machine, homeId, allocation: 'unsubmitted' });
@@ -6391,7 +6392,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         });
         const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: nativeHomeId,
             canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }, authority: 'current_connection' });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const origin = originAuthorization(nativeHomeId, 'retry');
         const wire = { ...origin, binding: { ...origin.binding, actionId: action } };
         const projected = custody !== 'live' ? await projectExternalActionRequesterHttpAuthorization({
@@ -6461,7 +6462,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         });
         const original = originAuthorization('home', 'inspect-logs');
         const wire = { ...original, binding: { ...original.binding, actionId: 'machines.managed.inspect', accountId: actor === 'owner' ? 'owner' : 'requester' } };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: wire, serverId: 'profile',
             serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example', target: wire.binding.target,
             installationId: controller.installationId, privateKey: keys.secretKey, isCurrent: async () => true });
@@ -6488,7 +6489,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         const original = originAuthorization('home', 'inspect-private');
         const wire = { ...original, binding: { ...original.binding, actionId: 'machines.managed.inspect',
             accountId: actor === 'creator' ? 'requester' : 'owner' } };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const projected = await projectExternalActionRequesterHttpAuthorization({ authorization: wire, serverId: 'profile',
             serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example', target: wire.binding.target,
             installationId: controller.installationId, privateKey: keys.secretKey, isCurrent: async () => true });
@@ -6659,7 +6660,7 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         });
         const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: nativeHomeId,
             canonicalServerUrl: 'https://home.example', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example' }] }, authority: 'current_connection' });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const origin = originAuthorization(nativeHomeId, actionRequestId);
         const wireAuthorization = { ...origin, binding: { ...origin.binding, actionId: action } };
         ExternalActionExecutionAuthorizationV1Schema.parse(wireAuthorization);

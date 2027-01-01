@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import axios from 'axios';
@@ -109,7 +110,7 @@ async function fixture(options: Readonly<{ owner?: true; guest?: true; workflows
     metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
     dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), operationProtocolCapabilitiesRevision: 1,
-    installationId: h.f.installation.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(h.f.installation.publicKey, 'base64url')),
+    installationId: h.f.installation.installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(h.f.installation), 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(readInstallationMlDsa65PublicKey(h.f.installation), 'base64url')),
     operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
   const machineGrants = options.workflows
     ? [[workflowRequester, 'admin'], ['stranger', 'admin']] as const

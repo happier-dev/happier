@@ -6,7 +6,8 @@ import { Server } from 'socket.io';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     type MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { validateMachineInstallationProof } from '@/app/machines/installationProof';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -44,6 +45,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
     machineId: string; installation: MachineInstallationIdentityV1; installationXWingPublicKey: string;
     happyHomeDir: string; publicEndpoint?: string;
 }>) {
+    const installationMlDsa65PublicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(input.installation.privateKey, 'base64url'));
     const harness = await createLightSqliteHarness({ tempDirPrefix: 'browser-machine-action-', initAuth: true,
         initEncrypt: true, env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
             HAPPIER_SERVER_IDENTITY_ID: `srv_${randomUUID().replaceAll('-', '')}`,
@@ -70,7 +72,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.machine.create({ data: { id: input.machineId, accountId: owner.id, active: true, lastActiveAt: new Date(),
             installationId: input.installation.installationId,
-            installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')),
+            installationMlDsa65PublicKey: Uint8Array.from(installationMlDsa65PublicKey),
             installationXWingPublicKey: Uint8Array.from(decodeBase64(input.installationXWingPublicKey, 'base64url')),
             metadata: encodePlainMachineStoredContent({ host: 'installed-browser-fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: input.happyHomeDir, happyHomeDir: input.happyHomeDir }),
@@ -129,7 +131,7 @@ export async function startBrowserMachineActionServer(input: Readonly<{
                 if (existing) return existing.id;
                 const machine = await db.machine.create({ data: { id: fixture.id, accountId: fixture.accountId ?? owner.id,
                     active: fixture.active ?? false, lastActiveAt: new Date(), installationId: randomUUID(),
-                    installationPublicKey: Uint8Array.from(decodeBase64(input.installation.publicKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(input.installation.publicKey, 'base64url')),
+                    installationMlDsa65PublicKey: Uint8Array.from(installationMlDsa65PublicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationMlDsa65PublicKey),
                     metadata: encodePlainMachineStoredContent({ host: fixture.id, platform: 'linux', happyCliVersion: 'test',
                         homeDir: input.happyHomeDir, happyHomeDir: input.happyHomeDir }),
                     dataEncryptionKey: Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
@@ -151,14 +153,15 @@ export async function startBrowserMachineActionServer(input: Readonly<{
                 const socket = [...io.sockets.sockets.values()].find(candidate => candidate.data.machineId === input.machineId);
                 const room = buildRpcMethodRoom({ userId: owner.id, method: `${input.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` });
                 const claimed = readMachineDaemonOwnershipMetadataFromSocketAuth(socket?.handshake.auth);
-                const proof = validateMachineInstallationProof({ accountId: owner.id, machineId: input.machineId,
-                    installationId: claimed.installationId, installationPublicKey: claimed.installationPublicKey,
-                    installationProof: claimed.installationProof, replacesMachineId: null, replacementReason: null, contentPublicKeyFingerprint: null });
+                const { installationId, installationProof } = claimed;
+                const proofStatus = !installationId || !installationProof ? 'missing' : verifyMachineInstallationProof({
+                    payload: { version: 1, installationId, machineId: input.machineId, accountId: owner.id },
+                    proof: installationProof, publicKey: installationMlDsa65PublicKey }) ? 'verified' : 'installation_proof_invalid';
                 return { connected: socket !== undefined,
                     installationVerified: socket?.data.verifiedMachineInstallationId === input.installation.installationId,
                     claimedInstallationMatches: claimed.installationId === input.installation.installationId,
                     claimedPublicKeyMatches: claimed.installationPublicKey === input.installation.publicKey,
-                    proofStatus: !proof.ok ? proof.reason : proof.identity ? 'verified' : 'missing',
+                    proofStatus,
                     externalRegistered: socket !== undefined && io.sockets.adapter.rooms.get(room)?.has(socket.id) === true };
             },
             createOwnerApiToken: async (label: string) => {

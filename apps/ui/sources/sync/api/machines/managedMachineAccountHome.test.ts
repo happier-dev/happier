@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -220,7 +219,7 @@ it.each([false, true])('uses the original admitted continuation to configure a d
         kind: 'dedicatedDaemonUser', role: 'server', username: 'happier', serviceMode: 'user', adminAccessAtCreation: 'preauthorized',
     } });
     const installationId = 'installed-guest';
-    const installationKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey;
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey;
     const enrollmentInstallation = { machineId: 'joined', ...installationRecipientAnswerFixture({ publicKey: installationKey }, installationId) };
     const continuation = { managedId: enrolled.id, creationRequestId: 'original-creation', expectedIntentRevision: enrolled.intentRevision };
     const policies: string[] = [];
@@ -282,7 +281,7 @@ it('forwards the reviewed managed creation parent on guest enrollment policy dis
         kind: 'dedicatedDaemonUser', role: 'server', username: 'happier', serviceMode: 'user', adminAccessAtCreation: 'preauthorized',
     } });
     const installationId = 'installed-guest';
-    const installationKeyPair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const installationKeyPair = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const enrollmentInstallation = { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeyPair, installationId) };
     const continuation = { managedId: enrolled.id, creationRequestId: 'original-creation', expectedIntentRevision: enrolled.intentRevision };
     const reviewedParent = { actionId: 'machines.managed.acquire' as const, input: { homeId: enrolled.homeId, managedId: enrolled.id } };

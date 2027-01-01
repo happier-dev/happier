@@ -237,8 +237,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             } }),
     ] as const)));
     const adminBoundary = guestActions.get('machines.setup.adminAccess.set')!;
-    const installationKeys = nacl.sign.keyPair.fromSecretKey(adminBoundary.installationPrivateKey);
-    const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
+    const installationMlDsa65PublicKey = adminBoundary.machine.installationMlDsa65PublicKey!;
     const guest = adminBoundary.machine;
     const guestAccess = MachineAccessGrantsListResponseV1Schema.parse({ machineId: guest.id,
         custodian: { accountId, displayName: 'Test Account' }, access: guest.access,
@@ -352,7 +351,7 @@ it.each(['pinned', 'dedicated-server', 'dedicated-preset', 'dedicated-encrypted-
             if (path.endsWith('/controller/context')) return Response.json({ machine: managed, requestId: 'native-managed-create',
                 ...(presetContent ? { presetContent } : {}),
                 ...(crossFolderUpdate ? { guestCli: { source: 'public-release', line: '0.3', channel: crossFolderUpdate.home } }
-                    : { enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture(installationKeys, guest.installationId!) } }) });
+                    : { enrollmentInstallation: { machineId: 'joined', ...installationRecipientAnswerFixture({ secretKey: adminBoundary.installationPrivateKey }, guest.installationId!) } }) });
             if (path === '/v1/auth/response') {
                 approvals++;
                 managed = ManagedMachineV1Schema.parse({ ...managed, enrolledMachineId: 'joined' });

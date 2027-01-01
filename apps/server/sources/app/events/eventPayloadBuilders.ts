@@ -25,7 +25,7 @@ import { issueSessionMessageActionReference } from "@/app/session/sessionMessage
 import { applySessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
-import { serializeMachineKeyBasis, serializeMachinePresence, serializeManagedMachineRef, serializeManagedInputRuntime, type MachineSerializationRow } from "@/app/machines/machineSerialization";
+import { serializeMachineKeyBasis, serializeMachinePresence, serializeManagedMachineRef, serializeManagedInputRuntime, serializeMachineSigningKey, type MachineSerializationRow } from "@/app/machines/machineSerialization";
 import type { MachineKeyBasisV1 } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import type { ManagedMachineRefV1, ManagedMachineInputRuntimeV1 } from "@happier-dev/protocol/machines/managed/managedMachineV1";
 import type { DevcontainerChildProjectionV1 } from "@happier-dev/protocol/machines/managed/devcontainerV1";
@@ -613,6 +613,7 @@ export function buildNewMachineUpdate(machine: {
     dataEncryptionKey: Uint8Array | null;
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
+    installationMlDsa65PublicKey?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
     replacedByMachineId?: string | null;
     replacedAt?: Date | null;
@@ -644,6 +645,7 @@ export function buildNewMachineUpdate(machine: {
             keyBasis: serializeMachineKeyBasis(machine),
             installationId: machine.installationId ?? null,
             installationPublicKey: machine.installationPublicKey ? Buffer.from(machine.installationPublicKey).toString('base64') : null,
+            ...serializeMachineSigningKey(machine),
             contentPublicKeyFingerprint: machine.contentPublicKeyFingerprint ?? null,
             replacedByMachineId: machine.replacedByMachineId ?? null,
             replacedAt: machine.replacedAt ? machine.replacedAt.getTime() : null,

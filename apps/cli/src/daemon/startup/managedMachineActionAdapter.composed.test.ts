@@ -1,4 +1,6 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import '../../../../ui/sources/dev/vitestSetup';
 import { tmpdir } from 'node:os';
@@ -53,7 +55,7 @@ import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/create
 import { dispatchManagedMachineSetup, dispatchManagedSessionStart, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { prepareManagedMachineSetupApplyInput, createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
@@ -73,7 +75,6 @@ import { readOrCreateInstallationIdentity } from '../identity/store';
 import type { TrackedSession } from '../types';
 import { AccountProfileSchema, AccountSettingsSchema } from '@happier-dev/protocol';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -295,7 +296,7 @@ describe('daemon managed Machine Action factory', () => {
             expect(config?.headers?.Authorization).toBe('Bearer token');
             return { status: 200, data: { kind: 'found', preset } };
         });
-        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey);
+        const managed = adapter(true, undefined, undefined, installationKeyPairFixture().secretKey);
         const request = { runId: 'run', requesterToken: 'requester-token', selection,
             readMachineMetadata: () => ({ isolationPolicyV1: {
                 configuredSandboxes: scenario === 'removed' ? {} : { development: { provisioner, presetId: 'offered-preset' } },
@@ -345,7 +346,7 @@ describe('daemon managed Machine Action factory', () => {
             sessionPlacement: { kind: 'controller-local', supportsAgentNativeSandbox: true } });
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
         const custodianCredentials = { token, encryption: null };
-        const managed = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, custodianCredentials,
+        const managed = adapter(true, undefined, undefined, installationKeyPairFixture().secretKey, custodianCredentials,
             undefined, undefined, undefined, native.runtimeRegistry);
         const retainProjectFiles = vi.fn(async () => {});
         const admit = vi.fn(() => {
@@ -436,7 +437,7 @@ describe('daemon managed Machine Action factory', () => {
         const material = { type: 'contentRoot' as const, contentRoot };
         const accountCredentials = { token, encryption: distinctRequester
             ? { type: 'dataKey' as const, machineKey, publicKey, contentRoot } : null };
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         // A typed command is the person's yes, except where they saved "Ask first".
         const settings = AccountSettingsSchema.parse(outcome === 'ask-first' ? { actionsSettingsV1: { v: 1,
             actions: { [MACHINE_PRESET_PREPARE_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli'] } } } } : {});
@@ -879,7 +880,7 @@ describe('daemon managed Machine Action factory', () => {
             approvalWaivedSurfaces: { 'session.spawn_new': ['cli', 'ui'], 'machines.managed.acquire': ['cli', 'ui'] } } });
         setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 1,
             loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(accountCredentials) });
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const controller = { machineId: 'controller', installationId: 'installation' };
         const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Local sandbox', choices: {} };
         const content = sealManagedMachinePresetContentV1({ presetId: 'isolation-preset', mode: 'plain',
@@ -1269,7 +1270,7 @@ describe('daemon managed Machine Action factory', () => {
     });
 
     it.each(['spawn-child', 'release', 'ordinary'] as const)('receives %s native admission without borrowing another Account or repeating its approved effect', async kind => {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const actionId = 'machines.managed.credentials.install' as const;
         const target = { kind: 'machine' as const, machineId: 'controller' };
         const input = { homeId: 'srv_home', managedId: 'managed', sessionId: 'session', bindingKey: 'binding',
@@ -1432,7 +1433,7 @@ describe('daemon managed Machine Action factory', () => {
                 return { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' };
             } });
         const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'controller', serverBaseUrl: serverUrl,
-            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'controller', serverIdentityId: 'srv_home' }),
             acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
@@ -1468,7 +1469,7 @@ describe('daemon managed Machine Action factory', () => {
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
             generateOperationId: () => 'superseded-retention' });
         const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'controller', serverBaseUrl: serverUrl,
-            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'controller', serverIdentityId: 'srv_home' }),
             acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
@@ -1528,7 +1529,7 @@ describe('daemon managed Machine Action factory', () => {
         const ownCredentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
         setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(ownCredentials) });
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const effects: string[] = [];
         const native = nativeFixture({ privateNative: true, supportedIntents: ['start', 'delete'],
             nativeRoleResults: wake ? { get inspect() { return { observedAt: Date.now(), availability: 'present',
@@ -1959,7 +1960,7 @@ describe('daemon managed Machine Action factory', () => {
     ] as const)('decides without the sign-in of another person about $command ($outcome)', async ({ actionId, home, outcome, ...given }) => {
         const custodian = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'alice', tokenEpoch: 1,
             provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null };
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const effects: string[] = [];
         const native = nativeFixture({ privateNative: true, supportedIntents: ['start'], onNativeRole: role => { effects.push(role); },
             nativeRoleResults: { get inspect() { return { observedAt: Date.now(), availability: 'present',
@@ -2056,7 +2057,7 @@ describe('daemon managed Machine Action factory', () => {
             accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_home',
             machineId: 'controller', custodianAccountId: 'account', installationId: 'installation', actionId, requestId: 'move', target,
             accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'move', target, input: moveInput }) } });
-        const result = await adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, custodianCredentials)({ actionId,
+        const result = await adapter(true, undefined, undefined, installationKeyPairFixture().secretKey, custodianCredentials)({ actionId,
             input: moveInput, context: { actionRequestId: 'move', surface: 'rpc', authority: 'account_automation',
                 externalActionExecutionAuthorization: authorization, externalActionTarget: target }, signal: new AbortController().signal });
         expect(result).toEqual(moved);
@@ -2093,7 +2094,7 @@ describe('daemon managed Machine Action factory', () => {
         const accountId = 'account';
         const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
             provenance: { v: 1, kind: signInKind, authority: signInKind === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
-        const key = nacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const native = nativeFixture({ privateNative: true, credentialPurposes: [] });
         const controller = { machineId: 'controller', installationId: 'installation' };
         const target = { kind: 'machine' as const, machineId: controller.machineId };
@@ -2406,7 +2407,7 @@ describe('daemon managed Machine Action factory', () => {
         const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
             caller: { kind: 'session', sessionId: 'c111111111111111111111111', starterDepth: 1, turnDepth: 2 },
             sourceTurnId: 'turn', callerPermissionMode: 'yolo', causalPermissionAuthority: null, requestId: 'session-acquire' });
-        const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27));
+        const signing = installationKeyPairFixture(new Uint8Array(32).fill(27));
         const requests: string[] = [];
         const approvalRequests: ReturnType<typeof StoredApprovalRequestSchema.parse>[] = [];
         let storedApproval: Readonly<{ id: string; dataEncryptionKey: string }> | undefined;
@@ -2546,7 +2547,7 @@ describe('daemon managed Machine Action factory', () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(ownCredentials) });
         const installation = await readOrCreateInstallationIdentity();
-        const signing = { secretKey: Buffer.from(installation.privateKey, 'base64url'), publicKey: Buffer.from(installation.publicKey, 'base64url') };
+        const signing = { secretKey: Buffer.from(installation.privateKey, 'base64url'), publicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url') };
         const native = nativeFixture({ privateNative: true });
         const presetId = 'preset';
         const retention = { kind: 'until-delete' as const };
@@ -3127,9 +3128,9 @@ describe('daemon managed Machine Action factory', () => {
                     revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }] }) });
             setActiveAccountSettingsSnapshot({ source: 'network', settings, rawSettings: {}, settingsVersion: 1, loadedAtMs: Date.now(),
                 settingsSecretsReadKeys: [], promptLibraryCatalog, scopeKey: resolveAccountSettingsScopeKey(sourceCredentials) });
-            const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
-            const controllerKeys = foreignSource ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33)) : sourceKeys;
-            const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+            const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(31));
+            const controllerKeys = foreignSource ? installationKeyPairFixture(new Uint8Array(32).fill(33)) : sourceKeys;
+            const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(32));
             const caller = { kind: 'session' as const, sessionId: 'c222222222222222222222222', starterDepth: 1, turnDepth: 2 };
             const cause = { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'yolo' as const };
             const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller, sourceTurnId: 'accepted-turn',
@@ -3449,7 +3450,7 @@ describe('daemon managed Machine Action factory', () => {
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
             generateOperationId: () => 'retry-operation' });
         const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'controller', serverBaseUrl: serverUrl,
-            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl,
                 resolveCurrentMachineId: () => 'controller' }),
@@ -3495,7 +3496,7 @@ describe('daemon managed Machine Action factory', () => {
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
             generateOperationId: () => 'foreign-retry-operation' });
         const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'controller', serverBaseUrl: serverUrl,
-            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl,
                 resolveCurrentMachineId: () => 'controller' }),
@@ -3522,7 +3523,7 @@ describe('daemon managed Machine Action factory', () => {
         // Home admission is the network boundary; the native adapter, driver and operation owner are real.
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { machine, replayed: true } });
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account', generateOperationId: () => 'detached-acquire' });
-        const managedMachineAction = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, credentials,
+        const managedMachineAction = adapter(true, undefined, undefined, installationKeyPairFixture().secretKey, credentials,
             undefined, undefined, request => operations.observeExecution(request));
         await expect(managedMachineAction({ actionId: 'machines.managed.acquire', input: { enrollmentIdentity, selection },
             context: { actionRequestId: 'original-cli-ask', surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId },
@@ -3562,7 +3563,7 @@ describe('daemon managed Machine Action factory', () => {
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
             generateOperationId: () => 'durable-delete' });
         const managed = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'controller', serverBaseUrl: serverUrl,
-            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                 serverUrl, resolveCurrentMachineId: () => 'controller',
@@ -3682,7 +3683,7 @@ describe('daemon managed Machine Action factory', () => {
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => accountId,
             generateOperationId: () => 'durable-account-delete' });
         const managed = createDaemonManagedMachineActionAdapter({ credentials: accountCredentials, machineId: 'controller', serverBaseUrl: serverUrl,
-            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            serverId: configuration.activeServerId, installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                 serverUrl, resolveCurrentMachineId: () => 'controller',
@@ -3717,7 +3718,7 @@ describe('daemon managed Machine Action factory', () => {
     it('refuses an unbound operation scope without recursively attempting acquisition', async () => {
         const post = vi.spyOn(axios, 'post');
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => null });
-        const managedMachineAction = adapter(true, undefined, undefined, nacl.sign.keyPair().secretKey, credentials,
+        const managedMachineAction = adapter(true, undefined, undefined, installationKeyPairFixture().secretKey, credentials,
             undefined, undefined, request => operations.observeExecution(request));
         await expect(managedMachineAction({ actionId: 'machines.managed.acquire', input: {
             enrollmentIdentity,
@@ -3783,7 +3784,7 @@ describe('daemon managed Machine Action factory', () => {
             ? async () => ({ ok: true, result: SessionSpawnNewActionResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'recovered-session',
                 executionTarget: { serverId: configuration.activeServerId, machineId: 'actual-guest' },
                 organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }) }) : undefined,
-            undefined, nacl.sign.keyPair().secretKey, credentials, undefined, phase !== 'session' ? child : undefined);
+            undefined, installationKeyPairFixture().secretKey, credentials, undefined, phase !== 'session' ? child : undefined);
         const input = { enrollmentIdentity, selection, ...(phase === 'session' || phase === 'setup-recovered' ? { agentStart: { directory: { kind: 'managed' as const },
             agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } } : {}) };
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account', generateOperationId: () => 'child-diagnostic' });
@@ -3881,7 +3882,7 @@ describe('daemon managed Machine Action factory', () => {
         ['cli', false, true],
     ] as const)('invokes installed provisioner checks and managed retention through the real %s executor (unbound observer: %s, opaque preset: %s)', async (surface, withUnboundObserver, opaquePreset) => {
         const native = nativeFixture({ privateNative: true });
-        const signing = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const signing = installationKeyPairFixture(new Uint8Array(32).fill(7));
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => null });
         const managedMachineAction = createDaemonManagedMachineActionAdapter({ credentials,
             machineId: 'controller', serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
@@ -3952,7 +3953,7 @@ describe('daemon managed Machine Action factory', () => {
         const native = nativeFixture({ privateNative: true });
         const managedMachineAction = createDaemonManagedMachineActionAdapter({ credentials,
             machineId: 'controller', serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
-            installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+            installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
             managedProviderOperationAuthority: authority,
             resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                 serverUrl, resolveCurrentMachineId: () => 'controller',
@@ -4033,7 +4034,7 @@ describe('daemon managed Machine Action factory', () => {
             }) : nativeFixture({ privateNative: true });
             const managedMachineAction = createDaemonManagedMachineActionAdapter({ credentials: accountCredentials,
                 machineId: 'controller', serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
-                installationIdentity: { installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey },
+                installationIdentity: { installationId: 'installation', privateKey: installationKeyPairFixture().secretKey },
                 managedProviderOperationAuthority: authority,
                 resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
                     serverUrl, resolveCurrentMachineId: () => 'controller',

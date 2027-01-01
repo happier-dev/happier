@@ -1,4 +1,5 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +16,7 @@ import {
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
 } from '@happier-dev/protocol/actions';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isSocketRpcActionApiServerOriginAuthorizationContext, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createExternalActionHomeForTests } from './externalActionExecution';
 import { createExternalActionHomeProcessForTests } from './externalActionExecution.testkit.mjs';
@@ -26,7 +27,7 @@ describe.each([
     ['in process', createExternalActionHomeForTests],
     ['isolated process', createExternalActionHomeProcessForTests],
 ] as const)('external Action Home testkit %s', (_name, createHome) => {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = 'external-action-home-machine';
         const installationId = 'external-action-home-installation';
         const actionId = 'machines.work.summary.get';
@@ -35,7 +36,7 @@ describe.each([
         let home: Awaited<ReturnType<typeof createHome>>;
         beforeAll(async () => { home = await createHome({
             serverIdentityId: 'srv_external_action_home', accountId: 'external-action-home-account', machineId,
-            installationId, installationPublicKey: keys.publicKey,
+            installationId, installationMlDsa65PublicKey: keys.publicKey,
             dispatch: async packet => {
                 received = packet;
                 const request = ExternalActionDaemonDispatchRequestSchema.parse(packet.params);
@@ -75,7 +76,7 @@ describe.each([
             for (const denied of [
                 proof({ target: { kind: 'machine', machineId: 'another-machine' } }),
                 proof({ installationId: 'another-installation' }),
-                proof({ privateKey: nacl.sign.keyPair().secretKey }),
+                proof({ privateKey: installationKeyPairFixture().secretKey }),
             ]) expect((await home.request('POST', path, body, denied)).status).toBe(401);
             expect((await home.request('POST', mintPath, { v: 1, machineId, envelope }, { authorization: 'Bearer invalid' })).status).toBe(401);
             const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: home.token },
@@ -138,7 +139,7 @@ describe.each([
                     process.env.PATH = emptyPath;
                     restrictedHome = await createHome({
                         serverIdentityId: 'srv_external_action_home', accountId: 'external-action-home-account',
-                        machineId, installationId, installationPublicKey: keys.publicKey,
+                        machineId, installationId, installationMlDsa65PublicKey: keys.publicKey,
                         dispatch: async () => { throw new Error('unexpected_external_action_home_dispatch'); },
                     });
                     const minted = await restrictedHome.request('POST',
@@ -164,7 +165,7 @@ describe('external Action Home child startup lifetime', () => {
         const require = createRequire(import.meta.url);
         const entry = fileURLToPath(new URL('./externalActionExecution.testkit.mjs', import.meta.url));
         const serverRoot = resolve(dirname(entry), '../..');
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const child = spawn(process.execPath, ['--conditions=happier-source', '--import', require.resolve('tsx/esm'),
             entry, '--external-action-home-child'], { cwd: serverRoot,
             env: { ...process.env, TSX_TSCONFIG_PATH: resolve(serverRoot, 'tsconfig.json') },
@@ -193,7 +194,7 @@ describe('external Action Home child startup lifetime', () => {
         });
         child.send({ kind: 'start', options: { serverIdentityId: 'srv_home_disconnect', accountId: 'home-disconnect-account',
             machineId: 'home-disconnect-machine', installationId: 'home-disconnect-installation',
-            installationPublicKey: Array.from(keys.publicKey) } });
+            installationMlDsa65PublicKey: Array.from(keys.publicKey) } });
         await ownerImported;
         child.disconnect();
         await expect(exited).resolves.toEqual({ code: 0, signal: null });

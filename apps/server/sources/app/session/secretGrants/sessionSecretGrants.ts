@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import {
     MachineSessionSecretGrantSubjectV1Schema,
@@ -19,7 +20,6 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { ScopedWorkProofsV1Schema } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { readSessionMachineEnvelopeInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
@@ -507,12 +507,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     // Home attributes the birth to the requester and authenticates the installed reader as its separate custodian.
     const installationAccountId = actor.installedReaderAccountId ?? actorAccountId;
     const machine = await tx.machine.findUnique({ where: { id: request.machineId }, select: {
-        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine || machine.accountId !== installationAccountId || machine.revokedAt || machine.replacedByMachineId
-        || machine.installationId !== request.installationId || !machine.installationPublicKey) return failure('machine_unavailable');
+        || machine.installationId !== request.installationId || !machine.installationMlDsa65PublicKey) return failure('machine_unavailable');
 
     const { proof, ...body } = request;
-    if (!verifyMachineInstallationProof({ proof, publicKey: machine.installationPublicKey, payload: { version: 1,
+    if (!verifyMachineInstallationProof({ proof, publicKey: machine.installationMlDsa65PublicKey, payload: { version: 1,
         accountId: installationAccountId, machineId: request.machineId, installationId: request.installationId,
         sessionSecretGrant: { requestBodyDigest: computeSessionSecretGrantRequestDigestV1(body) } } })) {
         return failure('machine_unavailable');
@@ -654,9 +654,9 @@ async function readLentInstallationInTx(tx: Tx, input: Readonly<{
 }>): Promise<Pick<SessionLentAccountsV1, 'homeId' | 'custodianAccountId' | 'installation'> | null> {
     const { machineId, installationId } = input;
     const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accountId: true, accessClass: true, revokedAt: true,
-        replacedByMachineId: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
+        replacedByMachineId: true, installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true } });
     const recipient = machine && projectMachineInstallationRecipient(machine);
-    if (!machine || !recipient || !machine.installationPublicKey || machine.installationId !== installationId
+    if (!machine || !recipient || !machine.installationMlDsa65PublicKey || machine.installationId !== installationId
         || machine.revokedAt || machine.replacedByMachineId || machine.accountId === input.accountId
         || (input.admittedCustodianAccountId ? machine.accountId !== input.admittedCustodianAccountId
             : !await resolveEffectiveMachineAccessClassInTx(tx, { machineId, actorAccountId: input.accountId }))) return null;
@@ -665,7 +665,7 @@ async function readLentInstallationInTx(tx: Tx, input: Readonly<{
     if (!homeId) return null;
     return { homeId, custodianAccountId: machine.accountId,
         installation: { installationId, accessClass: machine.accessClass,
-            installationPublicKey: encodeBase64(machine.installationPublicKey, 'base64url'), ...recipient,
+            installationMlDsa65PublicKey: encodeBase64(machine.installationMlDsa65PublicKey, 'base64url'), ...recipient,
             // The guest's device verifies this signed key itself; the Home's own verified projection stays here.
             ...(custodian ? { custodianRecipient: { signedXWingRecipient: custodian.signedXWingRecipient,
                 recipientEd25519Pk: custodian.recipientEd25519Pk } } : {}) } };

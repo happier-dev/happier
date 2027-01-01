@@ -113,7 +113,7 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     };
     serveHomeIdentity(homeId);
     vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: mine.wire.installationId,
-        publicKey: mine.wire.publicKey, createdAt: 1,
+        publicKey: Buffer.from(ed25519.getPublicKey(mine.seed)).toString('base64url'), createdAt: 1,
         privateKey: Buffer.concat([mine.seed, ed25519.getPublicKey(mine.seed)]).toString('base64url') });
     vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(axios, 'get').mockImplementation(async url => {

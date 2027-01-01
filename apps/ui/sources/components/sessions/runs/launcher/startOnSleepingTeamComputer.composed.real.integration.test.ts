@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import type { Prisma } from '@prisma/client';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -45,7 +45,7 @@ describe('starting a task on the sleeping computer a Team Preset made for a memb
         const [owner, member, colleague] = [await db.account.create({ data: { encryptionMode: 'plain' } }),
             await db.account.create({ data: { encryptionMode: 'plain' } }), await db.account.create({ data: { encryptionMode: 'plain' } })];
         const createMachine = (accountId: string, active: boolean) => db.machine.create({ data: { id: randomUUID(), accountId,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), active,
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), active,
             ...(active ? { pluginMaterializationRevision: 1n } : { lastActiveAt: new Date(0) }),
             metadata: encodePlainMachineStoredContent({ host: 'harbour', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/harbour', happyHomeDir: '/home/harbour/.happier' }),

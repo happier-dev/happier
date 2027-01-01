@@ -87,8 +87,9 @@ import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follo
 import { createCurrentMachineExecutionOriginContextResolver, readMachineHomeId } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { SessionFollowSessionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   createPendingSessionActivationRecovery, readOwnedWaitingActivation,
@@ -2758,13 +2759,13 @@ export async function bootstrapMachineSyncRuntime(
       const operation = runMachineReconnectPhase('metadata-publication', async () => {
         // Requesters verify both Home-delivered installation keys against this E2EE copy before sealing.
         const installation = readInstallationIdentityIfExistsSync();
-        const installationKeys = installation ? { installationPublicKey: installation.publicKey,
-          installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
-            decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url')) } : undefined;
+        const installationKeys = installation ? computeMachineInstallationKeyFingerprintsV1({
+          installationMlDsa65PublicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
+          installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url') }) : undefined;
         // A computer upgraded from 0.2 has no copy yet, and nobody can send it work until it does.
         // Looking for the installed Agents takes seconds, so the keys go first.
         const known = params.machine.metadata;
-        if (known && installationKeys && (known.installationPublicKey !== installationKeys.installationPublicKey
+        if (known && installationKeys && (known.installationKeyFingerprint !== installationKeys.installationKeyFingerprint
           || known.installationXWingKeyFingerprint !== installationKeys.installationXWingKeyFingerprint)) {
           await connectedApiMachine.updateMachineMetadata(metadata => ({ ...known, ...metadata, ...installationKeys }));
         }

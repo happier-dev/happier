@@ -493,7 +493,7 @@ describe('machine inventory reference stability through the real store', () => {
     it('retains unchanged Machine slices when daemon resources change and publishes installation changes', () => {
         const store = createTestStore();
         const options = { sourceServerId: getActiveServerSnapshot().serverId };
-        const one = machine('one', { installationPublicKey: 'first', daemonStateVersion: 1,
+        const one = machine('one', { installationMlDsa65PublicKey: 'first', daemonStateVersion: 1,
             daemonState: { resources: { activeSessions: 1 } }, availability: { kind: 'available' } });
         store.getState().applyMachines([one], true, options);
         const before = store.getState().machines.one;
@@ -504,8 +504,8 @@ describe('machine inventory reference stability through the real store', () => {
         expect(store.getState().machineListByServerId[options.sourceServerId!]?.[0]).toBe(updated);
         expect(updated.metadata).toBe(before.metadata);
         expect(updated.availability).toBe(before.availability);
-        store.getState().applyMachines([{ ...updated, installationPublicKey: 'replacement', isShared: true }], false, options);
-        expect(store.getState().machines.one.installationPublicKey).toBe('replacement');
+        store.getState().applyMachines([{ ...updated, installationMlDsa65PublicKey: 'replacement', isShared: true }], false, options);
+        expect(store.getState().machines.one.installationMlDsa65PublicKey).toBe('replacement');
         expect(store.getState().machines.one.isShared).toBe(true);
     });
 

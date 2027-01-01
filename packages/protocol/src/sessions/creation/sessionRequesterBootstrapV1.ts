@@ -14,7 +14,7 @@ import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/c
 import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '../../providers/connections/describeProjectionV1.js';
 import { DaemonProviderConnectionsDescribeRequestV1Schema } from '../../rpc/providers.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
-import { computeMachineInstallationKeyFingerprintV1, computeMachineInstallationKeyFingerprintsV1, MachineInstallationPublicIdentityV1Schema,
+import { computeMachineInstallationKeyFingerprintsV1, MachineInstallationPublicIdentityV1Schema,
   MachineInstallationXWingPublicKeySchema } from '../../machines/identity/installationKeySchemas.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -42,7 +42,7 @@ import type { AccountEncryptionCurrentnessResponse } from '../../account/encrypt
 import { requireAccountSealCurrentnessProofV1, requireOwnAccountSealRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { createRequesterAccountKeyProofV1, createScopedWorkProofsV1, RequesterAccountKeyProofV1Schema, ScopedWorkProofsV1Schema, type AccountProofKeysV1, type RequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { isValidEd25519PublicKey } from '../../crypto/ed25519.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES } from '../../crypto/accountMlDsa65WireSizes.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { SessionHandoffPrepareTargetPrivateRequestV1Schema, SessionHandoffExistingStateCheckRequestV3Schema } from '../control/handoff/handoffSchemas.js';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionManagedContinuationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionTargetV1Schema,
@@ -1047,7 +1047,7 @@ export function sealManagedCreationActionCodecV1(input: SealManagedCreationActio
     ...(needsCodecMaterial ? { codec: { machineKey: encodeBase64(input.material!.machineKey) } } : {}) });
   return { ...envelope, managedCreationCodec: sealInstallationContext({ plaintext, installationId: recipient.installationId,
     context: managedCreationBoxContextV1(plaintext.purpose),
-    installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+    installationMlDsa65PublicKey: decodeBase64(recipient.installationMlDsa65PublicKey, 'base64url'),
     installationXWing: { publicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'), kem: input.kem },
     randomBytes: input.randomBytes,
     machineId: recipient.machineId, accountEncryptionMode: root.accountEncryptionMode, executorKeyPin: input.executorKeyPin }) };
@@ -1285,7 +1285,7 @@ export type InstallationKeyPinV1 = Readonly<{ machineId: string; installationKey
 
 /** The installation that opens a box, by both its public keys. */
 export type InstallationRecipientV1 = Readonly<{
-  installationPublicKey: Uint8Array;
+  installationMlDsa65PublicKey: Uint8Array;
   installationXWing: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
 }>;
 /** Opens a box with the X-Wing key this installation holds. */
@@ -1328,12 +1328,12 @@ export function isTelemetryCollectorKeyPinRequiredV1(binding: Pick<ExternalActio
  * when the content doesn't publish both keys.
  */
 export function readExecutorKeyPinFromMachineContentV1(machine: Readonly<{ machineId: string;
-  contentMode: 'plain' | 'e2ee'; installationPublicKey: string | null | undefined;
+  contentMode: 'plain' | 'e2ee'; installationKeyFingerprint: string | null | undefined;
   installationXWingKeyFingerprint: string | null | undefined }>): InstallationKeyPinV1 | null | undefined {
   if (machine.contentMode !== 'e2ee') return undefined;
-  if (!machine.installationPublicKey || !machine.installationXWingKeyFingerprint) return null;
-  return { machineId: machine.machineId, installationXWingKeyFingerprint: machine.installationXWingKeyFingerprint,
-    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(machine.installationPublicKey, 'base64url')) };
+  if (!machine.installationKeyFingerprint || !machine.installationXWingKeyFingerprint) return null;
+  return { machineId: machine.machineId, installationKeyFingerprint: machine.installationKeyFingerprint,
+    installationXWingKeyFingerprint: machine.installationXWingKeyFingerprint };
 }
 
 function refuseInstallationKey(code: typeof INSTALLATION_KEY_REFUSAL_CODES_V1[number],
@@ -1344,7 +1344,7 @@ function refuseInstallationKey(code: typeof INSTALLATION_KEY_REFUSAL_CODES_V1[nu
 
 /** The box opens with the X-Wing key, so a pin has to name that one as well as the key the computer signs with. */
 function isInstallationKeyPinnedV1(pin: DeploymentTelemetryCollectorPinV1, machineId: string, recipient: InstallationRecipientV1): boolean {
-  const keys = computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: recipient.installationPublicKey,
+  const keys = computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: recipient.installationMlDsa65PublicKey,
     installationXWingPublicKey: recipient.installationXWing.publicKey });
   return pin.machineId === machineId && pin.installationKeyFingerprint === keys.installationKeyFingerprint
     && pin.installationXWingKeyFingerprint === keys.installationXWingKeyFingerprint;
@@ -1489,7 +1489,7 @@ type InstallationSealerInput = InstallationRecipientV1 & Readonly<{
 
 /** Check the installation once, before preparing any work for it. */
 export function prepareInstallationSealer(input: InstallationSealerInput) {
-  if (!isValidEd25519PublicKey(input.installationPublicKey)) throw new Error('invalid_installation_public_key');
+  if (input.installationMlDsa65PublicKey.length !== ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) throw new Error('invalid_installation_public_key');
   assertExecutorKeyPinnedV1(input);
   return (plaintext: unknown, context: Uint8Array) => {
     const ciphertext = sealXWingBoxV1({ plaintext: installationBoxTextEncoder.encode(JSON.stringify(plaintext)),
@@ -1679,7 +1679,7 @@ function sealRestrictedProjectCopy(input: InstallationRecipientV1 & RestrictedCo
   const { request, rows, receivingInstallation, source } = input.restrictedProjectCopy;
   if (!hasRestrictedProjectCopySourceV1(binding) || !isWorkspaceSyncPreparationRoot(authorization, request, source)
     || receivingInstallation.machineId !== binding.machineId || receivingInstallation.installationId !== binding.installationId
-    || receivingInstallation.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url')
+    || receivingInstallation.installationMlDsa65PublicKey !== encodeBase64(input.installationMlDsa65PublicKey, 'base64url')
     || receivingInstallation.installationXWingPublicKey !== encodeBase64(input.installationXWing.publicKey, 'base64url')) {
     throw new Error('requester_account_prepare_root_mismatch');
   }
@@ -1727,7 +1727,7 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   const wake = input.purpose.kind === 'managed_finite_wake' ? authorization.managedFiniteWake : undefined;
   if (input.purpose.kind === 'managed_finite_wake' && (!wake?.target.controller
     || createCanonicalJsonSigningInput(wake.target) !== createCanonicalJsonSigningInput(input.purpose.target)
-    || wake.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url')
+    || wake.installationMlDsa65PublicKey !== encodeBase64(input.installationMlDsa65PublicKey, 'base64url')
     || wake.installationXWingPublicKey !== encodeBase64(input.installationXWing.publicKey, 'base64url'))) {
     throw new Error('requester_account_controller_mismatch');
   }

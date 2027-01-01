@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { Socket } from 'socket.io';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, SERVICE_DATABASE_FINDING_SOCKET_EVENT } from '@happier-dev/database-protocol';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -72,7 +73,7 @@ describe('admitted requester Event publisher', () => {
         const custodian = await db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', publicKey: null } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
         await db.machine.update({ where: { id: machineId }, data: {
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
@@ -153,7 +154,7 @@ describe('admitted requester Event publisher', () => {
         const custodian = await db.account.create({ data: { id: randomUUID(), publicKey: null, encryptionMode: 'plain' } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
         await db.machine.update({ where: { id: machineId }, data: {
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
@@ -364,7 +365,7 @@ describe('admitted requester Event publisher', () => {
             });
             const machineId = randomUUID();
             const installationId = randomUUID();
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
             await db.machine.update({
                 where: { id: machineId },

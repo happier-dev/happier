@@ -1,5 +1,5 @@
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveManagedRestrictedMachineIdV1, ManagedBrokerRentalEnrollmentActionV1Schema,
     ManagedBrokerRentalEnrollmentCredentialV1Schema, sealBrokerComputerSignIn,
     type BrokerComputerRegistrationV1, type ManagedBrokerRentalEnrollmentActionV1 } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -71,7 +71,7 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
     });
     if (!receipt) throw new ManagedMachineControllerError('resource_mismatch');
 
-    const { installationId, installationEd25519Pk, installationXWingPk } = receipt.installation;
+    const { installationId, installationMlDsa65Pk, installationXWingPk } = receipt.installation;
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
     if (machine.enrolledMachineId && machine.enrolledMachineId !== machineId) throw new ManagedMachineControllerError('resource_mismatch');
     const result = await pendingEnrollments.run(managedId, async signal => {
@@ -92,16 +92,15 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
                     if (observed.kind === 'absent') return { kind: 'pending' };
                     if (observed.kind !== 'verified') throw new ManagedMachineControllerError('resource_mismatch');
                     const { recipient } = observed;
-                    if (recipient.installationId !== installationId || recipient.installationPublicKey !== installationEd25519Pk
+                    if (recipient.installationId !== installationId || recipient.installationMlDsa65PublicKey !== installationMlDsa65Pk
                         || recipient.installationXWingPublicKey !== installationXWingPk) throw new ManagedMachineControllerError('resource_mismatch');
                 } else {
                     const row = await readMachineActionBootstrap({ request: account.request, machineId, includeAccessClass: true, signal });
                     assertCurrent();
                     if (!row) return { kind: 'pending' };
-                    const publicKey = encodeBase64(decodeBase64(installationEd25519Pk, 'base64url'), 'base64');
                     if (row.storageMode !== 'plain' || row.accessClass !== 'restricted' || row.access?.custodian.accountId !== accountId
                         || row.revokedAt != null || row.replacedByMachineId != null || row.installationId !== installationId
-                        || row.installationPublicKey !== publicKey || row.installationXWingPublicKey !== installationXWingPk) {
+                        || row.installationMlDsa65PublicKey !== installationMlDsa65Pk || row.installationXWingPublicKey !== installationXWingPk) {
                         throw new ManagedMachineControllerError('resource_mismatch');
                     }
                 }
@@ -141,7 +140,7 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
                 if (!encrypted) {
                     const issued = await issue({ kind: 'issue-machine-plain', installation: receipt.installation });
                     return { expiresAt: issued.expiresAt, recipient: {
-                        kind: 'hosted-plain', managedId, machineId, installationId, installationEd25519Pk, token: issued.token,
+                        kind: 'hosted-plain', managedId, machineId, installationId, installationMlDsa65Pk, token: issued.token,
                     } };
                 }
                 const { currentness, material, credentials } = encrypted;
@@ -150,7 +149,7 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
                 const installationBinding = await (async () => {
                     try {
                         return await signMachineInstallationBindingV1({
-                            payload: { v: 1, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk },
+                            payload: { v: 1, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk },
                             recoverySecret, accountMlDsa65Pk: binding.mlDsa65Pk, randomBytes: getRandomBytes,
                         });
                     } finally { recoverySecret.fill(0); }
@@ -159,7 +158,7 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
                 const installationKeySelfBindingV1 = sealMachineInstallationKeySelfBindingV1({
                     contentRoot: material.contentRoot, randomBytes: getRandomBytes, restricted: true,
                     target: { homeId, accountId, machineId, installationId,
-                        installationPublicKey: decodeBase64(installationEd25519Pk, 'base64url'),
+                        installationMlDsa65PublicKey: decodeBase64(installationMlDsa65Pk, 'base64url'),
                         installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url') },
                 });
                 const issued = await issue({ kind: 'issue', installationBinding, installationKeySelfBindingV1 });
@@ -180,7 +179,7 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
             if (encrypted?.material.type === 'dataKey') encrypted.material.key.fill(0);
         }
     }, { scope: [account.serverId, account.endpointUrl, homeId, accountId, resolveAuthCredentialsScopeKey(credentials),
-        requestId, installationId, installationEd25519Pk, installationXWingPk], signal });
+        requestId, installationId, installationMlDsa65Pk, installationXWingPk], signal });
     assertCurrent();
     return result;
 }

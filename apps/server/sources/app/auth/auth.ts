@@ -1,3 +1,4 @@
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalExternalActionCustody, isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
@@ -96,7 +97,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectExternalActionSessionPluginChildV1, projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionProjectSourceSetupReadV1, projectExternalActionReviewDocumentSubjectV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readExternalActionBindingAuthority, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { readWorkflowStartRunsV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -963,7 +964,7 @@ class AuthModule {
             || selection.custodianAccountId !== admitted.custodianAccountId)) {
             throw refuse('machine_installation', 'target_unavailable');
         }
-        const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationPublicKey ? admitted : undefined);
+        const carrier = selection ?? (input.requesterOperationRead && admitted?.selectedInstallationMlDsa65PublicKey ? admitted : undefined);
         const accessClass = selection?.accessClass ?? admitted?.selectedInstallationAccessClass;
         const machine = carrier && accessClass ? { accountId: carrier.custodianAccountId, installationId: carrier.installationId, accessClass }
             : await db.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, installationId: true, accessClass: true } });
@@ -1767,13 +1768,13 @@ class AuthModule {
         const receiver = await db.machine.findFirst({
             where: { id: binding.machineId, accountId, installationId: binding.installationId,
                 revokedAt: null, replacedByMachineId: null },
-            select: { installationPublicKey: true },
+            select: { installationMlDsa65PublicKey: true },
         });
-        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+        if (!receiver?.installationMlDsa65PublicKey || !verifyExternalActionMachineRequestV1({
             authorizationToken: authorization.token, effectActionId: binding.actionId,
             target: binding.target, installationId: binding.installationId, requestId: binding.requestId,
             method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), body,
-            publicKey: receiver.installationPublicKey, signature: machineSignature,
+            publicKey: receiver.installationMlDsa65PublicKey, signature: machineSignature,
         })) return { kind: 'refused' as const };
 
         const exporter = await readAdmittedExternalActionHandoffMachineInTx(db, binding, binding.handoffAdmission.sourceMachineId);
@@ -1798,14 +1799,14 @@ class AuthModule {
         const receiver = await db.machine.findFirst({
             where: { id: body.targetMachineId, accountId, installationId: body.targetInstallationId,
                 revokedAt: null, replacedByMachineId: null },
-            select: { installationPublicKey: true },
+            select: { installationMlDsa65PublicKey: true },
         });
         const action = SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1;
-        if (!receiver?.installationPublicKey || !verifyExternalActionMachineRequestV1({
+        if (!receiver?.installationMlDsa65PublicKey || !verifyExternalActionMachineRequestV1({
             authorizationToken: accountToken, effectActionId: action,
             target: { kind: 'machine', machineId: body.targetMachineId }, installationId: body.targetInstallationId,
             requestId: body.handoffId, method: 'POST', path: bindExternalActionExecutionAuthorizationHttpPathV1(action),
-            body, publicKey: receiver.installationPublicKey, signature: machineSignature,
+            body, publicKey: receiver.installationMlDsa65PublicKey, signature: machineSignature,
         })) return { kind: 'refused' as const };
         const exporter = await resolveMachineAdmission({ actorAccountId: accountId, machineId: body.sourceMachineId,
             rpcMethod: HANDOFF_RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, requireOnline: false });

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 
@@ -114,7 +115,7 @@ it.each(([
       data: { version: 1, content: { t: 'plain', v: AccountSettingsSchema.parse({}) } } };
     if (url.endsWith(`/v1/machines/${machineId}`)) return { status: 200, data: { machine: {
       id: machineId, kind: 'persistent', active: true, installationId: 'installation',
-      installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+      installationPublicKey: encodeBase64(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
       storageMode: 'plain', access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage',
         resourceMode: 'plain', accessState: 'ready' },
     } } };
@@ -386,10 +387,11 @@ it.each(['same', 'cross', 'offline', 'legacy', 'approve',
   const envelope = { v: 1, requestId, target, input: actionArgs } as const;
   const recoveringFromFeed = placement.includes('-');
   const approving = placement.startsWith('approve');
-  const { signExternalActionApprovalInputV1, computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { signExternalActionApprovalInputV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
   const { projectDeploymentPreparationAdmissionV1 } = await import('@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1');
   const { default: nacl } = await import('tweetnacl');
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const executionOriginV1 = buildApprovalExecutionOriginV1({ actionId, input: actionArgs, targetSessionId: null,
     context: { surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: serverId,
       runtimeAccountId: accountId, defaultSessionId: sessionId,
@@ -632,7 +634,7 @@ it('sends an answer refused on the way again only for a person, through the real
   const { createDeploymentSocketHome } = await import('../../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs');
   const { buildApprovalExecutionOriginV1 } = await import('@happier-dev/protocol/actions/executor/approvalOrigins');
   const { decideApprovalRequestTransition } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');
-  const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationIdentity');
+  const { signMachineInstallationProof } = await import('@happier-dev/protocol/machines/identity/installationProof');
   const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
   const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
   const { buildCurrentCliClientCompatibilitySocketAuth } = await import('@/api/clientCompatibility/cliClientCompatibility');
@@ -690,7 +692,7 @@ it('sends an answer refused on the way again only for a person, through the real
     }) } });
   const socket = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
     auth: { token: daemonToken, clientType: 'machine-scoped', machineId, installationId,
-      installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
       installationProof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId, accountId },
         privateKey: home.keys.secretKey }),
       ...buildCurrentCliClientCompatibilitySocketAuth('daemon') } });

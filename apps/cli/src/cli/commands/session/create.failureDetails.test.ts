@@ -1,6 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import nacl from 'tweetnacl';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -296,7 +295,7 @@ it.each([
   { machineIds: ['offline-machine'], explicit: true },
 ])('prints the typed no-active-Machine refusal and exits 1 for inventory $machineIds (explicit: $explicit)', async ({ machineIds, explicit }) => {
   const requests: string[] = [];
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const installationId = 'installed';
   const serverIdentityId = 'srv_home';
   // Only Home HTTP is substituted; CLI selection, Action placement and output stay real.
@@ -307,7 +306,7 @@ it.each([
     const path = request.url?.split('?')[0];
     const rows = machineIds.map(id => ({ id, active: false, kind: 'persistent',
       revokedAt: null, replacedByMachineId: null,
-      installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+      installationId, installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
       metadata: encodePlainMachineStoredContent({ host: 'Office Linux', displayName: 'Office Linux', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),

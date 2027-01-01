@@ -1,13 +1,22 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, computeDeploymentTransitionRequestDigestV1, encodePlainArtifactStoredContent,
-    DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, ExternalActionExecutionAuthorizationV1Schema,
-    bindExternalActionExecutionAuthorizationHttpPathV1, encodeExternalActionResolvedTargetV1,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, signExternalActionMachineRequestV1,
-    type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  computeDeploymentTransitionRequestDigestV1,
+  encodePlainArtifactStoredContent,
+  DEPLOYMENT_STOP_ACCEPTED_HEADER_V1,
+  ExternalActionExecutionAuthorizationV1Schema,
+  bindExternalActionExecutionAuthorizationHttpPathV1,
+  encodeExternalActionResolvedTargetV1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  type DeploymentTransitionInputV1,
+} from '@happier-dev/protocol';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -42,17 +51,17 @@ describe('storage-only cancellation through the sole receipt transition route', 
         'platform-disconnect rollback', 'platform-disconnect rollback superseded', 'platform-disconnect promote', 'own-server-disconnect', 'own-server-disconnect then fails', 'own-server-disconnect superseded', 'own-server-disconnect rollback', 'own-server', 'own-server-alias', 'late platform Stop', 'superseded platform Stop', 'provider Cancel', 'provider already live'] as const)(
         'captures and settles %s from persisted target custody through signed HTTP', async target => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey), active: true,
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'platform-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
-        const memberKeys = nacl.sign.keyPair();
+        const memberKeys = installationKeyPairFixture();
         const member = target.startsWith('own-server-disconnect') ? await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(memberKeys.publicKey), active: true,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(memberKeys.publicKey), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'member', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/member', happyHomeDir: '/home/member/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } }) : null;
@@ -374,7 +383,7 @@ describe('storage-only cancellation through the sole receipt transition route', 
             const nextController = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
                 metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
-                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
             const reassigned = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/controller`,
                 headers: { authorization: `Bearer ${token}` }, payload: { serverId, environmentId: environment.id,
                     expectedRevision: admitted.json().revision, controllerMachineId: nextController.id } });
@@ -406,14 +415,14 @@ describe('storage-only cancellation through the sole receipt transition route', 
     it.each(['queued', 'running'] as const)('handles Cancel after the native controller disconnects while %s', async initialState => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: owner.id,
             metadata: encodePlainMachineStoredContent({ host: 'cancel-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey), active: true } });
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
             serverId, requestKey: crypto.randomUUID(), name: 'Cancel rollout', audience: [],
             repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },

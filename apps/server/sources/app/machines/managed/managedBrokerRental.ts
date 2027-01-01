@@ -205,7 +205,7 @@ export async function enrollManagedBrokerRental(input: Readonly<{
         if (registration && (registration.homeId !== row.homeId || registration.managedId !== row.id
             || registration.operationId !== row.admittedActionRequestId || registration.expiresAt !== expiresAt
             || registration.machineId !== installation.machineId || registration.installationId !== installation.installationId
-            || registration.installationEd25519Pk !== installation.installationEd25519Pk
+            || registration.installationMlDsa65Pk !== installation.installationMlDsa65Pk
             || registration.installationXWingPk !== installation.installationXWingPk)) throw new ManagedMachineError('resource_mismatch');
         if (row.enrolledMachineId && row.enrolledMachineId !== installation.machineId) throw new ManagedMachineError('enrollment_retired');
         const target = {
@@ -217,9 +217,9 @@ export async function enrollManagedBrokerRental(input: Readonly<{
                 where: { id: row.enrolledMachineId, ...NEVER_REPORTED_MACHINE }, select: { id: true },
             });
             if (!machine) return null;
-            const { machineId, installationId, installationEd25519Pk, installationXWingPk } = installation;
+            const { machineId, installationId, installationMlDsa65Pk, installationXWingPk } = installation;
             return BrokerRentalManualCompletionV1Schema.parse({
-                ...target, resumeStart: { machineId, installationId, installationEd25519Pk, installationXWingPk },
+                ...target, resumeStart: { machineId, installationId, installationMlDsa65Pk, installationXWingPk },
             });
         }
         if (!registration || expiresAt <= Date.now()) throw new ManagedMachineError('enrollment_retired');

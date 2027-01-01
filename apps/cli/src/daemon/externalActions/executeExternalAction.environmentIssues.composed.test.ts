@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { isDeepStrictEqual } from 'node:util';
@@ -90,7 +90,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     const machineId = 'collector-machine';
     const installationId = 'collector-installation';
     const [environmentId, otherEnvironmentId] = ['shared-environment', 'private-environment'];
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const ownerId = 'collector-owner';
     const guestId = 'plain-environment-member';
     const outsiderId = 'outside-environment';
@@ -115,7 +115,7 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     const headers = (id: string) => ({ authorization: `Bearer ${bearers.get(id)}` });
     await db.machine.create({ data: {
         id: machineId, accountId: ownerId, active: true, installationId,
-        installationPublicKey: Buffer.from(installation.publicKey),
+        installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
         installationXWingPublicKey: Buffer.from(recipient.installationXWing.publicKey),
         metadata: encodePlainMachineStoredContent({}),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),

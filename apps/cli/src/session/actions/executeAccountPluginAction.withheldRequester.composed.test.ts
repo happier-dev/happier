@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design';
 import { projectSessionAccessCapabilitiesV1, type ActionExecutorContext } from '@happier-dev/protocol';
@@ -13,7 +14,6 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadAction
     PluginAvailabilityIntentsListActionInputV1Schema, PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectRequesterActionChoicesV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { StoredCredentials } from '@/persistence';
@@ -245,7 +245,7 @@ it.each(['ui', 'cli'] as const)('runs a withheld requester\'s step on the shared
             runtimeActionMachineId: machineId };
         const { deps } = createCliActionExecutorHarness(host);
         const target = { kind: 'machine', machineId } as const;
-        const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(59)).secretKey;
+        const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(59)).secretKey;
         const list = async (accountId: string, workspaceRefs: readonly object[]) => {
             const requestId = `list-${accountId}`;
             // An encrypted person's own device sends their Off and Ask choices with the request; this person saved none.

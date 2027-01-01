@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
@@ -10,7 +12,7 @@ import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionOwnerMetadataV1Schema, sealSessionOwnerMetadataEnvelopeV1, TerminalStreamReadResponseSchema, decodeTerminalStreamBytesFrame, type TerminalStreamBytesFrame } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1, PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
@@ -395,7 +397,7 @@ child.on('close', code => { process.exitCode = code ?? 1; });
     const signature = options?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
     if (token !== 'member-terminal-root' || typeof signature !== 'string'
       || options?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] !== actionId
-      || !verifyExternalActionMachineRequestV1({ publicKey: f.installation.publicKey, signature,
+      || !verifyExternalActionMachineRequestV1({ publicKey: readInstallationMlDsa65PublicKey(f.installation), signature,
         authorizationToken: token, effectActionId: actionId,
         target: { kind: 'machine', machineId: f.machineId }, installationId: f.installation.installationId,
         requestId: 'installed-member-terminal', method: 'POST', path: new URL(String(url)).pathname, body }))

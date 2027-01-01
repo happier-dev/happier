@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { readCurrentAccountMachinePreparationCleanupHost } from './resolveCurrentAccountMachineTarget';
 
@@ -13,7 +14,7 @@ function response(data: unknown, status = 200): AxiosResponse<unknown> {
 }
 
 it('reads only original Machine facts through the admitted requester and classifies permanent unavailability before offline', async () => {
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const target = { kind: 'machine' as const, machineId: 'installed-custodian' };
   const envelope = { v: 1 as const, requestId: 'original-archive', target,
     input: { homeId: 'srv_archive', id: 'preset', expectedRevision: 7 } };

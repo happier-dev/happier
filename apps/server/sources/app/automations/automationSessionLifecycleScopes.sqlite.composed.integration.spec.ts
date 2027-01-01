@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
 import { execFile } from 'node:child_process';
@@ -126,7 +127,7 @@ describe('Session lifecycle scoped admission', () => {
         const installation = await readOrCreateInstallationIdentity();
         await db.machine.update({ where: { id: current.machineId }, data: {
             installationId: installation.installationId,
-            installationPublicKey: new Uint8Array(Buffer.from(installation.publicKey, 'base64url')),
+            installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url'))),
             metadata: encodePlainMachineStoredContent({ host: 'preset-launch', platform: process.platform,
                 happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

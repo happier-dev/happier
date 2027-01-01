@@ -45,7 +45,7 @@ import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExe
 import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
-import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { registerActionHttpBodyBoundary, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createCliAgentStartContext } from '@/session/actions/cliActionDeps/agentStart';
 import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -311,6 +311,7 @@ it('keeps the finding open when an attached reviewer tries to accept', async () 
   await withAdmittedSessionRun({ resume: true, parentPermissionMode: 'yolo', tools: accountTools,
     parentMetadata: { machineId: 'admitted-machine' },
     registerHomeRoutes(home, owner) {
+      registerActionHttpBodyBoundary(home);
       registerHomeRoutes(home, owner);
       home.get('/v1/reviews/comments', async () => ({ items: [finding], cursor: null }));
       home.post('/v1/reviews/comments/mutations/prepare', async request => {

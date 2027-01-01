@@ -1,4 +1,5 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { expect, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
@@ -370,7 +371,7 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const target = await startNativeMachineIrohFixture(join(directory, 'custodian'));
   const identityPath = join(directory, 'requester-installation.json');
   const identity = await readOrCreateInstallationIdentity(identityPath);
-  const keys = { publicKey: Buffer.from(identity.publicKey, 'base64url'), secretKey: Buffer.from(identity.privateKey, 'base64url') };
+  const keys = { publicKey: Buffer.from(readInstallationMlDsa65PublicKey(identity), 'base64url'), secretKey: Buffer.from(identity.privateKey, 'base64url') };
   const installationId = identity.installationId;
   if (portable) {
     const originalInstallationFile = configuration.installationIdentityFile;
@@ -383,8 +384,9 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
   const custodianIdentityPath = join(directory, 'custodian-installation.json');
   const custodianIdentity = vercelTeam ? await readOrCreateInstallationIdentity(custodianIdentityPath) : null;
   const custodianKeys = custodianIdentity
-    ? { publicKey: Buffer.from(custodianIdentity.publicKey, 'base64url'), secretKey: Buffer.from(custodianIdentity.privateKey, 'base64url') }
-    : nacl.sign.keyPair();
+    ? { publicKey: Buffer.from(readInstallationMlDsa65PublicKey(custodianIdentity), 'base64url'), secretKey: Buffer.from(custodianIdentity.privateKey, 'base64url'),
+      ed25519PublicKey: Buffer.from(custodianIdentity.publicKey, 'base64url') }
+    : installationKeyPairFixture();
   const custodianInstallationId = custodianIdentity?.installationId ?? crypto.randomUUID();
   const custodianXWingPublicKey = custodianIdentity
     ? Buffer.from(await readInstallationXWingPublicKey(custodianIdentity, custodianIdentityPath), 'base64url')
@@ -399,17 +401,17 @@ export async function startTeamCredentialActionRuntimeFixture({ personalShare, r
     installationKeySelfBindingV1: Buffer.from(sealMachineInstallationKeySelfBindingV1({
       contentRoot: encryptedRequester.cliEncryption.contentRoot, randomBytes: nacl.randomBytes,
       target: { homeId, accountId: shared.recipient.id, machineId: shared.machine.id, installationId,
-        installationPublicKey: keys.publicKey, installationXWingPublicKey },
+        installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey },
     }), 'base64'),
   } : {};
-  await db.machine.update({ where: { id: shared.machine.id }, data: { installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey,
+  await db.machine.update({ where: { id: shared.machine.id }, data: { installationId, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey,
     ...encryptedMachine,
     operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
       ...(portable ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}),
       irohMachineEndpoint: { protocolVersions: [1], ...source.endpoint },
     } } });
   await db.machine.update({ where: { id: shared.broker.id }, data: { installationId: custodianInstallationId,
-    installationPublicKey: custodianKeys.publicKey, installationXWingPublicKey: custodianXWingPublicKey, operationProtocolCapabilitiesRevision: 1,
+    installationPublicKey: custodianKeys.ed25519PublicKey, installationMlDsa65PublicKey: custodianKeys.publicKey, installationXWingPublicKey: custodianXWingPublicKey, operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: {
       ...(vercelTeam ? { externalActionExecutionAuthorization: { protocolVersions: [1] } } : {}),
       providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });

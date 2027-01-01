@@ -1,3 +1,5 @@
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 import { ApiTokenOperationError } from "@/app/auth/auth";
@@ -11,8 +13,7 @@ import { DiscussionModelSessionCreationProofV1Schema, buildDiscussionModelSessio
 import { DeploymentPrepareInputV1Schema, deriveDeploymentPrepareSessionSpawnInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { verifyExternalActionMachineRpcRequestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SessionDiscussionParticipantV1Schema } from '@happier-dev/protocol/sessions/creation/sessionDiscussionParticipantV1';
 import { DiscussionStoredParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -29,7 +30,7 @@ const MACHINE_BIRTH_AUTH_SELECT = {
     id: true,
     accountId: true,
     installationId: true,
-    installationPublicKey: true,
+    installationMlDsa65PublicKey: true,
     revokedAt: true,
     replacedByMachineId: true,
 } as const;
@@ -95,11 +96,11 @@ async function isDeploymentPrepareBirthInTx(tx: Tx, accountId: string,
     // installation signs the complete source execution as part of this proof.
     const machine = await tx.machine.findUnique({
         where: { id: binding.machineId },
-        select: { accountId: true, installationId: true, installationPublicKey: true },
+        select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true },
     });
-    return !!machine?.installationPublicKey && machine.installationId === binding.installationId
+    return !!machine?.installationMlDsa65PublicKey && machine.installationId === binding.installationId
         && machine.accountId === binding.custodianAccountId
-        && verifyMachineInstallationProof({ publicKey: machine.installationPublicKey, proof,
+        && verifyMachineInstallationProof({ publicKey: machine.installationMlDsa65PublicKey, proof,
             payload: buildSessionActionChildCreationProofPayloadV1({ sourceExecution, machineAdmission, body }) });
 }
 
@@ -163,7 +164,7 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
     const machineById = new Map(machines.map(machine => [machine.id, machine]));
     const source = machineById.get(binding.machineId) ?? null;
     const target = machineById.get(machineAdmission.machineId) ?? null;
-    if (!source?.installationPublicKey || !target?.installationPublicKey
+    if (!source?.installationMlDsa65PublicKey || !target?.installationMlDsa65PublicKey
         || classifyMachineAvailabilityState(source) !== 'available' || classifyMachineAvailabilityState(target) !== 'available'
         || source.installationId !== binding.installationId || target.installationId !== machineAdmission.installationId
         || target.accountId !== machineAdmission.custodianAccountId || source.accountId !== binding.custodianAccountId
@@ -175,8 +176,8 @@ async function isCurrentDiscussionModelBirthInTx(tx: Tx, accountId: string,
             requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
             target: execution.target, installationId: execution.installationId, method: sourceExecution.method,
             requestId: sourceExecution.requestId, ...(sourceExecution.params === undefined ? {} : { params: sourceExecution.params }),
-            publicKey: source.installationPublicKey, signature: execution.machineSignature })
-        || !verifyMachineInstallationProof({ publicKey: target.installationPublicKey, proof,
+            publicKey: source.installationMlDsa65PublicKey, signature: execution.machineSignature })
+        || !verifyMachineInstallationProof({ publicKey: target.installationMlDsa65PublicKey, proof,
             payload: buildDiscussionModelSessionCreationProofPayloadV1({ sourceExecution, machineAdmission, body: modelBirth.body }) })) return false;
     if (binding.sessionActionOrigin && (!binding.sessionActionSource
         || !await hasCurrentSessionActionRpcSourceBindingInTx(tx, { accountId, ...binding.sessionActionSource,

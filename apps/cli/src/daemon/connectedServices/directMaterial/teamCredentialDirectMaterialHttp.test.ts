@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -10,8 +12,6 @@ import {
   TeamCredentialDirectMaterialHttpTransportError,
   fetchTeamCredentialNativeBinding,
 } from './teamCredentialDirectMaterialHttp';
-import tweetnacl from 'tweetnacl';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { logger } from '@/ui/logger';
 
@@ -32,7 +32,7 @@ describe('fetchTeamCredentialDirectMaterial', () => {
     const body = { purpose: 'vendor_native_binding' as const, homeId: 'home', teamId: 'team', resourceId: 'resource',
       sessionId: 'session', managedId: 'managed', bindingKey: 'binding', expectedResourceRevision: 1,
       expectedSourceRevision: 'source', expectedProviderTicket: 'ticket', machineId: 'guest', installationId: 'installation' };
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const proof = signMachineInstallationProof({ payload: { version: 1, accountId: 'account',
       machineId: body.machineId, installationId: body.installationId,
       nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(body) } }, privateKey: keys.secretKey });

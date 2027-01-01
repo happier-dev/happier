@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import tweetnacl from 'tweetnacl';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { Server } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -54,8 +53,8 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
     const requester = crossAccount
       ? await db.account.create({ data: { encryptionMode: 'plain' } })
       : custodian;
-    const controllerKeys = tweetnacl.sign.keyPair();
-    const guestKeys = tweetnacl.sign.keyPair();
+    const controllerKeys = installationKeyPairFixture();
+    const guestKeys = installationKeyPairFixture();
     const controllerInstallationId = randomUUID();
     const controllerRecipient = installationRecipientFixture(controllerKeys, controllerInstallationId);
     const controller = await db.machine.create({
@@ -64,7 +63,7 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
         accountId: custodian.id,
         installationId: controllerInstallationId,
         active: true,
-        installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
         installationXWingPublicKey: new Uint8Array(controllerRecipient.installationXWing.publicKey),
         metadata: encodePlainMachineStoredContent({
           host: 'controller', platform: 'linux', happyCliVersion: 'test',
@@ -85,7 +84,7 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
         accountId: custodian.id,
         installationId: randomUUID(),
         active: false,
-        installationPublicKey: new Uint8Array(guestKeys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey),
         metadata: encodePlainMachineStoredContent({
           host: 'guest', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/g', happyHomeDir: '/home/g/.happier',
@@ -238,7 +237,7 @@ describe('W87 server warm wake & pool sandbox start tx cost contracts', () => {
           kind: 'persistent',
           active: true,
           installationId,
-          installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+          installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         },
       });
       controllers.push({ machineId, installationId, managedId: `w87-managed-${suffix}-${i}` });

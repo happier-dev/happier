@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import * as undici from 'undici';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import { readFile } from 'node:fs/promises';
@@ -5,11 +7,9 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import credentialAxios from '@/api/client/credentialAxios';
-import tweetnacl from 'tweetnacl';
 import { createPersistentToken } from 'privacy-kit';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { buildConnectedServiceCredentialRecord, QualifiedConnectedAccountGroupV4Schema,
@@ -89,7 +89,7 @@ describe('requester native subscription hot apply', () => {
     const refreshedRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
     const homeUrl = 'https://bob-home.test';
     const credentials = { token: bobAccountToken, encryption: null };
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
     const verifyCurrent = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials,
       sessionId: 'bob-bot', attribution, serverHttpBaseUrl: homeUrl,

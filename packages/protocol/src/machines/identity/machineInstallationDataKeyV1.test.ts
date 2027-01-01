@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from './installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
-import { deriveEd25519KeyPair } from '../../crypto/ed25519.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../../crypto/xWingDraft11.js';
@@ -26,7 +26,7 @@ async function fixture() {
         accountId: 'account-a',
         machineId: 'machine-a',
         installationId: 'installation-a',
-        installationEd25519Pk: encodeCanonicalBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(3)).publicKey),
+        installationMlDsa65Pk: encodeCanonicalBase64Url(installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey),
         installationXWingPk: encodeCanonicalBase64Url(installationXWing.publicKey),
     };
     const binding = await signMachineInstallationBindingV1({ payload: expected, recoverySecret, accountMlDsa65Pk, randomBytes });

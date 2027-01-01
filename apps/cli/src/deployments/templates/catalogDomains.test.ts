@@ -1,3 +1,4 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
@@ -48,7 +49,6 @@ import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionS
 import { DeploymentDomainHeaderV1Schema, DeploymentDomainMachineTopologyV1Schema,
     DeploymentDomainTransitionInputV1Schema, deploymentDomainObservationProofPayloadV1,
     type DeploymentDomainHeaderV1, type DeploymentDomainObservationBodyV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
     type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';

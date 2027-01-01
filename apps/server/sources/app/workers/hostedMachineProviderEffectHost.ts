@@ -301,7 +301,7 @@ type SandboxProvisionInput = Policy & Readonly<{
 
 type SandboxProvisionResult = Readonly<{
     nativeResource: JsonObject;
-    installationPublicKey: Uint8Array;
+    installationMlDsa65PublicKey: Uint8Array;
     installation: MachineInstallationPublicFactsV1;
     nativeExecutor: HappierJsonExecutor;
     /** Happier runs as a service here, so it starts again with the computer. */
@@ -607,7 +607,7 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
                 service: undefined, close: undefined };
     try {
         const installation = await readGuestInstallation(nativeExecutor);
-        return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor,
+        return { nativeResource, installationMlDsa65PublicKey: decodeBase64(installation.installationMlDsa65Pk, 'base64url'), installation, nativeExecutor,
             ...(service ? { service } : {}),
             ...(close ? { close, metadata: {
                 [MachineAdminAccessFieldV1.field]: resolveManagedMachineEnrollmentAdminAccessV1(MANAGED_SERVER_ENROLLMENT_IDENTITY_V1),

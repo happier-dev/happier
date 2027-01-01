@@ -1,10 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { InjectOptions } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent, signMachineInstallationProof } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { auth } from '@/app/auth/auth';
@@ -33,12 +35,12 @@ describe('Machine receiver current admission on SQLite', () => {
         const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' } });
         const actor = await db.account.create({ data: { publicKey: `actor-${randomUUID()}`, encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { publicKey: `stranger-${randomUUID()}`, encryptionMode: 'plain' } });
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'admitted', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(key.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
         } });
         const grant = { machineId: machine.id, accountId: actor.id, accessLevel: 'view' as const, createdByAccountId: custodian.id };
         await db.machineGrant.create({ data: { ...grant, principalKind: 'account' as const } });
@@ -114,8 +116,8 @@ describe('Machine receiver current admission on SQLite', () => {
         const homeId = await getOrCreateServerIdentityId();
         const custodian = await db.account.create({ data: { publicKey: `source-custodian-${randomUUID()}`, encryptionMode: 'plain' } });
         const actor = await db.account.create({ data: { publicKey: `source-actor-${randomUUID()}`, encryptionMode: 'plain' } });
-        const parentKey = tweetnacl.sign.keyPair();
-        const childKey = tweetnacl.sign.keyPair();
+        const parentKey = installationKeyPairFixture();
+        const childKey = installationKeyPairFixture();
         const createMachine = (key: ReturnType<typeof tweetnacl.sign.keyPair>, accountId = custodian.id) => db.machine.create({ data: {
             id: randomUUID(), accountId, active: true,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
@@ -123,7 +125,7 @@ describe('Machine receiver current admission on SQLite', () => {
             metadata: encodePlainMachineStoredContent({ host: 'source-fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/source', happyHomeDir: '/home/source/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(key.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
         } });
         const parent = await createMachine(parentKey);
         const child = await createMachine(childKey, requesterOwned ? actor.id : custodian.id);
@@ -224,15 +226,15 @@ describe('Machine receiver current admission on SQLite', () => {
         const attacker = await db.account.create({ data: { publicKey: `attacker-${randomUUID()}`, encryptionMode: 'plain' } });
         const victim = await db.account.create({ data: { publicKey: `victim-${randomUUID()}`, encryptionMode: 'plain' } });
         const bystander = await db.account.create({ data: { publicKey: `bystander-${randomUUID()}`, encryptionMode: 'plain' } });
-        const attackerKey = tweetnacl.sign.keyPair();
-        const victimKey = tweetnacl.sign.keyPair();
-        const bystanderKey = tweetnacl.sign.keyPair();
+        const attackerKey = installationKeyPairFixture();
+        const victimKey = installationKeyPairFixture();
+        const bystanderKey = installationKeyPairFixture();
         const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: randomUUID(), accountId, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'cleanup-sec', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(key.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
         } });
         const attackerMachine = await createMachine(attacker.id, attackerKey);
         const victimMachine = await createMachine(victim.id, victimKey);
@@ -414,13 +416,13 @@ describe('Machine receiver current admission on SQLite', () => {
                     }),
                     dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
                     installationId: randomUUID(),
-                    installationPublicKey: new Uint8Array(key.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(key.publicKey),
                 },
             });
 
-        const sourceKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
-        const bystanderKey = tweetnacl.sign.keyPair();
+        const sourceKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
+        const bystanderKey = installationKeyPairFixture();
         const sourceMachine = await createMachine(ownerA.id, sourceKey);
         const targetMachine = await createMachine(guestB.id, targetKey);
         const bystanderMachine = await createMachine(stranger.id, bystanderKey);

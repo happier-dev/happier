@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { once } from 'node:events';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -15,7 +16,7 @@ import { handleSessionCommand } from '@/cli/commands/session/handleSessionComman
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { registerSessionArchiveRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionArchiveRoutes';
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { zstdCompressSync } from 'node:zlib';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -211,7 +212,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       const machineMetadata = { host: 'own-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory };
       await db.machine.create({ data: {
         id: machineId, accountId: owner.id, active: !preparedAuthored, installationId: identity.installationId,
-        installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(identity.publicKey, 'base64url')),
+        installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), installationMlDsa65PublicKey: decodeBase64(readInstallationMlDsa65PublicKey(identity), 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(readInstallationMlDsa65PublicKey(identity), 'base64url')),
         metadata: plainAccount ? encodePlainMachineStoredContent(machineMetadata)
           : encodeBase64(encrypt(machineKey.encryptionKey, machineKey.encryptionVariant, machineMetadata), 'base64'),
         dataEncryptionKey: plainAccount ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : machineKey.dataEncryptionKey,
@@ -223,9 +224,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         operationProtocolCapabilities: getActivePrismaRuntime().DbNull, operationProtocolCapabilitiesRevision: null } });
       if (rotated) await db.machine.update({ where: { id: machineId }, data: {
         contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: owner.id, machineId,
-          installationId: identity.installationId, installation: { publicKey: decodeBase64(identity.publicKey, 'base64url'),
+          installationId: identity.installationId, installation: { ed25519PublicKey: decodeBase64(identity.publicKey, 'base64url'),
             secretKey: decodeBase64(identity.privateKey, 'base64url') }, currentRecipient: rotated.currentRecipient,
-          installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(identity.publicKey, 'base64url')) }),
+          installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(readInstallationMlDsa65PublicKey(identity), 'base64url')) }),
       } });
       const managed = guest && !ownComputerGuest ? await db.managedMachine.create({ data: {
         homeId, custodianAccountId: owner.id, controllerMachineId: machineId, controllerInstallationId: identity.installationId,
@@ -718,11 +719,11 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const installationId = randomUUID();
     const guest = await db.machine.create({ data: {
       id: randomUUID(), accountId: custodian.id, installationId, active: true,
-      installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keyPair.publicKey)),
+      installationPublicKey: new Uint8Array(keyPair.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keyPair.publicKey)),
       metadata: encodePlainMachineStoredContent({ host: 'restarted-guest', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
       dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -833,7 +834,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
       id: randomUUID(), accountId, installationId: randomUUID(), active,
       metadata: encodePlainMachineStoredContent({ host: 'wake-fixture', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
-      installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+      installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
       dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },

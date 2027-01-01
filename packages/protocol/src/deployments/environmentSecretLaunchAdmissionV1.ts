@@ -4,7 +4,7 @@ import { DeploymentDomainPlacementV1Schema } from './deploymentDomainV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { EnvironmentDomainCredentialBindingV1Schema } from './storedAppInputV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema } from '../machines/identity/installationIdentity.js';
+import { MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema } from '../machines/identity/installationIdentity.js';
 import { MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { MachineConnectorSecretGrantSubjectV1Schema, MachineSecretGrantV1Schema, MachineSecretGrantStoredReadV1Schema } from './machineSecretGrantV1.js';
@@ -48,8 +48,8 @@ export const EnvironmentSecretAdmissionRequestV1Schema = z.union([
 ]);
 export type EnvironmentSecretAdmissionRequestV1 = z.infer<typeof EnvironmentSecretAdmissionRequestV1Schema>;
 
-/** `xWingPublicKey` is the installation's `machine-secret-grant` recipient; `publicKey` stays its signer. */
-const installation = z.strictObject({ machineId: id, installationId: id, publicKey: MachineInstallationPublicKeySchema,
+/** `xWingPublicKey` is the installation's `machine-secret-grant` recipient; `mlDsa65PublicKey` stays its signer. */
+const installation = z.strictObject({ machineId: id, installationId: id, mlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     xWingPublicKey: MachineInstallationXWingPublicKeySchema });
 /** Facts from the accepted Domain job and its verified controller; never caller-authored grant authority. */
 export const EnvironmentDomainSecretLaunchAdmissionV1Schema = z.strictObject({

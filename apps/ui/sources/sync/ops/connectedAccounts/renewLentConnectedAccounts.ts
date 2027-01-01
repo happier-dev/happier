@@ -159,7 +159,7 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 crypto.sessionDataKey.fill(0);
                 return null;
             }
-            return { installationEd25519Pk: recipient.expected.installationEd25519Pk,
+            return { installationMlDsa65Pk: recipient.expected.installationMlDsa65Pk,
                 installationXWingPk: recipient.expected.installationXWingPk, sessionCipher: createSessionDataKeyCipher(crypto.sessionDataKey) };
         };
         const encrypted = sent && await readEncryptedSessionRecipient();
@@ -190,7 +190,7 @@ async function renew(account: LazyActionAccountContext, session: LentSession, si
                 try {
                     const kept = await readUiRentedSessionSignIns(account, accounts, {
                         kind: 'rental-session-sign-in', managedId: rental.managedId, machineId, installationId, sessionId,
-                        installationEd25519Pk: encrypted?.installationEd25519Pk ?? installation.installationPublicKey,
+                        installationMlDsa65Pk: encrypted?.installationMlDsa65Pk ?? installation.installationMlDsa65PublicKey,
                         installationXWingPk: encrypted?.installationXWingPk ?? installation.installationXWingPublicKey,
                     }, undefined, signal);
                     for (const { account: ref, authenticationModeId, credentialRevision, packet } of kept.brokerSignIns) {

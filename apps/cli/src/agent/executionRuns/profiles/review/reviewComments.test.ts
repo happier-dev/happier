@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
@@ -103,6 +104,7 @@ let root = '';
 const terminalWrites = new Map<string, Promise<void>>();
 const repositories: string[] = [];
 const signingKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const signingPublicKey = deriveMachineInstallationMlDsa65PublicKey(signingKeys.secretKey);
 const workspace = { machineId: 'machine-1', path: '/repo' };
 const findings = [
   { id: 'file-finding', title: 'Validate input', severity: 'high' as const, category: 'correctness' as const, filePath: 'a.ts', startLine: 1, summary: 'Reject invalid input.' },
@@ -728,8 +730,8 @@ Repeat. Repeat.`;
         const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(principalHeader, 'base64url').toString('utf8')));
         const { signatureBase64Url, ...proof } = principal.proof!;
         expect(proof.path).toBe(String(url).endsWith('/prepareBatch') ? '/v1/reviews/comments/mutations/prepare' : '/v1/reviews/comments/mutations/commit');
-        expect(tweetnacl.sign.detached.verify(createReviewCommentPrincipalSigningInputV1({ actor: principal.actor,
-          currentIntent: principal.currentIntent, proof }), Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey)).toBe(true);
+        expect(verifyMachineInstallationStatement(createReviewCommentPrincipalSigningInputV1({ actor: principal.actor,
+          currentIntent: principal.currentIntent, proof }), signatureBase64Url, signingPublicKey)).toBe(true);
         if (String(url).endsWith('/prepareBatch')) {
           if (index === 1) return { ok: false, errorCode: 'review_comment_permission_denied', error: 'Refused' };
           const request = ReviewCommentPrepareMutationRequestV1Schema.parse(input);
@@ -1476,9 +1478,9 @@ Repeat. Repeat.`;
       expect(principal.actor).toEqual({ kind: 'workflow', runId: 'workflow-1' });
       expect(principal.workflowScope).toEqual(workflowScope);
       const { signatureBase64Url, ...proof } = principal.proof!;
-      expect(tweetnacl.sign.detached.verify(createReviewCommentPrincipalSigningInputV1({
+      expect(verifyMachineInstallationStatement(createReviewCommentPrincipalSigningInputV1({
         actor: principal.actor, currentIntent: principal.currentIntent, workflowScope: principal.workflowScope, proof,
-      }), Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey)).toBe(true);
+      }), signatureBase64Url, signingPublicKey)).toBe(true);
       expect(String(url)).not.toContain('/transition');
       admitted.push('create');
       expect(principal.currentIntent).toMatchObject({ sessionId: 'target-B', workflowRunId: 'workflow-1' });
@@ -1814,9 +1816,9 @@ Repeat. Repeat.`;
         runId: source === 'execution' ? 'review-run' : 'workflow-1', agentId: 'claude', workspace });
       const proof = principal.proof!;
       const { signatureBase64Url, ...unsignedProof } = proof;
-      expect(tweetnacl.sign.detached.verify(
+      expect(verifyMachineInstallationStatement(
         createReviewCommentPrincipalSigningInputV1({ actor: principal.actor, currentIntent: principal.currentIntent, proof: unsignedProof }),
-        Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey,
+        signatureBase64Url, signingPublicKey,
       )).toBe(true);
       if (String(url).endsWith('/prepare')) {
         const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
@@ -1864,8 +1866,8 @@ Repeat. Repeat.`;
       posted.push(body);
       const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
       const { signatureBase64Url, ...proof } = principal.proof!;
-      expect(tweetnacl.sign.detached.verify(createReviewCommentPrincipalSigningInputV1({ actor: principal.actor,
-        currentIntent: principal.currentIntent, proof }), Buffer.from(signatureBase64Url, 'base64url'), signingKeys.publicKey)).toBe(true);
+      expect(verifyMachineInstallationStatement(createReviewCommentPrincipalSigningInputV1({ actor: principal.actor,
+        currentIntent: principal.currentIntent, proof }), signatureBase64Url, signingPublicKey)).toBe(true);
       if (String(url).endsWith('/mutations/prepare')) {
         const request = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
         commitment = request.contentCommitment;

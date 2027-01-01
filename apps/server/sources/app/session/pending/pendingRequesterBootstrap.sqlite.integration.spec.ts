@@ -1,7 +1,6 @@
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID, randomBytes } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -65,11 +64,11 @@ describe('admitted Pending requester bootstrap custody', () => {
     ] as const)('retains $encryptionMode birth custody for its admitted installation until $ending', async ({ ending, encryptionMode }) => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const publishedMachineMetadata = encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(installation.publicKey), active: false,
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), active: false,
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1,
             metadata: publishedMachineMetadata,
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
@@ -135,7 +134,7 @@ describe('admitted Pending requester bootstrap custody', () => {
                 ? Reflect.get(wrongInstallation, 'ok') : undefined).toBe(false);
             expect(JSON.stringify(wrongInstallation).includes(sealed.requesterBootstrap.ciphertext)).toBe(false);
             const otherMachine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
                 metadata: publishedMachineMetadata,
                 dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
             const anotherTarget = await invoke(otherMachine.installationId!, { v: 1, operation: 'list' }, otherMachine.id);

@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createPrepareDeploymentBindingsForHost } from '../secrets/prepareDeploymentBindingsForHost';
@@ -165,8 +166,8 @@ it.each([
             status: 200, data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
         if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [],
             bindingPreparation: { runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId,
-                publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
-                publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
+                mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
+                mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
         const body = readCarrierMutation(request.data);
         if (path === '/v1/deployments/environments' && request.method === 'POST') {
             const stored = DeploymentEnvironmentCreateInputV1Schema.parse(body);

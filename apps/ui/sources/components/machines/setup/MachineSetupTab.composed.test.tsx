@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
@@ -13,8 +14,6 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -31,7 +30,6 @@ import { getMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/m
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema,
   projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import sodium from '@/encryption/libsodium.lib';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import recordedAgentApply from '@/components/approvals/ApprovalPreviewCard.machineSetupRecorded.json';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
@@ -604,7 +602,6 @@ const [{ createCliActionExecutorHarness }, { createHostActionOperationRuntime },
   import('../../../../../cli/src/machines/setup/composeMachineSetup'),
   import('../../../../../cli/src/machines/setup/prepareMachineSetupPlan'),
 ]);
-await sodium.ready;
 beforeEach(async () => {
   nativeRpc.replay = null;
   nativeRpc.operations = null;
@@ -911,7 +908,7 @@ async function answerSetupApplyAuthorization(home: string, token: string) {
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
     if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an Account Machine invocation');
-    const { publicKey, privateKey } = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+    const { publicKey, secretKey: privateKey } = installationKeyPairFixture(new Uint8Array(32).fill(19));
     return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'combined-setup-authorization',
       installationRecipient: installationRecipientAnswerFixture({ publicKey, secretKey: privateKey }, 'test-installation'), binding: {
       accountId: 'owner', authentication, serverIdentityId: 'srv_build', machineId: 'devbox',
@@ -967,10 +964,10 @@ describe('Machine → Setup tab (P-M1)', () => {
         serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
       const serverId = resolveServerProfileScopeIdForIdentifier(home);
       await publishManagedDevbox(serverId);
-      const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+      const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(19));
       harness.answer(home, '/v1/machines/devbox', { body: { machine: {
         ...createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }),
-        installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+        installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
       } } });
       const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0, exclusions: [], support: [], recipePlans: [],
         sources: [{ kind: 'direct', setup: { scripts: [{ body: 'printf SETUP', affects: 'none' }] } }] });
@@ -1073,10 +1070,10 @@ describe('Machine → Setup tab (P-M1)', () => {
       accountId: 'other-owner', currentAccount: true });
     harness.answer(focused, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'other-owner' }) } });
     harness.answer(focused, '/v1/actions/machines.setup.plan', { status: 404, body: {} });
-    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(19));
     harness.answer(home, '/v1/machines/devbox', { body: { machine: {
       ...createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }),
-      installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+      installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
     } } });
     const scripts = [{ body: 'printf FIRST', affects: 'none' as const }, { body: 'printf SECOND', affects: 'none' as const }];
     const plan = MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0, sources: [{ kind: 'direct', setup: { scripts } }],
@@ -1725,10 +1722,10 @@ describe('Machine → Setup tab (P-M1)', () => {
     const account = await captureLazyActionAccountContext(home);
     onTestFinished(() => account.dispose());
     phase = 'initialize installation signer';
-    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(12));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(12));
     harness.answer(home, '/v1/machines/devbox', { body: { machine: {
       ...createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }),
-      installationPublicKey: encodeBase64(installationKey.publicKey, 'base64'),
+      installationMlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
     } } });
     const applied: unknown[] = [];
     let currentPlan = setupPlanFromOpened({ desiredRevision: 7, exclusions: [], support: [], sources: [
@@ -1840,7 +1837,7 @@ describe('Machine → Setup tab (P-M1)', () => {
     const authorizeApply = (envelope: ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>) => {
         const authentication = readOriginalAccountActionAuthentication(account.credentials.token);
         if (!authentication || envelope.target?.kind !== 'machine') throw new Error('Expected an ordinary Account machine invocation');
-        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-environment-authorization', installationRecipient: installationRecipientAnswerFixture({ publicKey: installationKey.privateKey.slice(32), secretKey: installationKey.privateKey }, 'test-installation'), binding: {
+        return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'native-environment-authorization', installationRecipient: installationRecipientAnswerFixture(installationKey, 'test-installation'), binding: {
           accountId: 'owner', authentication, serverIdentityId: 'srv_build', machineId: 'devbox',
           custodianAccountId: 'owner', installationId: 'test-installation', actionId: 'machines.setup.apply' as const,
           accountEncryptionMode: 'plain',
@@ -1862,7 +1859,7 @@ describe('Machine → Setup tab (P-M1)', () => {
         const authorization = request.success ? request.data.executionAuthorization! : authorizeApply(envelope);
         const requester = openExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
           machineId: 'devbox', installationId: 'test-installation', serverIdentityId: 'srv_build',
-          installationXWing: installationXWingFixture(installationKey.privateKey), includeInvocation: true });
+          installationXWing: installationXWingFixture(installationKey.secretKey), includeInvocation: true });
         const execution = await nativeExecutor.execute('machines.setup.apply', envelope.input, {
           surface: 'ui', authority: 'present_user', serverId: home, serverIdentityId: 'srv_build', runtimeAccountId: 'owner',
           actionCaller: requester?.invocation?.caller ?? { kind: 'host' },
@@ -1871,7 +1868,7 @@ describe('Machine → Setup tab (P-M1)', () => {
           actionRequestId: envelope.requestId, externalActionTarget: envelope.target,
           externalActionExecutionAuthorization: authorization,
           signExternalActionApprovalInput: ({ actionId, input, target, authorization }) => signExternalActionApprovalInputV1({
-            actionId, input, target, authorizationToken: authorization.token, privateKey: installationKey.privateKey,
+            actionId, input, target, authorizationToken: authorization.token, privateKey: installationKey.secretKey,
           }),
         });
         return { body: { v: 1, requestId: envelope.requestId, actionId: 'machines.setup.apply', execution } };

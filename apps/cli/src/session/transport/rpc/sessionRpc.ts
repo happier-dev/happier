@@ -99,7 +99,7 @@ export async function callSessionRpc(call: CallSessionRpcParams): Promise<unknow
           const privateKey = typeof externalAction.privateKey === 'string'
             ? decodeBase64(externalAction.privateKey, 'base64url') : externalAction.privateKey;
           const sealed = await seal({ authorization, purpose: { kind: 'machine_rpc', method, params: request },
-            ...await readOwnInstallationRecipient({ installationId: externalAction.installationId,
+            ...await readOwnInstallationRecipient({ installationId: externalAction.installationId, privateKey,
               publicKey: encodeBase64(tweetnacl.sign.keyPair.fromSecretKey(privateKey).publicKey, 'base64url') }) });
           if (!sealed?.requesterAccountContext) throw new Error('Requester Account custody unavailable');
           authorization = sealed;

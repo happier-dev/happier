@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { Socket } from 'socket.io';
 import { ActionIdSchema, ActionSessionAddressV1Schema, createActionExecutor, createWorkflowAccountRunActionOwner, getActionSpec } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -58,11 +58,11 @@ it.each([
     { title: 'stops a one-time report when Home cancels its first claim', scoped: false, lateDelivery: 'cancelled' },
 ] as const)('$title', async ({ scoped, lateDelivery }) => {
     const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
-        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+        publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
     const { id: machineId } = await db.machine.create({ data: { id: randomUUID(), accountId, active: true, metadata: '{}',
-        installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey) } });
+        installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
     const directory = process.cwd();
     const { id: sessionId } = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: 'plain',
         metadata: JSON.stringify({ t: 'plain', v: { path: directory, host: 'worker', machineId } }) } });

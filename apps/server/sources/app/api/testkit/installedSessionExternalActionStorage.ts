@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { homeConfigSnapshotPostgresQueryMock } from '../../home/settings/homeConfigSnapshot.testkit';
 import { createDbMocks, inTxPostgresControlStatementMock, matchesDbMockWhere } from './dbMocks';
@@ -61,7 +62,7 @@ export function createInstalledSessionExternalActionStorage() {
         encryptionMode: 'plain', accountScopedWriteV2At: null as Date | null };
     const otherAccount = { ...account, id: 'other-account' };
     const machine = () => ({ id: state.machineId, accountId: state.machineAccountId ?? state.accountId, kind: 'persistent',
-        installationId: state.installationId, installationPublicKey: state.publicKey,
+        installationId: state.installationId, installationMlDsa65PublicKey: state.publicKey,
         revokedAt: state.revokedAt, replacedByMachineId: null, active: true,
         lastActiveAt: new Date(2), createdAt: new Date(1), updatedAt: new Date(2),
         metadata: state.metadata, daemonState: null, dataEncryptionKey: state.dataEncryptionKey,
@@ -278,7 +279,7 @@ export async function startPhysicalOwnerSessionRpcBoundary(input: Readonly<{
     await auth.init();
     const { state } = installedSessionExternalActionStorage;
     state.installationId = input.installation.installationId;
-    state.publicKey = decodeBase64(input.installation.publicKey, 'base64url');
+    state.publicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(input.installation.privateKey, 'base64url'));
     state.bound = true;
     state.operationProtocolCapabilities = {};
     state.operationProtocolCapabilitiesRevision = 0;

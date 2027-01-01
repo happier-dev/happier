@@ -1,10 +1,11 @@
+import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { setImmediate } from 'node:timers/promises';
 import fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { encodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
@@ -67,10 +68,10 @@ it.each([{ restart: false }, { restart: true }])('resizes encrypted App reads ac
         const { accountId, rotatedRoot, currentRecipient, tokenEpoch } = await createRotatedE2eeAccount({ seed: 81 });
         const token = await createAccountTokenForTests(accountId, { signIn: 'new', kind: 'account', authority: 'present_user' });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machineKey = randomBytes(32);
         await db.machine.create({ data: { id: controller.machineId, accountId, active: true, lastActiveAt: new Date(),
-            installationId: controller.installationId, installationPublicKey: installation.publicKey,
+            installationId: controller.installationId, installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey,
             metadata: encodeBase64(await sealSessionDataKeyBundleV0({ host: 'resize-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }, machineKey)),
             dataEncryptionKey: sealOwnResourceDataKeyEnvelopeV1({

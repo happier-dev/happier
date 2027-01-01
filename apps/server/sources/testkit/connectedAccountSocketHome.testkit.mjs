@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
@@ -52,14 +53,14 @@ export async function createConnectedAccountSocketHome({ encryptionMode = 'plain
         const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const installationIdentityFile = join(harness.baseDir, 'installation-identity.json');
         const installation = await readOrCreateInstallationIdentity(installationIdentityFile);
-        const keys = { publicKey: decodeBase64(installation.publicKey, 'base64url'), secretKey: decodeBase64(installation.privateKey, 'base64url') };
+        const keys = { publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url')), secretKey: decodeBase64(installation.privateKey, 'base64url') };
         const { installationId } = installation;
         const machineKey = encrypted ? createMachineDataEncryptionKeyV1({ contentRoot: encrypted.cliEncryption.contentRoot,
             randomBytes: nacl.randomBytes }) : null;
         const machineCodec = createMachineContentCodec(machineKey ? { encryptionMode: 'e2ee', ...machineKey } : { encryptionMode: 'plain' });
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, active: true,
-            installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: machineCodec.encodeStored({ host: 'OAuth fixture', platform: 'linux', happyCliVersion: 'test',
                 homeDir: harness.baseDir, happyHomeDir: harness.baseDir }),
             dataEncryptionKey: new Uint8Array(machineKey?.dataEncryptionKey ?? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

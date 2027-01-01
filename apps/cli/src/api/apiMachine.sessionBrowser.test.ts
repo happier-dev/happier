@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -21,7 +23,7 @@ import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client'
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/rpc/socket';
 import { buildApprovalExecutionOriginV1, createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalRequestV2Schema, buildApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -64,9 +66,9 @@ vi.mock('@/daemon/identity/store', async original => ({ ...await original<typeof
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.credentials = null; boundary.identity = null; });
 
 it.each(['plain', 'e2ee'] as const)('uses retained guest custody for shared Browser RPC in a %s Session without a custodian Session grant', async mode => {
-    const pair = tweetnacl.sign.keyPair();
+    const pair = installationKeyPairFixture();
     boundary.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-        publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+        publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     const token = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
     boundary.credentials = { token: token('custodian'), encryption: null };
     const seed = new Uint8Array(32).fill(3), sessionKey = new Uint8Array(32).fill(9);
@@ -158,9 +160,9 @@ it.each([
     { local: 'e2ee', browser: 'e2ee', decision: 'e2ee', dataEncryptionKey: 'fixture-envelope' },
     { local: 'plain', browser: undefined, decision: undefined, dataEncryptionKey: 'fixture-envelope' },
 ] as const)('uses the admitted local content mode for Browser and decisions ($local, envelope $dataEncryptionKey)', async scenario => {
-    const pair = tweetnacl.sign.keyPair();
+    const pair = installationKeyPairFixture();
     boundary.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-        publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+        publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     boundary.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,
         encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) } };
     const sessionId = 'c' + '8'.repeat(24), machineId = 'machine';
@@ -234,9 +236,9 @@ it.each([
 ] as const)('answers with the key of the Session itself when Home serves $name ($local)', async scenario => {
     const machineKey = new Uint8Array(32).fill(3), sessionKey = new Uint8Array(32).fill(5), otherKey = new Uint8Array(32).fill(7);
     const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
-    const pair = tweetnacl.sign.keyPair();
+    const pair = installationKeyPairFixture();
     boundary.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-        publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+        publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     boundary.credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,
         encryption: { type: 'dataKey', machineKey, publicKey } };
     const sessionId = 'c' + '6'.repeat(24), machineId = 'machine';
@@ -288,9 +290,9 @@ it.each([
     { accountMode: 'e2ee', sessionMode: 'e2ee' },
     { accountMode: 'plain', sessionMode: 'plain' },
 ] as const)('answers the same Ask when allowed for a $sessionMode Session on a $accountMode Account', async ({ accountMode, sessionMode }) => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = '11111111-1111-4111-8111-111111111111';
-    boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+    boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     const secret = new Uint8Array(32).fill(8);
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`;
@@ -413,9 +415,9 @@ it.each<SessionAskCase>([
 ])('$title when a colleague answers', async row => {
     const { proposal, accountMode, running, evidence, input: inputCase } = row;
     const authenticationKind = row.authenticationKind ?? 'account';
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = '11111111-1111-4111-8111-111111111111';
-    boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+    boundary.identity = { version: 1, installationId, createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(keys.secretKey).toString('base64url') };
     const secret = new Uint8Array(32).fill(8);
     const credentials: StoredCredentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.fixture`,

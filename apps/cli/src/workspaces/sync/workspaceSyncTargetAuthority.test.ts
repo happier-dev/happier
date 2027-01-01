@@ -1,5 +1,7 @@
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
-import { installationKeysAnswerFixture, installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -41,12 +43,11 @@ import { authorizeMachineRpcRequest, doesWorkspaceSyncSourceWriterTargetRootMatc
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SocketRpcMachineAdmissionContextV1Schema, WorkspaceSyncSourceRoutingV1Schema,
   WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import tweetnacl from 'tweetnacl';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import * as installationStore from '@/daemon/identity/store';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SOCKET_RPC_EVENTS, WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
@@ -214,8 +215,8 @@ describe('bind-child replacement approval at the physical target owner', () => {
       import('@happier-dev/protocol/socketRpc'),
       import('@/api/rpc/workspaceSyncTargetContent'),
     ]);
-    const installed = tweetnacl.sign.keyPair();
-    const installedWriter = tweetnacl.sign.keyPair();
+    const installed = installationKeyPairFixture();
+    const installedWriter = installationKeyPairFixture();
     const targetCredentials = { token: ['header', Buffer.from(JSON.stringify({ sub: 'target-owner' })).toString('base64url'),
       'fixture-signature'].join('.'), encryption: null };
     let binding: Readonly<{ root: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
@@ -251,7 +252,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
             machineId: proofMachineId, installationId: proofInstallationId, accountId: isWriter ? 'owner' : 'target-owner',
             rpcAdmission: { context: proofAdmission, method: binding.method, callerInputAuthorization: binding.root,
               workspaceSyncSourceWriterTargetRouting: binding.routing, workspaceSyncSourceExecution: binding.packet } } })).toBe(true);
-        const { installationPublicKey, ...destinationRecipient } = installationKeysAnswerFixture(installed, binding.installationId);
+        const { installationMlDsa65PublicKey, ...destinationRecipient } = installationKeysAnswerFixture(installed, binding.installationId);
         const admitted = current;
         if (!isWriter && binding.method === `${binding.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE}`) {
           prepareAdmissionReads += 1;
@@ -259,7 +260,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
         }
         return admitted ? { status: 200, data: { v: 1, ok: true, ...(isWriter ? { destinationInstallation: {
           machineId: binding.machineId, installationId: binding.installationId,
-          installationPublicKey }, destinationRecipient } : {}) } }
+          installationMlDsa65PublicKey }, destinationRecipient } : {}) } }
           : { status: 403, data: { error: 'access_denied' } };
       } });
     if (!fixture.targetParent) throw new Error('Independent target runtime was not composed');
@@ -322,7 +323,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
     expect(response).toMatchObject({ type: 'not_required', targetWorkspace: fixture.targetRef });
     const identity = (writer: boolean) => ({ version: 1 as const, createdAt: 1,
       installationId: writer ? fixture.controller.installationId : installationId,
-      publicKey: Buffer.from((writer ? installedWriter : installed).publicKey).toString('base64url'),
+      publicKey: Buffer.from((writer ? installedWriter : installed).ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from((writer ? installedWriter : installed).secretKey).toString('base64url') });
     const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity(true));
     onTestFinished(() => osIdentity.mockRestore());
@@ -362,7 +363,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
             installationId: fixture.controller.installationId, accountId: 'owner', destinationMachineId: machineId },
           privateKey: installedWriter.secretKey, daemonToken: fixture.credentials.token, serverHttpBaseUrl: 'https://bind-child-home.invalid' }) }) });
     expect(throughWriter).toMatchObject({ type: 'not_required', targetWorkspace: fixture.targetRef, physicalEndpoint: {
-      machineId, installationId, installationPublicKey: Buffer.from(installed.publicKey).toString('base64url') } });
+      machineId, installationId, installationMlDsa65PublicKey: Buffer.from(installed.publicKey).toString('base64url') } });
     const loan = await fixture.probeTarget();
     expect(loan).not.toHaveProperty('kind');
     if (!('kind' in loan)) await loan.release();
@@ -423,8 +424,8 @@ describe('bind-child replacement approval at the physical target owner', () => {
     { title: 'prepares through the original chosen TARGET owner without reading its rows from the SOURCE writer', lostAcknowledgement: false },
     { title: 'releases cross-custodian target custody from the preflight endpoint after a completed prepare acknowledgement is lost', lostAcknowledgement: true },
   ])('$title', async ({ lostAcknowledgement }) => {
-    const sourceKey = tweetnacl.sign.keyPair();
-    const targetKey = tweetnacl.sign.keyPair();
+    const sourceKey = installationKeyPairFixture();
+    const targetKey = installationKeyPairFixture();
     let binding: Readonly<{
       root: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
       routing: ReturnType<typeof WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse>;
@@ -489,10 +490,10 @@ describe('bind-child replacement approval at the physical target owner', () => {
               ...fixture.controller, accountId: 'owner', rpcAdmission: { context: binding.routing.source.sourceContext.machineAdmission,
                 method: String(raw.method), callerInputAuthorization: binding.root,
                 workspaceSyncSourceWriterTargetRouting: binding.routing } } })).toBe(true);
-          const { installationPublicKey, ...destinationRecipient } = installationKeysAnswerFixture(targetKey, 'target-parent-installation');
+          const { installationMlDsa65PublicKey, ...destinationRecipient } = installationKeysAnswerFixture(targetKey, 'target-parent-installation');
           return { status: 200, data: { v: 1, ok: true, destinationInstallation: {
             machineId: wrongDestination ? 'another-target-machine' : 'target-parent', installationId: 'target-parent-installation',
-            installationPublicKey }, destinationRecipient } };
+            installationMlDsa65PublicKey }, destinationRecipient } };
         }
         if (!binding || !raw || typeof raw !== 'object' || !('context' in raw) || !('method' in raw)
           || !('proof' in raw) || !('callerInputAuthorization' in raw) || !('workspaceSyncSourceWriterTargetRouting' in raw)) {
@@ -541,7 +542,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
         targetMachineId: admission.machineId, targetRootPath: fixture.targetRef.rootPath } });
     binding = { root, routing };
     const identity = { version: 1 as const, createdAt: 1, installationId: admission.installationId,
-      publicKey: Buffer.from(targetKey.publicKey).toString('base64url'),
+      publicKey: Buffer.from(targetKey.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(targetKey.secretKey).toString('base64url') };
     const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
     const prepareDiagnostics: unknown[] = [];
@@ -570,7 +571,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
       const prepareRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...routing,
         target: { ...routing.target, phase: 'prepare' } });
       const sourceIdentity = { version: 1 as const, createdAt: 1, installationId: fixture.controller.installationId,
-        publicKey: Buffer.from(sourceKey.publicKey).toString('base64url'), privateKey: Buffer.from(sourceKey.secretKey).toString('base64url') };
+        publicKey: Buffer.from(sourceKey.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(sourceKey.secretKey).toString('base64url') };
       const sourceClient = new ApiMachineClient(fixture.credentials.token, { id: fixture.sourceRef.machineId, encryptionMode: 'plain',
         metadata: null, metadataVersion: 0,
         daemonState: null, daemonStateVersion: 0 });
@@ -658,9 +659,9 @@ describe('bind-child replacement approval at the physical target owner', () => {
       const loan = await fixture.probeTarget();
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();
-      const { installationPublicKey, ...recipient } = installationKeysAnswerFixture(identity, identity.installationId);
+      const { installationMlDsa65PublicKey, ...recipient } = installationKeysAnswerFixture(identity, identity.installationId);
       const physicalEndpoint = { machineId: admission.machineId, installationId: identity.installationId,
-        installationPublicKey, recipient };
+        installationMlDsa65PublicKey, recipient };
       binding = { root, routing: prepareRouting };
       const prepareTarget = () => sourceAuthority.prepareBootstrapAtTarget({ v: 1, bootstrapOperationId: operationId,
         owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: fixture.sourceRef.machineId,
@@ -731,7 +732,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
   });
 
   it('refuses to prepare a container folder through the computer that hosts it, even with an admitted original SOURCE carrier', async () => {
-    const installedTarget = tweetnacl.sign.keyPair();
+    const installedTarget = installationKeyPairFixture();
     let proofBinding: Readonly<{
       root: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
       routing: ReturnType<typeof WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse>;
@@ -1086,7 +1087,7 @@ describe('current child storage at the Sync authority', () => {
     if (foreign) {
       retained.enrollmentAccountId = 'requester';
       if (role === 'requester') retained.controllerAccess = { custodian: { accountId: 'account' },
-        installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url') };
+        installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
     }
     let childCurrent = true;
     let ownedListReads = 0;
@@ -5763,8 +5764,8 @@ describe('replaceRelationshipId custody security, target snapshot refresh, and r
       version: 1 as const,
       createdAt: 1,
       installationId: 'target-installation-1',
-      publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
-      privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url'),
+      publicKey: Buffer.from(installationKeyPairFixture().ed25519PublicKey).toString('base64url'),
+      privateKey: Buffer.from(installationKeyPairFixture().secretKey).toString('base64url'),
     };
     const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     onTestFinished(() => osIdentity.mockRestore());
@@ -6235,8 +6236,8 @@ describe('replaceRelationshipId custody security, target snapshot refresh, and r
       version: 1 as const,
       createdAt: 1,
       installationId: 'target-installation-mixed',
-      publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
-      privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url'),
+      publicKey: Buffer.from(installationKeyPairFixture().ed25519PublicKey).toString('base64url'),
+      privateKey: Buffer.from(installationKeyPairFixture().secretKey).toString('base64url'),
     };
     const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     onTestFinished(() => osIdentity.mockRestore());
@@ -6445,8 +6446,8 @@ describe('replaceRelationshipId custody security, target snapshot refresh, and r
       version: 1 as const,
       createdAt: 1,
       installationId: 'managed-controller-inst-1',
-      publicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
-      privateKey: Buffer.from(tweetnacl.sign.keyPair().secretKey).toString('base64url'),
+      publicKey: Buffer.from(installationKeyPairFixture().ed25519PublicKey).toString('base64url'),
+      privateKey: Buffer.from(installationKeyPairFixture().secretKey).toString('base64url'),
     };
     const osIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
     onTestFinished(() => osIdentity.mockRestore());

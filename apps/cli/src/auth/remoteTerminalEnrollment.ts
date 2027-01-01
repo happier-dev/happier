@@ -29,6 +29,7 @@ import {
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationIdentityIfExists, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { completeFullPairing, completeRestrictedPairing, registerAndPersistRestrictedBootstrapEnrollment, verifyHostedPlainBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
@@ -173,7 +174,7 @@ async function openSealedBootstrapRegistration(
     || registration.operationId !== enrollment.requestId || registration.expiresAt <= Date.now()) throw mismatch();
   const identity = await readInstallationIdentityIfExists();
   if (!identity || identity.installationId !== registration.installationId
-    || identity.publicKey !== registration.installationEd25519Pk) throw mismatch();
+    || readInstallationMlDsa65PublicKey(identity) !== registration.installationMlDsa65Pk) throw mismatch();
   const seed = await readOrCreateInstallationXWingSeed(identity);
   try {
     const opened = await openManagedSealedBootstrapRegistrationV1({ registration, recipientXWingSeed: seed });

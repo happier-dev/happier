@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
     PluginInstallationManifestPublisherHeaderV1Schema,
@@ -59,6 +59,5 @@ export function verifyPluginInstallationPublisherSignature(
     { signatureBase64Url, ...proof }: PluginInstallationManifestPublisherProofV1,
     publicKey: Uint8Array,
 ): boolean {
-    return verifyEd25519Signature(createPluginInstallationManifestPublisherSigningInputV1({ proof }),
-        Buffer.from(signatureBase64Url, 'base64url'), publicKey);
+    return verifyMachineInstallationStatement(createPluginInstallationManifestPublisherSigningInputV1({ proof }), signatureBase64Url, publicKey);
 }

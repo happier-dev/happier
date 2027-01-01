@@ -1,3 +1,6 @@
+import { machineRegistrationKeys } from "../../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createDeferred } from '@/testkit/createDeferred';
 import { realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -5,9 +8,8 @@ import axios from 'axios';
 import fastify from 'fastify';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import type { LimaExecutor } from '@happier-dev/cli-common/machineLima';
-import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, MachineOperationProtocolCapabilitiesV1Schema, signMachineInstallationProof } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedAdmissionOutputV1Schema, ManagedControllerSubmitOutputV1Schema, ManagedControllerMachineOutputV1Schema,
@@ -70,12 +72,12 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
 
     const createController = async (accountId: string) => {
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId,
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             active: true, pluginMaterializationRevision: 1n, operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
         return { controller, keys };
@@ -293,11 +295,9 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                     const correlation = { ...target, requestId, controller, expectedIntentRevision: revision, resource: fact.resource };
                     const machineId = randomUUID();
                     const installationId = randomUUID();
-                    const guestKeys = tweetnacl.sign.keyPair();
+                    const guestKeys = installationKeyPairFixture();
                     const guestToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                     const { ApiClient } = await vi.importActual<typeof import('../../../../../cli/src/api/api')>('../../../../../cli/src/api/api');
-                    const { encodeBase64Url } = await vi.importActual<{ encodeBase64Url(bytes: Uint8Array): string }>(
-                        '../../../../../cli/src/api/encryption');
                     const { runWithServerHttpBaseUrl } = await vi.importActual<typeof import('../../../../../cli/src/api/client/serverHttpBaseUrl')>(
                         '../../../../../cli/src/api/client/serverHttpBaseUrl');
                     const guest = await ApiClient.create({ token: guestToken, encryption: null });
@@ -316,8 +316,8 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                         machineId, metadata: { host: 'guest', platform: 'linux', happyCliVersion: 'test',
                             homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' },
                         managedEnrollment: correlation, registrationIdentity: { installationId,
-                            installationPublicKey: encodeBase64Url(guestKeys.publicKey),
-                            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId,
+                            ...machineRegistrationKeys(guestKeys),
+                            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(guestKeys), machineId, installationId,
                                 accountId: account.id }, privateKey: guestKeys.secretKey }) },
                     }));
                     try {
@@ -384,7 +384,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                 return signed.headers;
             };
             const tampered = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/report', payload: reportBody,
-                headers: reportHeaders(reportBody, tweetnacl.sign.keyPair().secretKey) });
+                headers: reportHeaders(reportBody, installationKeyPairFixture().secretKey) });
             expect(tampered.statusCode, tampered.body).toBe(401);
             expect(tampered.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'machine_signature' });
             const wrongJob = { ...reportBody, requestId: randomUUID() };
@@ -569,7 +569,7 @@ describe('managed native report through CLI, HTTP and disposable storage', () =>
                     signedPost({ ...controlReport, managedId: randomUUID() }),
                     signedPost({ ...controlReport, controller: { ...controller, installationId: randomUUID() } }),
                     signedPost({ ...controlReport, expectedIntentRevision: correlation.expectedIntentRevision + 1 }),
-                    signedPost(controlReport, reportPath, tweetnacl.sign.keyPair().secretKey),
+                    signedPost(controlReport, reportPath, installationKeyPairFixture().secretKey),
                 ]);
                 expect(probes.map(response => response.statusCode), JSON.stringify(probes.map(response => {
                     const body = response.json();

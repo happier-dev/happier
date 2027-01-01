@@ -1,5 +1,5 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretAdmissionRequestV1, type EnvironmentSecretLaunchAdmissionResultV1, type MachineConnectorSecretGrantInputV1, type MachineConnectorSecretGrantResultV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -43,24 +43,24 @@ export async function accessMachineConnectorSecretGrantInTx(tx: Tx, actorAccount
             || input.hostInstallationId !== signer.installationId
             || input.subject.machineId !== admittedDomain.target.machineId
             || input.subject.installationId !== admittedDomain.target.installationId
-            || !hasInstalledProof(decodeBase64(signer.publicKey, 'base64url'))) {
+            || !hasInstalledProof(decodeBase64(signer.mlDsa65PublicKey, 'base64url'))) {
             return deploymentFailure('deployment_access_denied');
         }
     } else {
         const host = await tx.machine.findUnique({ where: { id: input.hostMachineId }, select: {
-            installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+            installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
             account: { select: { status: true } },
         } });
         if (!host || host.account.status !== 'active' || host.revokedAt || host.replacedByMachineId
-            || host.installationId !== input.hostInstallationId || !host.installationPublicKey) return deploymentFailure('deployment_access_denied');
-        if (!hasInstalledProof(host.installationPublicKey)) return deploymentFailure('deployment_access_denied');
+            || host.installationId !== input.hostInstallationId || !host.installationMlDsa65PublicKey) return deploymentFailure('deployment_access_denied');
+        if (!hasInstalledProof(host.installationMlDsa65PublicKey)) return deploymentFailure('deployment_access_denied');
         const target = input.hostMachineId === input.subject.machineId ? host : await tx.machine.findUnique({ where: { id: input.subject.machineId }, select: {
-            installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+            installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
         } });
         const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, {
             accountIds: [actorAccountId], machineIds: [input.hostMachineId, input.subject.machineId],
         });
-        if (!target || target.revokedAt || target.replacedByMachineId || !target.installationPublicKey
+        if (!target || target.revokedAt || target.replacedByMachineId || !target.installationMlDsa65PublicKey
             || target.installationId !== input.subject.installationId
             || access.get(input.hostMachineId)?.get(actorAccountId) !== 'manage'
             || access.get(input.subject.machineId)?.get(actorAccountId) !== 'manage') {
@@ -101,25 +101,25 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
     const dataRole = input.materialization.kind === 'dataRole';
     const factsOnly = input.materialization.kind === 'domain' && !input.materialization.use;
     const domainAdmission = factsOnly ? admittedChild?.domainAdmission : undefined;
-    let installationPublicKey: Uint8Array;
+    let installationMlDsa65PublicKey: Uint8Array;
     if (factsOnly) {
         if (!domainAdmission || domainAdmission.controller.machineId !== input.machineId
             || domainAdmission.controller.installationId !== input.installationId) return deploymentFailure('deployment_access_denied');
-        installationPublicKey = decodeBase64(domainAdmission.controller.publicKey, 'base64url');
+        installationMlDsa65PublicKey = decodeBase64(domainAdmission.controller.mlDsa65PublicKey, 'base64url');
     } else {
         const machine = await tx.machine.findUnique({ where: { id: input.machineId },
-            select: { accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+            select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
         if (!machine || machine.installationId !== input.installationId
-            || !machine.installationPublicKey || machine.revokedAt || machine.replacedByMachineId) {
+            || !machine.installationMlDsa65PublicKey || machine.revokedAt || machine.replacedByMachineId) {
             return deploymentFailure('deployment_access_denied', dataRole
                 ? { phase: 'deployment.secret_launch.data_role.installation', causeKind: 'access_denied' } : undefined);
         }
-        installationPublicKey = machine.installationPublicKey;
+        installationMlDsa65PublicKey = machine.installationMlDsa65PublicKey;
     }
     const { proof, ...body } = input;
     if (!verifyMachineInstallationProof({ payload: { version: 1, accountId: actorAccountId, machineId: input.machineId,
         installationId: input.installationId, deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } },
-        proof, publicKey: installationPublicKey })) {
+        proof, publicKey: installationMlDsa65PublicKey })) {
         return deploymentFailure('deployment_access_denied', dataRole
             ? { phase: 'deployment.secret_launch.data_role.installation_proof', causeKind: 'access_denied' } : undefined);
     }
@@ -208,7 +208,7 @@ export async function readEnvironmentSecretLaunchAdmissionInTx(tx: Tx, actorAcco
         const owner = await readAcceptedDeploymentDomainSecretDestinationInTx(tx, { environmentId: input.environmentId,
             domainId: domain.domainId, expectedDomainRevision: domain.expectedDomainRevision, actionOperationId: domain.actionOperationId,
             capture: domain.capture, machineId: input.machineId, installationId: input.installationId,
-            installationPublicKey }, admittedChild?.domainJob);
+            installationMlDsa65PublicKey }, admittedChild?.domainJob);
         if (!owner) return deploymentFailure('deployment_access_denied');
         const ref = parseSavedSecretRefV1(domain.use.source.ref);
         if (ref.kind !== 'shared_resource') return { ok: false, error: 'secret_missing' };
@@ -342,18 +342,18 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
         readEnvironmentMachineSecretGrantsInTx(tx, { environmentId: loaded.row.id }),
     ]);
     if (!placements.ok) return placements;
-    const keys = new Map<string, { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }>();
+    const keys = new Map<string, { machineId: string; installationId: string; mlDsa65PublicKey: string; xWingPublicKey: string }>();
     for (const [machineId, placement] of placements.placements) {
         const publicKey = placements.installationPublicKeys.get(machineId);
         const xWingPublicKey = placements.installationXWingPublicKeys.get(machineId);
         if (!publicKey || !xWingPublicKey) return deploymentFailure('deployment_access_denied');
-        keys.set(machineId, { ...placement, publicKey: Buffer.from(publicKey).toString('base64url'),
+        keys.set(machineId, { ...placement, mlDsa65PublicKey: Buffer.from(publicKey).toString('base64url'),
             xWingPublicKey: Buffer.from(xWingPublicKey).toString('base64url') });
     }
     if (domainDestinations.domains.some(domain => domain.placements.some(placement =>
-        keys.get(placement.machineId)?.publicKey !== placement.installationPublicKey))) return deploymentFailure('deployment_access_denied');
+        keys.get(placement.machineId)?.mlDsa65PublicKey !== placement.installationMlDsa65PublicKey))) return deploymentFailure('deployment_access_denied');
     if (copyRestoreRecipient && !copyRestoreRecipient.ok) return copyRestoreRecipient;
-    const runtimeInstallations: { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }[] = [];
+    const runtimeInstallations: { machineId: string; installationId: string; mlDsa65PublicKey: string; xWingPublicKey: string }[] = [];
     for (const member of runtimeMachines) {
         const entry = keys.get(member.machineId);
         if (!entry) return deploymentFailure('deployment_access_denied');
@@ -365,16 +365,16 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
     if (input.buildMachineId && !proposedBuildInstallation) return deploymentFailure('deployment_access_denied');
     const controllerInstallation = dataControllerId ? keys.get(dataControllerId) : undefined;
     if (dataControllerId && !controllerInstallation) return deploymentFailure('deployment_access_denied');
-    const projectedDomains: { domainId: string; installations: { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }[] }[] = [];
+    const projectedDomains: { domainId: string; installations: { machineId: string; installationId: string; mlDsa65PublicKey: string; xWingPublicKey: string }[] }[] = [];
     for (const domain of domainDestinations.domains) {
-        const installations: { machineId: string; installationId: string; publicKey: string; xWingPublicKey: string }[] = [];
+        const installations: { machineId: string; installationId: string; mlDsa65PublicKey: string; xWingPublicKey: string }[] = [];
         for (const placement of domain.placements) {
             const xWingPublicKey = keys.get(placement.machineId)?.xWingPublicKey;
             if (!xWingPublicKey) return deploymentFailure('deployment_access_denied');
             installations.push({
                 machineId: placement.machineId,
                 installationId: placement.installationId,
-                publicKey: placement.installationPublicKey,
+                mlDsa65PublicKey: placement.installationMlDsa65PublicKey,
                 xWingPublicKey,
             });
         }
@@ -392,7 +392,7 @@ async function readEnvironmentBindingPreparationInTx(tx: Tx, actorAccountId: str
             ...(copyRestoreRecipient?.ok ? { copyRestoreInstallation: {
                 machineId: copyRestoreRecipient.machineId,
                 installationId: copyRestoreRecipient.installationId,
-                publicKey: Buffer.from(copyRestoreRecipient.publicKey).toString('base64url'),
+                mlDsa65PublicKey: Buffer.from(copyRestoreRecipient.publicKey).toString('base64url'),
                 xWingPublicKey: Buffer.from(copyRestoreRecipient.xWingPublicKey).toString('base64url'),
             } } : {}),
         },

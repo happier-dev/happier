@@ -10,6 +10,7 @@ export type MachineReplacementRow = Readonly<{
     revokedAt: Date | null;
     installationId?: string | null;
     installationPublicKey?: Uint8Array | null;
+    installationMlDsa65PublicKey?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
     replacedByMachineId?: string | null;
 }>;

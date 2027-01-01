@@ -17,8 +17,8 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { USAGE_EXPORT_ACTION_ID_V1, USAGE_PRICE_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { auth } from '@/app/auth/auth';
 import { createExternalActionDaemonDispatcher, type ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 }
-    from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64 } from 'privacy-kit';
@@ -543,7 +543,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                 const child = await send(mintPath, 'POST', ACTION_INVOKE_ACTION_ID_V1, request)
                     .finally(() => {
                         repeatedReads = repeatedCarrierLookup.mock.calls.filter(([args]) => args?.where?.id === machineId
-                            && args.select?.installationId && args.select.installationPublicKey && args.select.revokedAt
+                            && args.select?.installationId && args.select.installationMlDsa65PublicKey && args.select.revokedAt
                             && args.select.replacedByMachineId).length;
                         repeatedCarrierLookup.mockRestore();
                     });
@@ -556,7 +556,7 @@ export function registerAccountChildAuthorizationComposedTests(): void {
                     usageCollectorParent: { requestId: authorization.binding.requestId,
                         requestEnvelopeDigest: authorization.binding.requestEnvelopeDigest },
                 });
-                expect(installationRecipient?.installationPublicKey).toBe(Buffer.from(f.keyPair.publicKey).toString('base64url'));
+                expect(installationRecipient?.installationMlDsa65PublicKey).toBe(Buffer.from(f.keyPair.publicKey).toString('base64url'));
                 const executionAuthorization = sealManagedControllerActionCodecV1({ authorization: issued, material,
                     ...installationRecipientFixture(f.keyPair), randomBytes });
                 const relayPath = `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${ACTION_INVOKE_ACTION_ID_V1}`;

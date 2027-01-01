@@ -1,4 +1,6 @@
-import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyFingerprintsFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { newProjectSourceIdV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { injectJson } from "@/testkit/injectJson";
@@ -17,8 +19,13 @@ import { createSavedSecretResourceInTx, readSavedSecretResourcesForPrincipalInTx
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signMachineInstallationProof,
-    DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
+  DeploymentEnvironmentGetResultV1Schema,
+  DeploymentReceiptGetResultV1Schema,
+  DeploymentReceiptResultV1Schema,
+} from '@happier-dev/protocol';
 import { createOwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -59,8 +66,10 @@ import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -124,10 +133,10 @@ describe('current Source deployment authority', () => {
         }));
         if (!project.ok) throw new Error(project.error);
         const createMachine = (accountId: string) => {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             return db.machine.create({ data: {
                 accountId, id: crypto.randomUUID(), active: true, installationId: crypto.randomUUID(),
-                installationPublicKey: Uint8Array.from(keys.publicKey),
+                installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
                 installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
                 metadata: encodePlainMachineStoredContent({}),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -315,15 +324,15 @@ describe('current Source deployment authority', () => {
             name: 'Telemetry', audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' },
                 { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }] }));
         if (!project.ok) throw new Error(project.error);
-        const collectorSigning = nacl.sign.keyPair();
+        const collectorSigning = installationKeyPairFixture();
         const collectorKey = collectorSigning.publicKey;
         const createCollector = (publicKey: Uint8Array) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: owner.id, active: true, installationId: crypto.randomUUID(),
-            installationPublicKey: Uint8Array.from(publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(publicKey),
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
-        const [collector, unrelated] = await Promise.all([createCollector(collectorKey), createCollector(nacl.sign.keyPair().publicKey)]);
+        const [collector, unrelated] = await Promise.all([createCollector(collectorKey), createCollector(installationKeyPairFixture().publicKey)]);
         const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
             kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Telemetry' })),
@@ -373,12 +382,12 @@ describe('current Source deployment authority', () => {
                 expect(internalDtoParse).not.toHaveBeenCalled();
             } finally { admission.stop(); internalDtoParse.mockRestore(); }
         }, { authentication: 'real' });
-        const memberSigning = nacl.sign.keyPair();
+        const memberSigning = installationKeyPairFixture();
         const memberInstallationId = crypto.randomUUID();
         const memberMachineKey = nacl.randomBytes(32);
         const memberMachine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: teammate.id, active: true, installationId: memberInstallationId,
-            installationPublicKey: Uint8Array.from(memberSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(memberSigning.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(memberSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(memberSigning.publicKey),
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({})
                 : privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({}, memberMachineKey)),
             dataEncryptionKey: mode === 'plain' ? privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)
@@ -495,7 +504,7 @@ describe('current Source deployment authority', () => {
             const accepted = await admit(readerToken, body);
             expect(accepted.statusCode).toBe(200);
             const { installationRecipient, ...signed } = ExternalActionExecutionAuthorizationV1Schema.parse(accepted.json());
-            expect(installationRecipient?.installationPublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
+            expect(installationRecipient?.installationMlDsa65PublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
             expect(signed.binding).toMatchObject({
                 accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id, installationId: collector.installationId,
                 deploymentTelemetryRead: [{ environmentId: environment.id, revision: environment.revision, capabilities: { metrics: true } }],
@@ -521,7 +530,7 @@ describe('current Source deployment authority', () => {
                 const substituted = (() => {
                     try {
                         sealManagedControllerActionCodecV1({ authorization: signed, material, collectorKeyPins,
-                            ...installationRecipientFixture(nacl.sign.keyPair()), randomBytes: nacl.randomBytes });
+                            ...installationRecipientFixture(installationKeyPairFixture()), randomBytes: nacl.randomBytes });
                     } catch (error) { return error; }
                 })();
                 expect(substituted).toMatchObject({ errorCode: 'installation_key_mismatch' });
@@ -561,7 +570,7 @@ describe('current Source deployment authority', () => {
             expect(managerClear.statusCode).toBe(200);
             const { installationRecipient: clearRecipient, ...clear } =
                 ExternalActionExecutionAuthorizationV1Schema.parse(managerClear.json());
-            expect(clearRecipient?.installationPublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
+            expect(clearRecipient?.installationMlDsa65PublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
             expect(clear.binding).toMatchObject({
                 deploymentReadAdmission: { action: parseQualifiedPluginActionId(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1),
                     telemetryCollector: { serverId, environmentIds: [environment.id] } },
@@ -722,7 +731,7 @@ describe('current Source deployment authority', () => {
                 const admitted = await admit(memberTerminal, request.signedRequest);
                 expect(admitted.statusCode, admitted.body).toBe(200);
                 const { installationRecipient, ...authorization } = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
-                expect(installationRecipient?.installationPublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
+                expect(installationRecipient?.installationMlDsa65PublicKey).toBe(Buffer.from(collectorKey).toString('base64url'));
                 expect(authorization.binding).toMatchObject({
                     accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
                     sessionActionOrigin: request.signedRequest.sessionActionOrigin,
@@ -797,9 +806,9 @@ describe('current Source deployment authority', () => {
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
             name: 'Database cutover', requestKey: crypto.randomUUID() }));
         if (!source.ok) throw new Error(source.error);
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
             metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
                 host: 'database-cutover', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
             })), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
@@ -960,9 +969,9 @@ describe('current Source deployment authority', () => {
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId,
             name: 'Backup setup', requestKey: crypto.randomUUID() }));
         if (!source.ok) throw new Error(source.error);
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
         const content = { name: 'Backup setup', retainPreviousDeployments: 1, bindings: [],
@@ -1337,7 +1346,7 @@ describe('current Source deployment authority', () => {
             targetLinkId: retainedLink.id, domainId: retainedDomain.id, machineId: edge.id,
             installationId: edge.installationId!, actionOperationId: 'captured-operation', requestId: 'captured-request',
             nativeServer: 'happier_public' }, content: selected, desired: false, listener: 'public',
-            installationPublicKey: privacyKit.encodeBase64(new Uint8Array(nacl.sign.keyPair().publicKey)) }];
+            installationPublicKey: privacyKit.encodeBase64(new Uint8Array(installationKeyPairFixture().publicKey)) }];
         await db.deploymentDomain.update({ where: { id: retainedDomain.id }, data: { capturedPlacements } });
         // A Tunnel has one connector per active member; a singleton does not
         // need the separate multi-Machine edge-Caddy placement contract.
@@ -1386,11 +1395,11 @@ describe('current Source deployment authority', () => {
         const owner = enrolled ? { id: enrolled.accountId, tokenEpoch: enrolled.tokenEpoch } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = kind === 'team' ? await db.team.create({ data: { name: 'New catalog app owner' } }) : null;
         if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({}) : '{}',
             ...(mode === 'plain' ? { dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : {}),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(signing.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey) } });
         const key = nacl.randomBytes(32);
         const header = { kind: 'deployment-environment.v1', title: 'New catalog app' };
         const body = { body: JSON.stringify({ name: 'New catalog app', retainPreviousDeployments: 1, bindings: [],
@@ -1481,7 +1490,7 @@ describe('current Source deployment authority', () => {
         if (!source.ok) throw new Error(source.error);
         const [first, joining] = await Promise.all([0, 1].map(() => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: creator.id, metadata: '{}', installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
         } })));
         await db.machineGrant.createMany({ data: [first!, joining!].map(machine => ({ ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view' as const, createdByAccountId: creator.id }), accessLevel: 'view', machineId: machine.id })) });
         const artifact = async (kind: string, storedKind: string, content: unknown) => {
@@ -1750,7 +1759,7 @@ describe('current Source deployment authority', () => {
         const machines = await Promise.all(Array.from({ length: 9 }, () => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: creator.id, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
         } })));
         const [controller, builder, edge, first, second, retiring, detached, acceptedController, acceptedBuilder] = machines;
         const artifact = async (kind: string) => {
@@ -2195,7 +2204,7 @@ describe('current Source deployment authority', () => {
                 repository: { nameWithOwner: 'team/app', cloneUrl: 'https://github.com/team/app.git' }, protocol: 'https' },
         }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id, active: true,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
@@ -2203,7 +2212,7 @@ describe('current Source deployment authority', () => {
                 host: 'Installed Team workload', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/deployment', happyHomeDir: '/home/deployment/.happier',
             })), dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
         await db.machineGrant.create({ data: { principalKind: 'team', machineId: machine.id, teamId: team.id, accessLevel, createdByAccountId: custodian.id } });
         const artifact = await createArtifact({ actorUserId: manager.id, artifactId: crypto.randomUUID(),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Team operation' })),
@@ -2451,15 +2460,15 @@ describe('current Source deployment authority', () => {
                 repository: { nameWithOwner: 'me/app', cloneUrl: 'https://github.com/me/app.git' }, protocol: 'https' },
         }));
         if (!source.ok) throw new Error(source.error);
-        const hostKeys = nacl.sign.keyPair(), targetKeys = nacl.sign.keyPair();
+        const hostKeys = installationKeyPairFixture(), targetKeys = installationKeyPairFixture();
         const machineMetadata = encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'Setup preparation',
             platform: 'linux', happyCliVersion: 'test', homeDir: '/home/setup', happyHomeDir: '/home/setup/.happier' }));
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: machineMetadata, dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: Buffer.from(hostKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(hostKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: Buffer.from(hostKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(hostKeys.publicKey) } });
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: requester.id,
             metadata: machineMetadata, dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: Buffer.from(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: Buffer.from(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
         const artifact = async (kind: string) => {
             // The real Artifact owner publishes the ids/CAS under test. Receipt
             // body semantics are exercised by the composed native setup journey.
@@ -2615,7 +2624,7 @@ describe('current Source deployment authority', () => {
         if (!source.ok) throw new Error(source.error);
         const collector = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: owner.id, active: true, installationId: crypto.randomUUID(),
-            installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
         const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
@@ -2675,7 +2684,7 @@ describe('current Source deployment authority', () => {
         const outsiderSourceId = await createSource(outsider!.id, []);
         const createMachine = () => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: owner!.id, active: true, installationId: crypto.randomUUID(),
-            installationPublicKey: Uint8Array.from(nacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(nacl.sign.keyPair().publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
         const [controller, otherMachine] = [await createMachine(), await createMachine()];
@@ -2770,10 +2779,10 @@ describe('current Source deployment authority', () => {
             audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }],
         }));
         if (!source.ok) throw new Error(source.error);
-        const collectorSigning = nacl.sign.keyPair();
+        const collectorSigning = installationKeyPairFixture();
         const collector = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: owner.id, active: true, installationId: crypto.randomUUID(),
-            installationPublicKey: Uint8Array.from(collectorSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(collectorSigning.publicKey), metadata: encodePlainMachineStoredContent({}),
+            installationMlDsa65PublicKey: Uint8Array.from(collectorSigning.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(collectorSigning.publicKey), metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
         const artifact = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),

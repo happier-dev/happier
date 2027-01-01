@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -8,7 +9,6 @@ import { join } from 'node:path';
 import * as undici from 'undici/index.js';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
@@ -332,8 +332,8 @@ describe('Maritime ordinary-user hosted startup', () => {
             id: 'guest', name: 'happier-ordinary-user', state: 'running', forEndUser: true,
             dataPlaneUrl: 'https://api-guest.sb.mtm.sh/v1', secret: 'sandbox-token',
         };
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey;
-        const facts = JSON.stringify({ installationId: 'native-installation', installationEd25519Pk: encodeBase64(key, 'base64url'),
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey;
+        const facts = JSON.stringify({ installationId: 'native-installation', installationMlDsa65Pk: encodeBase64(key, 'base64url'),
             installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') });
         const command = (stdout: string, exitCode = 0) => Response.json({
             state: 'exited', exitCode, stdout, stderr: '', truncated: false,
@@ -384,7 +384,7 @@ describe('Maritime ordinary-user hosted startup', () => {
                     payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/cli.tar.gz' }] },
                 readHomeUrl: async () => 'https://home.example.test' },
         });
-        expect(result.installationPublicKey).toEqual(key);
+        expect(result.installationMlDsa65PublicKey).toEqual(key);
         expect(acquiredFrom).toBe(image === 'prepared' ? 'prepared-image' : 'base');
         expect(installed).toBe(image === 'cold');
     });

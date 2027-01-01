@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import type { Server } from 'socket.io';
@@ -42,19 +43,19 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
         const homeId = await getOrCreateServerIdentityId();
         const managedId = `managed-${randomUUID()}`;
         const installationId = randomUUID();
-        const installationEd25519 = tweetnacl.sign.keyPair().publicKey;
+        const installationEd25519 = installationKeyPairFixture().publicKey;
         const installationXWingPk = Buffer.from(tweetnacl.randomBytes(32)).toString('base64url');
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.id, managedId, installationId });
         // Real producer of the guest's credential, shared by the Home-native and Broker-funded completions.
         // Stand-in: the V2 binding is structural, not signed (signMachineInstallationBindingV2 in the Broker effect);
         // issuance reads only its identity fields.
         const installationBinding = { v: 2, homeId, accountId: account.id, machineId, installationId,
-            installationEd25519Pk: Buffer.from(installationEd25519).toString('base64url'), installationXWingPk,
+            installationMlDsa65Pk: Buffer.from(installationEd25519).toString('base64url'), installationXWingPk,
             delegation: { armingGrantId: `arm-${randomUUID()}` } } as unknown as MachineInstallationBindingV2;
         const issued = await inTx(tx => issueHostedRestrictedEnrollmentInTx(tx, { installationBinding, managedId, requestId: `run-${randomUUID()}` }));
         // Stand-in for the Machine row hostedPresetController writes at enrollment completion.
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, signInId: issued.signInId,
-            accessClass: 'restricted', installationBinding, installationPublicKey: Uint8Array.from(installationEd25519),
+            accessClass: 'restricted', installationBinding, installationMlDsa65PublicKey: Uint8Array.from(installationEd25519),
             installationXWingPublicKey: Uint8Array.from(Buffer.from(installationXWingPk, 'base64url')),
             metadata: 'sealed-metadata', dataEncryptionKey: null, active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
@@ -136,7 +137,7 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
             // The paired terminal signs in from the person's own laptop, which Home names as the drive caller.
             const laptopSignIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'terminal' } });
             await db.machine.create({ data: { id: randomUUID(), accountId: account.id, signInId: laptopSignIn.id, active: true,
-                installationId: randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+                installationId: randomUUID(), installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
                 metadata: 'sealed-metadata', dataEncryptionKey: null, operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
             const terminal = await auth.createToken(account.id, undefined,
@@ -156,7 +157,7 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
             accessClass: 'restricted', installationId: randomUUID(),
-            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: Uint8Array.from(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

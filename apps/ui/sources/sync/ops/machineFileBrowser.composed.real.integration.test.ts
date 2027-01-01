@@ -1,8 +1,9 @@
+import tweetnacl from 'tweetnacl';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import Fastify from 'fastify';
 import { io } from 'socket.io-client';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -10,8 +11,7 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { DaemonFilesystemListDirectoryResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -142,13 +142,13 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: { existing: installed.id } });
         const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const outsiderToken = await auth.createToken(outsider.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const installationPrivateKey = encodeBase64(installationKeys.secretKey, 'base64url');
         const lacksRecipient = scenario === 'reads from an installation without a recipient';
         const installation = installationRecipientAnswerFixture(installationKeys, installationId);
         const readInstallationSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async identity => {
-            expect(identity).toMatchObject({ installationId, publicKey: installation.installationPublicKey });
+            expect(identity).toMatchObject({ installationId, publicKey: encodeBase64(installationKeys.ed25519PublicKey, 'base64url') });
             return installationXWingSeedFixture(installationKeys.publicKey);
         });
         onTestFinished(() => { readInstallationSeed.mockRestore(); });
@@ -166,7 +166,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             ...(scenario === 'transfers' ? { finiteTransferRpc: { protocolVersions: [1] } } : {}),
             ...(scenario === 'attachments' ? { sessionInputAdmission: { protocolVersions: [1, 2] } } : {}) };
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, signInId: installed.id, active: true,
-            installationId, installationPublicKey: new Uint8Array(installationKeys.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey),
             ...(!lacksRecipient ? {
                 installationXWingPublicKey: Uint8Array.from(decodeBase64(installation.installationXWingPublicKey, 'base64url')),
             } : {}),
@@ -274,7 +274,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
         });
         const daemonSocket = io(endpoint, { path: '/v1/updates', transports: ['websocket'], reconnection: false, autoConnect: false,
             auth: { ...currentAccountStoredContentCompatibilitySocketAuth, token: ownerToken, clientType: 'machine-scoped',
-                machineId: machine.id, installationId, installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
+                machineId: machine.id, installationId, installationMlDsa65PublicKey: encodeBase64(installationKeys.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, installationId,
                     machineId: machine.id, accountId: owner.id }, privateKey: installationPrivateKey }) } });
         onTestFinished(() => { daemonSocket.disconnect(); });
@@ -307,7 +307,7 @@ describe('recipient directory through real Home, socket and daemon filesystem ow
             // The composed daemon has no on-disk installation. Its registered identity is the host boundary for this test.
             const installedIdentity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                 version: 1, installationId, createdAt: Date.now(),
-                publicKey: encodeBase64(installationKeys.publicKey, 'base64url'), privateKey: installationPrivateKey,
+                publicKey: encodeBase64(installationKeys.ed25519PublicKey, 'base64url'), privateKey: installationPrivateKey,
             });
             onTestFinished(() => { installedIdentity.mockRestore(); });
             const sessionKey = new Uint8Array(randomBytes(32));

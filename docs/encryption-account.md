@@ -2638,11 +2638,11 @@ the predecessor enrollment cohort, and the write-switch readiness census.
 Existing Machine rows default to Full. A Restricted row cannot read or update
 an upgrade slot even if an old capsule is still stored.
 
-The installed Ed25519 registration proof also binds the X-Wing public key
+The installed registration proof also binds the X-Wing public key
 derived from the existing per-installation seed. Registration stores the
 recipient independently of the optional upgrade request. Exact prepared birth
 and signed Session spawn admission carry the recipient beside the installation
-ID and Ed25519 key. The ordinary Machine census omits the X-Wing key. This
+ID and ML-DSA-65 key. The ordinary Machine census omits the X-Wing key. This
 prepares installation-addressed delivery in 0.3. Separate Send writers remain
 held until their requester-child reader is verified on the carrying cut.
 

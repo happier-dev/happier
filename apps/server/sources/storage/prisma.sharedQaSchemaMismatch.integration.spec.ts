@@ -95,7 +95,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
 
     it.each([
         { code: 'P2021', change: 'ALTER TABLE "Machine" RENAME TO "MissingMachine"', restore: 'ALTER TABLE "MissingMachine" RENAME TO "Machine"' },
-        { code: 'P2022', change: 'ALTER TABLE "Machine" RENAME COLUMN "installationPublicKey" TO "missingInstallationPublicKey"', restore: 'ALTER TABLE "Machine" RENAME COLUMN "missingInstallationPublicKey" TO "installationPublicKey"' },
+        { code: 'P2022', change: 'ALTER TABLE "Machine" RENAME COLUMN "installationMlDsa65PublicKey" TO "missingInstallationPublicKey"', restore: 'ALTER TABLE "Machine" RENAME COLUMN "missingInstallationPublicKey" TO "installationMlDsa65PublicKey"' },
     ])('preserves $code while making query and transaction errors actionable, and refuses the handshake as unavailable', async ({ code, change, restore }) => {
         harness.resetEnv({ HAPPIER_STACK_SHARED_DB_SOURCE_STACK: 'dev-test', AUTH_REQUIRED_LOGIN_PROVIDERS: undefined });
         const account = await db.account.create({ data: { publicKey: `schema-${code}` } });
@@ -107,7 +107,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
         const address = app.server.address();
         if (typeof address !== 'object' || address === null) throw new Error('Missing test server address');
         await db.$executeRawUnsafe(change);
-        const query = () => db.machine.findFirst({ select: { id: true, installationPublicKey: true } });
+        const query = () => db.machine.findFirst({ select: { id: true, installationMlDsa65PublicKey: true } });
         const socket = ioClient(`http://127.0.0.1:${address.port}`, {
             autoConnect: false,
             path: '/v1/updates',
@@ -119,7 +119,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
             for (const execute of [
                 query,
                 () => db.$transaction([query()]),
-                () => withSqliteReadSnapshot(tx => tx.machine.findFirst({ select: { id: true, installationPublicKey: true } })),
+                () => withSqliteReadSnapshot(tx => tx.machine.findFirst({ select: { id: true, installationMlDsa65PublicKey: true } })),
             ]) {
                 const error = await execute().then(() => { throw new Error('Query unexpectedly succeeded'); }, error => error);
                 expect(error).toMatchObject({ code });
@@ -132,7 +132,7 @@ describe('shared QA schema errors at the Prisma and socket boundaries', () => {
                 let caughtInside: unknown;
                 const error = await read(async tx => {
                     try {
-                        return await tx.machine.findFirst({ select: { id: true, installationPublicKey: true } });
+                        return await tx.machine.findFirst({ select: { id: true, installationMlDsa65PublicKey: true } });
                     } catch (error) {
                         caughtInside = error;
                         expect(error).toMatchObject({ code });

@@ -4,7 +4,6 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, SessionSecretGrantResultV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -13,7 +12,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import tweetnacl from 'tweetnacl';
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { standardCleanup } from '@/dev/testkit';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
@@ -82,7 +81,7 @@ async function changeModel(servedKey: 'named by the owner' | 'another key', effo
     for (const path of [`GET /v2/sessions/${sessionId}`, `GET /v2/sessions/${sessionId}?accessProjectionVersion=1`]) homes.answer(serverId, path, { body: { session } });
     for (const path of ['GET /v2/sessions', 'GET /v2/sessions/active']) homes.answer(serverId, path, { body: { sessions: [session], nextCursor: null, hasNext: false } });
 
-    const { publicKey } = deriveEd25519KeyPair(new Uint8Array(32).fill(7));
+    const { publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(7));
     homes.answer(serverId, 'POST /v1/actions/session.model.set/execution-authorization', { select: body => {
         const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return { body: ExternalActionExecutionAuthorizationV1Schema.parse({

@@ -130,7 +130,7 @@ export function registerScheduledRentalCompletion(app: FastifyInstance, store: S
         const delivery = await readRetainedRentalDelivery(store, rental.start_operation_id, managedId);
         if (!delivery) return reply.code(409).send(brokerUnavailable());
         const { installationBinding, hostedRunDelivery } = delivery;
-        const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
+        const { installationId, installationMlDsa65Pk, installationXWingPk } = installationBinding;
         const [entry] = await store.readEntries([rental.entry_digest]);
         if (!entry) return reply.code(409).send(brokerFailure('credential_unavailable'));
         const signal = createRequestAbortSignal(reply);
@@ -146,7 +146,7 @@ export function registerScheduledRentalCompletion(app: FastifyInstance, store: S
                     descriptor, applicationUrl: homeUrl, accountId: rental.account_id, installed: true,
                     correlation: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: hostedRunDelivery.runId },
                 }),
-                installation: { installationId, installationEd25519Pk, installationXWingPk },
+                installation: { installationId, installationMlDsa65Pk, installationXWingPk },
             });
             if (!provisioned) return reply.code(409).send(brokerFailure('resource_mismatch'));
             try {

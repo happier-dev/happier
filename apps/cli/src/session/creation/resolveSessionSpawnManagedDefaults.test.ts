@@ -1,10 +1,10 @@
 import { readAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -724,7 +724,7 @@ describe('Session spawn defaults at admission', () => {
           effectActionId: path === '/v1/teams/get' ? 'teams.get' : 'home.governance.get',
           target: { kind: 'machine', machineId: 'machine' }, installationId: 'installation',
           requestId: `defaults-${testCase.layer}`, method: String(config.method).toUpperCase(), path, body: config.data,
-          publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
+          publicKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey,
           signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
       }
       if (path === '/v1/teams/get') {
@@ -773,7 +773,7 @@ describe('Session spawn defaults at admission', () => {
             effectActionId: 'session.spawn_new', target: { kind: 'machine', machineId: 'machine' },
             installationId: 'installation', requestId: 'defaults-in-place-pat', method: 'POST',
             path: '/v1/account/project-rows/read', body,
-            publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
+            publicKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey,
             signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
         } else {
           expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
@@ -876,7 +876,7 @@ describe('Session spawn defaults at admission', () => {
       const projected = await projectExternalActionRequesterHttpAuthorization({
         authorization, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
         target: authorization.binding.target, installationId: 'installation',
-        privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey, rootAdmitted: true,
+        privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey, rootAdmitted: true,
       });
       if (!projected) throw new Error('Expected requester HTTP projection');
       externalAuthorization = { ...projected };
@@ -927,7 +927,7 @@ describe('Session spawn defaults at admission', () => {
     const invocationParams = 'cold' in testCase ? { ...params, savedSecretOperationContext: undefined,
       isCredentialCurrent: async () => true } : params;
     const deps = createCliActionDeps({ ...invocationParams, externalActionMachineInstallationId: 'installation',
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey });
     const executor = createCliActionExecutor(invocationParams);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey: `defaults-${testCase.layer}`,
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/tmp' }, agentTarget: target,

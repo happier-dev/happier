@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
@@ -480,11 +481,11 @@ it.each(['personal', 'team-member', 'team-owner', 'restricted-member'] as const)
         },
       });
       const { encryption } = await context.resolveAccountEncryption();
-      const installationPublicKey = boundary.machine.installationPublicKey;
-      if (!encryption || !installationPublicKey)
+      const installationMlDsa65PublicKey = boundary.machine.installationMlDsa65PublicKey;
+      if (!encryption || !installationMlDsa65PublicKey)
         throw new Error('Expected the encrypted Account and Machine');
       const encryptor = await encryption.openEncryption(null);
-      const metadata = createMachineMetadataFixture({ installationPublicKey });
+      const metadata = createMachineMetadataFixture(machineMetadataKeysFixture(installationMlDsa65PublicKey));
       boundary.machine.metadata = encodeBase64(
         (await encryptor.encrypt([metadata]))[0]!,
         'base64',
@@ -493,7 +494,7 @@ it.each(['personal', 'team-member', 'team-owner', 'restricted-member'] as const)
         createMachineFixture({
           id: machineId,
           installationId,
-          installationPublicKey,
+          installationMlDsa65PublicKey,
           metadata,
           activeAt: Date.now(),
           storageMode: 'e2ee',

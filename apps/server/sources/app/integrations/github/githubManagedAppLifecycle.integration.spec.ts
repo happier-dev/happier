@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from "@happier-dev/protocol/auth/accountPasswordCredential";
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -680,7 +682,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
     } });
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
     const recipient = await createXWingDraft11Recipient(randomBytes(32));
     await db.machine.update({ where: { id: machineId }, data: {
@@ -759,7 +761,7 @@ it('hands a Team repository credential only to the proved daemon for the admitte
         expect(unrelated.json()).toMatchObject({ ok: false, code: 'publisher_unavailable' });
         const refused = await issue(await admittedOperation(foreign));
         expect(refused.json()).toMatchObject({ ok: false, code: 'github_installation_unavailable' });
-        const wrongDaemon = await issue(authorized, tweetnacl.sign.keyPair());
+        const wrongDaemon = await issue(authorized, installationKeyPairFixture());
         expect(wrongDaemon.json()).toMatchObject({ ok: false, code: 'publisher_unavailable' });
         const readers = { 'Acme/repository': [8801] };
         serveGitHubRepositories({ repositories: [{ id: 99, full_name: 'Acme/repository', default_branch: 'main', private: true }], readers });
@@ -856,17 +858,17 @@ it('hands a Team repository credential only to the proved daemon for the admitte
             .toString('base64url');
         const receiver = await createXWingDraft11Recipient(randomBytes(32));
         const target = { v: 1 as const, homeId: serverIdentityId, accountId: requester, machineId: randomUUID(),
-            installationId: randomUUID(), installationEd25519Pk: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+            installationId: randomUUID(), installationMlDsa65Pk: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
             installationXWingPk: Buffer.from(receiver.publicKey).toString('base64url') };
         const targetBinding = await signMachineInstallationBindingV1({ payload: target, recoverySecret, accountMlDsa65Pk, randomBytes });
         const controllerBinding = await signMachineInstallationBindingV1({
-            payload: { ...target, machineId, installationId, installationEd25519Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
+            payload: { ...target, machineId, installationId, installationMlDsa65Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
                 installationXWingPk: Buffer.from(recipient.publicKey).toString('base64url') },
             recoverySecret, accountMlDsa65Pk, randomBytes,
         });
         if (!targetBinding || !controllerBinding) throw new Error('Failed to sign recipient fixture');
         const restrictedBinding = signMachineInstallationBindingV3({ payload: target, approver: controllerBinding,
-            approverEd25519SecretKey: keyPair.secretKey });
+            approverInstallationSecretKey: keyPair.secretKey, signMessage: signMachineInstallationMessage });
         const deliver = (purpose: 'clone' | 'channels', binding: unknown) =>
             issueGitHubRepositoryCredentialToInstallation({
                 purpose,

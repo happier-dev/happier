@@ -103,8 +103,8 @@ export async function createExternalActionHomeProcessForTests(options) {
         child.send({ kind, id, subject });
         return result;
     };
-    const { dispatch: _dispatch, installationPublicKey, ...identity } = options;
-    child.send({ kind: 'start', options: { ...identity, installationPublicKey: Array.from(installationPublicKey) } });
+    const { dispatch: _dispatch, installationMlDsa65PublicKey, ...identity } = options;
+    child.send({ kind: 'start', options: { ...identity, installationMlDsa65PublicKey: Array.from(installationMlDsa65PublicKey) } });
     try {
         const { token, presentUserToken, manageGrantee, peerMediationGrantSigningKeys } = await ready;
         return {
@@ -167,7 +167,7 @@ if (process.argv[2] === '--external-action-home-child') {
                 observeSetup('owner_import');
                 const { createExternalActionHomeForTests } = await import('./externalActionExecution.ts');
                 home = await createExternalActionHomeForTests({ ...message.options,
-                    installationPublicKey: new Uint8Array(message.options.installationPublicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(message.options.installationMlDsa65PublicKey),
                     dispatch: async (packet, { signal }) => {
                         const id = ++nextId;
                         const cancel = () => process.send?.({ kind: 'dispatch-cancel', id });

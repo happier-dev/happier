@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../machines/identity/installationRecipientV1.testkit.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../../../crypto/base64.js';
 
 import { zodSchemaToJsonSchemaObject } from '../../../actions/actionInputJsonSchema.js';
@@ -816,11 +816,11 @@ describe('workspace sync protocol schemas', () => {
     // Installation-sealed child routing returns the actual physical writer's
     // authenticated key for retained cleanup, not a filesystem path or grant.
     const physicalEndpoint = { machineId: 'physical-target-parent', installationId: 'target-parent-installation',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') };
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') };
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.parse({ ...result, physicalEndpoint }))
       .toEqual({ ...result, physicalEndpoint });
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.safeParse({ ...result,
-      physicalEndpoint: { ...physicalEndpoint, installationPublicKey: 'invalid' } }).success).toBe(false);
+      physicalEndpoint: { ...physicalEndpoint, installationMlDsa65PublicKey: 'invalid' } }).success).toBe(false);
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.safeParse({ ...result,
       physicalEndpoint: { ...physicalEndpoint, role: 'manage' } }).success).toBe(false);
     expect(WorkspaceSyncTargetBootstrapPrepareResultV1Schema.safeParse({ ...result, rootPath: '/leaked/path' }).success).toBe(false);
@@ -976,7 +976,7 @@ describe('workspace sync protocol schemas', () => {
 
   it('retains the physical installation endpoint before preparation without changing chosen-target approval', () => {
     const physicalEndpoint = { machineId: 'physical-target-parent', installationId: 'target-parent-installation',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') };
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') };
     const approval = { v: 1, consequences: ['replace_nonempty_workspace_target'], serverId: 'srv_target_home',
       machineId: 'chosen-target-child', canonicalRoot: '/child/project', rootFingerprint: 'b'.repeat(64),
       operationId: 'target-workspace-operation' };
@@ -987,7 +987,7 @@ describe('workspace sync protocol schemas', () => {
       expect(HandoffTargetReplacementPreflightResultV1Schema.parse({ ...result, physicalEndpoint }))
         .toEqual({ ...result, physicalEndpoint });
       expect(HandoffTargetReplacementPreflightResultV1Schema.safeParse({ ...result,
-        physicalEndpoint: { ...physicalEndpoint, installationPublicKey: 'invalid' } }).success).toBe(false);
+        physicalEndpoint: { ...physicalEndpoint, installationMlDsa65PublicKey: 'invalid' } }).success).toBe(false);
       expect(HandoffTargetReplacementPreflightResultV1Schema.safeParse({ ...result,
         physicalEndpoint: { ...physicalEndpoint, role: 'manage' } }).success).toBe(false);
       const targetWorkspace = { id: 'physical-target-row', serverId: approval.serverId,

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { makeShareEligibleForTest } from "@/testkit/shareEligibility.testkit";
 import { createEncryptionFixtureAccount } from "@/app/deployments/deploymentAccountRecipient.testkit";
 import { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
@@ -5,7 +7,6 @@ import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateL
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TeamCredentialSourceCandidateListOutputV1Schema } from "@happier-dev/protocol/teams";
-import tweetnacl from 'tweetnacl';
 import type { InjectOptions, FastifyInstance, RouteOptions } from "fastify";
 import { ClusterAdapter, MessageType, type ClusterMessage } from "socket.io-adapter";
 import { io as connect } from "socket.io-client";
@@ -60,7 +61,6 @@ import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { ChangesResponseSchema } from "@happier-dev/protocol/changes";
 import { recordTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION } from './sessionBinding.testkit';
 import { writeSessionTeamCredentialBindingsInTx, stampSessionTeamCredentialNativeDeliveryInTx,
     completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
@@ -221,9 +221,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
 
     it('refuses an installed native private read with no accepted binding without falling back to direct material', async () => {
         const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
-            metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), active: true } });
+            metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true } });
         const body = { purpose: 'vendor_native_binding' as const, homeId: 'home', teamId: 'team', resourceId: 'resource',
             sessionId: 'session', managedId: 'managed', bindingKey: 'not-accepted', expectedResourceRevision: 1,
             expectedSourceRevision: 'source', expectedProviderTicket: 'ticket', machineId: machine.id,
@@ -240,12 +240,12 @@ describe("Team credential resource routes (SQLite integration)", () => {
 
     it('discloses only a confirmed native placeholder to the accepted current installed Session guest', async () => {
         const f = await createNativeSessionTeamCredentialFixture();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.update({ where: { id: f.guest.id }, data: { active: true,
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
-            installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         await db.session.update({ where: { id: f.session.id }, data: { active: true } });
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.creator.id,
             machineId: f.guest.id, sessionId: f.session.id, data: 'opaque-native-key' }))).resolves.toMatchObject({ ok: true });

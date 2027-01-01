@@ -1063,7 +1063,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 const row = {
                     ...createPlainMachineRowFixture({ id: machine.id, accountId: TEST_SERVER_ACCOUNT_SCOPE.accountId }),
                     installationId: transitionHttp.machine.installationId,
-                    installationPublicKey: transitionHttp.machine.installationPublicKey,
+                    installationMlDsa65PublicKey: transitionHttp.machine.installationMlDsa65PublicKey,
                     metadata: encodePlainMachineStoredContent(machine.metadata),
                     metadataVersion: machine.metadataVersion,
                     daemonState: machine.daemonState === null ? null : encodePlainMachineStoredContent(machine.daemonState),

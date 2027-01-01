@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { prepareExternalActionResponseV2, openExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -70,18 +71,18 @@ const bytes = (value: number) => new Uint8Array(32).fill(value);
 async function bensInstallation() {
   const ben = bytes(62);
   const account = nacl.sign.keyPair.fromSeed(ben);
-  const machine = nacl.sign.keyPair.fromSeed(bytes(63));
+  const machine = installationKeyPairFixture(bytes(63));
   const machineXWing = await createXWingDraft11Recipient(bytes(64));
   const signing = deriveAccountSigningSeedV2(ben);
   const accountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(signing), 'base64url');
-  const installationPublicKey = encodeBase64(machine.publicKey, 'base64url');
+  const installationMlDsa65PublicKey = encodeBase64(machine.publicKey, 'base64url');
   const installationXWingPublicKey = encodeBase64(machineXWing.publicKey, 'base64url');
   const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: ben, accountMlDsa65Pk, randomBytes: getRandomBytes,
     payload: { v: 1, homeId: HOME, accountId: 'ben', machineId: BENS, installationId: INSTALLATION,
-      installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+      installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
   const binding = { v: 1 as const, homeId: HOME, accountId: 'ben', ed25519Pk: encodeBase64(account.publicKey, 'base64url'), mlDsa65Pk: accountMlDsa65Pk,
     xWingDraft11Pk: encodeBase64((await createXWingDraft11Recipient(bytes(65))).publicKey, 'base64url'), predecessorInstallations: [] };
-  return { machine, machineXWing, installationRecipient: { installationId: INSTALLATION, installationPublicKey, installationXWingPublicKey, installationBinding,
+  return { machine, machineXWing, installationRecipient: { installationId: INSTALLATION, installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding,
     custodianRecipient: { recipientEd25519Pk: binding.ed25519Pk, signedXWingRecipient: { binding,
       incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), account.secretKey), 'base64url'),
       possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signing, getRandomBytes), 'base64url') } } } };
@@ -186,7 +187,7 @@ describe("an encrypted Session moves to another person's computer", () => {
 
     const ben = await bensInstallation();
     const bensRow = { ...createPlainMachineRowFixture({ id: BENS, accountId: 'ben' }), accessClass: options.restricted ? 'restricted' as const : 'full' as const, installationId: INSTALLATION,
-      installationPublicKey: ben.installationRecipient.installationPublicKey,
+      installationMlDsa65PublicKey: ben.installationRecipient.installationMlDsa65PublicKey,
       access: { custodian: { accountId: 'ben', displayName: 'Ben' }, role: options.guestCanOnlyUse ? 'use' as const : 'manage' as const, resourceMode: 'plain' as const,
         accessState: 'ready' as const, sessionStart: 'scoped' as const } };
     // Ada's own computer talks to her devices with a key of her Account.

@@ -112,6 +112,7 @@ const MACHINE_OPENING_BASE_SELECT = {
     managedResource: true,
     runnerContentKeyBinding: true,
     installationPublicKey: true,
+    installationMlDsa65PublicKey: true,
     contentPublicKeyFingerprint: true,
     replacedAt: true,
     replacementReason: true,

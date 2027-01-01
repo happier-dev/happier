@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import fastify from 'fastify';
 import { resolve } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -11,7 +13,7 @@ import { ensureCliActionPolicySettings } from '@/session/actions/ensureCliAction
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, createCommittedInputTypeDeps } from './invocation/actions/createCommittedContributedActionDeps';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -589,7 +591,7 @@ it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account 
             expect(verifyExternalActionMachineRequestV1({ authorizationToken: signedEffects.root.token, target: signedEffects.root.binding.target,
                 installationId: installation.installationId, requestId: signedEffects.root.binding.requestId, effectActionId: proof!.effectActionId!,
                 method: call.readMarker ? 'GET' : call.method, path: call.path, body: call.frame?.body,
-                signature: proof!.machineSignature!, publicKey: decodeBase64(installation.publicKey, 'base64url') })).toBe(true);
+                signature: proof!.machineSignature!, publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url') })).toBe(true);
         }
         // An installation that is not the root's own installation cannot sign for it: no Home request is sent.
         expect((await effectsAs('another-installation')).length).toBe(0);

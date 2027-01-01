@@ -83,7 +83,7 @@ describe('workspace Markdown entry points', () => {
                 },
             })));
         const machine = transferMachine({ id: 'm1', storageMode: 'plain', installationId: boundaries[0]!.machine.installationId,
-            installationPublicKey: boundaries[0]!.machine.installationPublicKey, replacedByMachineId: null, access: boundaries[0]!.machine.access });
+            installationMlDsa65PublicKey: boundaries[0]!.machine.installationMlDsa65PublicKey, replacedByMachineId: null, access: boundaries[0]!.machine.access });
         const row = { ...boundaries[0]!.machine, operationProtocolCapabilities: machine.operationProtocolCapabilities,
             operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision,
             daemonState: encodePlainMachineStoredContent(machine.daemonState) };

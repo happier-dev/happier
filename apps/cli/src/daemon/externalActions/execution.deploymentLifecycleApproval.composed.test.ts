@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
@@ -8,8 +10,9 @@ import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeD
 import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
@@ -84,7 +87,7 @@ it.each(['deployments.environments.delete', 'deployments.targets.unlink', 'deplo
         signedEffect = verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token, effectActionId: actionId,
           target, installationId: h.installation.installationId, requestId: envelope.requestId, method: 'POST', path,
           body: args[1], signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
-          publicKey: Buffer.from(h.installation.publicKey, 'base64url') });
+          publicKey: Buffer.from(readInstallationMlDsa65PublicKey(h.installation), 'base64url') });
         return { status: 200, data: result };
       }
       return basePost(...args);

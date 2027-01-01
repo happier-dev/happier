@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomBytes, randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -39,7 +41,6 @@ import { sealCurrentSessionAccountRecipientV1, sealSessionEmbedRecipientEnvelope
 import {
     buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, SESSION_LAUNCH_HEADER_V1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { startSocket } from '@/app/api/socket';
@@ -257,11 +258,11 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
                     keys.push(predecessorRecipient.secretKey);
                     // Before rotation, Home admits a SELF write only from an owned, ready installation.
                     const launch = { machineId: randomUUID(), installationId: randomUUID() };
-                    const installation = tweetnacl.sign.keyPair();
+                    const installation = installationKeyPairFixture();
                     keys.push(installation.secretKey);
                     await db.machine.create({ data: {
                         id: launch.machineId, accountId, metadata: '{}', installationId: launch.installationId,
-                        installationPublicKey: Buffer.from(installation.publicKey),
+                        installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
                         contentRootUpgradeV1: await createReadyMachineContentRootSlot({
                             ...launch, accountId, installation, currentRecipient: predecessorRecipient,
                         }),
@@ -589,10 +590,10 @@ describe('authRoutes (API-token Session and Embed continuity) (integration)', ()
             // A managed guest seals the owner's copy to the owner's public recipient at birth.
             const managedKey = new Uint8Array(randomBytes(32));
             keys.push(managedKey);
-            const guestKeys = tweetnacl.sign.keyPair();
-            const [guest, controller] = await Promise.all([guestKeys.publicKey, tweetnacl.sign.keyPair().publicKey].map(publicKey =>
+            const guestKeys = installationKeyPairFixture();
+            const [guest, controller] = await Promise.all([guestKeys.publicKey, installationKeyPairFixture().publicKey].map(publicKey =>
                 db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', installationId: randomUUID(),
-                    installationPublicKey: Buffer.from(publicKey) } })));
+                    installationMlDsa65PublicKey: Buffer.from(publicKey) } })));
             const resource = await db.managedMachine.create({ data: { homeId: serverIdentityId, custodianAccountId: accountId,
                 enrolledMachineId: guest!.id, controllerMachineId: controller!.id, controllerInstallationId: controller!.installationId!,
                 admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, launch: {}, retention: {},

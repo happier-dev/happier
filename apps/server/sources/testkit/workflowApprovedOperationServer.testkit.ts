@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyRequest, type FastifyReply } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -7,7 +9,6 @@ import { Server } from 'socket.io';
 import { io } from 'socket.io-client';
 import type { UpdatePayload } from '@/app/events/eventRouter';
 import { getMachineSocketRoom } from '@/app/api/socketRooms';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -358,8 +359,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
             const machineToken = await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
             const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
             if (!signInId) throw new Error('Workflow Machine fixture requires a Sign-in');
-            const keys = installed ? { publicKey: decodeBase64(installed.installation.publicKey, 'base64url'),
-                secretKey: decodeBase64(installed.installation.privateKey, 'base64url') } : tweetnacl.sign.keyPair();
+            const keys = installed ? { publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installed.installation.privateKey, 'base64url')),
+                secretKey: decodeBase64(installed.installation.privateKey, 'base64url') } : installationKeyPairFixture();
             const contentKey = e2ee ? tweetnacl.randomBytes(32) : null;
             const metadata = { host: name, platform: 'linux', happyCliVersion: 'test',
                     homeDir: installed?.happyHomeDir ?? '/users/worker', happyHomeDir: installed?.happyHomeDir ?? '/users/worker/.happier',
@@ -367,7 +368,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     ...(input.requireE2ee || enrolled ? { ...machineMetadataKeysFixture(Buffer.from(keys.publicKey).toString('base64url')) } : {}) };
             const machineId = installed?.machineId ?? randomUUID();
             const installationId = installed?.installation.installationId ?? randomUUID();
-            const installationPublicKey = Uint8Array.from(keys.publicKey);
+            const installationMlDsa65PublicKey = Uint8Array.from(keys.publicKey);
             const readInstallationXWingPublicKey = e2ee && 'readInstallationXWingPublicKey' in e2ee
                 ? e2ee.readInstallationXWingPublicKey : input.readInstallationXWingPublicKey;
             const installationXWingPublicKey = await readInstallationXWingPublicKey?.(keys)
@@ -381,13 +382,13 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-                installationId, installationPublicKey,
+                installationId, installationMlDsa65PublicKey,
                 ...(installationXWingPublicKey ? { installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey) } : {}),
                 ...(ownerEnrollment && installationXWingPublicKey ? {
                     installationKeySelfBindingV1: Uint8Array.from(decodeBase64(sealMachineInstallationKeySelfBindingV1({
                         contentRoot: ownerEnrollment.cliEncryption.contentRoot, randomBytes: tweetnacl.randomBytes,
                         target: { homeId: ownerEnrollment.homeId, accountId, machineId, installationId,
-                            installationPublicKey, installationXWingPublicKey },
+                            installationMlDsa65PublicKey, installationXWingPublicKey },
                     }))),
                 } : {}),
                 signInId } });
@@ -457,7 +458,6 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 const socket = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
                     auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
                         ...buildMachineScopedSocketAuth({ token: machine.token, machineId, installationId: machine.installationId,
-                            installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
                             installationProof: signMachineInstallationProof({ privateKey: machine.keys.secretKey,
                                 payload: { version: 1, installationId: machine.installationId, machineId, accountId: account.id } }) }) } });
                 socket.on('update', (payload: UpdatePayload) => {

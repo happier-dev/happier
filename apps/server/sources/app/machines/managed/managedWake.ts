@@ -17,7 +17,7 @@ import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthoriz
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
-import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationMlDsa65PublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { randomUUID } from 'node:crypto';
@@ -118,11 +118,11 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     if (controller.kind !== 'admitted' || controller.installationId !== controllerBinding.installationId
         || controller.custodianAccountId !== row.custodianAccountId) return null;
     const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
-        installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+        installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
         accessClass: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT },
     } });
-    if (installed?.installationId !== controllerBinding.installationId || !installed.installationPublicKey) return null;
-    const publicKey = MachineInstallationPublicKeySchema.safeParse(encodeBase64(installed.installationPublicKey, 'base64url'));
+    if (installed?.installationId !== controllerBinding.installationId || !installed.installationMlDsa65PublicKey) return null;
+    const publicKey = MachineInstallationMlDsa65PublicKeySchema.safeParse(encodeBase64(installed.installationMlDsa65PublicKey, 'base64url'));
     const recipient = projectMachineInstallationRecipient(installed);
     if (!publicKey.success || !recipient) return null;
     const needsRequesterCustody = controller.custodianAccountId !== binding.accountId;
@@ -134,7 +134,7 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
     }, 'account_credentials');
     // Enrollment may place another person's guest on this managed resource.
     // Guest disclosure covers its custodian once; only a new recipient needs another Ask.
-    return { target, installationPublicKey: publicKey.data, installationXWingPublicKey: recipient.installationXWingPublicKey,
+    return { target, installationMlDsa65PublicKey: publicKey.data, installationXWingPublicKey: recipient.installationXWingPublicKey,
         ...(requesterAccountRefusal ? { requesterAccountRefusal } : {}),
         ...(needsRequesterCustody && controller.custodianAccountId !== binding.custodianAccountId
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,

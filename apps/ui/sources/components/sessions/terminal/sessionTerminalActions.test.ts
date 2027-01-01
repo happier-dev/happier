@@ -111,7 +111,7 @@ describe('mounted terminal Actions', () => {
         const worker = { ...first, id: 'worker', machineId: 'worker-machine', rootPath: '/worker' };
         const serverUrl = 'https://project-actions.test';
         const machine = createPlainMachineRowFixture({ id: 'machine', accountId: 'bob', machine: createMachineFixture({ id: 'machine',
-            activeAt: Date.now(), installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
+            activeAt: Date.now(), installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
         const relay = await createServedTerminalActionRelay({ machineIds: ['machine'], machineRpc: request => machineRpc(request),
             homes: [{ serverId, serverUrl, serverIdentityId: serverId, accountId: 'bob' }] });
         const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl, accountId: 'bob', currentAccount: true,

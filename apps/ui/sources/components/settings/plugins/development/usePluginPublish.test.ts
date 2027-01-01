@@ -1,10 +1,9 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { z } from 'zod';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
@@ -69,7 +68,7 @@ async function activateAccount(scope = { serverId: resolveServerProfileScopeIdFo
     await restoreConnectionToActiveServer(credentials);
     getStorage().getState().activateProfileScope(scope);
 }
-const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+const key = installationKeyPairFixture(new Uint8Array(32).fill(42));
 function answer(actionId: typeof ids[number], result: unknown, delivery?: Promise<void>) {
     const receipts: ReturnType<typeof ExternalActionResponseEnvelopeV1Schema.parse>[] = [];
     homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
@@ -91,7 +90,7 @@ beforeEach(async () => {
     await publishMachineInventoryForTest({ serverId, accountId: 'publisher-owner' }, [machine]);
     homes.answer(serverId, '/v1/machines/publisher-machine', { body: { machine: {
         ...createPlainMachineRowFixture({ id: machine.id, accountId: 'publisher-owner', machine }),
-        installationId: 'publisher-installation', installationPublicKey: encodeBase64(key.publicKey),
+        installationId: 'publisher-installation', installationMlDsa65PublicKey: encodeBase64(key.publicKey, 'base64url'),
     } } });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: Object.fromEntries(ids.map(id => [id, ['ui']])) },

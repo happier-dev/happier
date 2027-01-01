@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import '@/testkit/http/vendorNetworkGuard';
 
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -95,8 +97,10 @@ import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } f
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol';
-import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema,
-  verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  MachineInstallationProofV1Schema,
+  RequesterSessionCurrentnessPurposeV1Schema,
+} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -1818,7 +1822,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation) throw new Error('Missing requester fixture installation');
         const valid = context.actorAccountId === 'bob' && context.custodianAccountId === 'alice'
-          && purpose.sessionId === requesterSessionId && verifyMachineInstallationProof({ publicKey: installation.publicKey,
+          && purpose.sessionId === requesterSessionId && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation),
             proof, payload: { version: 1, accountId: 'alice', machineId: 'machine', installationId,
               rpcAdmission: { context, purpose } } });
         return valid && current ? { v: 1, ok: true } : reply.code(403).send({ error: 'access_denied' });

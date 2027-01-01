@@ -1,6 +1,6 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -515,10 +515,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     if (!admitted) throw new Error('Real requester Account admission was refused');
     onTestFinished(() => admitted.dispose());
     const installedIdentities = new Map([fixture.sourceRef.machineId, fixture.targetChildRef.machineId].map(machineId => {
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       return [machineId, { version: 1 as const, createdAt: 1,
         installationId: machineId === fixture.sourceRef.machineId ? fixture.controller.installationId : fixture.targetChildInstallationId,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
     }));
     sourceInstallation = installedIdentities.get(fixture.sourceRef.machineId)!;
     const receiverInstallation = installedIdentities.get(receiver.machineId)!;
@@ -541,7 +541,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
           callerAuthority: 'present_user', workspaceWrites: 'allow' } });
       const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
       const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-        installationId: sourceInstallation.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(sourceInstallation.publicKey, 'base64url') }), method, routing });
+        installationId: sourceInstallation.installationId }, recipient: installationRecipientFixture(sourceInstallation), method, routing });
       const params = await socketRpcCodec.encodeParams(content, request, { method, callId: 'b'.repeat(32) });
       const sourceExecution = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'persistent-source-packet', params,
         externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {
@@ -1136,7 +1136,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         rootFingerprint: await computeWorkspaceSyncRootFingerprint(fixture.targetPath) };
       if (lifetime === 'foreign-actor') {
         if (!fixture.targetParent) throw new Error('Receiving target runtime is unavailable');
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const admission = { machineId: fixture.targetRef.machineId, installationId: 'target-parent-installation',
           actorAccountId: 'foreign-account', custodianAccountId: 'owner', role: 'use' as const, encryptionMode: 'plain' as const };
         let lastAdmission: Awaited<ReturnType<typeof authorizeMachineRpcRequest>> | undefined;
@@ -3063,17 +3063,17 @@ describe('source handoff through real daemon controllers', () => {
       originalActionEnvelope: envelope,
       sourceContext: { machineAdmission: admission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
     const installedIdentities = new Map([fixture.sourceRef.machineId, fixture.targetRef.machineId].map(machineId => {
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       return [machineId, { version: 1 as const, createdAt: 1,
         installationId: machineId === fixture.sourceRef.machineId ? fixture.controller.installationId
           : fixture.targetChildInstallationId,
-        publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
+        publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }] as const;
     }));
     const installedSource = installedIdentities.get(fixture.sourceRef.machineId)!;
     const installedTarget = installedIdentities.get(fixture.targetRef.machineId)!;
     const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const content = installedContent.createWorkspaceSyncTargetContent({ destination: { machineId: fixture.sourceRef.machineId,
-      installationId: installedSource.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(installedSource.publicKey, 'base64url') }), method, routing: sourceRouting });
+      installationId: installedSource.installationId }, recipient: installationRecipientFixture(installedSource), method, routing: sourceRouting });
     const params = await socketRpcCodec.encodeParams(content, projectInput, { method, callId: 'a'.repeat(32) });
     const sourceExecution = socketSchemas.WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'ready63-source-packet', params,
       externalActionExecution: execution.createExternalActionMachineRpcExecution({ context: {
@@ -3665,7 +3665,7 @@ describe('recovered requester cleanup target phase routing', () => {
     const preparedEndpoint = {
       machineId: 'machine-b',
       installationId: 'target-installation',
-      installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
     };
     const targetPhaseCalls: Array<{
       descriptor: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceTargetPhase']>>[0];
@@ -4383,7 +4383,7 @@ describe('recovered requester cleanup target phase routing', () => {
     const preparedEndpoint = {
       machineId: 'machine-b',
       installationId: 'target-installation',
-      installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url'),
+      installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
     };
     const targetPhaseCalls: Array<{
       descriptor: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['callWorkspaceTargetPhase']>>[0];
@@ -5142,7 +5142,7 @@ describe('recovered requester cleanup target phase routing', () => {
       daemonToken: custodianToken,
       isHomeCurrent: () => true,
       getObservedServerIdentityId: async () => serverId,
-      readInstallation: () => ({ installationId: 'source-installation', privateKey: nacl.sign.keyPair().secretKey }),
+      readInstallation: () => ({ installationId: 'source-installation', privateKey: installationKeyPairFixture().secretKey }),
     };
     const targetPhaseCalls: Array<{ method: string; phase: string }> = [];
     const callWorkspaceTargetPhase = vi.fn<

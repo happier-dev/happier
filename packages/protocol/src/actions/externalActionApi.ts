@@ -57,7 +57,7 @@ import type { RequesterWorkAttributionV1 } from '../machines/requesterWorkAttrib
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema, MachineOfflineAvailabilityDiagnosticV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAccessV1.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
-import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationPublicIdentityV1Schema, MachineInstallationPublicKeySchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationIdentifierSchema, MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema, MachineInstallationPublicIdentityV1Schema, MachineInstallationStatementSignatureSchema, MachineInstallationRecipientPublicationV1Schema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { WorkflowDirectRunAdmissionIdV1Schema, WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { WorkflowRunStartRequestV1Schema, readWorkflowFullReplayRequestV1 } from '../workflows/actionsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -2822,7 +2822,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationRecipient: z.ZodMiniOptional<typeof ExternalActionInstallationRecipientV1Schema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
         target: typeof ManagedWakeTargetV1Schema;
-        installationPublicKey: typeof MachineInstallationPublicKeySchema;
+        installationMlDsa65PublicKey: typeof MachineInstallationMlDsa65PublicKeySchema;
         installationXWingPublicKey: typeof MachineInstallationXWingPublicKeySchema;
         requesterCredentialDisclosure: z.ZodMiniOptional<typeof MachineCustodianV1Schema>;
         requesterAccountContext: z.ZodMiniOptional<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
@@ -2834,7 +2834,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   /** Installed SCM owner resolves its protected saved result before any child input. */
   scmRefineSession: z.optional(z.strictObject({
     sessionId: ExternalActionTargetIdV1Schema,
-    signature: z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u)),
+    signature: MachineInstallationStatementSignatureSchema,
   })),
   /** Private installed-key custody on this same carrier; never principal authority. */
   requesterAccountContext: z.optional(SessionRequesterInstallationSealedBootstrapV1Schema),
@@ -2847,7 +2847,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
   managedFiniteWake: z.optional(z.strictObject({
     target: ManagedWakeTargetV1Schema,
-    installationPublicKey: MachineInstallationPublicKeySchema,
+    installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     /** Home selects an additional person receiving credentials beyond the guest recipient. */
     requesterCredentialDisclosure: z.optional(MachineCustodianV1Schema),
@@ -2990,7 +2990,7 @@ export const ExternalActionMachineRpcSourceExecutionV1Schema: z.ZodMiniObject<{
   effectActionId: ExternalActionActionIdV1Schema,
   target: ExternalActionTargetV1Schema,
   installationId: z.string().check(z.trim(), z.minLength(1)),
-  machineSignature: z.string().check(z.regex(/^[A-Za-z0-9_-]{86}$/u)),
+  machineSignature: MachineInstallationStatementSignatureSchema,
   deploymentChildRouting: z.optional(DeploymentChildRoutingV1Schema),
   managedAdmission: z.optional(ExternalActionManagedCredentialInstallAdmissionV1Schema),
 }));

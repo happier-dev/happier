@@ -169,7 +169,7 @@ describe('session → Follow WorkerUpdate acceptance', () => {
                     const { guestSourceKey, ...page } = response;
                     const key = guestSourceKey && await openGuestFollowFixtureGrant({
                         grant: guestSourceKey, ...guestRuntime, sessionId: destinationSessionId,
-                        installationPublicKey: keys.publicKey, destinationDataKey,
+                        installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
                     });
                     return { projection: page, ...(key ? { dataKey: key } : {}) };
                 },

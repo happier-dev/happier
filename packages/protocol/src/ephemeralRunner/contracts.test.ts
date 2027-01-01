@@ -1,3 +1,5 @@
+import { signRunnerEndpointProjectionProofV1, verifyRunnerEndpointProjectionProofV1 } from './runnerStatements.js';
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -13,7 +15,6 @@ import {
   verifyRunnerMachineContentKeyBindingV1,
 } from './machineContentKeyBinding.js';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from './principal.js';
-import { signRunnerEndpointProjectionProofV1, verifyRunnerEndpointProjectionProofV1 } from './endpointProjection.js';
 import { RunnerMachineMaterializationInputV1Schema } from './materialization.js';
 import {
   MACHINE_PLAIN_DATA_KEY_MARKER,
@@ -185,7 +186,7 @@ describe('Runner authority contracts', () => {
     const principal = {
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'creator',
       activationId: '00000000-0000-4000-8000-000000000007', sessionId: 'session', machineId: 'machine',
-      installationId: 'installation', installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'), creatorTokenEpoch: 1,
+      installationId: 'installation', installationPublicKey: encodeBase64(installationKeyPairFixture().ed25519PublicKey, 'base64url'), creatorTokenEpoch: 1,
     };
     expect(VerifiedEphemeralSessionRunnerPrincipalSchema.safeParse(principal).success).toBe(true);
     expect(VerifiedEphemeralSessionRunnerPrincipalSchema.safeParse({ ...principal, isAdmin: true }).success).toBe(false);
@@ -193,19 +194,19 @@ describe('Runner authority contracts', () => {
   });
 
   it('rejects endpoint projection proof substitution across the reserved binding', () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
-    const other = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
+    const other = installationKeyPairFixture(new Uint8Array(32).fill(11));
     const payload = {
       v: 1 as const, purpose: 'happier.ephemeral-session-runner.endpoint-projection' as const,
       activationId: '00000000-0000-4000-8000-000000000011', sessionId: 'session', machineId: 'machine',
       launchManifestCommitment: null, creatorTokenEpoch: 3,
     };
     const request = signRunnerEndpointProjectionProofV1({ payload, installationSecretKey: installation.secretKey });
-    const keys = { installationPublicKey: encodeBase64(installation.publicKey, 'base64url') };
+    const keys = { installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     expect(verifyRunnerEndpointProjectionProofV1({ request, expectedPayload: payload, ...keys })).toEqual(request);
     expect(verifyRunnerEndpointProjectionProofV1({ request, expectedPayload: { ...payload, machineId: 'substitute' }, ...keys })).toBeNull();
     expect(verifyRunnerEndpointProjectionProofV1({ request, expectedPayload: { ...payload, activationId: '00000000-0000-4000-8000-000000000012' }, ...keys })).toBeNull();
-    expect(verifyRunnerEndpointProjectionProofV1({ request, expectedPayload: payload, installationPublicKey: encodeBase64(other.publicKey, 'base64url') })).toBeNull();
+    expect(verifyRunnerEndpointProjectionProofV1({ request, expectedPayload: payload, installationMlDsa65PublicKey: encodeBase64(other.publicKey, 'base64url') })).toBeNull();
     expect(verifyRunnerEndpointProjectionProofV1({ request: { ...request, accountId: 'creator' }, expectedPayload: payload, ...keys })).toBeNull();
   });
 });

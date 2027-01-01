@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -17,7 +18,6 @@ import { resolveSessionSpawnManagedDefaults } from './resolveSessionSpawnManaged
 import { prepareSessionMemoryInheritance, prepareSessionPromptStackInputs } from '@/agent/prompting/coding/sessionPromptStack';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, projectExternalActionProjectSessionDefaultsAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
 import { SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
@@ -132,7 +132,7 @@ it.each([
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
       scopeKey: resolveAccountSettingsScopeKey(credentials) } });
   const controllerAccess = { custodian: { accountId: 'owner' },
-    installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url') };
+    installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url') };
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   vi.spyOn(axios, 'post').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
@@ -433,7 +433,7 @@ it('preserves the auth authoring refusal for a native Codex target with a Muse s
 
 it.each(['machine', 'preset', 'unavailable-team', 'automatic', 'authored-model'] as const)('prepares public no-box defaults while preserving private preset custody (%s)', async placement => {
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const projectContext = { projectRef: { serverId: 'home', projectKey: 'private' }, sourceRef: { serverId: 'home', sourceId: 'selected' } };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
     accountId: 'requester', principalId: 'requester', credentialId: 'pat', grant: API_TOKEN_FULL_GRANT_V1,
@@ -554,7 +554,7 @@ it.each(['pat', 'daemon'] as const)('prepares no-Project creation without reques
 });
 
 it('inherits signed Account Home defaults without a Project selection or requester box', async () => {
-  const keys = nacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const token = 'machine-custodian-token';
   const target = { kind: 'machine', machineId: 'machine' } as const;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
@@ -611,7 +611,7 @@ it('carries the native Session issuer’s inherited Project permission into sign
       sessionActionSource: { machineId: target.machineId, installationId: 'installed' },
       projectSessionDefaultsAdmission: { projectRef },
     } });
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const key = { kind: 'project-session-defaults', ...projectRef };
     const checkoutKey = { kind: 'workspace-ref', serverId: 'home', id: 'checkout' };
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {

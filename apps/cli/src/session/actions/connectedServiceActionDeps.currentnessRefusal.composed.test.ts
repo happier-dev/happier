@@ -1,9 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import Fastify from 'fastify';
 import { accountSettingsParse, createActionExecutor } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { StoredCredentials } from '@/persistence';
 import { createCliConnectedServiceAction } from './connectedServiceActionDeps';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -75,7 +76,7 @@ describe('connected-service Action refusals from an unconfirmed Account', () => 
       candidate.pluginId === service.pluginId && candidate.definition.id === service.localId);
     expect(descriptor?.definition.authentication.defaultModeId,
       runtime.registry.pluginDiagnosticsByPluginId[service.pluginId]?.map(diagnostic => diagnostic.message).join('\n')).toBe(modeId);
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const target = { kind: 'machine' as const, machineId: 'executor-machine' };
     const installationId = 'executor-installation';
     const serverIdentityId = 'srv_currentness_home';

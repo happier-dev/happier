@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { expect, it, vi } from 'vitest';
@@ -20,7 +22,6 @@ import {
     createGitHubAppBrokerSignInSettingsV1, GITHUB_APP_BROKER_ACTIONS_V1, GITHUB_APP_BROKER_PERMISSION_ACTIONS_V1,
     GITHUB_APP_CLONE_CREDENTIAL_PATH_V1, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1,
 } from '@happier-dev/protocol/identity/githubApps';
-import tweetnacl from 'tweetnacl';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { signMachineInstallationBindingV1, signMachineInstallationBindingV3 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -416,12 +417,12 @@ it.each([
             expect(calls).toHaveLength(before);
         }
         if (kind === 'team' && !usesManifest) {
-            const controllerKey = tweetnacl.sign.keyPair();
+            const controllerKey = installationKeyPairFixture();
             const receiver = await createXWingDraft11Recipient(randomBytes(32));
             const toBase64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
             const recipient = {
                 v: 1 as const, homeId, accountId, machineId: 'recipient-machine', installationId: 'recipient-installation',
-                installationEd25519Pk: toBase64Url(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65Pk: toBase64Url(installationKeyPairFixture().publicKey),
                 installationXWingPk: toBase64Url(receiver.publicKey),
             };
             const created = await signMachineInstallationBindingV1({
@@ -430,12 +431,12 @@ it.each([
             const controller = await signMachineInstallationBindingV1({
                 payload: { ...recipient, machineId: 'controller-machine', installationId: 'controller-installation',
                     installationXWingPk: toBase64Url(key.publicKey),
-                    installationEd25519Pk: toBase64Url(controllerKey.publicKey) },
+                    installationMlDsa65Pk: toBase64Url(controllerKey.publicKey) },
                 recoverySecret, accountMlDsa65Pk: header.ownerSigningPublicKey, randomBytes,
             });
             if (!created || !controller) throw new Error('Expected bindings signed by the admitted Account');
             const restricted = signMachineInstallationBindingV3({
-                payload: recipient, approver: controller, approverEd25519SecretKey: controllerKey.secretKey,
+                payload: recipient, approver: controller, approverInstallationSecretKey: controllerKey.secretKey, signMessage: signMachineInstallationMessage,
             });
             const operation = 'managed-app/repository-credential';
             const original = { ...installation, repositoryId: '41', purpose: 'channels', recipient, binding: created };

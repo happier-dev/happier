@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -476,7 +477,8 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const installation = daemon.installation;
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(
             await readOrCreateInstallationXWingSeed(installation, configuration.installationIdentityFile));
-        let publishedMetadata: Record<string, unknown> = { ...machineMetadata, installationPublicKey: installation.publicKey,
+        const installationMlDsa65PublicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'));
+        let publishedMetadata: Record<string, unknown> = { ...machineMetadata, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationMlDsa65PublicKey),
             installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationXWingPublicKey) };
         if (ownerMode === 'e2ee' && requester.id !== owner.id) {
             // An encrypted computer asks its owner's own signed record who it is shared with, not only the Home.
@@ -487,16 +489,15 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 contentRoot: deriveAccountContentRootV2(ownerSecret), randomBytes: nacl.randomBytes,
                 change: { principal: { kind: 'account', accountId: requester.id }, role: 'use' } })).toBe('applied');
         }
-        const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
         // The owner's computer registers its key confirmed by its Account's own keys, and only then receives their sign-in.
         const installationKeySelfBindingV1 = ownerMode === 'e2ee' ? new Uint8Array(decodeBase64(sealMachineInstallationKeySelfBindingV1({
             contentRoot: deriveAccountContentRootV2(ownerSecret), randomBytes: nacl.randomBytes,
             target: { homeId, accountId: owner.id, machineId: machine.id, installationId: installation.installationId,
-                installationPublicKey, installationXWingPublicKey } }))) : null;
+                installationMlDsa65PublicKey, installationXWingPublicKey } }))) : null;
         await db.machine.update({ where: { id: machine.id }, data: { installationId: installation.installationId,
             // The computer also names its key in its own content, which an encrypted Account checks the Home's answer against.
             metadata: codec.encodeStored(publishedMetadata),
-            installationPublicKey: new Uint8Array(installationPublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationMlDsa65PublicKey),
             installationXWingPublicKey: new Uint8Array(installationXWingPublicKey),
             installationKeySelfBindingV1 } });
         // Virtual positive process/group identities belong only to this OS

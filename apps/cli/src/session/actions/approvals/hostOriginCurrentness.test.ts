@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApprovalExecutionOriginV1, classifyApprovalExecutionOriginCurrentness } from '@happier-dev/protocol/actions/actionExecutor';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHostApprovalOriginCurrentness } from './hostOriginCurrentness';
@@ -49,7 +49,7 @@ describe('createHostApprovalOriginCurrentness', () => {
   });
 
   it('keeps an approved host child step of a signed Account root current under its own Action and operands', async () => {
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(41));
     const target = { kind: 'machine' as const, machineId: 'controller' };
     // A signed HTTP Second opinion root; its discussion.create step needed its own approval.
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root-proof', binding: {
@@ -83,7 +83,7 @@ describe('createHostApprovalOriginCurrentness', () => {
       return { status: machineAnswer.status ?? 200, data: { machine: { id: 'controller', managedMachineRef: null, active: true, revokedAt: null,
         replacedByMachineId: machineAnswer.replacedByMachineId ?? null, kind: 'persistent',
         installationId: machineAnswer.installationId === undefined ? 'controller-installation' : machineAnswer.installationId,
-        installationPublicKey: encodeBase64(keys.publicKey, 'base64') } } };
+        installationPublicKey: encodeBase64(keys.ed25519PublicKey, 'base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } } };
     });
     const payload = Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url');
     const stale: string[] = [];

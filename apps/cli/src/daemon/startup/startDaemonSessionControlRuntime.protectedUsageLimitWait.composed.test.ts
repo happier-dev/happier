@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import type { Socket } from 'socket.io';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -17,7 +19,7 @@ import {
   ExternalActionRequestEnvelopeV1Schema, type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
-  computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
@@ -416,7 +418,7 @@ function createSignedControls({ h }: ProtectedRecoveryHome, sourceTurnId: string
       || deterministicStringify(body?.binding) !== deterministicStringify(admitted.binding)
       || !verifyExternalActionMachineRequestV1({ authorizationToken: admitted.token, effectActionId, target,
         installationId, requestId: admitted.binding.requestId, method: 'POST', path, body, signature,
-        publicKey: h.f.installation.publicKey })) {
+        publicKey: readInstallationMlDsa65PublicKey(h.f.installation) })) {
       return { status: 403, data: { error: 'access_denied' } };
     }
     verified.add(admitted.binding.requestId);

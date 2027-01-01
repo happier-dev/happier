@@ -1,13 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { db } from '@/storage/db';
 import {
   createLightSqliteHarness,
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { registerManagedMachineRoutes } from './managedRoutes';
 import { createCreatorFixture } from './managedCreatorAccess.testkit';
@@ -85,10 +85,10 @@ describe('managed row role matrix at the HTTP ingress', () => {
       principalKind: 'account', accountId, machineId: controller.id, accessLevel, createdByAccountId: custodian.id } });
     await grant(manager.id, 'admin');
     await grant(user.id, 'view');
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     await db.machine.update({
       where: { id: controller.id },
-      data: { installationPublicKey: Buffer.from(keys.publicKey) },
+      data: { installationMlDsa65PublicKey: Buffer.from(keys.publicKey) },
     });
     const placement = {
       machineId: controller.id,

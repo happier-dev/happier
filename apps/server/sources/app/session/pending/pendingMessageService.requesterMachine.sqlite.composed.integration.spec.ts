@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import type { InjectOptions } from 'fastify';
 import type { Socket } from 'socket.io';
@@ -24,10 +26,16 @@ import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/se
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, API_TOKEN_FULL_GRANT_V1,
-    SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
-    SessionPendingEnqueueByMachineResponseV1Schema, computeExternalActionRequestEnvelopeDigestV1,
-    signExternalActionMachineRpcRequestV1, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
+import {
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  API_TOKEN_FULL_GRANT_V1,
+  SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+  SessionPendingEnqueueByMachineRequestV1Schema,
+  SessionPendingEnqueueByMachineResponseV1Schema,
+  computeExternalActionRequestEnvelopeDigestV1,
+  PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
+} from '@happier-dev/protocol';
 
 import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -1032,9 +1040,9 @@ describe('requester Session input through the custodian Machine socket', () => {
         // requester tuple unsigned; the requester's verified session.message.send must not be refused.
         const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const target = await db.machine.create({ data: {
-            id: randomUUID(), accountId: custodian.id, installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+            id: randomUUID(), accountId: custodian.id, installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -1100,7 +1108,7 @@ describe('requester Session input through the custodian Machine socket', () => {
     it('refuses a signed enrolled message for a guest Session committed to another computer', async () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationKey = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const homeId = await getOrCreateServerIdentityId();
         const installationId = randomUUID();
@@ -1113,7 +1121,7 @@ describe('requester Session input through the custodian Machine socket', () => {
             operationProtocolCapabilitiesRevision: 1, active: true,
         };
         const target = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: custodian.id,
-            installationId, installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationId, installationPublicKey: new Uint8Array(keyPair.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
             installationXWingPublicKey: new Uint8Array(installationKey.publicKey), signInId: signIn.id, accessClass: 'restricted' } });
         const other = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: requester.id, installationId: randomUUID() } });
         await db.machineGrant.create({ data: { principalKind: 'account', machineId: target.id, accountId: requester.id,
@@ -1343,11 +1351,11 @@ describe('requester Session input through the custodian Machine socket', () => {
     it('names the guest as owner of the first input in the Session their signed Start created on a Restricted Machine', async () => {
         const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = randomUUID();
         const signIn = await db.accountSignIn.create({ data: { accountId: custodian.id, kind: 'terminal' } });
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: custodian.id, signInId: signIn.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            id: randomUUID(), accountId: custodian.id, signInId: signIn.id, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),

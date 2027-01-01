@@ -1,9 +1,9 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -62,8 +62,8 @@ describe('private Account Action origination', () => {
         const homeId = account.serverIdentityId!;
         const actionId = 'workflow.run.start';
         const originalMachine = createPlainMachineRowFixture({ id: '17780aad-01a1-484e-bb7c-9bbf59ff1cc0', accountId: account.accountId });
-        const key = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
-        const installationPublicKey = encodeBase64(key.publicKey, 'base64url');
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(22));
+        const installationMlDsa65PublicKey = encodeBase64(key.publicKey, 'base64url');
         const controller = { machineId: 'e10ef316-5987-4f22-b0a0-d50cf9d5fe59', installationId: 'preset-installation' };
         const preset = createPlainManagedMachinePresetFixture({ id: 'lima-preset', homeId, revision: 4,
             name: 'Lima preset', owner: { kind: 'account', accountId: account.accountId }, controller,
@@ -85,14 +85,14 @@ describe('private Account Action origination', () => {
             if (path === '/v1/auth/ping' || path === '/health') return Response.json({});
             if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-                id => id === originalMachine.id ? { ...originalMachine, installationPublicKey } : null);
+                id => id === originalMachine.id ? { ...originalMachine, installationMlDsa65PublicKey } : null);
             if (path === managedMachineActionEndpointPathV1('machines.managed.get')) {
                 expect(JSON.parse(String(init?.body))).toEqual({ homeId, creationRequestId: input.runId });
                 return Response.json({ code: 'managed_not_found' }, { status: 404 });
             }
             if (path === machinePresetActionEndpointPathV1('machines.presets.get')) return Response.json({ kind: 'found', preset });
             if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return Response.json({ kind: 'resolved', controller,
-                controllerAccess: { installationPublicKey, custodian: { accountId: account.accountId } } });
+                controllerAccess: { installationMlDsa65PublicKey, custodian: { accountId: account.accountId } } });
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             if (path.endsWith('/execution-authorization')) {
                 expect(request.envelope.v).toBe(mode === 'plain' ? 1 : 2);
@@ -142,10 +142,10 @@ describe('private Account Action origination', () => {
         const actionId = 'notifications.webhooks.test';
         const input = { channelId: 'configured-channel' };
         const requestId = 'signed-notification-request';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
-        const signingKey = signer === 'installed' ? installation : nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(37));
+        const signingKey = signer === 'installed' ? installation : installationKeyPairFixture(new Uint8Array(32).fill(38));
         const machine = { ...createPlainMachineRowFixture({ id: 'signed-review-machine', accountId: account.accountId }),
-            installationId: 'signed-review-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'signed-review-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null };
         const target = { kind: 'machine' as const, machineId: machine.id };
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-notification-root', installationRecipient: installationRecipientAnswerFixture(installation, machine.installationId), binding: {
@@ -240,9 +240,9 @@ describe('private Account Action origination', () => {
     ] as const)('carries the admitted $review review through the real relay ($placement placement)', async ({ placement, review }) => {
         const account = await captureTransportAccount();
         const serverIdentityId = account.serverIdentityId!;
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(13));
         const machine = { ...createPlainMachineRowFixture({ id: 'reviewed-machine', accountId: account.accountId }),
-            installationId: 'reviewed-installation', installationPublicKey: encodeBase64(installation.publicKey) };
+            installationId: 'reviewed-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
         const initialState = storage.getState();
         const visible = createAnsweredMachineFixture({ id: machine.id, activeAt: Date.now(), access: machine.access });
         storage.setState({ machines: { [machine.id]: visible }, machineListByServerId: { [account.serverId]: [visible] },
@@ -379,9 +379,9 @@ describe('private Account Action origination', () => {
         const account = await captureTransportAccount();
         if (!account.serverIdentityId) throw new Error('Expected captured Home identity');
         const serverIdentityId = account.serverIdentityId;
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const machine = { ...createPlainMachineRowFixture({ id: 'e8ba6137-c57d-49cb-a517-91498c91de02', accountId: account.accountId }),
-            installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey) };
+            installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
         const actionId = 'workflow.run.invocations.get';
         const input = { runId: 'f132a063-1031-4a7c-8c92-01d0fa231203', invocationId: '34141d15-4f5e-4315-bf1b-ddfaa6ccd42c' };
         const nativeResult = WorkflowInvocationGetResultV1Schema.parse({ invocation: {
@@ -466,7 +466,7 @@ describe('private Account Action origination', () => {
         await upsertServerProfile({ serverUrl, name: 'Private Action Home' });
         await setServerProfileIdentityForUrl(serverUrl, serverId);
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, { token })).toBe(true);
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const invocation = { caller: { kind: 'plugin' as const, pluginId: 'happier.test', contributionLocalId: 'switch', occurrenceId: 'occurrence' },
             surface: 'plugin' as const, authority: 'account_automation' as const, callerPermissionMode: 'read-only' as const,
             callerInputConstraints: { models: null, permissionModes: ['read-only' as const] }, workspaceWrites: 'deny' as const,
@@ -474,7 +474,7 @@ describe('private Account Action origination', () => {
         const input = { sessionId: 'source', expectedCurrentAgentId: 'claude', selection: { v: 1, agentId: 'codex' },
             input: { localId: 'retained', text: 'Expanded prompt', meta: { displayText: 'Attachment' } } };
         const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: custodianAccountId }), active: false, accessClass: 'full' as const,
-            installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             access: { custodian: { accountId: custodianAccountId, displayName: custodianAccountId },
                 role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } };
         let admitted = false;

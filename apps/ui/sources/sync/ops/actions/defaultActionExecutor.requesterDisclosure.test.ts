@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { enrollPresetRecipient } from '../../../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createElement } from 'react';
@@ -14,7 +15,6 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
@@ -24,7 +24,7 @@ import { toSharedFieldRow } from '@/components/approvals/approvalFieldRows';
 import { t } from '@/text';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { openExternalActionRequestV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalStaleReason';
@@ -124,7 +124,7 @@ function answerAccountKvRows(serverId: string, seeded: readonly Readonly<{ key: 
 function answerDaemonCarriedReview(serverId: string, serverIdentityId: string, actionId: 'session.spawn_new' | 'workflow.run.start'): void {
     harness.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-disclosure-root', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-disclosure-root', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
             accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId,
             machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
             accountEncryptionMode: 'plain', actionId, requestId: mint.envelope.requestId,
@@ -214,7 +214,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine, () => 'full', () => true);
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { body: {
@@ -313,10 +313,10 @@ describe('requester credential disclosure at the human Action front door', () =>
             accountId: 'bob', currentAccount: true });
         const token = harness.findByServerUrl(serverUrl)?.token;
         if (!token) throw new Error('Missing Bob credentials');
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const machineId = 'alice-controller';
         const controller = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', ...(scenario === 'missing-key' ? {} : { installationPublicKey: encodeBase64(installation.publicKey) }),
+            installationId: 'alice-installation', ...(scenario === 'missing-key' ? {} : { installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') }),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, controller);
@@ -451,7 +451,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', accessClass === 'refused'
@@ -571,7 +571,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
@@ -583,7 +583,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             // As the Home does, a foreign start without the requester's confirmation is refused before any effect.
             if (!mint.workflowRequesterConfirmation) return { status: 409, body: { error: 'invalid_request', code: 'workflow_requester_confirmation_required' } };
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirmed-root', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'requester-confirmed-root', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'srv_workflow_confirmed',
                 machineId: 'alice-machine', installationId: 'alice-installation', custodianAccountId: 'alice',
                 accountEncryptionMode: 'plain', actionId: 'workflow.run.start', requestId: mint.envelope.requestId,
@@ -765,7 +765,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
@@ -800,7 +800,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = own ? { accountId: 'bob', displayName: 'Bob' } : { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: custodian.accountId }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, `/v1/machines/${machineId}/access`, { body: {
@@ -843,7 +843,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             minted.push(mint);
             if (outcome === 'refused') return { status: 409, body: { error: 'invalid_request', code: 'approval_stale' } };
-            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'asked-start-root', installationRecipient: installationRecipientAnswerFixture(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'asked-start-root', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(9)), 'alice-installation'), binding: {
                 accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: homeId,
                 machineId, installationId: 'alice-installation', custodianAccountId: custodian.accountId,
                 accountEncryptionMode: 'plain', actionId: 'workflow.run.start', requestId: mint.envelope.requestId,
@@ -896,7 +896,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'key_pending' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
@@ -926,7 +926,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'bob', displayName: 'Bob' };
         const machine = { ...createPlainMachineRowFixture({ id: 'bob-machine', accountId: 'bob' }),
             installationId: 'bob-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(11)).publicKey, 'base64url'),
             access: { custodian, role: 'owner', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/bob-machine/access', { body: {
@@ -985,7 +985,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             accessClass: 'restricted' as const,
             access: { custodian, role: 'use', resourceMode: 'e2ee', accessState: 'ready', sessionStart: 'scoped' } as const };
         answerMachineAccessClass(serverId, machine, () => 'restricted');
@@ -1027,7 +1027,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine, undefined, () => sessionStart === 'scoped');
         harness.answer(serverId, '/v1/machines/alice-machine/access', { body: {
@@ -1093,7 +1093,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready' } as const };
         const scopedStart = accessClass === 'restricted';
         answerMachineAccessClass(serverId, machine, () => accessClass, () => scopedStart);
@@ -1150,9 +1150,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         } }, version: 1 } });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine);
@@ -1251,9 +1251,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         const principal = choice === 'restricted-direct' ? { kind: 'account' as const, accountId: 'bob' }
             : { kind: 'team' as const, teamId: 'team' };
         const restrict = choice === 'restricted' || choice === 'restricted-direct';
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         let selfRestricted = false;
@@ -1330,9 +1330,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         const principal = { kind: 'team' as const, teamId: 'team' };
         let accessClass: 'restricted' | 'full' = choice === 'restricted' || thenFull || choice === 'raised before send' ? 'restricted' : 'full';
         let startsScoped = true;
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine, () => accessClass, () => startsScoped);
@@ -1466,9 +1466,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: own ? 'bob' : 'alice', displayName: 'Alice' };
         const custody = { custodian, role: own ? 'manage' : 'use', resourceMode: own ? 'e2ee' : 'plain', accessState: 'ready' } as const;
         const principal = { kind: 'team' as const, teamId: 'team' };
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: custody } as const;
         const asks = scenario === 'answers-restrict' || scenario === 'full-post-quantum';
@@ -1502,7 +1502,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
                 accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes: getRandomBytes,
                 payload: { v: 1, homeId, accountId: 'alice', machineId: machine.id, installationId,
-                    installationEd25519Pk: installationKeys.installationPublicKey, installationXWingPk: installationKeys.installationXWingPublicKey } });
+                    installationMlDsa65Pk: installationKeys.installationMlDsa65PublicKey, installationXWingPk: installationKeys.installationXWingPublicKey } });
             if (!installationBinding) throw new Error('Missing signed installation');
             const { envelope } = mint;
             return { body: { v: 1, token: 'home-approved-agent-start', binding: {
@@ -1903,9 +1903,9 @@ describe('requester credential disclosure at the human Action front door', () =>
             return { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
         } });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine, () => 'restricted', () => true);
@@ -2024,9 +2024,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(5));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
-            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'alice-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
         answerMachineAccessClass(serverId, machine);
@@ -2093,7 +2093,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }),
             installationId: 'alice-installation',
-            installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const };
         answerMachineAccessClass(serverId, machine);
         harness.answer(serverId, '/v1/machines/alice-machine/access', { select: () => ({ body: {

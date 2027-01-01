@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
@@ -141,10 +141,10 @@ describe('hostedPresetWorker standalone all / no-Redis idle cost contract', () =
             },
         });
 
-        const sandboxKeys = tweetnacl.sign.keyPair();
+        const sandboxKeys = installationKeyPairFixture();
         const provisionSandbox = vi.fn<HostedPresetSandboxProvisioner>(async () => ({
             nativeResource: { vmId: randomUUID() },
-            installationPublicKey: sandboxKeys.publicKey,
+            installationMlDsa65PublicKey: sandboxKeys.publicKey,
         }));
         const errors: unknown[] = [];
         const dbRequests: string[] = [];

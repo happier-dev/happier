@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -67,11 +68,11 @@ it.each([
     if (mode === 'e2ee') await enrollE2eeFixtureAccount(accountId, recoverySecret);
     const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
     const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.accountScopedWriteV2At?.getTime() ?? null });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const identity = { version: 1 as const, installationId: randomUUID(), createdAt: Date.now(),
-        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+        publicKey: encodeBase64(keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
     const { id: machineId } = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: true, metadata: '{}',
-        installationId: identity.installationId, installationPublicKey: new Uint8Array(keys.publicKey) } });
+        installationId: identity.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
     const workflow = { inlineDefinition: onFailure.definition, workspace: { directory: process.cwd() },
         executionTarget: onFailure.executionTarget };
     const automation = await createAutomation({ accountId: account.id, input: AutomationDefinitionCreateRequestSchema.parse({

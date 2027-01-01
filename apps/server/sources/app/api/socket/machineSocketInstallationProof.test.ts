@@ -1,8 +1,8 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
     encodeBase64,
-    signMachineInstallationProof,
 } from "@happier-dev/protocol";
-import tweetnacl from "tweetnacl";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -18,12 +18,12 @@ function createSignedSocketProof(params: Readonly<{
     proofMachineId?: string;
 }>, keyPair: Readonly<{
     publicKey: Uint8Array;
+    ed25519PublicKey: Uint8Array;
     secretKey: Uint8Array;
-}> = tweetnacl.sign.keyPair()) {
-    const installationPublicKey = encodeBase64(keyPair.publicKey, "base64url");
+}> = installationKeyPairFixture()) {
     return {
         installationId: params.installationId,
-        installationPublicKey,
+        installationPublicKey: encodeBase64(keyPair.ed25519PublicKey, "base64url"),
         installationProof: signMachineInstallationProof({
             payload: {
                 version: 1,
@@ -33,7 +33,11 @@ function createSignedSocketProof(params: Readonly<{
             },
             privateKey: keyPair.secretKey,
         }),
-        installationPublicKeyBytes: new Uint8Array(keyPair.publicKey),
+        row: {
+            installationId: params.installationId,
+            installationPublicKey: new Uint8Array(keyPair.ed25519PublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
+        },
         keyPair,
     };
 }
@@ -45,10 +49,7 @@ describe("machine Socket installation proof", () => {
         expect(resolveMachineSocketInstallationIdentity({
             accountId,
             machineId,
-            machine: {
-                installationId: current.installationId,
-                installationPublicKey: current.installationPublicKeyBytes,
-            },
+            machine: current.row,
             socketAuth: current,
         })).toEqual({ kind: 'verified', installationId: 'installation-current' });
         expect(readVerifiedMachineSocketInstallationIdFromSocketData({
@@ -60,10 +61,10 @@ describe("machine Socket installation proof", () => {
         const current = createSignedSocketProof({ installationId: "installation-current" });
         const displaced = createSignedSocketProof({
             installationId: change === 'installation-id' ? "installation-old" : current.installationId,
-        }, change === 'installation-id' ? current.keyPair : tweetnacl.sign.keyPair());
+        }, change === 'installation-id' ? current.keyPair : installationKeyPairFixture());
         expect(resolveMachineSocketInstallationIdentity({
             accountId, machineId,
-            machine: { installationId: current.installationId, installationPublicKey: current.installationPublicKeyBytes },
+            machine: current.row,
             socketAuth: displaced,
         })).toEqual({ kind: 'displaced' });
     });
@@ -90,10 +91,7 @@ describe("machine Socket installation proof", () => {
         expect(resolveMachineSocketInstallationIdentity({
             accountId,
             machineId,
-            machine: {
-                installationId: machineIdentity.installationId,
-                installationPublicKey: machineIdentity.installationPublicKeyBytes,
-            },
+            machine: machineIdentity.row,
             socketAuth: resolvedSocketAuth,
         })).toEqual(expected);
     });
@@ -108,11 +106,20 @@ describe("machine Socket installation proof", () => {
         expect(resolveMachineSocketInstallationIdentity({
             accountId,
             machineId,
-            machine: {
-                installationId: current.installationId,
-                installationPublicKey: current.installationPublicKeyBytes,
-            },
+            machine: current.row,
             socketAuth: stale,
         })).toEqual({ kind: 'unverified' });
+    });
+
+    it.each([
+        { name: "a row that holds no ML-DSA-65 key", row: { installationMlDsa65PublicKey: null } },
+        { name: "a row that holds another ML-DSA-65 key", row: { installationMlDsa65PublicKey: installationKeyPairFixture().publicKey } },
+        { name: "a row without the old name", row: { installationPublicKey: null }, kind: 'verified' },
+    ])("reads the proof under the row's own ML-DSA-65 key: $name", ({ row, kind }) => {
+        const current = createSignedSocketProof({ installationId: "installation-current" });
+
+        expect(resolveMachineSocketInstallationIdentity({
+            accountId, machineId, machine: { ...current.row, ...row }, socketAuth: current,
+        })).toMatchObject({ kind: kind ?? 'unverified' });
     });
 });

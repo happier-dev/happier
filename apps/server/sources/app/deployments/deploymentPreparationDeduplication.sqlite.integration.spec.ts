@@ -1,20 +1,20 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
-    DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-    DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-    EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    encodePlainArtifactStoredContent,
-    signExternalActionMachineRequestV1,
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+  DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+  DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+  DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import {
     DEPLOYMENT_DEPLOY_ACTION_ID_V1,
@@ -62,13 +62,13 @@ async function createPlainAccount(tag: string) {
 
 async function createDeploymentFixture(tag: string) {
     const { account, token } = await createPlainAccount(tag);
-    const controllerKeys = nacl.sign.keyPair();
+    const controllerKeys = installationKeyPairFixture();
     const controller = await db.machine.create({
         data: {
             id: randomUUID(),
             accountId: account.id,
             installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
             metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({
                 host: `host-${tag}`,
                 platform: 'linux',

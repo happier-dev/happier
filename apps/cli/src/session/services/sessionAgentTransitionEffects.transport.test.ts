@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema, SessionInputRequestV1Schema, settleSessionInputRequestV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, FeaturesResponseSchema, SessionInputRequestV1Schema, settleSessionInputRequestV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -27,7 +28,7 @@ vi.mock('socket.io-client', () => ({ io }));
 
 const sessionId = 'cmuo0nwxt11bptmszygswp8g3';
 const machineId = 'owning-machine';
-const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(7));
 const credentials = { token: 'daemon-owner-token', encryption: null };
 const target = { kind: 'session' as const, sessionId };
 const authorization = { v: 1 as const, token: 'original-requester-proof', binding: {
@@ -184,7 +185,7 @@ describe('Agent transition service effect transports', () => {
   });
 
   it.each(['fence', 'stop', 'activate'] as const)('retains a forged-proof refusal for %s without an unsigned retry', async phase => {
-    const forged = { ...externalAction, privateKey: tweetnacl.sign.keyPair().secretKey };
+    const forged = { ...externalAction, privateKey: installationKeyPairFixture().secretKey };
     if (phase === 'fence') await expect(invoke(phase, forged)).rejects.toThrow();
     else expect(await invoke(phase, forged)).toMatchObject(phase === 'stop' ? { ok: false, errorCode: 'RPC_FORBIDDEN' } : { ok: false });
     expect(packets).toHaveLength(1);
@@ -231,7 +232,7 @@ describe('Agent transition service effect transports', () => {
       return { status: 403, data: { error: 'Forbidden' } };
     });
     await expect(applySessionAgentTransitionCutover({ ...cutoverInput,
-      externalAction: { ...externalAction, privateKey: tweetnacl.sign.keyPair().secretKey } })).resolves.toEqual({
+      externalAction: { ...externalAction, privateKey: installationKeyPairFixture().secretKey } })).resolves.toEqual({
       ok: false, effect: 'none', error: 'forbidden',
     });
     expect(post).toHaveBeenCalledTimes(1);

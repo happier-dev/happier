@@ -39,7 +39,7 @@ afterEach(() => {
 async function serveProjectMachine(home: Readonly<{ serverUrl: string; serverIdentityId: string }>) {
   const machine = createPlainMachineRowFixture({ id: 'machine', accountId: 'bob',
     machine: createMachineFixture({ id: 'machine', activeAt: Date.now(),
-      installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
+      installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
   const relay = await createServedTerminalActionRelay({ machineIds: ['machine'], machineRpc: request => machineRpc(request),
     homes: [{ ...home, serverId: home.serverIdentityId, accountId: 'bob' }] });
   return async (request: ServedHomeRequest): Promise<Response | undefined> => {

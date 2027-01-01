@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { signMachineInstallationMessage, signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import {
     applyReviewCommentPreparedSensitiveMutationV1,
     buildReviewCommentEventRequestBindingV1,
@@ -56,7 +57,7 @@ function createSignedPrincipalHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: 'ed25519-machine-installation-v1' as const,
+        alg: 'ml-dsa-65-machine-installation-v1' as const,
         machineId: params.machineId,
         installationId: params.installationId,
         issuedAt: Date.now(),
@@ -75,7 +76,7 @@ function createSignedPrincipalHeader(params: Readonly<{
         currentIntent: params.currentIntent,
         proof: {
             ...proof,
-            signatureBase64Url: Buffer.from(tweetnacl.sign.detached(signingInput, params.keyPair.secretKey)).toString('base64url'),
+            signatureBase64Url: signMachineInstallationStatement(signingInput, params.keyPair.secretKey, signMachineInstallationMessage),
         },
     };
     return Buffer.from(JSON.stringify(header), 'utf8').toString('base64url');

@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture, installationXWingPublicKeyFixture, installationKeyPairFixture, machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1,
     ProfileRowMutationV1Schema, ProfileRowReadRequestV1Schema, openProfileRecordContentV1,
     type ProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -68,11 +68,11 @@ async function addHomeWithoutRoleOverrides(input: Parameters<typeof homes.addHom
     homes.answer(serverId, `GET ${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`, { body: { status: 'absent' } });
     return serverId;
 }
-const birthInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+const birthInstallation = installationKeyPairFixture(new Uint8Array(32).fill(23));
 /** What the computer's daemon publishes at its start: the installation key, confirmed with the Account content root. */
 function confirmedBirthInstallation(id: string, secret: Uint8Array, homeId = 'srv_birth', installationId = 'test-installation') {
     return { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-        target: { homeId, accountId: 'recipient', machineId: id, installationId, installationPublicKey: birthInstallation.publicKey,
+        target: { homeId, accountId: 'recipient', machineId: id, installationId, installationMlDsa65PublicKey: birthInstallation.publicKey,
             installationXWingPublicKey: installationXWingPublicKeyFixture(birthInstallation.publicKey) },
         contentRoot: deriveAccountContentRootV2(secret), randomBytes: tweetnacl.randomBytes }) };
 }
@@ -575,7 +575,7 @@ it.each([
         const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().activateProfileScope({ serverId: 'srv_birth', accountId: 'recipient' });
         storage.getState().applyMachines([createMachineFixture({ id: 'asleep-machine', storageMode: 'e2ee',
-            metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(publicKey, 'base64url') }) })], true);
+            metadata: createMachineMetadataFixture(machineMetadataKeysFixture(encodeBase64(publicKey, 'base64url'))) })], true);
     }
     if (outcome === 'unconfirmed_installation') {
         await expect(run()).rejects.toMatchObject({ errorCode: 'installation_key_unbound' });
@@ -846,7 +846,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         header: projectBotTemplateArtifactHeaderV1(released), body: JSON.stringify(released) });
     seed.dispose();
     const events: string[] = [];
-    const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const scopedAccess = scopedCustodian ? { role: scopedCustodian === 'recipient' ? 'manage' : 'use', resourceMode: 'plain', accessState: 'ready',
         sessionStart: 'scoped', custodian: { accountId: scopedCustodian, displayName: 'Test Account' } } as const : undefined;
     const machineRow = createPlainMachineRowFixture({ id: 'offline-template-machine', accountId: 'recipient' });
@@ -863,7 +863,7 @@ async function runTemplateCopy({ mode, requireApproval, refused, scopedCustodian
         ...machineRow, ...media,
         ...(preparedFirstText ? { active: false, activeAt: 0 } : {}),
         accessClass: scopedAccess ? 'restricted' : 'full', ...(scopedAccess ? { access: scopedAccess } : {}),
-        installationId: 'asleep-installation', ...machineRowKeysFixture(installationKeys, 'asleep-installation'), installationPublicKey: refused ? null : encodeBase64(installationKeys.publicKey, 'base64'),
+        installationId: 'asleep-installation', ...machineRowKeysFixture(installationKeys, 'asleep-installation'), installationMlDsa65PublicKey: refused ? undefined : encodeBase64(installationKeys.publicKey, 'base64url'),
         ...(mode === 'e2ee' ? confirmedBirthInstallation('offline-template-machine', new Uint8Array(32).fill(7), 'srv_template_birth', 'asleep-installation') : {}),
     } } });
     let authoredLocalId: string | undefined;

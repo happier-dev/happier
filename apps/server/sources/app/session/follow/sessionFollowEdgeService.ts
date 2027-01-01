@@ -1444,7 +1444,7 @@ async function admitSessionFollowGuestSourceKeyInTx(tx: Tx, input: GuestSourceKe
         return { ok: false, error: 'session_follow_source_unavailable' } as const;
     }
     const machine = await tx.machine.findUnique({ where: { id: target.machineId },
-        select: { kind: true, installationId: true, installationPublicKey: operation === 'read', accessClass: operation === 'read',
+        select: { kind: true, installationId: true, installationMlDsa65PublicKey: operation === 'read', accessClass: operation === 'read',
             installationXWingPublicKey: operation === 'read',
             installationBinding: operation === 'read' } });
     if (machine?.kind !== 'persistent' || machine.installationId !== target.installationId) {
@@ -1469,10 +1469,10 @@ export async function readSessionFollowGuestSourceKeyRecipient(input: GuestSourc
             return { ok: true, value: { v: 1, outcome: 'installed' } };
         }
         const keys = projectMachineInstallationRecipient(machine);
-        if (!keys || !machine.installationPublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
+        if (!keys || !machine.installationMlDsa65PublicKey) return { ok: false, error: 'session_follow_source_unavailable' };
         const currentCustodian = (await readCurrentAccountResourceRecipientsInTx(tx, [custodianAccountId])).get(custodianAccountId);
         const installationRecipient = { installationId: target.installationId,
-            installationPublicKey: Buffer.from(machine.installationPublicKey).toString('base64url'), accessClass: machine.accessClass,
+            installationMlDsa65PublicKey: Buffer.from(machine.installationMlDsa65PublicKey).toString('base64url'), accessClass: machine.accessClass,
             ...keys, ...(currentCustodian ? { custodianRecipient: {
                 signedXWingRecipient: currentCustodian.signedXWingRecipient,
                 recipientEd25519Pk: currentCustodian.recipientEd25519Pk,

@@ -6,9 +6,7 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../json/stor
 import { RequesterAccountKeyProofV1Schema } from '../crypto/accountKeyProofCreationV1.js';
 import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../crypto/accountKeyProofV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES, verifyEd25519Signature } from '../crypto/ed25519.js';
-import { decodeCanonicalBase64UrlFixedLength } from './peer/mediation/strictBase64Url.js';
-import { canonicalMachineInstallationKeySchema, MachineInstallationKeyFingerprintV1Schema, MachineInstallationPublicKeySchema } from './identity/installationKeySchemas.js';
+import { MachineInstallationKeyFingerprintV1Schema, MachineInstallationStatementSignatureSchema } from './identity/installationKeySchemas.js';
 import { MachineOwnerShareStatementEnvelopeV1Schema } from './machineOwnerShareStatementSchemaV1.js';
 import { CliUpdateFactsSchema } from './cliUpdateFacts.js';
 import { MachineDaemonPublicReleaseChannelLabelSchema, MachineDaemonStartupSourceSchema } from './ownership/daemonOwnership.js';
@@ -41,7 +39,7 @@ export { DeploymentAppMachineBindingV1Schema, type DeploymentAppMachineBindingV1
 
 const IrohEndpointProofV1Schema = z.union([
   RequesterAccountKeyProofV1Schema,
-  z.strictObject({ installationSignature: canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES) }),
+  z.strictObject({ installationSignature: MachineInstallationStatementSignatureSchema }),
 ]);
 type MachineEndpointFactsV1 = Readonly<{ accountId: string; machineId: string; endpointId: string }>;
 
@@ -52,19 +50,21 @@ export const machineInstallationEndpointSigningInputV1 = (facts: MachineEndpoint
     domain: 'happier:machine-iroh-endpoint:installation:v1', statement: machineEndpointStatementV1(facts),
   }));
 
-/** Read the installation key only from the destination Account's verified Machine binding. */
+/**
+ * Read the installation key only from the destination Account's verified Machine binding. The caller passes
+ * `verifyMachineInstallationStatement`: the App loads this file at start, and that one only when it checks.
+ */
 export function verifyMachineEndpointProofV1(input: Readonly<{
   facts: MachineEndpointFactsV1;
   proof: z.infer<typeof IrohEndpointProofV1Schema> | undefined;
   accountKeys: AccountProofKeysV1;
-  readInstallationPublicKey(): string | null | undefined;
+  readInstallationMlDsa65PublicKey(): string | null | undefined;
+  verifyStatement(message: Uint8Array, signature: string, publicKey: string): boolean;
 }>): boolean {
   const { facts, proof } = input;
   if (proof && 'installationSignature' in proof) {
-    const encodedKey = input.readInstallationPublicKey();
-    const key = encodedKey && decodeCanonicalBase64UrlFixedLength(encodedKey, ED25519_PUBLIC_KEY_BYTES);
-    const signature = decodeCanonicalBase64UrlFixedLength(proof.installationSignature, ED25519_SIGNATURE_BYTES);
-    return Boolean(key && signature && verifyEd25519Signature(machineInstallationEndpointSigningInputV1(facts), signature, key));
+    const key = input.readInstallationMlDsa65PublicKey();
+    return key ? input.verifyStatement(machineInstallationEndpointSigningInputV1(facts), proof.installationSignature, key) : false;
   }
   return verifyRequesterAccountKeyProofV1({ request: machineEndpointStatementV1(facts), proof, accepts: input.accountKeys });
 }
@@ -140,8 +140,8 @@ export const MachinePublishedMetadataV1Schema = lazyZodSchema(() => z.strictObje
   windowsRemoteSessionConsole: z.optional(z.enum(['hidden', 'visible'])),
   daemonTerminalSessionAttachSupported: z.optional(z.boolean()),
   daemonSessionGoalControlsSupported: z.optional(z.boolean()),
-  /** The daemon's own installation keys in its E2EE content, so a reader need not take Home's word for them. */
-  installationPublicKey: z.optional(MachineInstallationPublicKeySchema),
+  /** The daemon's own installation keys in its E2EE content, so a reader need not take Home's word for them: ML-DSA-65, then X-Wing. */
+  installationKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
   installationXWingKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
   daemonLastKnownStatus: z.optional(z.enum(['running', 'shutting-down'])),
   daemonLastKnownPid: z.optional(z.number()),

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -32,7 +34,6 @@ import {
   sealEncryptedDataKeyEnvelopeV1,
   SetSessionAccessGrantRequestV1Schema,
   signAccountContentKeyBindingV1,
-  verifyExternalActionMachineRequestV1,
   FeaturesResponseSchema,
 } from '@happier-dev/protocol';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
@@ -1184,11 +1185,11 @@ describe('Account API token HTTP adapter', () => {
     const grant = { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default' as const], targets: { sessions: [], machines: ['laptop'] } };
     const installationXWing = (await createXWingDraft11Recipient(new Uint8Array(32).fill(6))).publicKey;
     const machine = (id: string, root: Uint8Array) => {
-      const installationPublicKey = new Uint8Array(32).fill(7);
+      const installationPublicKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey;
       return { id, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0, managedMachineRef: null,
-        installationId: `installation-${id}`, installationPublicKey: encode(installationPublicKey), installationXWingPublicKey: encode(installationXWing, 'base64url'),
+        installationId: `installation-${id}`, installationMlDsa65PublicKey: encode(installationPublicKey, 'base64url'), installationXWingPublicKey: encode(installationXWing, 'base64url'),
         installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: root, randomBytes: getRandomBytes, target: { homeId: expected.homeId,
-          accountId: expected.accountId, machineId: id, installationId: `installation-${id}`, installationPublicKey, installationXWingPublicKey: installationXWing } }) };
+          accountId: expected.accountId, machineId: id, installationId: `installation-${id}`, installationMlDsa65PublicKey: installationPublicKey, installationXWingPublicKey: installationXWing } }) };
     };
     const row = (binding: string) => ({ tokenId: expected.tokenId, label: { content: { t: 'plain', v: 'Script' }, recipientEnvelope: null },
       displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
@@ -1446,7 +1447,7 @@ describe('Account API token HTTP adapter', () => {
     const serverIdentityId = 'srv_pool';
     const serverHttpBaseUrl = 'http://account.test';
     const target = { kind: 'machine', machineId: 'worker' } as const;
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const actionId = 'machines.pools.create';
     const installedToken = jwt('installed-custodian');
     const deps = createAccountServerActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: null },
@@ -1502,7 +1503,7 @@ describe('Account API token HTTP adapter', () => {
     const installedToken = jwt('installed-custodian');
     const deps = createAccountServerActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: installed },
       serverId, serverIdentityId, serverHttpBaseUrl, externalActionMachineInstallationId: 'installation-1',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey });
     const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'signed-root', binding: {
       accountId, custodianAccountId: 'installed-custodian', serverIdentityId, machineId: target.machineId,
       installationId: 'installation-1', actionId, target, requestId: 'agent-pool-label-e2ee', requestEnvelopeDigest: 'A'.repeat(43),
@@ -2031,7 +2032,7 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('uses the Home execution authorization plus a fresh Machine signature instead of the daemon bearer', async () => {
-    const installationIdentity = tweetnacl.sign.keyPair();
+    const installationIdentity = installationKeyPairFixture();
     const authorization = {
       v: 1 as const,
       token: 'home-minted-exact-invocation',
@@ -2102,7 +2103,7 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it('binds preset mutations to their exact signed effect rather than sending the daemon bearer', async () => {
-    const installationIdentity = tweetnacl.sign.keyPair();
+    const installationIdentity = installationKeyPairFixture();
     const body = { homeId: 'srv_preset', id: 'preset-a', expectedRevision: 1 };
     const authorization = {
       v: 1 as const,

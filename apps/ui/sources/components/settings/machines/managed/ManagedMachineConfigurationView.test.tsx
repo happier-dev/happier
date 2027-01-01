@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
   applyManagedMachinePresetUpdateFixture,
@@ -40,8 +41,7 @@ import {
 import { findAllHostTestInstances, findTestInstanceByTypeContainingText } from '@/dev/testkit/render/renderScreen';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import tweetnacl from 'tweetnacl';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -2365,7 +2365,7 @@ describe('mounted managed configurator', () => {
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({
       preset: { ...saved.opened, launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } },
         setup: { scripts: [{ body: 'corepack enable\npnpm install' }] } },
-      descriptor: provisioner.descriptor, installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url'), custodianAccountId: 'custodian' }) } });
+      descriptor: provisioner.descriptor, installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'), custodianAccountId: 'custodian' }) } });
     const { MachinePoolListOutputV1Schema } = await import('@happier-dev/protocol/machines/pools/v1');
     harness.answer(serverId, machinePoolActionEndpointPathV1('machines.pools.list'), availability === null ? { status: 503, body: { error: 'unavailable' } } : { body: MachinePoolListOutputV1Schema.parse({ pools: [{ pool: { id: poolId,
       name: { kind: 'available', label: { content: { t: 'plain', v: 'Shared pool' }, recipientEnvelope: null } }, description: null,
@@ -2423,7 +2423,7 @@ describe('mounted managed configurator', () => {
       name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController, launch, teamAcquireDelegated: true });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({
       preset: { ...saved.opened, launch }, descriptor: provisioner.descriptor, custodianAccountId: 'custodian',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url') }) } });
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url') }) } });
     const publish = (active: boolean) => publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
       id: defaultController.machineId, installationId: defaultController.installationId, active, activeAt: active ? Date.now() : 1 })]);
     await publish(false);
@@ -2462,7 +2462,7 @@ describe('mounted managed configurator', () => {
       name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController, launch, teamAcquireDelegated: true });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({
       preset: { ...saved.opened, launch }, descriptor: provisioner.descriptor, custodianAccountId: computer === 'own' ? 'owner' : 'custodian',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url') }) } });
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url') }) } });
     if (computer !== 'unseen') await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
       id: defaultController.machineId, installationId: defaultController.installationId, active: true, activeAt: Date.now(), isShared: computer === 'shared' })]);
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
@@ -2493,7 +2493,7 @@ describe('mounted managed configurator', () => {
       launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } },
       teamAcquireDelegated: true });
     let current = ManagedMachinePresetGetResultV1Schema.parse({ kind: 'found', preset: createDelegatedManagedPresetFixture({ preset: { ...saved.opened, launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } } }, descriptor: provisioner.descriptor,
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url'), custodianAccountId: 'custodian' }) });
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'), custodianAccountId: 'custodian' }) });
     const unavailable = ManagedMachinePresetGetResultV1Schema.parse({ kind: 'refused', code: 'provider_unavailable' });
     if (entry === 'cold') current = unavailable;
     harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: current }) });
@@ -4771,7 +4771,7 @@ describe('mounted managed configurator', () => {
         const selected = ManagedMachinePresetAcquireRoutingInputV1Schema.parse(input);
         expect(presets.some(preset => preset.id === selected.id && preset.revision === selected.revision)).toBe(true);
         return { body: ManagedMachinePresetAcquireRoutingResultV1Schema.parse({ kind: 'resolved', controller: defaultController,
-          controllerAccess: { installationPublicKey: encodeBase64(decodeBase64(acquireController.machine.installationPublicKey!, 'base64'), 'base64url'),
+          controllerAccess: { installationMlDsa65PublicKey: acquireController.machine.installationMlDsa65PublicKey!,
             custodian: { accountId: 'owner' } } }) };
       } });
       harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: presets.map(preset => createPlainManagedMachinePresetFixture(preset)) } });
@@ -5037,8 +5037,8 @@ describe('mounted managed configurator', () => {
     harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
     const { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey } =
       await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-    const key = encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url');
-    const saved = createDelegatedManagedPresetFixture({ descriptor: provisioner.descriptor, installationPublicKey: key,
+    const key = await servedMachineActionRelayInstallationPublicKey();
+    const saved = createDelegatedManagedPresetFixture({ descriptor: provisioner.descriptor, installationMlDsa65PublicKey: key,
       custodianAccountId: 'company', preset: { id: 'pairing-preset', homeId: 'srv_add_server', revision: 0,
         name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController,
         launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } } } });
@@ -5052,7 +5052,7 @@ describe('mounted managed configurator', () => {
     const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
     const machine = ManagedMachinePublicFullV1Schema.parse({ id: 'pairing-resource', homeId: 'srv_add_server',
       custodianAccountId: 'company', enrollmentAccountId: 'owner', controller: defaultController,
-      controllerAccess: { installationPublicKey: key, custodian: { accountId: 'company' } },
+      controllerAccess: { installationMlDsa65PublicKey: key, custodian: { accountId: 'company' } },
       launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Pairing', choices: {} },
       allocation: 'bound', creationState: 'active', resource: { contributionRef: provisioner.contribution, schemaVersion: 1, value: {} },
       desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });

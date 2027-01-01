@@ -1,3 +1,6 @@
+import { signRunnerEndpointFactsV1, verifyRunnerClaimV1, verifyRunnerEndpointFactsV1 } from './runnerStatements.js';
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -5,14 +8,14 @@ import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { openBoxBundleWithSecretKey, sealBoxBundle } from '../crypto/boxBundle.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
-import { computeContentPublicKeyFingerprint, signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
-import { RunnerClaimPayloadV1Schema, RunnerEndpointFactsContentV1Schema, RunnerEndpointFactsStoredContentV1Schema, signRunnerEndpointFactsV1, verifyRunnerClaimV1, verifyRunnerEndpointFactsV1 } from './endpoint.js';
+import { buildMachineInstallationProofPayloadBytes, computeContentPublicKeyFingerprint } from '../machines/identity/installationIdentity.js';
+import { RunnerClaimPayloadV1Schema, RunnerEndpointFactsContentV1Schema, RunnerEndpointFactsStoredContentV1Schema } from './endpoint.js';
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
 
 function claimFixture() {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
-  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
     homeServerIdentityId: 'srv_runner_claim_test',
@@ -33,7 +36,7 @@ function claimFixture() {
     binding,
     installation: {
       installationId: 'runner-installation',
-      publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
       installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
         payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId },
@@ -92,7 +95,7 @@ describe('Runner claim verification', () => {
     expect(RunnerEndpointFactsContentV1Schema.safeParse({ v: 1, directory: '/work/project', machine: { ...machine, injected: true } }).success).toBe(false);
   });
   it('authenticates stored facts against the exact claim and rejects purpose, content and Home substitutions', () => {
-    const { binding, payload, sign, claim, installationKey } = claimFixture();
+    const { binding, payload, sign, claim, activationKey, installationKey } = claimFixture();
     const facts = signRunnerEndpointFactsV1({ payload: {
       v: 1, purpose: 'happier.ephemeral-session-runner.endpoint-facts',
       claim: RunnerClaimPayloadV1Schema.parse(payload),
@@ -113,6 +116,8 @@ describe('Runner claim verification', () => {
       { ...facts, payload: { ...facts.payload, unknown: true } },
       { ...facts, installationSignature: `${facts.installationSignature}=` },
       { ...facts, installationSignature: sign(facts.payload) },
+      // Another computer with the same package signs the same facts.
+      signRunnerEndpointFactsV1({ payload: facts.payload, installationSecretKey: activationKey.secretKey }),
     ]) expect(verify(changed)).toBeNull();
   });
   it('accepts the signed exact creator binding and rejects substituted Home, keys and installation custody', () => {
@@ -141,14 +146,14 @@ describe('Runner claim verification', () => {
     expect(verifyRunnerClaimV1({ claim: { ...claim, payload: substitutedRecipient }, expectedBinding: binding })).toBeNull();
     const substitutedInstallation = {
       ...payload,
-      installation: { ...payload.installation, publicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') },
+      installation: { ...payload.installation, mlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') },
     };
     expect(verifyRunnerClaimV1({
       claim: { payload: substitutedInstallation, signature: sign(substitutedInstallation) }, expectedBinding: binding,
     })).toBeNull();
   });
 
-  it('requires the installed Ed25519 key as well as the activation key to bind the Runner X-Wing recipient', () => {
+  it('requires the ML-DSA key of the computer as well as the activation key to bind the Runner X-Wing recipient', () => {
     const { binding, payload, installationKey, sign } = claimFixture();
     const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(70), 'base64url');
     const unsigned = { ...payload, installation: { ...payload.installation, installationXWingPublicKey } };
@@ -158,6 +163,12 @@ describe('Runner claim verification', () => {
       accountId: binding.creatorAccountId, installationXWingPublicKey,
     }, privateKey: installationKey.secretKey });
     const signed = { ...unsigned, installation: { ...unsigned.installation, proof } };
+    // The key that only names the computer can't stand in for the one that signs.
+    const named = { ...unsigned, installation: { ...unsigned.installation, proof: { version: 1, algorithm: 'ed25519',
+      signature: encodeBase64(tweetnacl.sign.detached(buildMachineInstallationProofPayloadBytes({ version: 1,
+        installationId: payload.installation.installationId, machineId: binding.machineId,
+        accountId: binding.creatorAccountId, installationXWingPublicKey }), installationKey.secretKey), 'base64url') } } };
+    expect(verifyRunnerClaimV1({ claim: { payload: named, signature: sign(named) }, expectedBinding: binding })).toBeNull();
     const claim = { payload: signed, signature: sign(signed) };
     expect(verifyRunnerClaimV1({ claim, expectedBinding: binding })).toEqual(claim);
   });

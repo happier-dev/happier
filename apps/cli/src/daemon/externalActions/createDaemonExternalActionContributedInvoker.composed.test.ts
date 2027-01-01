@@ -1,6 +1,7 @@
+import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
@@ -17,7 +18,6 @@ import {
 import {
   computeExternalActionRequestEnvelopeDigestV1,
   decodeExternalActionHttpBodyV1,
-  verifyExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -121,8 +121,6 @@ import {
   createActionExecutor,
   createTargetedActionRpcRequestV1,
   getActionSpec,
-  signExternalActionApprovalInputV1,
-  verifyExternalActionApprovalInputV1,
   type ActionExecutorDeps,
   createWorkflowAccountRunActionOwner,
   type WorkflowAccountRunActionDeps,
@@ -264,7 +262,7 @@ function createApiActionApprovalOrigin(defaultSessionId?: string): ApprovalExecu
 
 function createSharedBotContributedContext(sourceKind: 'pat' | 'session' = 'pat', workspaceWrites?: 'allow' | 'deny',
   attribution?: ActionExecutorContext['actionRequestAttributionV1']) {
-  const installationKeyPair = tweetnacl.sign.keyPair();
+  const installationKeyPair = installationKeyPairFixture();
   const target = { kind: 'machine' as const, machineId: 'machine-local' };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-bot-action', binding: {
     serverIdentityId: 'server-external', accountId: 'alice', custodianAccountId: 'alice', installationId: 'bot-installation',
@@ -306,7 +304,7 @@ function createSharedBotContributedContext(sourceKind: 'pat' | 'session' = 'pat'
       publicKey: installationKeyPair.publicKey, signature: origin.externalActionInputSignature })
   );
   return { context, publicKey: installationKeyPair.publicKey, isApprovalExecutionOriginCurrent, readInstallationIdentity: () => ({ version: 1 as const, installationId: 'bot-installation', createdAt: 1,
-    publicKey: encodeBase64(installationKeyPair.publicKey, 'base64url'), privateKey: encodeBase64(installationKeyPair.secretKey, 'base64url') }) };
+    publicKey: encodeBase64(installationKeyPair.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installationKeyPair.secretKey, 'base64url') }) };
 }
 
 
@@ -771,7 +769,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }
       const sourceIntent = checkout ? { ...sourceFixture, sha: checkout.headCommit } : sourceFixture;
       const rootPath = checkout?.rootPath ?? '/source-checkout';
-      const installationKeyPair = tweetnacl.sign.keyPair();
+      const installationKeyPair = installationKeyPairFixture();
       const target = { kind: 'machine' as const, machineId: 'machine-local' };
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'replayed-root', binding: {
         accountId, custodianAccountId: 'owner', serverIdentityId: 'server-external', machineId: target.machineId,
@@ -1081,7 +1079,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
     const app = fastify();
     // Home publishes one installed receiver and signs the exact decision operand.
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const installationId = 'fixture-installation';
     const decisionPath = '/v1/actions/approval.request.decide';
     const verifyPath = `${decisionPath}/execution-authorization/verify`;
@@ -1105,7 +1103,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     app.get('/v1/machines/machine-local', async () => ({ machine: { id: 'machine-local', active: true,
       kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       revokedAt: null, replacedByMachineId: null, installationId, ...installationKeysAnswerFixture(keyPair, installationId),
-      installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'),
       access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'account-1', displayName: 'Owner' },
         role: 'manage', resourceMode: 'plain', accessState: 'ready' }) } }));
     app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) =>
@@ -4380,7 +4378,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       },
     });
     try {
-    const installationKeyPair = tweetnacl.sign.keyPair();
+    const installationKeyPair = installationKeyPairFixture();
     const outerInput = {
       action: { pluginId: 'acme.external', localId: 'inspect' },
       input: {},
@@ -4500,7 +4498,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         version: 1,
         installationId: 'machine-installation-1',
         createdAt: 1,
-        publicKey: encodeBase64(installationKeyPair.publicKey, 'base64url'),
+        publicKey: encodeBase64(installationKeyPair.ed25519PublicKey, 'base64url'),
         privateKey: encodeBase64(installationKeyPair.secretKey, 'base64url'),
       }),
       now: () => 2,

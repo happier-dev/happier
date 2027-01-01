@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     AutomationRunCauseSchema,
@@ -121,7 +121,7 @@ describe('scheduled Workflow Project Files Copy-once Home relay', () => {
             const opener = await createXWingDraft11Recipient(randomBytes(32));
             const installationBinding = await signMachineInstallationBindingV2({ delegation, delegateSigningSeed, randomBytes,
                 scope: { ...arm, runId, automationRunId: runId, managedId: managed.id, machineId: receiver.id,
-                    installationId: receiver.installationId, installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+                    installationId: receiver.installationId, installationMlDsa65Pk: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
                     installationXWingPk: encodeBase64(opener.publicKey, 'base64url') } });
             if (!installationBinding) throw new Error('Expected the delegated installation binding');
             await db.machine.update({ where: { id: receiver.id }, data: { installationBinding } });

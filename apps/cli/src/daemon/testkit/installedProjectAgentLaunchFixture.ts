@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,7 +19,7 @@ import type { ProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocati
 import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
 import { readStoredCredentialsForServerId, writeCredentialsTokenOnly, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
-import { verifyMachineInstallationProof, MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ManagedListOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -121,7 +123,7 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
         || options.additionalAccountCredentials?.some(credentials => readAccountIdFromToken(credentials.token) === context.actorAccountId))
         && context.custodianAccountId === custodianAccountId
         && context.role === (options.machineAccess?.role ?? 'manage')
-        && verifyMachineInstallationProof({ publicKey: f.installation.publicKey,
+        && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(f.installation),
         proof, payload: {
           version: 1, accountId: custodianAccountId, machineId: 'machine', installationId: f.installation.installationId,
           rpcAdmission: { context, ...purpose } } });

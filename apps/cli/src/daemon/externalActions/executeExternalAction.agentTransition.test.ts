@@ -1,13 +1,18 @@
-import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationKeysAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import tweetnacl from 'tweetnacl';
 import {
-  API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER,
-  ExternalActionMachineRpcExecutionV1Schema, ExternalActionExecutionAuthorizationV1Schema, SessionInputRequestV1Schema,
-  SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
-  settleSessionInputRequestV1, verifyExternalActionMachineRpcRequestV1,
-  verifyExternalActionMachineRequestV1, type SessionInputAuthorityV1,
+  API_TOKEN_FULL_GRANT_V1,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  ExternalActionMachineRpcExecutionV1Schema,
+  ExternalActionExecutionAuthorizationV1Schema,
+  SessionInputRequestV1Schema,
+  SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+  SessionPendingEnqueueByMachineRequestV1Schema,
+  settleSessionInputRequestV1,
+  type SessionInputAuthorityV1,
 } from '@happier-dev/protocol';
 import {
   createActionExecutor, computeExternalActionRequestEnvelopeDigestV1,
@@ -70,7 +75,7 @@ const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch
 // API-token work runs on the computer's own sign-in, never on the requester's.
 const installedToken = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
   provenance: { v: 1, kind: 'terminal' } })).toString('base64url')}.signature`;
-const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
 const target = { kind: 'machine' as const, machineId };
 
 type Variant = 'present-user' | 'settings-only' | 'inherited-plugin' | 'constraint-only-plugin' | 'escalating-plugin' | 'missing' | 'forged'
@@ -80,7 +85,7 @@ async function runAdmittedSwitch(variant: Variant) {
   return await withTempDir('happier-admitted-switch-', async activeServerDir => {
     const previousIdentity = boundary.identity;
     boundary.identity = { version: 1, installationId, createdAt: 1,
-      publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(installation.secretKey).toString('base64url') };
     const previousDirectory = configuration.activeServerDir;
     Reflect.set(configuration, 'activeServerDir', activeServerDir);
@@ -250,7 +255,7 @@ async function runAdmittedSwitch(variant: Variant) {
       if (path === '/v2/sessions/c223456789012345678901234') return { status: 403, data: { error: 'Forbidden' } };
       if (path === `/v1/machines/${machineId}`) return { status: 200, data: { machine: {
         id: machineId, ...installationKeysAnswerFixture(installation, installationId),
-        installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+        installationId, installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, storageMode: 'plain' } } };
       if (path === `/v2/sessions/${sessionId}/messages` || path === `/v1/sessions/${sessionId}/messages`) {
         return { status: 200, data: { messages: [], hasMore: false, activity: {

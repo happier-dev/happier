@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -408,8 +409,8 @@ describe('production Ephemeral Runner composition', () => {
       agentId: pluginRuntime.selected.agentId,
     });
 
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
-    const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
+    const installationPublicKey = encodeBase64(installation.ed25519PublicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
 
     const machineSocket = connectableSocket();

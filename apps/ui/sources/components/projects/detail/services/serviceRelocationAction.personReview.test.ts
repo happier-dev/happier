@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   afterEach,
   beforeAll,
@@ -10,7 +10,6 @@ import {
 } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import tweetnacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import {
@@ -94,7 +93,7 @@ afterEach(async () => {
 
 describe('a person’s own service Move through the SOURCE’s carried review', () => {
   it('review → confirm → moved: the confirm reaches the SOURCE bound to the review and target the person saw', async () => {
-    const installation = tweetnacl.sign.keyPair.fromSeed(
+    const installation = installationKeyPairFixture(
       new Uint8Array(32).fill(7),
     );
     const source = {
@@ -103,7 +102,7 @@ describe('a person’s own service Move through the SOURCE’s carried review', 
         accountId: 'owner',
       }),
       installationId: 'source-installation',
-      installationPublicKey: encodeBase64(installation.publicKey),
+      installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
     };
     homes.answer(serverId, '/v1/machines', { body: [source] });
     homes.answer(serverId, `/v1/machines/${source.id}`, {

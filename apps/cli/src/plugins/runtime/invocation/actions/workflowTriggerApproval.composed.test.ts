@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { expect, it, onTestFinished } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -7,7 +8,6 @@ import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import {
     WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
@@ -243,7 +243,7 @@ it.each([
             },
         });
     onTestFinished(async () => { lifetime.abort(); await runtime.dispose(); await computerRuntime?.dispose(); });
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(13));
     const envelope = { v: 1 as const, requestId: 'schedule', target: { kind: 'machine' as const, machineId: 'account-host' },
         input: { action: { pluginId, localId }, input: social ? socialInput : {} } };
     const binding = caller === 'ui' || caller === 'cli' ? ExternalActionExecutionAuthorizationV1Schema.parse({

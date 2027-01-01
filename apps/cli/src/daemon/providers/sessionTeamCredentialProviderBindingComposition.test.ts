@@ -1,11 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import axios from 'axios';
 import { createHash } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TeamCredentialProviderModelCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { SessionTeamCredentialBindingIntentV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createTeamCredentialNativeProviderSourceFixture } from '@/providers/broker/teamCredentialNativeProviderSource.testkit';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createDaemonSessionTeamCredentialNativeOpen } from './sessionTeamCredentialProviderBindingComposition';
@@ -38,7 +38,7 @@ it.each([false, true])('borrows an exact confirmed native binding once through g
     const binding = SessionTeamCredentialBindingIntentV1Schema.parse({ v: 1, slot: { kind: 'provider_model' },
       resourceId: 'team-resource', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'vendor-native', nativeDelivery: facet });
     if (!binding.resourceId) throw new Error('Expected accepted binding');
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     let prepared = false;
     let reads = 0;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {

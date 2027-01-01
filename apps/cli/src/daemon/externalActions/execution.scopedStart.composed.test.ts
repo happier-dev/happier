@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomUUID } from 'node:crypto';
 import axios from 'axios';
@@ -258,16 +260,16 @@ it.each([
     // and relays it. Both endpoints of the encrypted Action stay real.
     const { census: { signedXWingRecipient, recipientEd25519Pk } } = await enrollPresetRecipient(homeId, 'requester', 72, nacl.randomBytes);
     if (!signedXWingRecipient || !recipientEd25519Pk) throw new Error('Missing enrolled owner');
-    const installationPublicKey = h.f.installation.publicKey;
+    const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
     const installationXWingPublicKey = await readInstallationXWingPublicKey(h.f.installation);
     if (!installationXWingPublicKey) throw new Error('Missing installation wrapping key');
     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: new Uint8Array(32).fill(72),
       accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes: nacl.randomBytes,
       payload: { v: 1, homeId, accountId: 'requester', machineId: 'machine', installationId,
-        installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+        installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk: installationXWingPublicKey } });
     if (!installationBinding) throw new Error('Missing signed installation');
     const plainAccount = 'plain' in row;
-    const sourceInstallation = nacl.sign.keyPair();
+    const sourceInstallation = installationKeyPairFixture();
     const secret = new Uint8Array(32).fill(23);
     const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
     const sourceToken = `e30.${Buffer.from(JSON.stringify({ sub: starter, tokenEpoch: 0,
@@ -298,7 +300,7 @@ it.each([
         if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/machines') return { status: 200, data: [machineRow] };
         if (pathname === '/v1/machines/machine') return { status: 200, data: { machine: { ...machineRow, storageMode: 'plain',
-          installationId, installationPublicKey: Buffer.from(installationPublicKey, 'base64url').toString('base64'), accessClass: receiving === 'Restricted' ? 'restricted' : 'full',
+          installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey, accessClass: receiving === 'Restricted' ? 'restricted' : 'full',
           dataEncryptionKey: encodeBase64(new TextEncoder().encode(JSON.stringify({ t: 'plain', v: null }))) } } };
       }
       if (!lookup) throw new Error(`Unexpected Home GET ${pathname}`);
@@ -320,7 +322,7 @@ it.each([
           ...(minted.envelope.v === 2 && minted.envelope.machineRuntimeDemand ? { machineRuntimeDemand: minted.envelope.machineRuntimeDemand } : {}),
           restrictedTarget: true, ...(!plainAccount ? { restrictedSessionSpawnCodec: true } : {}),
           restrictedSpawnBeforeActionSelection: minted.restrictedSpawnBeforeActionSelection },
-          installationRecipient: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding,
+          installationRecipient: { installationId, installationMlDsa65PublicKey, installationXWingPublicKey, installationBinding,
             custodianRecipient: { recipientEd25519Pk, signedXWingRecipient },
             accessClass: receiving === 'Restricted' ? 'restricted' : 'full' } } };
       }
@@ -531,7 +533,7 @@ it.each([
         serverIdentityId: homeId, accountId: starter, authentication, actionId: 'action.operations.get', requestId: 'member-follows-start', target,
         custodianAccountId: 'requester', accountEncryptionMode: plain ? 'plain' : 'e2ee', machineId: 'machine', installationId,
         requesterOperationRead: true, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope) },
-      installationRecipient: { installationId, installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64url'),
+      installationRecipient: { installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(h.f.installation),
         installationXWingPublicKey: await readInstallationXWingPublicKey(h.f.installation) } } };
       const answer = await receive({ actionId: 'action.operations.get', envelope: body.envelope,
         principal: { accountId: starter, authority: 'present_user', authentication }, placement: { machineId: 'machine', target },

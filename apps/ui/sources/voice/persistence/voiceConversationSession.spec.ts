@@ -367,7 +367,7 @@ async function respondToServerRequest(input: RequestInfo | URL, init?: RequestIn
           ? encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'machine' }))
           : MACHINE_PLAIN_DATA_KEY_MARKER,
         installationId: boundaries.get(machine.id)!.machine.installationId,
-        installationPublicKey: boundaries.get(machine.id)!.machine.installationPublicKey,
+        installationMlDsa65PublicKey: boundaries.get(machine.id)!.machine.installationMlDsa65PublicKey,
       };
     }));
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,

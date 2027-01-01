@@ -496,7 +496,7 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     const machine = await tx.machine.findUnique({
         where: { id: machineId },
         select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true,
-            accessClass: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true, installationBinding: true,
+            accessClass: true, installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, installationBinding: true,
             account: { select: { encryptionMode: true } } },
     });
     if (!machine || classifyMachineAvailabilityState(machine) !== "available") {
@@ -504,7 +504,7 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     }
     if (machine.installationBinding === null && (machine.accessClass === "full" || machine.account.encryptionMode === "plain")) {
         const homeId = await readCurrentServerIdentityId(process.env, tx);
-        if (!homeId || !machine.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
+        if (!homeId || !machine.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey) {
             return { status: "unavailable", reason: "installation_unbound" };
         }
         return { status: "available", installationXWingPublicKey: new Uint8Array(machine.installationXWingPublicKey),
@@ -512,11 +512,11 @@ async function readBoundMachineInstallationRecipientInTx(tx: Tx, machineId: stri
     }
     const signed = MachineInstallationStoredBindingSchema.safeParse(machine.installationBinding);
     const binding = signed.success || !enrolledForRun ? signed : MachineInstallationBindingV2Schema.safeParse(machine.installationBinding);
-    const { installationPublicKey, installationXWingPublicKey } = machine;
-    if (!binding.success || !installationPublicKey || !installationXWingPublicKey
+    const { installationMlDsa65PublicKey, installationXWingPublicKey } = machine;
+    if (!binding.success || !installationMlDsa65PublicKey || !installationXWingPublicKey
         || binding.data.machineId !== machine.id || binding.data.accountId !== machine.accountId
         || binding.data.installationId !== machine.installationId
-        || binding.data.installationEd25519Pk !== encodeCanonicalBase64Url(installationPublicKey)
+        || binding.data.installationMlDsa65Pk !== encodeCanonicalBase64Url(installationMlDsa65PublicKey)
         || binding.data.installationXWingPk !== encodeCanonicalBase64Url(installationXWingPublicKey)) {
         return { status: "unavailable", reason: "installation_unbound" };
     }

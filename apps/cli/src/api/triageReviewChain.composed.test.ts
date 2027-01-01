@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -61,7 +63,6 @@ import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/librar
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import type { PrepareExternalActionRequesterAccountContext } from '@/daemon/externalActions/executeExternalAction';
 import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   SOCKET_RPC_EVENTS,
   SocketRpcRequestIdSchema,
@@ -279,7 +280,7 @@ it(
         const installation = await readOrCreateInstallationIdentity();
         const { installationId } = installation;
         const keys = {
-          publicKey: decodeBase64(installation.publicKey, 'base64url'),
+          publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
           secretKey: decodeBase64(installation.privateKey, 'base64url'),
         };
         // The local client uses the requester's login to administer the source.
@@ -525,8 +526,8 @@ it(
             id: machineId,
             active: true,
             installationId,
-            installationPublicKey: Buffer.from(keys.publicKey).toString(
-              'base64',
+            installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString(
+              'base64url',
             ),
             kind: 'persistent',
             managedMachineRef: null,

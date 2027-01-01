@@ -1,11 +1,10 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import * as childProcesses from 'node:child_process';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -121,9 +120,9 @@ async function confirmCreate(alreadyEnrolled: boolean, entry: 'create' | 'admin'
         wakeOnAcceptedMessage: false, bootstrapCredentialRef: { kind: 'shared_resource', resourceId } });
     if (alreadyEnrolled) machine = ManagedMachineV1Schema.parse({ ...machine, allocation: 'bound', enrolledMachineId: 'mac36-guest',
         resource: { contributionRef: provider, schemaVersion: 1, value: { serverId: 41, owned: { volumeIds: [], primaryIpIds: [9] } } } });
-    const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+    const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(73));
     const guestRow = { id: 'mac36-guest', kind: 'persistent', active: true, installationId: 'mac36-guest-installation',
-        installationPublicKey: Buffer.from(guestKeys.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null,
+        installationPublicKey: Buffer.from(guestKeys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(guestKeys.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const manifest = normalizePluginManifestV2(HETZNER_PLUGIN.manifest);

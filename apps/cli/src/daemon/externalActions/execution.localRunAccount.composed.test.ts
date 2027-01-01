@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import type { Socket } from 'socket.io';
@@ -78,14 +79,14 @@ it.each(['execution.run.get', 'execution.run.stop'] as const)(
       externalActionIngressOwner: h.daemon.externalActionIngressOwner,
       getServerFeaturesSnapshot: () => features, resolveServerFeaturesSnapshot: () => features,
     });
-    const installationPublicKey = Buffer.from(h.f.installation.publicKey, 'base64url');
+    const installationMlDsa65PublicKey = Buffer.from(readInstallationMlDsa65PublicKey(h.f.installation), 'base64url');
     await db.machine.create({ data: {
       id: 'machine', accountId: 'requester', active: true,
       metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/home/user', happyHomeDir: '/home/user/.happier' }),
       dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-      installationId: h.f.installation.installationId, installationPublicKey,
-      installationXWingPublicKey: installationXWingPublicKeyFixture(installationPublicKey),
+      installationId: h.f.installation.installationId, installationMlDsa65PublicKey,
+      installationXWingPublicKey: installationXWingPublicKeyFixture(installationMlDsa65PublicKey),
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
     } });

@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash, randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -9,7 +10,6 @@ import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
 } from '@happier-dev/protocol';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -113,7 +113,7 @@ function makeEnvContent(name: string, composeDocument = '{"services":{"app":{"im
 }
 
 async function createMachine(accountId: string, overrides?: Partial<{ revokedAt: Date | null }>) {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({
         data: {
             id: randomUUID(),
@@ -127,7 +127,7 @@ async function createMachine(accountId: string, overrides?: Partial<{ revokedAt:
             }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             ...(overrides?.revokedAt !== undefined ? { revokedAt: overrides.revokedAt } : {}),
         },
     });

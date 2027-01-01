@@ -1,6 +1,8 @@
 import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { LocalServiceDatabaseFindingReplaceInputV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { getDaemonServiceDatabaseFindingReplacement } from '@/daemon/machineAdmissionTransport';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
@@ -50,7 +52,7 @@ import { isManagedCreatorLifecycleInvocationV1, isSessionAgentReadinessRootActio
 import { isPluginError } from '@happier-dev/plugin-sdk';
 
 import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, isExternalActionRequestWithinLimit, isExternalActionRequestVersionAllowedForAccountModeV1, projectExternalActionExecutionResultV1, readExternalActionProtectedRequestId } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
   projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -2043,7 +2045,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
               ...(requesterConfirmation ? { requesterConfirmation } : {}),
               ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}),
               privateKey: input.externalActionMachineRequestPrivateKey!,
-            }),
+            }, signCliMachineInstallationMessage),
         }
       : {}),
     // An unqualified Account operation has no Machine resource restriction.

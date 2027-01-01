@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
@@ -6,7 +7,6 @@ import { DeploymentTeardownDispositionV1Schema, computeDeploymentTransitionReque
     selectDeploymentTeardownDomainScopeV1,
     type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1, type DeploymentPromoteAdmissionInputV1, type DeploymentTeardownAdmissionInputV1, type DeploymentTransitionInputV1,
     type DeploymentCancelInputV1, type DeploymentCancelTransitionInputV1, type DeploymentReceiptHeaderV1, type DeploymentReceiptResultV1 } from '@happier-dev/protocol';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -756,7 +756,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
     const link = row.targetLink;
     if (link.environmentId !== input.environmentId) return deploymentFailure('deployment_conflict');
     const machine = await tx.machine.findUnique({ where: { id: input.machineId },
-        select: { installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        select: { installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
     const isMember = link.machines.some(member => member.machineId === input.machineId && member.installationId === input.installationId);
     const isController = acceptedExecution.controller.machineId === input.machineId
         && acceptedExecution.controller.installationId === input.installationId;
@@ -764,7 +764,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
         && acceptedExecution.builder.installationId === input.installationId;
     // The signature binds the admitted requester, not the Machine custodian.
     if (!machine || machine.revokedAt || machine.replacedByMachineId
-        || machine.installationId !== input.installationId || !machine.installationPublicKey
+        || machine.installationId !== input.installationId || !machine.installationMlDsa65PublicKey
         || (!isMember && !isController && !isBuilder)) {
         return deploymentFailure('deployment_access_denied');
     }
@@ -773,7 +773,7 @@ export async function transitionDeploymentInTx(tx: Tx, actorAccountId: string, i
         accountId: actorAccountId, deploymentTransition: { serverId: input.serverId, environmentId: input.environmentId,
             deploymentId: row.id, actionOperationId: row.actionOperationId, expectedRevision: input.expectedRevision,
             requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, proof,
-        publicKey: machine.installationPublicKey })) return deploymentFailure('deployment_access_denied');
+        publicKey: machine.installationMlDsa65PublicKey })) return deploymentFailure('deployment_access_denied');
     return await transitionAdmittedDeploymentInTx(tx, actorAccountId, row, input, {
         acceptedExecution, isController, isMember, authentication, executionBinding, forwardManagedWebhook,
     });

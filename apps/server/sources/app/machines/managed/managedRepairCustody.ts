@@ -1,9 +1,9 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { BrokerMachineRepairRestartSuccessV1Schema, type BrokerMachineRepairScopeV1, type BrokerMachineRepairRestartV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
     computeMachineRepairSetupReceiptDigestV1,
     MachineRepairSetupReceiptV1Schema,
@@ -51,7 +51,7 @@ export function managedRepairHasPrivateBroker(repair?: { sealedKey: string } | n
 async function readManagedRepairMachineInTx(tx: Tx, machineId: string) {
     return tx.machine.findFirst({
         where: { id: machineId, kind: 'persistent', revokedAt: null, replacedByMachineId: null },
-        select: { accountId: true, installationId: true, installationPublicKey: true },
+        select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true },
     });
 }
 
@@ -72,7 +72,7 @@ export async function beginManagedRepairSetup(input: RepairOwner & Readonly<{
         await acquireAccountChangePublicationLocksInTx(tx, [owner.accountId], { intent: 'exclusive' });
         await lockMachinePublicationInTx(tx, input.machineId);
         const machine = await readManagedRepairMachineInTx(tx, input.machineId);
-        if (machine?.accountId !== owner.accountId || !machine.installationId || !machine.installationPublicKey) {
+        if (machine?.accountId !== owner.accountId || !machine.installationId || !machine.installationMlDsa65PublicKey) {
             return refusal('machine_unavailable');
         }
         if (await resolveEffectiveMachineRoleInTx(tx, input) !== 'manage') return refusal('machine_access_denied');
@@ -122,11 +122,11 @@ export async function finishManagedRepairSetup(input: RepairOwner & Readonly<{ r
     const admitted = await inTx(async tx => {
         const machine = await readManagedRepairMachineInTx(tx, input.machineId);
         if (machine?.installationId !== body.installationId || machine.accountId !== body.accountId
-            || !machine.installationPublicKey) return refusal('setup_stale');
+            || !machine.installationMlDsa65PublicKey) return refusal('setup_stale');
 
         if (await resolveEffectiveMachineRoleInTx(tx, input) !== 'manage') return refusal('machine_access_denied');
         if (!verifyMachineInstallationProof({
-            proof, publicKey: machine.installationPublicKey,
+            proof, publicKey: machine.installationMlDsa65PublicKey,
             payload: {
                 version: 1, installationId: body.installationId, machineId: body.machineId, accountId: body.accountId,
                 machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) },
@@ -246,9 +246,9 @@ export async function readPersonalBrokerRepairEnrolmentInTx(tx: Tx, scope: Pick<
             id: scope.machineId, accountId: scope.accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
             managedResource: { is: null },
         },
-        select: { installationId: true, installationPublicKey: true },
+        select: { installationId: true, installationMlDsa65PublicKey: true },
     });
-    if (!machine?.installationId || !machine.installationPublicKey) return null;
+    if (!machine?.installationId || !machine.installationMlDsa65PublicKey) return null;
     const enrolment = await tx.simpleCache.findUnique({
         where: { key: managedServerEnrollmentKey(scope.accountId, scope.machineId) },
         select: { key: true },

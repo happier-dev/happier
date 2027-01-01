@@ -1,9 +1,11 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { isExternalActionAuthorizationBoundToEnvelope, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifyOwnEncryptedApprovalKeyEvidenceV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/approvalStaleReason';
@@ -390,7 +392,7 @@ export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readon
           signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
             actionId, input: approvedInput, target, privateKey: installation.privateKey,
             ...(requesterConfirmation ? { requesterConfirmation } : {}),
-            ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
+            ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }, signCliMachineInstallationMessage),
         authorization };
     } catch (error) {
       await prepared.dispose?.();

@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -12,10 +13,8 @@ import {
     type DeploymentChildRpcV1,
 } from '@happier-dev/protocol';
 import {
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    signExternalActionMachineRpcRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
@@ -135,7 +134,7 @@ describe('External Action child RPC lean Machine select (SQLite integration)', (
     }
 
     async function createInstalledMachine(accountId: string) {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const metadata = encodePlainMachineStoredContent(
             MachinePublishedMetadataV1Schema.parse({
                 host: 'LeanSelectHost',
@@ -161,7 +160,7 @@ describe('External Action child RPC lean Machine select (SQLite integration)', (
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 active: true,
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 installationXWingPublicKey: new Uint8Array(
                     (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
                 ),
@@ -396,7 +395,7 @@ describe('External Action child RPC lean Machine select (SQLite integration)', (
 
         const expectedDeploymentColumns = [
             'installationId',
-            'installationPublicKey',
+            'installationMlDsa65PublicKey',
             'installationXWingPublicKey',
             'revokedAt',
             'replacedByMachineId',
@@ -554,7 +553,7 @@ describe('External Action child RPC lean Machine select (SQLite integration)', (
 
         const expectedReviewedChildColumns = [
             'installationId',
-            'installationPublicKey',
+            'installationMlDsa65PublicKey',
             'revokedAt',
             'replacedByMachineId',
         ] as const;

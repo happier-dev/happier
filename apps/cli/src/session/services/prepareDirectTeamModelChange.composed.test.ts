@@ -9,7 +9,7 @@ import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/e
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, SessionSecretGrantResultV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialOtherV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 // The Home is the boundary: key opening, owner metadata, admission and sealing stay real.
@@ -34,7 +34,7 @@ const accountId = 'member';
 const sessionId = 'c123456789012345678901234';
 const machineId = 'machine-1';
 const installationId = 'installation-1';
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
 const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
   provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
 type Person = Readonly<{ credentials: Credentials; machineKey: Uint8Array; contentRoot: Uint8Array; publicKey: Uint8Array }>;

@@ -10,9 +10,10 @@ import { isValidBoxBundlePublicKey } from '../crypto/boxPublicKeyValidation.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import { ABSOLUTE_WORKSPACE_PATH_MAX_LENGTH, AbsoluteWorkspacePathSchema } from '../workspaces/locationSchema.js';
 import {
+  MachineInstallationMlDsa65PublicKeySchema,
   MachineInstallationProofV1Schema,
+  MachineInstallationStatementSignatureSchema,
   MachineInstallationXWingPublicKeySchema,
-  verifyBasicMachineInstallationProof,
 } from '../machines/identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import {
@@ -29,10 +30,13 @@ export const RunnerClaimPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   binding: RunnerActivationBindingV1Schema,
   installation: z.strictObject({
     installationId: RunnerResourceIdSchema,
+    /** Names the computer in its Machine row; nothing is checked with it. */
     publicKey: RunnerPublicKeySchema,
+    /** Checks the proof here and every later statement of this computer. */
+    mlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     /** The creator seals both Runner packets to this key; the activation key signs it here. */
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
-    proof: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineInstallationProofV1Schema, { signature: RunnerSignatureSchema })),
+    proof: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(MachineInstallationProofV1Schema),
   }),
   protocolEpoch: z.literal(1),
 }));
@@ -57,8 +61,12 @@ export function signRunnerClaimV1(params: Readonly<{
   };
 }
 
-/** The expected binding comes from creator-local custody or the activation row, never the relayed claim. */
-export function verifyRunnerClaimV1(params: Readonly<{
+/**
+ * The activation key signed this claim for the expected binding. Whoever accepts a claim also checks the named
+ * computer's own proof, with `verifyRunnerClaimV1` in runnerStatements.ts; the App loads this file at start and that one
+ * only when it checks.
+ */
+export function verifyRunnerClaimActivationSignatureV1(params: Readonly<{
   claim: unknown;
   expectedBinding: unknown;
 }>): RunnerClaimV1 | null {
@@ -73,19 +81,6 @@ export function verifyRunnerClaimV1(params: Readonly<{
   if (!verifyEd25519Signature(
     new TextEncoder().encode(createCanonicalJsonSigningInput(claim.data.payload)), signature, activationKey,
   )) return null;
-
-  const installation = claim.data.payload.installation;
-  if (!verifyBasicMachineInstallationProof({
-    payload: {
-      version: 1,
-      installationId: installation.installationId,
-      machineId: expected.data.machineId,
-      accountId: expected.data.creatorAccountId,
-      installationXWingPublicKey: installation.installationXWingPublicKey,
-    },
-    proof: installation.proof,
-    publicKey: installation.publicKey,
-  })) return null;
   return claim.data;
 }
 
@@ -173,34 +168,6 @@ export type RunnerEndpointFactsPayloadV1 = z.infer<typeof RunnerEndpointFactsPay
 
 export const RunnerEndpointFactsV1Schema = lazyZodSchema(() => z.strictObject({
   payload: RunnerEndpointFactsPayloadV1Schema,
-  installationSignature: RunnerSignatureSchema,
+  installationSignature: MachineInstallationStatementSignatureSchema,
 }));
 export type RunnerEndpointFactsV1 = z.infer<typeof RunnerEndpointFactsV1Schema>;
-
-export function signRunnerEndpointFactsV1(params: Readonly<{
-  payload: RunnerEndpointFactsPayloadV1;
-  installationSecretKey: Uint8Array;
-}>): RunnerEndpointFactsV1 {
-  const payload = RunnerEndpointFactsPayloadV1Schema.parse(params.payload);
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(payload));
-  return { payload,
-    installationSignature: encodeBase64(signEd25519Message(bytes, params.installationSecretKey), 'base64url'),
-  };
-}
-
-/** The payload names the whole claim; only the installation in that claim can sign its facts. */
-export function verifyRunnerEndpointFactsV1(params: Readonly<{
-  endpointFacts: unknown;
-  claim: unknown;
-  expectedBinding: unknown;
-}>): RunnerEndpointFactsV1 | null {
-  const facts = RunnerEndpointFactsV1Schema.safeParse(params.endpointFacts);
-  const claim = verifyRunnerClaimV1({ claim: params.claim, expectedBinding: params.expectedBinding });
-  if (!facts.success || !claim) return null;
-  if (createCanonicalJsonSigningInput(facts.data.payload.claim) !== createCanonicalJsonSigningInput(claim.payload)) return null;
-  const bytes = new TextEncoder().encode(createCanonicalJsonSigningInput(facts.data.payload));
-  const signature = decodeCanonicalBase64UrlFixedLength(facts.data.installationSignature, 64);
-  const publicKey = decodeCanonicalBase64UrlFixedLength(claim.payload.installation.publicKey, 32);
-  if (!signature || !publicKey || !verifyEd25519Signature(bytes, signature, publicKey)) return null;
-  return facts.data;
-}

@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import axios from '@/api/client/credentialAxios';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -10,7 +12,6 @@ import type { DeploymentDomainProviderResultV1,
     DeploymentDomainTemporaryProviderObservationV1 } from '@happier-dev/protocol/deployments/deploymentDomainProviderResultV1';
 import { DeploymentTargetDomainResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readDeploymentDomainAddressV1, readDeploymentDomainHostnameV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
@@ -75,7 +76,7 @@ export function createDeploymentProviderDomainSettlementForHost(host: Pick<Nativ
         const wire = DeploymentDomainTransitionInputV1Schema.parse({ serverId, environmentId: domain.environmentId,
             domainId: domain.id, expectedDomainRevision: domain.revision, observations: [], providerObservation: { ...body,
                 proof: signMachineInstallationProof({ payload: deploymentDomainProviderObservationProofPayloadV1({
-                    expectedDomainRevision: domain.revision, observation: body }), privateKey: identity.privateKey }) } });
+                    expectedDomainRevision: domain.revision, observation: body }), privateKey: identity.privateKey }, signCliMachineInstallationMessage) } });
         const path = `/v1/deployments/environments/${encodeURIComponent(domain.environmentId)}/domains/${encodeURIComponent(domain.id)}/transitions`;
         const headers = await host.headers(context, actionId, { method: 'POST', path, body: wire });
         if (prepared?.ok) await prepared.assertCurrent();

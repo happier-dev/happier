@@ -4,7 +4,7 @@ import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifa
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
@@ -199,10 +199,10 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
         if (!source.ok) throw new Error(source.error);
         const machineId = crypto.randomUUID();
         const installationId = crypto.randomUUID();
-        const machineKey = tweetnacl.sign.keyPair().publicKey;
+        const machineKey = installationKeyPairFixture().publicKey;
         await db.machine.create({ data: {
             id: machineId, accountId: owner.id, metadata: 'meta', installationId, active: true,
-            installationPublicKey: machineKey, installationXWingPublicKey: installationXWingPublicKeyFixture(machineKey),
+            installationMlDsa65PublicKey: machineKey, installationXWingPublicKey: installationXWingPublicKeyFixture(machineKey),
         } });
         const linkKey = tweetnacl.randomBytes(32);
         const createContent = async (kind: string, storedKind: string) => {
@@ -335,14 +335,14 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
 
         const machineId = `machine-${crypto.randomUUID()}`;
         const installationId = `inst-${crypto.randomUUID()}`;
-        const machineKeyPair = tweetnacl.sign.keyPair();
+        const machineKeyPair = installationKeyPairFixture();
         await db.machine.create({
             data: {
                 id: machineId,
                 accountId: owner.id,
                 metadata: 'meta',
                 installationId,
-                installationPublicKey: privacyKit.encodeBase64(machineKeyPair.publicKey),
+                installationMlDsa65PublicKey: privacyKit.encodeBase64(machineKeyPair.publicKey),
                 installationXWingPublicKey: installationXWingPublicKeyFixture(machineKeyPair.publicKey),
                 active: true,
                 lastActiveAt: new Date(),
@@ -485,7 +485,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             });
             expect(guestMintRes.statusCode, guestMintRes.body).toBe(200);
             const parsedMint = ExternalActionExecutionAuthorizationV1Schema.parse(guestMintRes.json());
-            expect(parsedMint.installationRecipient?.installationPublicKey).toBe(
+            expect(parsedMint.installationRecipient?.installationMlDsa65PublicKey).toBe(
                 Buffer.from(machineKeyPair.publicKey).toString('base64url'),
             );
             expect(parsedMint.binding.machineId).toBe(machineId);

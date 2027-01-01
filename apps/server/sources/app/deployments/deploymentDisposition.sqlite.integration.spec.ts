@@ -1,12 +1,19 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import * as blobFiles from '@/storage/blob/files';
 import * as privacyKit from 'privacy-kit';
-import nacl from 'tweetnacl';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
-    computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, DeploymentPendingDeployV1Schema,
-    buildDeploymentAccountChangeV1, DeploymentEnvironmentDeleteResultV1Schema, DeploymentTargetUnlinkResultV1Schema,
-    type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import {
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  encodePlainArtifactStoredContent,
+  computeDeploymentTransitionRequestDigestV1,
+  DeploymentPendingDeployV1Schema,
+  buildDeploymentAccountChangeV1,
+  DeploymentEnvironmentDeleteResultV1Schema,
+  DeploymentTargetUnlinkResultV1Schema,
+  type DeploymentTransitionInputV1,
+} from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { ExternalActionExecutionAuthorizationBindingV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -63,9 +70,9 @@ async function fixture(teamOwned = false) {
         audience: [{ principal: { kind: 'account', accountId: reader.id }, level: 'view' }],
     }));
     if (!source.ok) throw new Error(source.error);
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-        ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+        ...publishedMachine, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
     if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
     const content = async (kind: string) => {
         const created = await createArtifact({ actorUserId: owner.id, artifactId: crypto.randomUUID(),
@@ -194,9 +201,9 @@ it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) when a share
 
 it.each(['unlink', 'delete'] as const)('allows explicit detach (%s) on a Team-owned Source when a bound Machine is revoked or its MachineGrant is withdrawn', async action => {
     const f = await fixture(true);
-    const sharedKeys = nacl.sign.keyPair();
+    const sharedKeys = installationKeyPairFixture();
     const sharedMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.foreign.id,
-        ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(sharedKeys.publicKey) } });
+        ...publishedMachine, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(sharedKeys.publicKey) } });
     await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { buildMachineId: sharedMachine.id } });
     const running = await f.receipt('succeeded');
     await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { state: 'deployed', activeDeploymentId: running.id } });
@@ -1349,9 +1356,9 @@ it('removes an empty Project through deleteEnvironment only when this Environmen
         await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: reader.id, status: 'friend' } });
         const team = isTeam ? await db.team.create({ data: { name: 'Minted disposition team' } }) : null;
         if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            ...publishedMachine, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            ...publishedMachine, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         if (team) await db.machineGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id }), accessLevel: 'view', machineId: machine.id } });
         const content = async (kind: string) => {
             const environmentContent = createDeploymentEnvironmentV1().content;

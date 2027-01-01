@@ -1,4 +1,5 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -9,7 +10,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildH
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_AGENT_READINESS_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -48,7 +49,7 @@ describe('signed Session Agent readiness receiver', () => {
   ].flatMap(scenario => scenario.child === SESSION_AGENT_READINESS_CHILDREN_V1.inventory
     ? [{ ...scenario, root: 'session' as const }, { ...scenario, root: 'pat-template' as const }]
     : [{ ...scenario, root: 'session' as const }]))('admits exact $child.role for $root through Home and refuses altered proof or input', async scenario => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const admission = { actorAccountId: 'requester', custodianAccountId: 'company', machineId: 'machine',
       installationId: 'installation', role: scenario.child === SESSION_AGENT_READINESS_CHILDREN_V1.acquire ? 'manage' as const : 'use' as const,
       encryptionMode: 'plain' as const };
@@ -92,7 +93,7 @@ describe('signed Session Agent readiness receiver', () => {
           method: rpcMethod, requestId, params, reviewedChild: proof, privateKey: keys.secretKey }) } });
     const channel = await createRequesterCurrentnessSocketHarness();
     const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: admission.installationId, createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      installationId: admission.installationId, createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(keys.secretKey).toString('base64url') });
     // Home is the genuine network boundary. All local parsing, custody opening,
     // proof binding, native owner selection and handler dispatch remain real.

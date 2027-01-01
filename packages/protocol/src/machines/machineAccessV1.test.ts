@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from './identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
 import { MachineAccessGrantsListResultV1Reader, MachineAccessMutationResultV1Reader, MachineAccessRefusalV1Reader, MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
 import { normalizeWorkflowActionThrownError } from '../actions/executor/workflowAccountActions.js';
@@ -26,15 +26,15 @@ describe('Machine access V1 admission boundaries', () => {
     expect(MachineAvailabilityDiagnosticV1Schema.safeParse({ ...diagnostic, remedy: 'reconnect_machine' }).success).toBe(false);
   });
   it('preserves the exact destination installation in the existing admission response without adding a grant', () => {
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const destinationInstallation = { machineId: 'chosen-target', installationId: 'target-installation',
-      installationPublicKey: encodeBase64(key.publicKey, 'base64url') };
+      installationMlDsa65PublicKey: encodeBase64(key.publicKey, 'base64url') };
     const response = { v: 1, ok: true, destinationInstallation };
     expect(MachineAdmissionVerifyResponseV1Schema.parse(response)).toEqual(response);
     expect(MachineAdmissionVerifyResponseV1Schema.parse({ v: 1, ok: true })).toEqual({ v: 1, ok: true });
     for (const destination of [
-      { ...destinationInstallation, installationPublicKey: encodeBase64(new Uint8Array(31), 'base64url') },
-      { ...destinationInstallation, installationPublicKey: 'not-a-key' },
+      { ...destinationInstallation, installationMlDsa65PublicKey: encodeBase64(new Uint8Array(32), 'base64url') },
+      { ...destinationInstallation, installationMlDsa65PublicKey: 'not-a-key' },
       { ...destinationInstallation, actorAccountId: 'another-requester' },
       { ...destinationInstallation, role: 'manage' },
     ]) expect(MachineAdmissionVerifyResponseV1Schema.safeParse({ ...response, destinationInstallation: destination }).success).toBe(false);

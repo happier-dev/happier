@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -30,9 +32,13 @@ import { writeProviderAccountUsageRecordWithPolicy } from '@/app/api/routes/conn
 import { readProviderAccountUsageHistoryWitness } from '@/app/api/routes/connect/providerAccountUsage/recordStorage';
 import { readProviderAccountUsageDaySummaries, writeProviderAccountUsageDaySummary } from '@/app/api/routes/connect/providerAccountUsage/daySummaryStorage';
 import { buildProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
-import tweetnacl from 'tweetnacl';
-import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -554,9 +560,9 @@ describe('Pending reset start custody (real SQLite)', () => {
         const requesterId = requester.params.actorUserId;
         const custodianId = custodian.params.actorUserId;
         // The agent runs on the custodian's installed Machine, shared with the requester.
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodianId, installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodianId, machineId: machine.id,

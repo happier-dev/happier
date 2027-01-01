@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
@@ -7,7 +9,6 @@ import {
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  verifyExternalActionMachineRequestV1,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol';
 import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -209,7 +210,7 @@ describe('Follow HTTP family adapter', () => {
     { operation: 'read', root: 'session.targets.resolve' },
     { operation: 'write', root: 'session.status.get' },
   ] as const)('keeps nested Follow $operation authorization bound to its declared effect ($root)', async ({ operation, root }) => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'source' };
     const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'execution-proof', binding: {
       serverIdentityId: 'home', accountId: 'account-1', custodianAccountId: 'account-1', installationId: 'installation-1',
@@ -498,7 +499,7 @@ describe('Follow HTTP family adapter', () => {
     // The installed custodian holds a usable key: the refusal must not fall back to it.
     const deps = createSessionFollowActionDeps({ token: tokenOf('custodian'), credentials: { token: tokenOf('custodian'), encryption: material },
       serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'http://follow.test',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation-1' });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation-1' });
     await expect(deps.sessionFollowAction!({ context: { externalActionExecutionAuthorization: authorization, externalActionTarget: target },
       actionId: 'follow.get', serverId: 'home', input: { receiver: { kind: 'account' }, source: { kind: 'rule', ruleId: 'private' } },
     })).rejects.toMatchObject({ code });
@@ -599,7 +600,7 @@ describe('Follow HTTP family adapter', () => {
     });
   });
   it('lists what a given Session follows for a limited token without asking for the private rules', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'receiver' };
     const grant = { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: ['receiver'], machines: [] } };
     const requests: string[] = [];
@@ -619,7 +620,7 @@ describe('Follow HTTP family adapter', () => {
     expect(requests).toEqual(['/v2/sessions/receiver/follows/sessions']);
   });
   it('uses the one-shot external execution authorization without disclosing the daemon bearer', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
       v: 1,
@@ -668,7 +669,7 @@ describe('Follow HTTP family adapter', () => {
     });
   });
   it('binds an external Follow authorization to the observed Home identity, not its local profile id', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
       v: 1,
@@ -702,7 +703,7 @@ describe('Follow HTTP family adapter', () => {
     expect(reached).toBe(1);
   });
   it('retains external invocation authority while preparing a committed Follow source key', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'destination' };
     const authorization: ExternalActionExecutionAuthorizationV1 = {
       v: 1,

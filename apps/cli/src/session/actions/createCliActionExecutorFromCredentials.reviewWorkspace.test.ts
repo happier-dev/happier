@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { TriageConfiguredSourceInstanceV1Schema } from '@happier-dev/triage-protocol/v1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
@@ -15,7 +16,6 @@ import { createCliActionExecutorHarness } from './createCliActionExecutorHarness
 import { join, resolve } from 'node:path';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { ActionOperationDeclarationV1Schema } from '@happier-dev/protocol/actions/operations/v1';
-import nacl from 'tweetnacl';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -128,12 +128,12 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
     const sourceUrl = approvalShape ? 'https://github.com/octo-org/example-app.git' : 'https://github.com/example/repository.git';
     runScmExecutable(root, 'git', ['remote', 'add', 'source', sourceUrl]);
     runScmExecutable(root, 'git', ['config', `url.file://${root}.insteadOf`, sourceUrl]);
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const machine = { id: machineId, managedMachineRef: null, kind: 'persistent', active: true,
       installationId: 'review-installation', revokedAt: null, replacedByMachineId: null,
       metadata: null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0, storageMode: 'plain',
       dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       access: { custodian: { accountId: custodianAccountId, displayName: 'Machine owner' }, role: 'manage',
         resourceMode: 'plain', accessState: 'ready' } };
     let publishUnobservedApproval: ((artifactId: string) => void) | undefined;
@@ -584,7 +584,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
               await transport.dispose();
               sourceReplay = createDaemonExternalActionContributedApprovalReplay({ credentials: installedCredentials,
                 readInstallationIdentity: () => ({ version: 1, installationId: 'review-installation', createdAt: 1,
-                  publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }),
+                  publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') }),
                 acquireRuntimeRegistryLease: async () => lease, targetActionApprovals: store,
                 isApprovalExecutionOriginCurrent: async request => {
                   const start = workflowOperations.length;

@@ -1,10 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { decodePlainArtifactStoredContent, deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol';
 import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairPrepareResponseV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
@@ -14,8 +17,6 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeMachineRepairSetupReceiptDigestV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
@@ -70,9 +71,9 @@ const successfulSsh = { status: 0, stdout: '', stderr: '' };
 async function installRepair(accountId: string, serviceRestart: 'automatic' | 'ask' | 'off' = 'automatic', setup = true, address = 'repair.example') {
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const keys = deriveEd25519KeyPair(randomBytes(32));
+    const keys = installationKeyPairFixture(randomBytes(32));
     await db.machine.create({ data: {
-        id: machineId, accountId, metadata: '{}', installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+        id: machineId, accountId, metadata: '{}', installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
         active: true, lastActiveAt: new Date(startAt - 700_000),
         maintenancePolicyV1: { v: 1, window: { v: 1, schedule: { kind: 'daily', timeZone: 'UTC', startTime: '22:00', endTime: '02:00' } },
             grants: { reboot: 'automatic', serviceRestart, osUpdates: 'ask', happierUpdates: 'ask' } },
@@ -598,9 +599,9 @@ it.each(['key rotation', 'machine revocation'])('retires the enrolled check and 
 
     if (withdrawal === 'key rotation') {
         const machine = await db.machine.findUniqueOrThrow({ where: { id: source.machineId } });
-        const replacement = deriveEd25519KeyPair(randomBytes(32));
+        const replacement = installationKeyPairFixture(randomBytes(32));
         await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, {
-            installationPublicKey: Uint8Array.from(replacement.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(replacement.publicKey),
         }));
     } else {
         await expect(inTx(tx => revokeMachineInTx(tx, source))).resolves.toMatchObject({ ok: true });

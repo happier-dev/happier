@@ -39,7 +39,7 @@ describe('an Embed\'s visitor and a stopped cloud computer', () => {
         const homeId = await getOrCreateServerIdentityId();
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machine = (active: boolean) => db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active,
-            installationPublicKey: new Uint8Array(32).fill(7), metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux',
+            installationMlDsa65PublicKey: new Uint8Array(32).fill(7), metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } } });

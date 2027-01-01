@@ -50,7 +50,7 @@ beforeEach(async () => {
   serverId = await homes.addHome({ name: 'Network actions', serverUrl: 'https://network-actions.test',
     serverIdentityId: 'srv_network_actions', accountId: 'network-owner', currentAccount: true });
   const row = { ...createPlainMachineRowFixture({ id: 'network-machine', accountId: 'network-owner' }), installationId: 'installation-a',
-    installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+    installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
   homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
     body: await createMachineReadBatchResponseFixture(body, () => row).json(),
   }) });

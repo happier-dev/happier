@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -24,7 +25,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientC
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { answerDiscussionThreadForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { TestWebCryptoWorker } from '@/dev/testkit/harness/webCryptoWorkerBoundary';
@@ -110,7 +111,7 @@ let homeId: string;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 const context = () => ({ surface: 'ui' as const, serverId: homeId });
-const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
 const retainedInvocations: { abort: AbortController; settled: Promise<unknown> }[] = [];
 
 async function connectPermissionTransport(): Promise<void> {
@@ -163,7 +164,7 @@ async function invitationApproval(actionId: 'teams.invitations.create' | 'teams.
     };
     const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const machineRow = { ...createPlainMachineRowFixture({ id: target.machineId, accountId: 'account-a' }),
-        installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+        installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         revokedAt: null, replacedByMachineId: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
     homes.answer(homeId, '/v1/machines', { body: [machineRow] });
     // The original Account Machine is read by id (a532f4a1e0): it is the same Home row, installation identity included.
@@ -1269,7 +1270,7 @@ describe('createDefaultActionExecutor approvals', () => {
         const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const machineId = 'machine-exact';
         const machineRow = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }),
-            installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
         homes.answer(homeId, '/v1/machines', { body: [machineRow] });
         homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: {
@@ -1432,7 +1433,7 @@ describe('createDefaultActionExecutor approvals', () => {
         });
         await seedApproval(artifactId, open);
         const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }), kind: 'persistent',
-            installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+            installationId: 'installation-1', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER };
         homes.answer(homeId, '/v1/machines', { body: [machine] });
         homes.answer(homeId, '/v1/machines/' + machineId, { body: { machine } });
@@ -2657,6 +2658,18 @@ describe('createDefaultActionExecutor approvals', () => {
             .toBe(publicProposal ? 'approval.request.create' : 'account.name.set');
     });
 
+    it('refuses a proposal the computer signed with another key than the one it registered', async () => {
+        const { artifactId } = await invitationApproval('account.name.set');
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        homes.answer(homeId, '/v1/machines/machine-exact', { body: { machine: {
+            ...createPlainMachineRowFixture({ id: 'machine-exact', accountId: 'account-a' }), kind: 'persistent', installationId: 'installation-1',
+            installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(98)).publicKey, 'base64url') } } });
+        const refused = { ok: false, effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'credential_changed' } };
+        expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context()))
+            .toMatchObject({ ok: true, result: { ok: true, status: 'failed', execution: refused } });
+        expect(homes.requestsFor('/v1/account/profile').filter(request => request.input !== null)).toEqual([]);
+    });
+
     it('refuses a self-name proposal borrowing an unrelated read carrier', async () => {
         const { artifactId } = await invitationApproval('account.name.set', true, true, 'teams.list');
         const refused = { ok: false, effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'credential_changed' } };
@@ -3135,11 +3148,11 @@ describe('createDefaultActionExecutor approvals', () => {
     it('admits the original Account signed HTTP approval decision at foreign Machine custody', async () => {
         const machineId = 'foreign-controller';
         const installationId = 'foreign-installation';
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const credential = homes.findByServerUrl('https://approval-actions.test')?.token;
         if (!credential) throw new Error('missing_original_account_credential');
         const foreignMachine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'foreign-owner' }), kind: 'persistent', active: true, accessClass: 'full',
-            installationId, installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null,
+            installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null,
             replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'foreign-owner', displayName: 'Owner' }, role: 'manage',
                 resourceMode: 'plain', accessState: 'ready' } } as const;
@@ -3162,7 +3175,7 @@ describe('createDefaultActionExecutor approvals', () => {
                 v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' }, serverId: homeId,
                 serverIdentityId: 'srv_approval_home', accountId: 'account-a', machineId, target: originalEnvelope.target,
                 actionId, requestId: originalEnvelope.requestId, externalActionExecutionAuthorization: originalRoot,
-                externalActionInputSignature: 's'.repeat(86),
+                externalActionInputSignature: 's'.repeat(4_412),
             } }));
         let decisionRequestId: string | undefined;
         homes.answer(homeId, '/v1/actions/approval.request.decide/execution-authorization', { select: body => {

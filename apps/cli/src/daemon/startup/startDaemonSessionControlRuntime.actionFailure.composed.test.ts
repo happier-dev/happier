@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -351,7 +351,7 @@ it.each([
     restrictedTarget: true,
     ...(accountEncryptionMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
   } });
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const [dataKey, contentRoot, guestWorkKey] = [nacl.randomBytes(32), nacl.randomBytes(32), nacl.randomBytes(32)];
   const leadKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
   const helperKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });

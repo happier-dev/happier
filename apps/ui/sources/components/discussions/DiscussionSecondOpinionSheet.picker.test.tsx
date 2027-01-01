@@ -1180,7 +1180,7 @@ it('sends the guest’s Fresh opinions as one Workflow on the selected shared co
   const access = { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } as const;
   const machine = { ...createPlainSharedMachineRowFixture({ id: 'review-machine', custodianAccountId: custodian.accountId,
     machine: createMachineFixture({ id: 'review-machine', active: true, activeAt: Date.now(),
-      installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) }), access, accessClass: 'full' };
+      installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() }) }), access, accessClass: 'full' };
   boundary.http.answer(serverId, '/v1/machines', { body: [machine] });
   boundary.http.answer(serverId, '/v1/machines/review-machine', { body: { machine } });
   boundary.http.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({

@@ -81,7 +81,7 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     const credentials = { token: terminalToken, encryption: mode === 'e2ee'
         ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null, credentialProvenance: 'stored_session' as const };
     const machine = createPlainMachineRowFixture({ id: 'fix73-machine', accountId,
-        machine: createMachineFixture({ id: 'fix73-machine', installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
+        machine: createMachineFixture({ id: 'fix73-machine', installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
     // A genuine legacy E2EE Machine has no per-Machine key envelope. Its owning
     // Account's recovery-secret codec reads both stored content and RPC frames.
     const machineKey = mode === 'plain' ? machine.dataEncryptionKey : null;

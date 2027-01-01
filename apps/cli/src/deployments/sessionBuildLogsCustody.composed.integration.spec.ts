@@ -10,7 +10,7 @@ import { MACHINE_SERVICE_LOGS_READ_ACTION_ID } from '@happier-dev/protocol/local
 import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
 import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
 import { createScmBackendRegistry } from '@/scm/registry';
-import { installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -115,7 +115,7 @@ async function createMachineForAccount(input: Readonly<{
     hostName: string;
     e2eePublicKey?: Uint8Array | null;
 }>) {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = randomUUID();
     const machineId = randomUUID();
     const metadata = MachinePublishedMetadataV1Schema.parse({
@@ -150,7 +150,7 @@ async function createMachineForAccount(input: Readonly<{
             active: true,
             lastActiveAt: new Date(),
             installationId,
-            installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keys.publicKey)),
+            installationPublicKey: new Uint8Array(keys.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(keys.publicKey)),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         },
@@ -159,7 +159,7 @@ async function createMachineForAccount(input: Readonly<{
         version: 1 as const,
         installationId,
         createdAt: 1,
-        publicKey: encodeBase64(keys.publicKey, 'base64url'),
+        publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
         privateKey: encodeBase64(keys.secretKey, 'base64url'),
     };
     return { machineId, installationId, keys, installation };
@@ -1370,10 +1370,10 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
             // (c) Rogue installationPublicKey on /v1/machines/:id MUST be refused fail-closed (`installation_key_unbound`)
             // because the binding that the Account key sealed for this computer names another key
             const observedBeforeRogueKey = targetObservedAuthorizations.length;
-            const rogueKeyPair = nacl.sign.keyPair();
+            const rogueKeyPair = installationKeyPairFixture();
             await db.machine.update({
                 where: { id: home.machineId },
-                data: { installationPublicKey: new Uint8Array(rogueKeyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(rogueKeyPair.publicKey)) },
+                data: { installationPublicKey: new Uint8Array(rogueKeyPair.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(rogueKeyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(new Uint8Array(rogueKeyPair.publicKey)) },
             });
             const rogueRequestId = randomUUID();
             const preparedRogue = await prepareBuildForA(rogueRequestId, 'turn-e2ee-rogue');

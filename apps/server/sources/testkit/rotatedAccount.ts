@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes } from "node:crypto";
 import { encodeHex } from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -108,7 +109,7 @@ export async function createReadyMachineContentRootSlot(input: Readonly<{
     accountId: string;
     machineId: string;
     installationId: string;
-    installation: tweetnacl.SignKeyPair;
+    installation: Pick<ReturnType<typeof installationKeyPairFixture>, 'ed25519PublicKey' | 'secretKey'>;
     currentRecipient: RotatedE2eeAccountFixture["currentRecipient"];
     signInId?: string;
     /** The computer's own X-Wing key, where its row names one. */
@@ -116,7 +117,7 @@ export async function createReadyMachineContentRootSlot(input: Readonly<{
 }>): Promise<MachineContentRootUpgradeSlotV1> {
     const { accountId, machineId, installationId, installation, currentRecipient } = input;
     const request = { v: 1 as const, homeId: await getOrCreateServerIdentityId(), accountId, machineId, installationId, signInId: input.signInId ?? null,
-        installationEd25519Pk: encode(installation.publicKey), xwingPk: encode(input.installationXWingPublicKey ?? currentRecipient.publicKey) };
+        installationEd25519Pk: encode(installation.ed25519PublicKey), xwingPk: encode(input.installationXWingPublicKey ?? currentRecipient.publicKey) };
     const acknowledgement = { v: 1 as const, requestId: computeMachineContentRootRequestIdV1(request),
         accountXWingPk: encode(currentRecipient.publicKey), source: "local-recovery" as const };
     return { phase: "ready", request: { op: "request", request,

@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { decodeBase64 } from '@happier-dev/protocol';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { registerSessionClientRuntimeHandlers } from '@/api/session/client/executionRuns/registerSessionClientRuntimeHandlers';
 import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -327,7 +330,7 @@ async function startReview(request: ReviewRequest = {}) {
       writeFileSync(join(cwd, 'change.txt'), 'Review this file.\n');
     }
     const installation = await readOrCreateInstallationIdentity();
-    const installationKey = Buffer.from(installation.publicKey, 'base64url');
+    const installationKey = Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url');
     const installationPrivateKey = Buffer.from(installation.privateKey, 'base64url');
     const custodianAccountId = request.installedAccountId ?? requesterId;
     const token = tokenFor(requesterId);
@@ -427,7 +430,7 @@ async function startReview(request: ReviewRequest = {}) {
     const installationPublication = {
       id: machineId, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
       managedMachineRef: null, accessClass: 'full', installationId: installation.installationId,
-      installationPublicKey: installationKey.toString('base64'),
+      installationMlDsa65PublicKey: installationKey.toString('base64url'),
       installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url'),
     };
     const accountAuthorization = request.encrypted || request.restrictedInstallation ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
@@ -479,8 +482,8 @@ async function startReview(request: ReviewRequest = {}) {
         } : {}),
       ...recipient, randomBytes,
       executorKeyPin: request.executorKeyPin === 'missing' ? null : { machineId,
-        ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: request.executorKeyPin === 'mismatched'
-          ? randomBytes(32) : installationKey, installationXWingPublicKey: recipient.installationXWing.publicKey }) },
+        ...computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: request.executorKeyPin === 'mismatched'
+          ? installationKeyPairFixture().publicKey : installationKey, installationXWingPublicKey: recipient.installationXWing.publicKey }) },
     }) : request.restrictedInstallation && request.provider ? sealManagedControllerActionCodecV1({
       authorization: { ...accountAuthorization, binding: { ...accountAuthorization.binding,
         restrictedTarget: true, admittedMachineRole: 'manage' } },
@@ -585,7 +588,7 @@ async function startReview(request: ReviewRequest = {}) {
         return { status: 200, data: { machine: { ...installationPublication, dataEncryptionKey, storageMode: mode,
           managedMachineRef: null,
           metadata: request.payer ? encodeBase64(encrypt(machineDataKey, 'dataKey', {
-            installationPublicKey: installation.publicKey, installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(recipient.installationXWing.publicKey),
+            installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')), installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(recipient.installationXWing.publicKey),
             host: machineId, platform: 'linux',
             happyCliVersion: '0.3.0', homeDir: cwd, happyHomeDir: cwd,
           }), 'base64') : null, metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
@@ -648,7 +651,7 @@ async function startReview(request: ReviewRequest = {}) {
             ...(outgoing.machineRuntimeDemand ? { machineRuntimeDemand: outgoing.machineRuntimeDemand } : {}) } : {}),
         }, installationRecipient: {
           installationId: installation.installationId,
-          installationPublicKey: installation.publicKey,
+          installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
           installationXWingPublicKey: installationPublication.installationXWingPublicKey,
           accessClass: 'full',
         } } };
@@ -1382,7 +1385,7 @@ async function startReview(request: ReviewRequest = {}) {
         reviewRoles: { changes: { status: 'ready' as const, overrides: { reviewer: requesterReviewer } },
           own: { status: 'ready' as const, entries: [] }, leftOut: [] },
         ...recipient, randomBytes,
-        executorKeyPin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({ installationPublicKey: installationKey,
+        executorKeyPin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: installationKey,
           installationXWingPublicKey: recipient.installationXWing.publicKey }) },
       });
       const answer = parseExternalActionDaemonDispatchResult(await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({

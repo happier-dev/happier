@@ -1,11 +1,10 @@
-import { installationRecipientAnswerFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
 import * as externalActionApi from './externalActionApi.js';
 import * as externalActionLimits from './externalActionLimits.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
-import tweetnacl from 'tweetnacl';
-import { signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { isApprovalDecisionReviewerBindingV1, readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { projectActionExecuteFailure, projectUnexpectedActionFailureV1 } from './actionExecutionResult.js';
@@ -197,7 +196,7 @@ it('admits an owned Workflow preview teardown through exact approval while retai
   const envelope = externalActionApi.ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: input.requestKey,
     target: { kind: 'machine', machineId: 'controller' }, input });
   const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(39));
   const installationProof = signMachineInstallationProof({ privateKey: signing.secretKey,
     payload: { version: 1, accountId: 'owner', machineId: 'controller', installationId: 'installed',
       externalActionOrigin: { homeId: input.serverId, actionId, requestId: input.requestKey,
@@ -347,7 +346,7 @@ it('preserves producer effect evidence through the closed public refusal envelop
 });
 
 it('binds a signed Workflow Role invocation to its genuine Run and exact Session without a source Session', () => {
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(38));
   const workflowActionOrigin = { runId: 'run', requestId: 'role-write', sessionAuthority: {
     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
     runDepth: 4, runOriginSessionId: 'origin', directory: '/repo', workspaceWrites: 'deny',
@@ -399,8 +398,7 @@ it('carries finite controller custody beside the unchanged guest root and keeps 
     machineId: target.enrolledMachineId, custodianAccountId: 'Alice', installationId: 'guest-installation',
     actionId: 'projects.script.run', requestId: target.origin.actionRequestId, requestEnvelopeDigest: 'a'.repeat(43),
     target: { kind: 'machine', machineId: target.enrolledMachineId } };
-  const { installationId: _named, ...wakeKeys } = installationRecipientAnswerFixture({
-    publicKey: Buffer.from('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a', 'hex') });
+  const { installationId: _named, ...wakeKeys } = installationRecipientAnswerFixture({ secretKey: installationKeyPairFixture(new Uint8Array(32).fill(43)).secretKey });
   const authorization = { v: 1, token: 'original-home-root', binding,
     requesterAccountContext: { kind: 'installation_sealed_v1', installationId: binding.installationId, ciphertext: 'guest-box' },
     managedFiniteWake: { target, ...wakeKeys,
@@ -450,7 +448,7 @@ it('carries closed handoff admission through sealed root and exact Home-root con
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.parse(child)).toEqual(child);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...child,
     sessionActionOrigin: origin, sessionActionSource: rootAuthorization.binding.sessionActionSource,
-    installationProof: { version: 1, algorithm: 'ed25519', signature: 'a'.repeat(86) } }).success).toBe(false);
+    installationProof: { version: 1, algorithm: 'ml-dsa-65', signature: 'a'.repeat(4_412) } }).success).toBe(false);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...child,
     envelope: { ...child.envelope, handoffAdmission: { ...admission, sessionId: 'substituted-session' } } }).success).toBe(false);
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.safeParse({ ...child,
@@ -505,7 +503,7 @@ it('retains authenticated Session origin as automation authority and requires it
     requestId: 'different-origin-request' }).success).toBe(false);
   const request = { v: 1, machineId: 'controller', envelope: { v: 1, requestId: 'original-request', target: binding.target, input: {} },
     sessionActionOrigin: origin, sessionActionSource: binding.sessionActionSource,
-    installationProof: { version: 1, algorithm: 'ed25519', signature: 'a'.repeat(86) } };
+    installationProof: { version: 1, algorithm: 'ml-dsa-65', signature: 'a'.repeat(4_412) } };
   expect(externalActionApi.ExternalActionExecutionAuthorizationRequestV1Schema.parse(request)).toEqual(request);
   const visualRequest = { ...request, machineId: binding.sessionActionSource.machineId,
     envelope: { ...request.envelope, target: { kind: 'session', sessionId: origin.caller.sessionId } } };
@@ -539,7 +537,7 @@ it.each([
     sourceTurnId: 'turn', callerPermissionMode: 'safe-yolo', workspaceWrites: 'deny', requestId });
   const sessionActionSource = { machineId: 'source-machine', installationId: 'source-installation' };
   const machineId = 'receiver-machine';
-  const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const signing = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const signedRequest = (target: externalActionApi.ExternalActionTargetV1, routedAction: string = actionId) => {
     const envelope = externalActionApi.ExternalActionRequestEnvelopeSchema.parse({
       v: 1, requestId, target, input: { sessionId: 'affected-session' },

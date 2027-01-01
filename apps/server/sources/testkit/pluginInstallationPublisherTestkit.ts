@@ -1,3 +1,4 @@
+import { deriveMachineInstallationMlDsa65PublicKey, signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { createHash } from "node:crypto";
 import tweetnacl from "tweetnacl";
 import {
@@ -31,7 +32,7 @@ export function createSignedPluginInstallationPublisherHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: "ed25519-machine-installation-v1" as const,
+        alg: "ml-dsa-65-machine-installation-v1" as const,
         machineId: params.machineId,
         installationId: params.installationId,
         issuedAt: params.issuedAt ?? Date.now(),
@@ -60,7 +61,7 @@ export function createSignedPluginInstallationPublisherHeader(params: Readonly<{
         proof: {
             ...proof,
             signatureBase64Url: Buffer.from(
-                tweetnacl.sign.detached(signingInput, params.keyPair.secretKey),
+                signMachineInstallationMessage(signingInput, params.keyPair.secretKey),
             ).toString("base64url"),
         },
     });
@@ -72,15 +73,13 @@ export async function createTrustedMachineInstallation(params: Readonly<{
     installationId: string;
     keyPair: tweetnacl.SignKeyPair;
 }>): Promise<void> {
-    const installationPublicKey = new Uint8Array(tweetnacl.sign.publicKeyLength);
-    installationPublicKey.set(params.keyPair.publicKey);
     await db.machine.create({
         data: {
             id: params.machineId,
             accountId: params.accountId,
             metadata: "{}",
             installationId: params.installationId,
-            installationPublicKey,
+            installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(params.keyPair.secretKey)),
         },
     });
 }

@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -1894,7 +1896,7 @@ it.skipIf(process.platform !== 'linux').each([
 ] as const)(
   'captures a %s handoff copy at the TARGET owner (%s)', async (role, scenario) => {
   executionBoundary.member = role === 'use';
-  const sourceKey = tweetnacl.sign.keyPair();
+  const sourceKey = installationKeyPairFixture();
   const setup: Awaited<ReturnType<typeof createRequesterWorkspaceSyncFixture>> = await createRequesterWorkspaceSyncFixture({ role, socketIo,
     readHomePost: async (_url, body) => {
       const mint = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
@@ -2196,7 +2198,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
     role: 'manage' as const, encryptionMode: 'plain' as const };
   const receivingAdmission = { ...receiver, actorAccountId: 'member-a', custodianAccountId: 'requester',
     role: 'use' as const, encryptionMode: 'plain' as const };
-  const sourceRecipient = { ...writer, ...installationRecipientFixture(tweetnacl.sign.keyPair(), writer.installationId) };
+  const sourceRecipient = { ...writer, ...installationRecipientFixture(installationKeyPairFixture(), writer.installationId) };
   const receivingRecipient = await readOwnInstallationRecipient(installed.installation);
   const target = { kind: 'machine' as const, machineId: receiver.machineId };
   const input = OpenProjectInputV1Schema.parse({ serverId: home, machineId: receiver.machineId,
@@ -2217,7 +2219,7 @@ it.skipIf(process.platform !== 'linux')('disposes a prepared Restricted Project 
       } }),
       ...receivingRecipient, randomBytes: tweetnacl.randomBytes, purpose: { kind: 'external_action' },
       restrictedProjectCopy: { request: input, rows: { workspaceRefs: [sourceRef, targetRef] },
-        receivingInstallation: { ...receiver, installationPublicKey: installed.installation.publicKey,
+        receivingInstallation: { ...receiver, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed.installation),
           installationXWingPublicKey: Buffer.from(receivingRecipient.installationXWing.publicKey).toString('base64url') },
         source: sourceRecipient },
     });

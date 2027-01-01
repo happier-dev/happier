@@ -18,7 +18,7 @@ const manualRentalCompletion = {
 export const BrokerRentalManualCompletionV1Schema = z.union([
     z.strictObject({ ...manualRentalCompletion, registration: ManagedSealedBootstrapRegistrationV1Schema }),
     z.strictObject({ ...manualRentalCompletion, resumeStart: z.pick(ManagedSealedBootstrapRegistrationV1Schema, {
-        machineId: true, installationId: true, installationEd25519Pk: true, installationXWingPk: true,
+        machineId: true, installationId: true, installationMlDsa65Pk: true, installationXWingPk: true,
     }) }),
 ]);
 export type BrokerRentalManualCompletionV1 = z.output<typeof BrokerRentalManualCompletionV1Schema>;

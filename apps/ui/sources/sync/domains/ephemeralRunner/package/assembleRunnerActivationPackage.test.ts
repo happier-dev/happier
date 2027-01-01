@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js';
@@ -8,7 +10,6 @@ import { readRunnerActivationExportFile, type RunnerActivationCustody } from '..
 import { RunnerActivationBindingV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerArtifactArchiveMetadataV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import tweetnacl from 'tweetnacl';
-import { signMachineInstallationProof} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -159,12 +160,12 @@ describe('creator-local Runner package assembly', () => {
         try {
             const { custody } = input;
             const secret = await readRunnerActivationSigningKey(custody.scope, custody.key);
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const payload = {
                 v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding: custody.binding,
                 installation: {
                     installationId: 'fixture-installation',
-                    publicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                     installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({ payload: {
                         version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'fixture-installation', machineId: custody.binding.machineId,

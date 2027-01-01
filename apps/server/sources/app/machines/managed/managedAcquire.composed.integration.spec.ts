@@ -1,3 +1,7 @@
+import { machineRegistrationKeys } from "../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1, createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { io as connect } from 'socket.io-client';
 import { startSocket } from '@/app/api/socket';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -51,7 +55,7 @@ import { buildManagedConfigurationFactsV1, ManagedConfigurationFactsV1Schema } f
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { createActionExecutor, ManagedAcquireInputV1Schema, PluginManifestV2Schema, signMachineInstallationProof, createManagedPolicyCensusProofV1, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, ManagedWakeTargetV1Schema, type ActionExecutorDeps, type ManagedCommittedIdleEvidenceV1 } from "@happier-dev/protocol";
+import { createActionExecutor, ManagedAcquireInputV1Schema, PluginManifestV2Schema, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, ManagedWakeTargetV1Schema, type ActionExecutorDeps, type ManagedCommittedIdleEvidenceV1 } from "@happier-dev/protocol";
 import tweetnacl from 'tweetnacl';
 import { defineProtocolObject, defineProtocolString } from "@happier-dev/protocol/plugins/actions/protocol-composable-schema";
 import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliationSchemas, MachineProvisionerCheckResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from "@happier-dev/protocol/plugins/contributions/machineProvisioners";
@@ -101,11 +105,11 @@ describe("managed acquisition durable authority", () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'workspace-controller', platform: 'linux' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: keys.publicKey } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: keys.publicKey } });
         const controller = { machineId: host.id, installationId: host.installationId! };
         const provider = { pluginId: 'fixture.opaque', localId: 'vm' };
         const launch = { provider, schemaVersion: 1, name: 'Guest', choices: {} };
@@ -141,7 +145,7 @@ describe("managed acquisition durable authority", () => {
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: host.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
         expect((await submit({ ...correlation, expectedIntentRevision: 2 })).statusCode).toBe(403);
-        expect((await submit(correlation, tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(403);
+        expect((await submit(correlation, installationKeyPairFixture().secretKey)).statusCode).toBe(403);
         expect((await submit(correlation, keys.secretKey, { ...body, requesterAccountId: owner.id })).statusCode).toBe(403);
         expect((await read()).admittedInput).toEqual({ acquisitionMode: 'resource-bound' });
         const accepted = await submit();
@@ -153,9 +157,9 @@ describe("managed acquisition durable authority", () => {
     it.each([false, true])('publishes a signed Project stopped observation for a bound guest (opaque=%s)', async opaque => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id, metadata: '{}',
-            installationId: crypto.randomUUID(), installationPublicKey: Buffer.from(keys.publicKey).toString('base64') } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64') } });
         const controller = { machineId: host.id, installationId: host.installationId! };
         const provider = { pluginId: 'fixture.opaque', localId: 'vm' };
         const launch = { provider, schemaVersion: 1, name: 'Guest', choices: {} };
@@ -214,10 +218,10 @@ describe("managed acquisition durable authority", () => {
                 expect(projected.machine.resource).toEqual(resource);
             }
             expect((await readPolicyContext(purpose, !opaque)).statusCode).toBe(403);
-            expect((await readPolicyContext(purpose, opaque, tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(403);
+            expect((await readPolicyContext(purpose, opaque, installationKeyPairFixture().secretKey)).statusCode).toBe(403);
         }
         expect((await submit(99, { ...correlation, expectedIntentRevision: 2 })).statusCode).toBe(403);
-        expect((await submit(99, correlation, tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(403);
+        expect((await submit(99, correlation, installationKeyPairFixture().secretKey)).statusCode).toBe(403);
         expect((await submit(9)).statusCode).toBe(200);
         expect(await read()).toMatchObject({ observation: { power: 'running', observedAt: 10 },
             admittedInput: { submittedEffect: { intent: 'start' } } });
@@ -258,9 +262,9 @@ describe("managed acquisition durable authority", () => {
     it.each(['bound', 'may-exist'] as const)('lets only the current controller settle an opaque preset canceled after allocation (%s)', async allocation => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const host = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id, metadata: '{}',
-            installationId: crypto.randomUUID(), installationPublicKey: Buffer.from(keys.publicKey).toString('base64') } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64') } });
         const controller = { machineId: host.id, installationId: host.installationId! };
         const provider = { pluginId: 'fixture.opaque', localId: 'vm' };
         const launch = { provider, schemaVersion: 1, name: 'Allocated guest', choices: {} };
@@ -931,10 +935,10 @@ describe("managed acquisition durable authority", () => {
     it('projects only Home-admitted retention continuations, preserving manual rows in the census', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: crypto.randomUUID(), installationId: crypto.randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: '{}',
-            installationId: controller.installationId, installationPublicKey: keys.publicKey } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: keys.publicKey } });
         const provider = { pluginId: 'fixture.compute', localId: 'vm' };
         const expected: Array<{ managedId: string; requestId: string }> = [];
         const ids: string[] = [];
@@ -977,10 +981,10 @@ describe("managed acquisition durable authority", () => {
     it('includes canceled pending native cleanup in the current controller census before Machine binding', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const account = await db.account.create({ data: { publicKey: 'pending-cleanup-census' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: 'pending-census-controller', installationId: 'pending-census-installation' };
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: 'ciphertext',
-            installationId: controller.installationId, installationPublicKey: Buffer.from(keys.publicKey) } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const provider = { pluginId: 'fixture.pending', localId: 'compute' };
         const nativeOperationRef = { contributionRef: provider, schemaVersion: 1, value: { id: 'proven-owned-partial' } };
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
@@ -1088,9 +1092,9 @@ describe("managed acquisition durable authority", () => {
             ...(compute ? {} : { devcontainerObservation }) };
         await submitManagedAcquire(original);
         await reportManagedAcquire({ ...original, result: { kind: "bound", resource }, bootstrapInstalled: true });
-        const oldGuestKeys = tweetnacl.sign.keyPair();
+        const oldGuestKeys = installationKeyPairFixture();
         const oldGuest = await db.machine.create({ data: { id: `managed-rebuild-old-guest-${fixtureSuffix}`, accountId: enrollmentAccount.id, metadata: machineMetadata, dataEncryptionKey: machineDataKey,
-            installationId: `old-installation-${fixtureSuffix}`, installationPublicKey: Buffer.from(oldGuestKeys.publicKey) } });
+            installationId: `old-installation-${fixtureSuffix}`, installationMlDsa65PublicKey: Buffer.from(oldGuestKeys.publicKey) } });
         await inTx(tx => linkManagedEnrollmentInTx(tx, { ...original, resource }, enrollmentAccount.id, oldGuest.id));
         const registrationApp = fastify().withTypeProvider<ZodTypeProvider>();
         registrationApp.setValidatorCompiler(validatorCompiler);
@@ -1107,8 +1111,8 @@ describe("managed acquisition durable authority", () => {
         const retainedRegistration = {
             id: oldGuest.id, metadata: oldGuest.metadata,
             ...(machineDataKey ? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : {}),
-            installationId: oldGuest.installationId!, installationPublicKey: Buffer.from(oldGuestKeys.publicKey).toString('base64url'),
-            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: oldGuest.id,
+            installationId: oldGuest.installationId!, ...machineRegistrationKeys(oldGuestKeys),
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(oldGuestKeys), machineId: oldGuest.id,
                 installationId: oldGuest.installationId!, accountId: enrollmentAccount.id }, privateKey: oldGuestKeys.secretKey }),
         };
         const originalReconnect = await registrationApp.inject({ method: 'POST', url: '/v1/machines', headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(), payload: retainedRegistration });
@@ -1220,10 +1224,10 @@ describe("managed acquisition durable authority", () => {
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: decoy.machine.id } })).toMatchObject({ enrolledMachineId: null });
         await expect(inTx(tx => requireManagedEnrollmentInTx(tx, { ...original, resource }, account.id))).rejects.toMatchObject({ code: "intent_changed" });
         if (!sameRebuildAdmission) await expect(inTx(tx => requireManagedEnrollmentInTx(tx, { ...current, resource: replacement }, account.id))).rejects.toMatchObject({ code: "request_conflict" });
-        const newGuestKeys = installation === 'retained' ? oldGuestKeys : tweetnacl.sign.keyPair();
+        const newGuestKeys = installation === 'retained' ? oldGuestKeys : installationKeyPairFixture();
         const enrolledGuest = installation === 'retained' ? oldGuest : {
             id: `managed-rebuild-new-guest-${fixtureSuffix}`, accountId: enrollmentAccount.id, metadata: machineMetadata,
-            installationId: `new-installation-${fixtureSuffix}`, installationPublicKey: Buffer.from(newGuestKeys.publicKey),
+            installationId: `new-installation-${fixtureSuffix}`, installationMlDsa65PublicKey: Buffer.from(newGuestKeys.publicKey),
         };
         let racedCreate = false;
         if (installation === 'fresh') {
@@ -1249,8 +1253,8 @@ describe("managed acquisition durable authority", () => {
         const protectedRegistration = {
             id: enrolledGuest.id, metadata: enrolledGuest.metadata,
             ...(machineDataKey ? { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } : {}),
-            installationId: enrolledGuest.installationId!, installationPublicKey: Buffer.from(newGuestKeys.publicKey).toString('base64url'),
-            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: enrolledGuest.id,
+            installationId: enrolledGuest.installationId!, ...machineRegistrationKeys(newGuestKeys),
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(newGuestKeys), machineId: enrolledGuest.id,
                 installationId: enrolledGuest.installationId!, accountId: enrollmentAccount.id }, privateKey: newGuestKeys.secretKey }),
             managedEnrollment: { ...current, expectedIntentRevision: enrollmentRevision, requestId: enrollmentRequestId, resource: replacement },
         };
@@ -1258,14 +1262,14 @@ describe("managed acquisition durable authority", () => {
         expect(protectedReconnect.statusCode, protectedReconnect.body).toBe(200);
         expect(protectedReconnect.json()).toMatchObject({ machine: { id: enrolledGuest.id,
             installationId: enrolledGuest.installationId,
-            installationPublicKey: Buffer.from(newGuestKeys.publicKey).toString('base64'),
+            installationMlDsa65PublicKey: Buffer.from(newGuestKeys.publicKey).toString('base64url'),
             devcontainerChild: { relation: { managedMachineId: created.machine.id }, observation: replacement.devcontainerObservation } } });
         expect(racedCreate).toBe(installation === 'fresh');
         const adoptedGuest = await db.machine.findUniqueOrThrow({ where: { id: enrolledGuest.id } });
         expect(adoptedGuest.installationId).toBe(enrolledGuest.installationId);
-        expect(adoptedGuest.installationPublicKey).not.toBeNull();
-        if (!adoptedGuest.installationPublicKey) throw new Error('Committed installation proof must retain its public key');
-        expect(Buffer.from(adoptedGuest.installationPublicKey)).toEqual(Buffer.from(newGuestKeys.publicKey));
+        expect(adoptedGuest.installationMlDsa65PublicKey).not.toBeNull();
+        if (!adoptedGuest.installationMlDsa65PublicKey) throw new Error('Committed installation proof must retain its public key');
+        expect(Buffer.from(adoptedGuest.installationMlDsa65PublicKey)).toEqual(Buffer.from(newGuestKeys.publicKey));
         expect((await getManagedMachine({ actorAccountId: account.id, input: { homeId, managedId: created.machine.id } })).enrolledMachineId).toBe(enrolledGuest.id);
         expect(await db.managedMachine.count({ where: { id: created.machine.id } })).toBe(1);
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ metadata: sessionMetadata });
@@ -1281,12 +1285,12 @@ describe("managed acquisition durable authority", () => {
         if (installation === 'fresh' && (settlementAdmission === 'new-policy' || plain)) {
             const ordinaryOld = await db.machine.create({ data: {
                 accountId: account.id, metadata: machineMetadata, dataEncryptionKey: machineDataKey, active: false, accessClass: 'full',
-                id: `ordinary-predecessor-${fixtureSuffix}`, installationId: `ordinary-predecessor-${fixtureSuffix}`, installationPublicKey: oldGuestKeys.publicKey,
+                id: `ordinary-predecessor-${fixtureSuffix}`, installationId: `ordinary-predecessor-${fixtureSuffix}`, installationMlDsa65PublicKey: oldGuestKeys.publicKey,
             } });
-            const ordinarySuccessorKeys = tweetnacl.sign.keyPair();
+            const ordinarySuccessorKeys = installationKeyPairFixture();
             const ordinarySuccessor = await db.machine.create({ data: {
                 accountId: account.id, metadata: machineMetadata, dataEncryptionKey: machineDataKey, active: true, accessClass: 'full',
-                id: `ordinary-successor-${fixtureSuffix}`, installationId: `ordinary-successor-${fixtureSuffix}`, installationPublicKey: ordinarySuccessorKeys.publicKey,
+                id: `ordinary-successor-${fixtureSuffix}`, installationId: `ordinary-successor-${fixtureSuffix}`, installationMlDsa65PublicKey: ordinarySuccessorKeys.publicKey,
             } });
             const ordinarySession = await db.session.create({ data: {
                 accountId: account.id, tag: 'ordinary-session', metadata: historicalMetadata(ordinaryOld.id), encryptionMode,
@@ -1334,7 +1338,7 @@ describe("managed acquisition durable authority", () => {
                 const receiver = connect(serverUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
                     reconnection: false, auth: { token: daemonToken, clientType: 'machine-scoped',
                         machineId: machine.id, runtimeId: 'replacement-probe', startupSource: 'manual', serviceManaged: false,
-                        installationId, installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                        installationId,
                         installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: machine.id,
                             installationId, accountId: account.id }, privateKey: keys.secretKey }),
                         ...currentAccountStoredContentCompatibilitySocketAuth,
@@ -1674,9 +1678,9 @@ describe("managed acquisition durable authority", () => {
         const homeId = `srv_${"a".repeat(32)}`;
         const account = await db.account.create({ data: { publicKey: `managed-${suffix}-admission` } });
         const controller = { machineId: `managed-${suffix}-controller`, installationId: `${suffix}-installation` };
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: "ciphertext", installationId: controller.installationId,
-            installationPublicKey: Buffer.from(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1) } });
+            installationMlDsa65PublicKey: Buffer.from(controllerKeys.publicKey), pluginMaterializationRevision: BigInt(1) } });
         const launch = defineProtocolObject({ image: defineProtocolString({ minLength: 1 }) }, { policy: "closed" });
         const native = defineProtocolObject({ id: defineProtocolString({ minLength: 1 }) }, { policy: "closed" });
         const roles = defineMachineProvisionerSchemas({ launch, resource: native });
@@ -1794,9 +1798,9 @@ describe("managed acquisition durable authority", () => {
     it('enforces requester-owned idle proof while retaining custodian native policy authority', async () => {
         const { account: custodian, homeId, controller, input } = await createManagedComputeFixture('requester-retention');
         const requester = await db.account.create({ data: { publicKey: 'requester-retention-key' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const guest = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: requester.id,
-            metadata: 'ciphertext', installationId: crypto.randomUUID(), installationPublicKey: keys.publicKey } });
+            metadata: 'ciphertext', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: keys.publicKey } });
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'requester-retention-native' } };
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
@@ -1882,13 +1886,13 @@ describe("managed acquisition durable authority", () => {
             payload: { ...correlation, resource } });
         expect(enrollmentContext.statusCode, enrollmentContext.body).toBe(200);
         expect(enrollmentContext.json()).toMatchObject({ machine: { enrollmentAccountId: requester.id } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = `requester-enrolled-guest-${state}`;
         const installationId = `requester-enrolled-installation-${state}`;
         const register = () => app.inject({ method: 'POST', url: '/v1/machines', payload: {
             id: machineId, metadata: 'ciphertext', installationId,
-            installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
-            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId, installationId,
+            ...machineRegistrationKeys(keys),
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(keys), machineId, installationId,
                 accountId: enrollingAccountId }, privateKey: keys.secretKey }),
             managedEnrollment: { ...correlation, resource },
         } });
@@ -2112,12 +2116,12 @@ describe("managed acquisition durable authority", () => {
         const leaked = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/enrollment-context', payload: wrongShape });
         expect(leaked.statusCode, leaked.body).toBe(409);
         expect(leaked.json()).toMatchObject({ code: 'invalid_request' });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = `identity-${kind}-guest`;
         const register = (id: string, managedEnrollment: typeof correlation) => app.inject({ method: 'POST', url: '/v1/machines', payload: {
             id, metadata: 'ciphertext', installationId: `${id}-installation`,
-            installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
-            installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: id, installationId: `${id}-installation`,
+            ...machineRegistrationKeys(keys),
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(keys), machineId: id, installationId: `${id}-installation`,
                 accountId: enrollingAccount.id }, privateKey: keys.secretKey }), managedEnrollment,
         } });
         const refusedRegistration = await register(machineId, wrongShape);
@@ -2713,9 +2717,9 @@ describe("managed acquisition durable authority", () => {
         } });
 
         const destination = { machineId: `${suffix}-destination`, installationId: `${suffix}-destination-installation` };
-        const destinationKeys = tweetnacl.sign.keyPair();
+        const destinationKeys = installationKeyPairFixture();
         await db.machine.create({ data: { id: destination.machineId, accountId: account.id, metadata: 'ciphertext', active: true,
-            installationId: destination.installationId, installationPublicKey: destinationKeys.publicKey, pluginMaterializationRevision: BigInt(1) } });
+            installationId: destination.installationId, installationMlDsa65PublicKey: destinationKeys.publicKey, pluginMaterializationRevision: BigInt(1) } });
         await db.pluginMachineMaterialization.create({ data: { accountId: account.id, serverIdentityId: homeId,
             machineId: destination.machineId, materializationId: destination.installationId, pluginId: manifest.id,
             version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
@@ -2915,10 +2919,10 @@ describe("managed acquisition durable authority", () => {
 
     it('authenticates policy follow-ups after guest retirement without accepting a user Action request', async () => {
         const { homeId, account, controller, controllerKeys, input } = await createManagedComputeFixture('admitted-policy');
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = { machineId: 'admitted-policy-guest', installationId: 'admitted-policy-installation' };
         await db.machine.create({ data: { id: guest.machineId, accountId: account.id, metadata: 'ciphertext',
-            installationId: guest.installationId, installationPublicKey: Buffer.from(guestKeys.publicKey) } });
+            installationId: guest.installationId, installationMlDsa65PublicKey: Buffer.from(guestKeys.publicKey) } });
         const resource = { contributionRef: input.selection.launch.provider, schemaVersion: 1, value: { id: 'paid-resource' } };
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
@@ -2965,7 +2969,7 @@ describe("managed acquisition durable authority", () => {
             const otherRequest = { ...correlation, requestId: 'not-admitted' };
             expect((await app.inject({ method: 'POST', url: path, payload: otherRequest, headers: headersFor(otherRequest) })).statusCode).toBe(409);
             expect((await app.inject({ method: 'POST', url: path, payload: correlation,
-                headers: headersFor(correlation, tweetnacl.sign.keyPair().secretKey) })).statusCode).toBe(403);
+                headers: headersFor(correlation, installationKeyPairFixture().secretKey) })).statusCode).toBe(403);
             actor = 'another-account';
             expect((await app.inject({ method: 'POST', url: path, payload: correlation, headers: headersFor(correlation) })).statusCode).toBe(403);
             await expect(admitManagedPolicy({ custodianAccountId: account.id, input: { ...correlation,
@@ -3414,9 +3418,9 @@ describe("managed acquisition durable authority", () => {
             authentication: createPresentUserSessionAccessAuthentication() })).resolves.toMatchObject({ ok: true, outcome: 'removed' });
         expect(await census(destination)).toEqual({ targets: [] });
 
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guest = { machineId: 'policy-guest', installationId: 'policy-guest-installation' };
-        await db.machine.create({ data: { id: guest.machineId, accountId: account.id, metadata: 'ciphertext', installationId: guest.installationId, installationPublicKey: Buffer.from(guestKeys.publicKey) } });
+        await db.machine.create({ data: { id: guest.machineId, accountId: account.id, metadata: 'ciphertext', installationId: guest.installationId, installationMlDsa65PublicKey: Buffer.from(guestKeys.publicKey) } });
         const policyRow = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
             admittedActionRequestId: 'policy-created', admittedInput: {}, launch: input.selection.launch,
@@ -3447,9 +3451,9 @@ describe("managed acquisition durable authority", () => {
         const suspendOnlyDeclaration = createReleaseLessDeclarationV1(suspendOnlyManifest);
         await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: account.id, pluginId: manifest.id } }, data: { releaseLessDeclaration: suspendOnlyDeclaration } });
         await db.pluginMachineMaterialization.updateMany({ where: { accountId: account.id, pluginId: manifest.id }, data: { archiveDigestSha256: suspendOnlyDeclaration.manifestDigestSha256 } });
-        const suspendGuestKeys = tweetnacl.sign.keyPair();
+        const suspendGuestKeys = installationKeyPairFixture();
         const suspendGuest = { machineId: 'policy-suspend-guest', installationId: 'policy-suspend-guest-installation' };
-        await db.machine.create({ data: { id: suspendGuest.machineId, accountId: account.id, metadata: 'ciphertext', installationId: suspendGuest.installationId, installationPublicKey: Buffer.from(suspendGuestKeys.publicKey) } });
+        await db.machine.create({ data: { id: suspendGuest.machineId, accountId: account.id, metadata: 'ciphertext', installationId: suspendGuest.installationId, installationMlDsa65PublicKey: Buffer.from(suspendGuestKeys.publicKey) } });
         const suspendRow = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
             admittedActionRequestId: 'policy-suspend-created', admittedInput: {}, launch: input.selection.launch,
@@ -3692,9 +3696,9 @@ describe("managed acquisition durable authority", () => {
         const account = await db.account.create({ data: { publicKey: 'managed-retired-guest-currentness' } });
         const controller = { machineId: 'managed-retired-controller', installationId: 'retired-controller-installation' };
         const guest = { machineId: 'managed-retired-guest', installationId: 'retired-guest-installation' };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id, metadata: 'ciphertext', installationId: controller.installationId } });
-        await db.machine.create({ data: { id: guest.machineId, accountId: account.id, metadata: 'ciphertext', installationId: guest.installationId, installationPublicKey: Buffer.from(keys.publicKey) } });
+        await db.machine.create({ data: { id: guest.machineId, accountId: account.id, metadata: 'ciphertext', installationId: guest.installationId, installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const row = await db.managedMachine.create({ data: { homeId, custodianAccountId: account.id,
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
             enrolledMachineId: guest.machineId, admittedActionRequestId: 'retired-guest-purchase', admittedInput: {},

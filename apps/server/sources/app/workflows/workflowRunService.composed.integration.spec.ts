@@ -1,3 +1,5 @@
+import { signExternalActionMachineRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { WorkflowRunUpdateNotificationV1Schema } from "@happier-dev/protocol/activity/webhookPayload";
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { serializeFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -58,7 +60,6 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     computeExternalActionRequestEnvelopeDigestV1,
     encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
 } from "@happier-dev/protocol/actions";
 
 import { REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
@@ -426,15 +427,15 @@ describe("workflowRunService (integration)", () => {
 
     it('reports an installed Automation recipient refusal on signed get and never reclaims the Run', async () => {
         const seeded = await seed();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture(), accountSigning = tweetnacl.sign.keyPair();
         const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         await db.account.update({ where: { id: seeded.accountId }, data: {
-            publicKey: Buffer.from(keyPair.publicKey).toString('hex'), encryptionMode: 'e2ee', contentPublicKey,
-            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: keyPair.secretKey, contentPublicKey }),
+            publicKey: Buffer.from(accountSigning.publicKey).toString('hex'), encryptionMode: 'e2ee', contentPublicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: accountSigning.secretKey, contentPublicKey }),
         } });
         const installationId = await readMachineInstallationId(seeded.machineId);
         await db.machine.update({ where: { id: seeded.machineId }, data: {
-            installationPublicKey: new Uint8Array(keyPair.publicKey), active: true,
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), active: true,
         } });
         const automation = await db.automation.create({ data: { accountId: seeded.accountId,
             name: 'Installed Automation', targetType: null, templateCiphertext: '{}' } });
@@ -529,11 +530,11 @@ describe("workflowRunService (integration)", () => {
         const { scenario, mode, rootKind } = example;
         const { registerWorkflowRunStorageRoutes } = await import("@/app/api/routes/automations/registerWorkflowRunStorageRoutes");
         const owner = await seed();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const { machineId } = owner;
         const installationId = await readMachineInstallationId(machineId);
         await db.machine.update({ where: { id: machineId }, data: {
-            installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
         } });
         const grantAccess = async (accountId: string) => {
             const grant = { actorAccountId: owner.accountId, machineId, principal: { kind: "account" as const, accountId } };
@@ -622,7 +623,7 @@ describe("workflowRunService (integration)", () => {
         const guestInstallationId = await readMachineInstallationId(guest.machineId);
         for (const machineId of [custodian.machineId, guest.machineId]) {
             await db.machine.update({ where: { id: machineId }, data: {
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             } });
         }
         await makeShareEligibleForTest(custodian.accountId, guest.accountId);
@@ -661,7 +662,7 @@ describe("workflowRunService (integration)", () => {
         const guest = await seed();
         const installationId = await readMachineInstallationId(owner.machineId);
         await db.machine.update({ where: { id: owner.machineId }, data: {
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         } });
         await makeShareEligibleForTest(owner.accountId, guest.accountId);
         await inTx(tx => setMachineAccessGrantInTx(tx, {
@@ -703,7 +704,7 @@ describe("workflowRunService (integration)", () => {
         content.set(nonce);
         content.set(encrypted, nonce.length);
         await db.machine.update({ where: { id: machineId }, data: {
-            ...(shape !== 'encrypted_installed' ? { installationId: null, installationPublicKey: null } : {}),
+            ...(shape !== 'encrypted_installed' ? { installationId: null, installationMlDsa65PublicKey: null } : {}),
             ...(shape !== 'plain_uninstalled' ? { metadata: privacyKit.encodeBase64(content), dataEncryptionKey: null } : {}),
         } });
     }
@@ -799,13 +800,13 @@ describe("workflowRunService (integration)", () => {
         const guest = await seed();
         const otherHost = await seed();
         await db.machine.update({ where: { id: otherHost.machineId }, data: { accountId: seeded.accountId } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = randomUUID();
-        const otherKeyPair = tweetnacl.sign.keyPair();
+        const otherKeyPair = installationKeyPairFixture();
         const otherInstallationId = randomUUID();
         for (const [host, id, keys] of [[seeded, installationId, keyPair], [otherHost, otherInstallationId, otherKeyPair]] as const) {
             await db.machine.update({ where: { id: host.machineId }, data: { installationId: id,
-                installationPublicKey: new Uint8Array(keys.publicKey) } });
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         }
         await makeShareEligibleForTest(seeded.accountId, guest.accountId);
         await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: seeded.accountId, machineId: seeded.machineId,
@@ -967,9 +968,9 @@ describe("workflowRunService (integration)", () => {
         const custodian = await seed();
         const guest = await seed();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.update({ where: { id: custodian.machineId }, data: { installationId,
-            installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         await makeShareEligibleForTest(custodian.accountId, guest.accountId);
         const grant = { actorAccountId: custodian.accountId, machineId: custodian.machineId,
             principal: { kind: 'account', accountId: guest.accountId } } as const;
@@ -1005,7 +1006,7 @@ describe("workflowRunService (integration)", () => {
             keyPair: keys, machineId: custodian.machineId, installationId, path, body, nonce: randomUUID() });
         try {
             const wrong = await requester.app.inject({ method: 'POST', url: path, payload: body,
-                headers: { ...requester.headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signed(tweetnacl.sign.keyPair()) } });
+                headers: { ...requester.headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signed(installationKeyPairFixture()) } });
             expect(wrong.statusCode).toBe(401);
             const hostOnly = await host.app.inject({ method: 'POST', url: path, payload: body,
                 headers: { ...host.headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signed(keyPair) } });
@@ -1045,12 +1046,12 @@ describe("workflowRunService (integration)", () => {
         const custodian = await seed();
         const otherHost = await seed();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const otherInstallationId = randomUUID();
-        const otherKeyPair = tweetnacl.sign.keyPair();
+        const otherKeyPair = installationKeyPairFixture();
         for (const [host, id, keys] of [[custodian, installationId, keyPair], [otherHost, otherInstallationId, otherKeyPair]] as const) {
             await db.machine.update({ where: { id: host.machineId }, data: { installationId: id,
-                installationPublicKey: new Uint8Array(keys.publicKey) } });
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
             await makeShareEligibleForTest(host.accountId, guest.accountId);
             await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: host.accountId, machineId: host.machineId,
                 principal: { kind: "account", accountId: guest.accountId }, level: "view" }));
@@ -1277,9 +1278,9 @@ describe("workflowRunService (integration)", () => {
     it('starts an ordinary owner Run on its own Machine after the signed missing-Run preflight', async () => {
         const seeded = await seed();
         const installationId = await readMachineInstallationId(seeded.machineId);
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.update({ where: { id: seeded.machineId }, data: {
-            installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
         } });
         const runId = randomUUID();
         const path = '/v3/automations/runs/workflow-storage';
@@ -1861,10 +1862,10 @@ describe("workflowRunService (integration)", () => {
         await expect(resolveAutomationWorkflowAcceptedSnapshotOwner({ ...request, originSessionId: undefined }))
             .rejects.toMatchObject({ code: "currentness_conflict" });
         const { app, headers } = await createReviewStorageApp(seeded.accountId);
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = await readMachineInstallationId(seeded.machineId);
         await db.machine.update({ where: { id: seeded.machineId }, data: { installationId,
-            installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const path = "/v3/automations/runs/workflow-storage";
         const { accountId: _accountId, machineId, ...resolveInput } = request;
         const body = { operation: "accepted-snapshot.resolve", publisherMachineId: machineId, ...resolveInput };
@@ -2076,8 +2077,8 @@ describe("workflowRunService (integration)", () => {
         const seeded = await seed();
         const { accountId, machineId } = seeded;
         const installationId = await readMachineInstallationId(machineId);
-        const keyPair = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const keyPair = installationKeyPairFixture();
+        await db.machine.update({ where: { id: machineId }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const accountWitness = await accountCurrentness(accountId);
         const prepareRequest = async () => {
             if (operation === "admit") {
@@ -2574,14 +2575,14 @@ describe("workflowRunService (integration)", () => {
             invocationId: seeded.invocationId, invocationAttempt: "0", expectedContentRevision: "1",
             accountCurrentness: await accountCurrentness(seeded.accountId), contentEnvelope: seeded.fact.contentEnvelope };
         const { auth } = await import("@/app/auth/auth");
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = await readMachineInstallationId(seeded.machineId);
         const actionId = "workflow.run.invocations.complete_review";
         const target = { kind: "machine" as const, machineId: seeded.machineId };
         const envelope = { v: 1 as const, requestId: randomUUID(), target,
             input: { runId: seeded.runId, invocationId: seeded.invocationId, expectedContentRevision: "1", mode: "use_result" } };
         const signedHeaders = caller === "signed_agent" ? await (async () => {
-            await db.machine.update({ where: { id: seeded.machineId }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            await db.machine.update({ where: { id: seeded.machineId }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const pat = await auth.createApiToken({ accountId: seeded.accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(seeded.accountId, "Review completion") });
             const principal = await auth.verifyPat(pat.token);
             if (!principal.ok) throw new Error("Expected current review PAT");
@@ -2637,8 +2638,8 @@ describe("workflowRunService (integration)", () => {
     it.each(["command_failed", undefined])("retains an optional failed Workflow code through authenticated storage (%s)", async (errorCode) => {
         const seeded = await seedPendingAdmission();
         const installationId = await readMachineInstallationId(seeded.machineId);
-        const keyPair = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: seeded.machineId }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        const keyPair = installationKeyPairFixture();
+        await db.machine.update({ where: { id: seeded.machineId }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const parent = await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } });
         const path = "/v3/automations/runs/workflow-storage";
         const body = { operation: "transition", publisherMachineId: seeded.machineId, runId: seeded.runId,
@@ -2747,7 +2748,7 @@ describe("workflowRunService (integration)", () => {
             import("@happier-dev/protocol/actions/actionSpecs"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
         const runId = randomUUID();
@@ -3834,7 +3835,7 @@ describe("workflowRunService (integration)", () => {
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: seeded.runId } })).toMatchObject({ state: "queued", errorCode: "stopped_by_machine_owner" });
         const installationId = await readMachineInstallationId(seeded.machineId);
         await db.machine.update({ where: { id: seeded.machineId }, data: {
-            installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const claimed = await claimAutomationRun({ ...seeded, leaseDurationMs: 60_000,
             claimRequest: { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
         expect(claimed.run?.id).toBe(seeded.runId);
@@ -3963,7 +3964,7 @@ describe("workflowRunService (integration)", () => {
         const { accountId } = privateAccount ? { accountId: privateAccount.id } : await seed();
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
         await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
             ...(privateAccount ? { metadata: "encrypted-machine-metadata", dataEncryptionKey: null } : {}) } });
@@ -4243,7 +4244,7 @@ describe("workflowRunService (integration)", () => {
             import("@happier-dev/protocol/workflows/workflowStoredContentV1"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
         const runId = randomUUID();
@@ -4417,7 +4418,7 @@ describe("workflowRunService (integration)", () => {
                 { principalKind: "account", artifactId: artifact.id, accountId: editor.accountId,
                     accessLevel: "edit", createdByAccountId: seeded.accountId },
             ] });
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const installationId = randomUUID();
             await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
             const runId = randomUUID();
@@ -4879,7 +4880,7 @@ describe("workflowRunService (integration)", () => {
             .toMatchObject({ state: "queued", revision: 2, workflowResumeRequestedRevision: 2 });
         const installationId = await readMachineInstallationId(seeded.machineId);
         await db.machine.update({ where: { id: seeded.machineId }, data: {
-            installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         } });
         const claimRequest = { machineInstallationId: installationId, nonce: randomUUID(), expiresAt: new Date(Date.now() + 60_000) };
         const claimed = await claimAutomationRun({ ...seeded, leaseDurationMs: 60_000,
@@ -4981,9 +4982,9 @@ describe("workflowRunService (integration)", () => {
             contentEnvelope,
             frontier: { expectedParentRevision: before.run.revision, checkpointEnvelope: nextCheckpoint } } as const;
         if (control === "running") {
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const installationId = await readMachineInstallationId(seeded.machineId);
-            await db.machine.update({ where: { id: seeded.machineId }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            await db.machine.update({ where: { id: seeded.machineId }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const { app, headers } = await createReviewStorageApp(seeded.accountId);
             const path = "/v3/automations/runs/workflow-storage";
             const body = { operation: "invocations.fact", publisherMachineId: seeded.machineId, runId: seeded.runId,
@@ -5020,9 +5021,9 @@ describe("workflowRunService (integration)", () => {
     it.each(["running", "pause_requested", "cancel_requested"] as const)("fences signed structural running admission with the existing input predicate (%s)", async (control) => {
         const seeded = await seedPendingAdmission();
         const { accountId, runId, rootId, machineId } = seeded;
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = await readMachineInstallationId(machineId);
-        await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        await db.machine.update({ where: { id: machineId }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const { app, headers } = await createReviewStorageApp(accountId);
         const path = "/v3/automations/runs/workflow-storage";
         const invocationId = randomUUID();
@@ -5695,10 +5696,10 @@ describe("workflowRunService (integration)", () => {
         const seeded = await seed();
         const runId = randomUUID();
         await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId }) });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = await readMachineInstallationId(seeded.machineId);
         await db.machine.update({ where: { id: seeded.machineId }, data: {
-            installationId, installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
         } });
@@ -7674,7 +7675,7 @@ describe("workflowRunService (integration)", () => {
             import("@happier-dev/protocol/workflows/workflowStoredContentV1"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
         const online = scenario !== "offline";
@@ -7846,7 +7847,7 @@ describe("workflowRunService (integration)", () => {
             import("node:child_process"), import("node:fs/promises"), import("node:os"), import("node:path"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair });
         await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
@@ -8104,7 +8105,7 @@ describe("workflowRunService (integration)", () => {
             import("../../../../cli/src/daemon/workflows/invocationRecoveryObserver"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const publisherKeys = tweetnacl.sign.keyPair();
+        const publisherKeys = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair: publisherKeys });
         const runId = randomUUID();
@@ -8191,7 +8192,7 @@ describe("workflowRunService (integration)", () => {
             import("@happier-dev/protocol/actions/operations/v1"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const publisherKeys = tweetnacl.sign.keyPair();
+        const publisherKeys = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair: publisherKeys });
         const runId = randomUUID();
@@ -8780,7 +8781,7 @@ describe("workflowRunService (integration)", () => {
                 contentEnvelope: progressEnvelope({ ...seeded, runId, id: newInvocationId, sequence: BigInt(index + 3), parentRecordId: rootId, memberOrdinal: BigInt(index), attempt: 1n, previousAttemptRecordId: previousIds[index]!, logicalInvocationRecordId: previousIds[index]! }),
             })),
         } as const;
-        const publisherKeys = tweetnacl.sign.keyPair();
+        const publisherKeys = installationKeyPairFixture();
         const installationId = randomUUID();
         const otherMachineId = randomUUID();
         await createTrustedMachineInstallation({ accountId: seeded.accountId, machineId: otherMachineId, installationId, keyPair: publisherKeys });
@@ -8889,7 +8890,7 @@ describe("workflowRunService (integration)", () => {
             import("../../../../cli/src/daemon/workflows/invocationRecoveryObserver"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const publisherKeys = tweetnacl.sign.keyPair();
+        const publisherKeys = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair: publisherKeys });
         const runId = randomUUID();
@@ -9028,7 +9029,7 @@ describe("workflowRunService (integration)", () => {
             import("@/app/auth/auth"), import("@/app/api/utils/enableAuthentication"), import("@/app/api/routes/automations/registerWorkflowRunStorageRoutes"),
         ]);
         const seeded = { ...await seed(), machineId: randomUUID() };
-        const publisherKeys = tweetnacl.sign.keyPair();
+        const publisherKeys = installationKeyPairFixture();
         const installationId = randomUUID();
         await createTrustedMachineInstallation({ ...seeded, installationId, keyPair: publisherKeys });
         const runId = randomUUID();

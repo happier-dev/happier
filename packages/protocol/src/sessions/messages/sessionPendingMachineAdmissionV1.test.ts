@@ -76,7 +76,7 @@ describe('Session Pending machine admission V1', () => {
       grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine-1', actionId: 'session.message.send',
       requestId: 'request-1', requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'session', sessionId: 'session-1' },
     } }, effectActionId: 'session.message.send', target: { kind: 'session', sessionId: 'session-1' },
-      installationId: 'installation-1', machineSignature: 'A'.repeat(86) };
+      installationId: 'installation-1', machineSignature: 'A'.repeat(4412) };
     expect(SessionPendingEnqueueByMachineRequestV1Schema.safeParse({ ...request, externalAction }).success).toBe(true);
     for (const field of ['custodianAccountId', 'installationId'] as const) {
       const { [field]: _requiredFact, ...binding } = externalAction.authorization.binding;

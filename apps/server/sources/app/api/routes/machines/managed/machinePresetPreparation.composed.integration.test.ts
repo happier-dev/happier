@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
@@ -12,7 +14,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecuti
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     sealExternalActionRequestV2, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
@@ -29,7 +31,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
     const accountId = 'prepare-owner';
     const machineId = 'prepare-machine';
     const installationId = 'prepare-installation';
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     let database: LightSqliteHarness;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
     let token: string;
@@ -42,7 +44,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
         await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
         await db.account.create({ data: { id: 'other-prepare-owner', encryptionMode: 'plain' } });
         await db.machine.create({ data: { id: machineId, accountId, installationId,
-            installationPublicKey: keys.publicKey, active: true, lastActiveAt: new Date(),
+            installationMlDsa65PublicKey: keys.publicKey, active: true, lastActiveAt: new Date(),
             metadata: encodePlainMachineStoredContent({ host: 'Prepare host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/prepare', happyHomeDir: '/home/prepare/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -207,7 +209,7 @@ describe('Prepare original admission through preset HTTP and storage', () => {
             expect((await signed(authorization, '/v1/machines/presets/get', body)).statusCode).toBe(401);
         }
         expect((await signed(authorization, '/v1/machines/presets/get', { homeId, id: 'confined' },
-            nacl.sign.keyPair().secretKey)).statusCode).toBe(401);
+            installationKeyPairFixture().secretKey)).statusCode).toBe(401);
         expect((await signed(authorization, '/v1/machines/presets/get', { homeId, id: 'confined' }, keys.secretKey,
             { kind: 'machine', machineId: 'another-machine' })).statusCode).toBe(401);
         expect((await signed(authorization, '/v1/machines/presets/get', { homeId, id: 'confined' }, keys.secretKey,

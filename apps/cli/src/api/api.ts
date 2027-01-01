@@ -269,7 +269,7 @@ export type MachineCarrierPublication = Readonly<{
   access: PublishedMachineRow['access'];
   operationProtocolCapabilities: PublishedMachineRow['operationProtocolCapabilities'];
   operationProtocolCapabilitiesRevision: PublishedMachineRow['operationProtocolCapabilitiesRevision'];
-  installation?: Pick<PublishedMachineRow, 'installationId' | 'installationPublicKey' | 'installationXWingPublicKey' | 'installationKeySelfBindingV1'>;
+  installation?: Pick<PublishedMachineRow, 'installationId' | 'installationMlDsa65PublicKey' | 'installationXWingPublicKey' | 'installationKeySelfBindingV1'>;
   opened: Pick<Machine, 'encryptionMode' | 'daemonState'> | null;
 }>;
 
@@ -1366,7 +1366,7 @@ export class ApiClient {
         id: row.id, accountMode, access: row.access, opened,
         installation: {
           installationId: row.installationId,
-          installationPublicKey: row.installationPublicKey,
+          installationMlDsa65PublicKey: row.installationMlDsa65PublicKey,
           installationXWingPublicKey: row.installationXWingPublicKey,
           installationKeySelfBindingV1: row.installationKeySelfBindingV1,
         },
@@ -1538,7 +1538,7 @@ export class ApiClient {
       const common = {
         id: raw.id,
         installationId: raw.installationId,
-        ...(raw.installationPublicKey ? { installationPublicKey: raw.installationPublicKey } : {}),
+        ...(raw.installationMlDsa65PublicKey ? { installationMlDsa65PublicKey: raw.installationMlDsa65PublicKey } : {}),
         ...(raw.installationXWingPublicKey ? { installationXWingPublicKey: raw.installationXWingPublicKey } : {}),
         active: raw.active,
         activeAt: raw.activeAt,
@@ -2056,11 +2056,12 @@ export class ApiClient {
     }
     const registrationIdentity = opts.registrationIdentity && !opts.rePairInstallation
       ? MachineRegistrationIdentitySchema.parse(opts.registrationIdentity)
-      : await this.resolveMachineRegistrationIdentity(opts.machineId, pin, opts.rePairInstallation);
+      : await this.resolveMachineRegistrationIdentity(opts.machineId, incumbentRow, pin, opts.rePairInstallation);
     const initialMetadata = devcontainerChild ? { ...(incumbent?.metadata ?? opts.metadata), devcontainerChild } : opts.metadata;
     const metadata = receivedKeyFor ? null : parseMachinePublishedMetadataV1({
       ...initialMetadata,
-      ...(registrationIdentity ? { installationPublicKey: registrationIdentity.installationPublicKey } : {}),
+      ...(registrationIdentity ? { installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+        decodeBase64(registrationIdentity.installationMlDsa65PublicKey, 'base64url')) } : {}),
       ...(registrationIdentity?.installationXWingPublicKey ? { installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
         decodeBase64(registrationIdentity.installationXWingPublicKey, 'base64url')) } : {}),
     });
@@ -2122,6 +2123,7 @@ export class ApiClient {
             ? {
                 installationId: registrationIdentity.installationId,
                 installationPublicKey: registrationIdentity.installationPublicKey,
+                installationMlDsa65PublicKey: registrationIdentity.installationMlDsa65PublicKey,
                 installationXWingPublicKey: registrationIdentity.installationXWingPublicKey,
                 installationProof: registrationIdentity.installationProof,
                 replacesMachineId: registrationIdentity.replacesMachineId,
@@ -2340,7 +2342,7 @@ export class ApiClient {
     if (!homeId || !matchesServer()) return undefined;
     const target = {
       homeId, accountId, machineId: input.machineId, installationId: input.registrationIdentity.installationId,
-      installationPublicKey: decodeBase64(input.registrationIdentity.installationPublicKey, 'base64url'),
+      installationMlDsa65PublicKey: decodeBase64(input.registrationIdentity.installationMlDsa65PublicKey, 'base64url'),
       installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'),
     };
     if (verifyMachineInstallationKeySelfBindingV1({ binding: input.incumbent, expected: target, contentRoot })) return undefined;
@@ -2349,12 +2351,14 @@ export class ApiClient {
 
   private async resolveMachineRegistrationIdentity(
     machineId: string,
+    row: PublishedMachineRow | null,
     contentPublicKeyFingerprint: string | undefined,
     rePairInstallation?: MachineInstallationIdentityV1,
   ): Promise<MachineRegistrationIdentity | undefined> {
     if (!rePairInstallation && !configuration.installationIdentityFile) return undefined;
     const identity = await resolveMachineRegistrationIdentity({
       machineId,
+      row,
       token: this.credential.token,
       rePairInstallation,
       contentPublicKeyFingerprint,
@@ -2362,6 +2366,7 @@ export class ApiClient {
     return {
       installationId: identity.installationId,
       installationPublicKey: identity.installationPublicKey,
+      installationMlDsa65PublicKey: identity.installationMlDsa65PublicKey,
       installationXWingPublicKey: identity.installationXWingPublicKey,
       installationProof: identity.installationProof,
       ...(identity.replacesMachineId ? { replacesMachineId: identity.replacesMachineId } : null),

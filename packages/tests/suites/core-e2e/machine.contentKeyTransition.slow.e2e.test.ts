@@ -20,7 +20,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
-import { buildMachineInstallationProof, createMachineInstallationIdentityFixture } from '../../src/testkit/machineIdentity';
+import { buildMachineInstallationProof, createMachineInstallationIdentityFixture, machineRegistrationKeys } from '../../src/testkit/machineIdentity';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -284,10 +284,10 @@ describe('composed Machine content-key conversion', () => {
       const installation = createMachineInstallationIdentityFixture();
       const created = await runWithServerHttpBaseUrl(fixture.server.baseUrl, () =>
         confirmedReader.getOrCreateMachine({ machineId: freshMachineId, metadata: converted.metadata!, registrationIdentity: {
-          installationId: installation.installationId, installationPublicKey: installation.publicKeyBase64,
+          installationId: installation.installationId, ...machineRegistrationKeys(installation),
           installationProof: buildMachineInstallationProof({ installationId: installation.installationId,
             machineId: freshMachineId, privateKeyBase64: installation.privateKeyBase64,
-            accountId }),
+            accountId, registrationKeys: machineRegistrationKeys(installation) }),
         } }));
       expect(created.encryptionMode).toBe('plain');
     } finally {

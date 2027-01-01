@@ -1,9 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { runWithScmAccountScope, resolveScmAccountStorageDirectory } from '@/scm/accountScope';
 import axios, { AxiosHeaders } from 'axios';
-import nacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { bindScmRefineSavedSessionV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { bindScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -88,7 +89,7 @@ describe('saved SCM producer admission', () => {
         actionId: 'scm.diffSummary.refine', requestId: 'refine-input', requestEnvelopeDigest: 'A'.repeat(43),
         target: { kind: 'machine', machineId: 'machine' },
       } });
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const context: ActionExecutorContext = { surface: 'api', authority: 'account_automation',
         actionCaller: { kind: 'host' }, externalActionCredential: credential, externalActionExecutionAuthorization: authorization,
         externalActionTarget: authorization.binding.target, defaultSessionId: sessionId, defaultSessionMachineId: 'machine',

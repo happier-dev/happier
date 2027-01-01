@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -15,7 +15,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { ed25519 } from '@noble/curves/ed25519';
 
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -38,7 +37,7 @@ const controller = {
   kind: 'persistent',
   active: true,
   installationId: 'native-installation',
-  installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(21))).toString('base64'),
+  installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture(new Uint8Array(32).fill(21)).publicKey).toString('base64url'),
   revokedAt: null,
   replacedByMachineId: null,
   storageMode: 'plain',
@@ -301,7 +300,7 @@ describe('Deployments & Readiness surface parity across Internal MCP, External M
           response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1,
             token: 'native-home-proof',
-            installationRecipient: installationRecipientAnswerFixture({ publicKey: ed25519.getPublicKey(new Uint8Array(32).fill(21)) }, controller.installationId),
+            installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(21)), controller.installationId),
             binding: {
               accountId: 'installed-account',
               authentication: { kind: 'account', tokenEpoch: 1 },

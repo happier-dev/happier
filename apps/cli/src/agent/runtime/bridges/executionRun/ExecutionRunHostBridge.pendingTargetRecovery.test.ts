@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
@@ -11,7 +13,6 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ComposerAttachmentInputV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -94,7 +95,7 @@ import { UserMessageSchema } from '@/api/types';
 import { createActionExecutor, ExternalActionRequestEnvelopeV2Schema, openExternalActionRequestV2, prepareExternalActionResponseV2,
   type ActionExecutorContext } from '@happier-dev/protocol';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -1981,7 +1982,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let finishNativeTurn: (() => void) | undefined;
     let failNativeTurn: (() => void) | undefined;
     const boundaryFailures: unknown[] = [];
-    const installation = nacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: randomUUID(), binding: {
       serverIdentityId, accountId: 'account-1', custodianAccountId: 'account-1',
       authentication: { kind: 'terminal', tokenEpoch: 1 }, machineId: 'machine-1',
@@ -2498,7 +2499,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       if (external && !cliEntry) expect(requester).not.toBeNull();
       const identity = vi.spyOn(installationIdentity, 'readInstallationIdentityIfExistsSync').mockReturnValue({
         version: 1, installationId: 'waiter-installation', createdAt: 1,
-        publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url'),
+        publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url'),
       });
       const machine = new ApiMachineClient(runtimeCredentials.token, { id: 'machine-1', encryptionMode: 'plain',
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -3511,7 +3512,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         comparison, metadata: saved.output.metadata, sourceKey: comparison.id, outputs: ['walkthrough'] },
       structuredMeta: { kind: 'scm_diff_summary.v1', payload: saved.output },
     }));
-    const installation = nacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [
       actionId, 'execution.run.get', 'execution.run.ensure',
     ] }, targets: { sessions: [sessionId], machines: ['machine-1'] } };

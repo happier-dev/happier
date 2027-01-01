@@ -9,7 +9,7 @@ export interface ExternalActionHomeForTestsOptions {
     readonly manageGranteeAccountId?: string;
     readonly machineId: string;
     readonly installationId: string;
-    readonly installationPublicKey: Uint8Array;
+    readonly installationMlDsa65PublicKey: Uint8Array;
     readonly authentication?: 'present_user';
     /** The canonical mode persisted on the primary Account row. */
     readonly accountEncryptionMode?: 'plain' | 'e2ee';
@@ -17,7 +17,7 @@ export interface ExternalActionHomeForTestsOptions {
     readonly machineStoredContent?: Readonly<{ metadata: string; dataEncryptionKey: string }>;
     /** A real second installed peer for signed cross-Account Sync socket calls. */
     readonly workspaceSyncTarget?: Readonly<{ accountId: string; machineId: string;
-        installationId: string; installationPublicKey: Uint8Array }>;
+        installationId: string; installationMlDsa65PublicKey: Uint8Array }>;
     /** Source Session stored by the real metadata route in composed Agent tests. */
     readonly session?: Readonly<{ id: string; metadataLayoutVersion: number; metadata: string;
         ownerMetadata: unknown; agentState: string | null; metadataVersion: number; agentStateVersion: number }>;

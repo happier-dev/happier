@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { readFileSync } from 'node:fs';
@@ -447,7 +448,7 @@ describe('workflow contributed Action leaves', () => {
 
     const runId = '99999999-9999-4999-8999-999999999999';
     /** Home admitted the shared Session's turn, which names the guest, to start this Run as the owner. */
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const cause = { requestRef: 'turn', requester: { serverId: 'home', accountId: 'guest' }, persona: { serverId: 'home', sessionId: 'shared' }, origin: null };
     const startedByTurn = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-start', binding: {
       accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
@@ -595,7 +596,7 @@ describe('workflow contributed Action leaves', () => {
         const replay = createDaemonExternalActionContributedApprovalReplay({ acquireRuntimeRegistryLease,
           credentials: { token: 'owner-token', encryption: null },
           readInstallationIdentity: () => ({ version: 1, installationId: 'installation', createdAt: 1,
-            publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') }),
+            publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') }),
           // The Run's retained sign-in is its own boundary; this Run and its executor are the same Account.
           isApprovalExecutionOriginCurrent: args => currentness({ ...args, onWorkflowRequesterAdmitted: undefined }),
           targetActionApprovals: { targetActionApprovalsGet: async () => stored,

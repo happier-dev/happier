@@ -3812,7 +3812,7 @@ describe('PluginSurfacePlacementHost', () => {
         });
         const addressedMachine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'account-a',
             machine: { activeAt: Date.now(), installationId: 'addressed-installation',
-                installationPublicKey: await servedMachineActionRelayInstallationPublicKey() } });
+                installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() } });
         const addressedRow = createPlainMachineRowFixture({ id: addressedMachine.id, accountId: 'account-a', machine: addressedMachine });
         const listPaths = new Set([
             '/v1/actions/machines.provisioners.list',

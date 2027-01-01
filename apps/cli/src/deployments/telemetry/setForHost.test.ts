@@ -1,6 +1,5 @@
-import { installationKeyFingerprintsFixture, machineRowKeysFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyFingerprintsFixture, machineRowKeysFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -16,8 +15,8 @@ import type { MachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/
 const collectorRoleMetadata: Pick<MachinePublishedMetadataV1, 'rolesV1' | 'installationPublicKey' | 'installationXWingKeyFingerprint'> = {
   rolesV1: { active: ['happier.telemetry/telemetry'] },
 };
-const rowKey = tweetnacl.sign.keyPair().publicKey;
-const contentKey = tweetnacl.sign.keyPair().publicKey;
+const rowKey = installationKeyPairFixture().publicKey;
+const contentKey = installationKeyPairFixture().publicKey;
 const selectedDomain = { domainId: 'collector-domain', environmentId: 'collector-environment', targetLinkId: 'collector-target' };
 const collectorApp = { environmentId: selectedDomain.environmentId, targetLinkId: selectedDomain.targetLinkId,
   deploymentId: 'collector-deployment', controller: { machineId: 'collector-host', installationId: 'collector-installation' } };

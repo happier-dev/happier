@@ -328,7 +328,7 @@ describe('MachineProvisionerPicker open cost contracts', () => {
         return { checks: batch.contributions.map(() => ({ ok: true, result: { available: true } })) };
       },
     });
-    const installedMachineRow = { ...machineRow, installationPublicKey: listBoundary.machine.installationPublicKey };
+    const installedMachineRow = { ...machineRow, installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey };
     harness.answer(serverId, 'POST /v1/machines/read-batch', {
       select: async (body) => ({
         body: await createMachineReadBatchResponseFixture(body, (id) => (id === installedMachineRow.id ? installedMachineRow : null)).json(),
@@ -416,7 +416,7 @@ describe('MachineProvisionerPicker open cost contracts', () => {
       requesterInvocation: 'optional',
       execute: () => ({ available: true }),
     });
-    const installedMachineRow = { ...machineRow, installationPublicKey: listBoundary.machine.installationPublicKey };
+    const installedMachineRow = { ...machineRow, installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey };
     harness.answer(serverId, 'POST /v1/machines/read-batch', {
       select: async (body) => ({
         body: await createMachineReadBatchResponseFixture(body, (id) => (id === installedMachineRow.id ? installedMachineRow : null)).json(),

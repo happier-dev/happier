@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { logger } from '@/ui/logger';
 import { runTracedExternalActionStage } from './externalActionPhase';
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
@@ -13,7 +14,6 @@ import { createTargetActionApprovalDecision } from '@happier-dev/protocol/action
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { fingerprintPluginAccountActionConfirmation } from '@happier-dev/protocol/plugins/actions/invocation';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { recordPresentUserApprovalV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
@@ -100,7 +100,7 @@ describe('Account relay consent at a contributed child admission', () => {
       machineId: target.machineId, actionId: 'action.invoke', requestId: change === 'binding' ? 'another-request' : requestId,
       requestEnvelopeDigest: 'A'.repeat(43), target,
     } });
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     try {
       const context = {
         surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'acme.parent' },

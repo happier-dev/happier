@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readDeploymentAuthorizationFailure, refuseDeploymentAuthorization } from '../deploymentAuthorizationFailure';
 import { randomUUID } from 'node:crypto';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -15,7 +17,6 @@ import { deploymentOutputValidationFailure } from '../outputValidation';
 import { projectDeploymentException, readHomeStorageRefusal } from '../deploymentFailure';
 import { isAxiosError } from 'axios';
 import axios from '@/api/client/credentialAxios';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionBodyV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, EnvironmentSecretClientBindingsInputV1Schema, MachineConnectorSecretGrantBodyV1Schema, MachineConnectorSecretGrantResultV1Schema, MachineConnectorSecretGrantInputV1Schema, type EnvironmentSecretLaunchAdmissionBodyV1, type EnvironmentSecretAdmissionRequestV1, type MachineConnectorSecretGrantBodyV1, type MachineConnectorSecretGrantInputV1, type EnvironmentDomainSecretLaunchAdmissionV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { machineSecretGrantSubjectKey, parseMachineSecretGrantSubjectKey, readEnvironmentMachineSecretGrantEnvelope,
     type MachineConnectorSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
@@ -175,7 +176,7 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
             installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,
             deploymentSecretLaunch: { requestBodyDigest: computeEnvironmentSecretLaunchAdmissionDigestV1(body) } },
-            privateKey: identity.privateKey }) };
+            privateKey: identity.privateKey }, signCliMachineInstallationMessage) };
         const authorizationHeaders = createRequestHeaders ? await createRequestHeaders(data)
             : requesterEffect ? await resolveExternalActionRequesterServerRequestHeaders({
                 context, serverHttpBaseUrl: input.serverHttpBaseUrl, method: 'POST', path, body: data,

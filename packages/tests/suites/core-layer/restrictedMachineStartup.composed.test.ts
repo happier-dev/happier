@@ -19,7 +19,7 @@ it('opens its own Restricted Machine during CLI startup, refuses a sibling and r
       const { accountId, scope, signInId, token } = await home.createSignIn(cli.installationId);
       const { machineId } = scope;
       const expected = { ...scope, accountId,
-        installationEd25519Pk: cli.installationEd25519Pk, installationXWingPk: cli.installationXWingPk };
+        installationMlDsa65Pk: cli.installationMlDsa65Pk, installationXWingPk: cli.installationXWingPk };
       const recoverySecret = randomBytes(32);
       const accountMlDsa65PublicKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret));
       const accountMlDsa65Pk = encodeBase64(accountMlDsa65PublicKey, 'base64url');

@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -310,7 +311,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
             const accountId = authorization?.binding.accountId ?? readAccountIdFromToken(credentials.token);
             const issuer = { homeId: authorization?.binding.serverIdentityId ?? host.serverId, accountId };
             const installation = { machineId: host.machineId, installationId: identity.installationId,
-                publicKey: decodeBase64(identity.publicKey, 'base64url'), xWingPublicKey: recipient.publicKey };
+                publicKey: decodeBase64(readInstallationMlDsa65PublicKey(identity), 'base64url'), xWingPublicKey: recipient.publicKey };
             const managedTargetLinkId = readDeploymentBackupManagedTargetLinkIdV1(input.configuration.sources);
             const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environment.environment.id,
                 ...(input.environment.content?.secretAnchor ? { secretAnchor: input.environment.content.secretAnchor } : {}),

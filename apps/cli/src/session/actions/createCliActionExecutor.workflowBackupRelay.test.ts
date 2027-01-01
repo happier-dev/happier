@@ -1,9 +1,9 @@
-import { installationRecipientAnswerFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientAnswerFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios from 'axios';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -28,7 +28,6 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -184,8 +183,8 @@ function harness(
   const credentials = { token: publisherToken, encryption: mode === 'e2ee'
     ? { type: 'legacy' as const, secret }
     : null };
-  const publisherKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
-  const receiverKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+  const publisherKey = installationKeyPairFixture(new Uint8Array(32).fill(9));
+  const receiverKey = installationKeyPairFixture(new Uint8Array(32).fill(19));
   const authentication = { kind: 'terminal' as const, tokenEpoch: 7 };
   const accountId = 'deployment-account';
   const approvalId = 'coordinator-ask';
@@ -301,7 +300,7 @@ function harness(
           }) } : {}),
           revokedAt: null,
           replacedByMachineId: null,
-          installationPublicKey: encodeBase64(receiverKey.publicKey),
+          installationPublicKey: encodeBase64(receiverKey.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(receiverKey.publicKey).toString('base64url'),
           access: {
             custodian: {
               accountId: 'deployment-account',
@@ -572,7 +571,7 @@ function harness(
         },
       });
       installationFile.identity = { installationId: targetFields.installationId,
-        publicKey: encodeBase64(receiverKey.publicKey, 'base64url'), privateKey: encodeBase64(receiverKey.secretKey, 'base64url') };
+        publicKey: encodeBase64(receiverKey.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(receiverKey.secretKey, 'base64url') };
       try {
         const prepare = createDaemonApprovalExecutionAuthorizationPreparer({ receivingCustody: testAccountActionCustody, machineId: targetFields.machineId,
           serverId: targetFields.serverId, serverBaseUrl: 'https://deployment-home.test',

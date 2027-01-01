@@ -15,7 +15,7 @@ import { fetchAccountSealEncryptionCurrentness } from '../../../../apps/cli/src/
 import { openResourceDataKeyEnvelope, requireOwnAccountSelfBirthRoot } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
-import { buildInstallationProofForMachine } from '../../../../apps/cli/src/daemon/identity/proof';
+import { buildMachineRegistrationProof } from '../../../../apps/cli/src/daemon/identity/proof';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -56,7 +56,7 @@ async function connectMachineSocket(params: Readonly<{
   const socket = createMachineScopedSocketCollector(params.baseUrl, params.token, params.machineId, {
     ownership: {
       installationId: installation.installationId,
-      installationPublicKey: installation.publicKeyBase64,
+      installationPublicKey: installation.ed25519PublicKeyBase64,
       installationProof: buildMachineInstallationProof({
         installationId: installation.installationId,
         machineId: params.machineId,
@@ -389,7 +389,7 @@ describe('core e2e: machine installation identity replacement', () => {
           machineId,
           metadata: { host: 'registration-winner', platform: process.platform,
             happyCliVersion: 'composed-fixture', homeDir, happyHomeDir: homeDir },
-          registrationIdentity: buildInstallationProofForMachine({ identity, machineId,
+          registrationIdentity: buildMachineRegistrationProof({ identity, machineId, row: null,
             token: credentials.token,
             contentPublicKeyFingerprint }),
         })).catch((error: unknown) => {

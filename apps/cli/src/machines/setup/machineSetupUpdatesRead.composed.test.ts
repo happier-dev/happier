@@ -26,7 +26,7 @@ describe('Machine updates public read', () => {
         if (!(manager instanceof RpcHandlerManager)) throw new Error('Expected installed daemon RPC owner');
         const home = await createExternalActionHomeProcessForTests({
           serverIdentityId: 'srv_home', accountId: 'alice', machineId: fixture.machine.id,
-          installationId: fixture.installation.installationId, installationPublicKey: fixture.pair.publicKey,
+          installationId: fixture.installation.installationId, installationMlDsa65PublicKey: fixture.pair.publicKey,
           authentication: 'present_user', accountEncryptionMode,
           machineStoredContent: { metadata: stored.metadata, dataEncryptionKey: stored.dataEncryptionKey },
           dispatch: async packet => {

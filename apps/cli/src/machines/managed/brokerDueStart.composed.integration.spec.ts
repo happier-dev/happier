@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -354,7 +355,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The computer is another program: its real Happier identity and enrollment, on a provider's stand-in.
   onTestFinished(() => rmSync(configuration.happyHomeDir, { recursive: true, force: true }));
   const guestIdentity = await readOrCreateInstallationIdentity();
-  const facts = { installationId: guestIdentity.installationId, installationEd25519Pk: guestIdentity.publicKey,
+  const facts = { installationId: guestIdentity.installationId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(guestIdentity),
     installationXWingPk: await readInstallationXWingPublicKey(guestIdentity) };
   let machineSocket!: ReturnType<typeof createAuthenticatedFakeSocket>;
   let online: ReturnType<typeof goOnline> | undefined;
@@ -396,17 +397,17 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const sealToItsPin = async (machineId: string) => {
     const { machine } = (await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${personToken}`,
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } })).json();
-    const installationPublicKey = Buffer.from(machine.installationPublicKey, 'base64');
+    const installationMlDsa65PublicKey = Buffer.from(machine.installationMlDsa65PublicKey, 'base64url');
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'work', binding: { accountId, custodianAccountId: accountId,
       authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId, machineId, installationId: facts.installationId, accountEncryptionMode: 'e2ee',
       actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'work', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId } } });
     const purpose = { kind: 'external_action' as const };
     const kem = await loadXWingDraft11();
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token: 'requester-token' }, purpose,
-      accountProofKeys: { contentRoot }, randomBytes: random, installationPublicKey,
+      accountProofKeys: { contentRoot }, randomBytes: random, installationMlDsa65PublicKey,
       installationXWing: { publicKey: Buffer.from(machine.installationXWingPublicKey, 'base64url'), kem },
       executorKeyPin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({
-        installationPublicKey: Buffer.from(facts.installationEd25519Pk, 'base64url'), installationXWingPublicKey: Buffer.from(facts.installationXWingPk, 'base64url') }) } });
+        installationMlDsa65PublicKey: Buffer.from(facts.installationMlDsa65Pk, 'base64url'), installationXWingPublicKey: Buffer.from(facts.installationXWingPk, 'base64url') }) } });
     return openExternalActionRequesterAccountContextV1({ authorization: sealed, purpose, machineId, installationId: facts.installationId,
       serverIdentityId: homeId, installationXWing: { recipient: await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(guestIdentity)), kem } });
   };

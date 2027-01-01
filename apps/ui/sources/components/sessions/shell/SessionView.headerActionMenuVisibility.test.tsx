@@ -1600,17 +1600,16 @@ describe('SessionView header action menu visibility', () => {
     const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/compatibilityProjectionV1');
     const machineId = 'guest-profile-machine';
     const custodianAccountId = 'machine-custodian';
-    const { installationId, installationPublicKey, installationXWingPublicKey } = await createOwnMachineRowFixture({
+    const { installationId, installationMlDsa65PublicKey, installationXWingPublicKey } = await createOwnMachineRowFixture({
       machineId, accountId: custodianAccountId, homeId: GUEST_PROFILE_PICK_HOME, contentRoot: new Uint8Array(32).fill(21), fill: 13,
     });
-    const machineRowPublicKey = Buffer.from(installationPublicKey, 'base64url').toString('base64');
     const selection = SessionLentAccountsResponseV1Schema.parse({ lent: null, projectSelection: {
       machineId, installationId, homeId: GUEST_PROFILE_PICK_HOME, custodianAccountId, workspaceRef: null, hasProject: false,
       installation: { installationId, accessClass: 'restricted',
-        installationPublicKey: Buffer.from(machineRowPublicKey, 'base64').toString('base64url'), installationXWingPublicKey },
+        installationMlDsa65PublicKey, installationXWingPublicKey },
     } });
     const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
-      machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationId, installationPublicKey: machineRowPublicKey }) });
+      machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationId, installationMlDsa65PublicKey }) });
     const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
     const service = { pluginId: manifest.id, localId: 'openai-codex-access-token' };
     const serviceKey = `${service.pluginId}/${service.localId}`;
@@ -1624,7 +1623,7 @@ describe('SessionView header action menu visibility', () => {
     sessionMachineControlTargetState.target = { machineId, basePath: '/repo', confidence: 'reachable' };
     canonicalStorage.getState().applyMachines([{
       ...createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId,
-        machine: { activeAt: Date.now(), installationId, installationPublicKey: machineRowPublicKey } }),
+        machine: { activeAt: Date.now(), installationId, installationMlDsa65PublicKey } }),
       isShared: true, access: machine.access,
     }], false, { sourceServerId: account.home.id });
     const metadata = createSessionMetadataHttpBoundary(() => ({ s1: sessionState.session }));

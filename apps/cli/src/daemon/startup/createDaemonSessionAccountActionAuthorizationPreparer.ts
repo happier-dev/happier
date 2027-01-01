@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { ACCOUNT_KEY_NOT_HERE } from '@/api/encryption/resourceDataKey';
 import { isDeepStrictEqual } from 'node:util';
 import type { StoredCredentials } from '@/persistence';
@@ -28,7 +30,6 @@ import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/ac
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { WorkflowRunSourceV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -365,7 +366,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
                   signExternalActionApprovalInputV1({ authorizationToken: acceptedAuthorization.token,
                     actionId, input: actionInput, target: actionTarget, privateKey: installation.privateKey,
                     ...(requesterConfirmation ? { requesterConfirmation } : {}),
-                    ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
+                    ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }, signCliMachineInstallationMessage),
               },
             });
             return acceptedOrigin !== null && await acceptedCurrentness({

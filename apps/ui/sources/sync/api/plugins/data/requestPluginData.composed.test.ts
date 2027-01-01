@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -51,7 +51,7 @@ const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testk
 
 const secret = new Uint8Array(32).fill(71);
 const sealing = { material: { type: 'legacy' as const, secret }, randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) };
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
 const [machineId, installationId, serverIdentityId, accountId] = ['machine-1', 'their-installation', 'srv_home', 'guest'];
 const project = { serverId: serverIdentityId, machineId, projectId: 'shop' };
 const choice = `capture:${JSON.stringify([serverIdentityId, machineId, 'shop'])}`;
@@ -145,7 +145,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
     const invoke = (qualifiedId: string, input: unknown, custodian = 'custodian', invocation: Parameters<typeof executeOriginalAccountActionTransport>[0]['invocation'] = {
         surface: 'ui', authority: 'present_user', caller: { kind: 'host' } }) => executeOriginalAccountActionTransport({ account, accountMode: 'e2ee',
         binding: binding(`press-${requests += 1}`), input: { action: parseQualifiedPluginActionId(qualifiedId), input }, authority: invocation?.authority, invocation,
-        machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian: { accountId: custodian } } });
+        machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: custodian } } });
     /** What telemetry's configureCapturePreference does with the row there. */
     const turnOn = (sent: RequestPluginDataV1 | undefined): ActionExecuteResult => {
         const before = readRequestPluginKvV1(sent!).get(choice);
@@ -193,7 +193,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                     surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
                     ...(presentUserConfirmation ? { presentUserConfirmation } : {}),
                 }),
-                machineCustody: { accountMode, installationId, installationPublicKey: installation.publicKey,
+                machineCustody: { accountMode, installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
                     custodian: { accountId: 'custodian' } } });
         };
         expect(await send('before-confirming', null)).toMatchObject({ ok: true });
@@ -282,7 +282,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
         storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: machineId, isShared: true, access })] },
             machineListStatusByServerId: { [serverId]: 'idle' } });
         homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
-            installationId, installationPublicKey: encodeBase64(installation.publicKey), access } } });
+            installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), access } } });
         onComputer = turnOn;
         expect(await machinePluginStructuredMessageActionExecute(machineId, { serverId, accountLifetime: account.accountLifetime, expectedContributorOccurrenceId: 'there', ...(foreignPage ? { foreignPage } : {}),
             qualifiedActionId: `${PLUGIN_MANIFEST.id}/capture/configure`, executionSurface: 'ui', input: { project, enabled: true },
@@ -573,7 +573,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                 invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
                 approvedAction: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action: { pluginId: 'acme.tasks', localId }, input: null },
                     askedBy: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } },
-                machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } });
+                machineCustody: { accountMode: 'e2ee', installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'custodian' } } });
             const kept = { collectionId: 'tasks', rowId: 'kept' };
             const seen: unknown[] = [];
             onComputer = sent => {
@@ -623,9 +623,9 @@ describe("an encrypted person's saved Capture choice on another person's compute
             const waitingForMachine = saved === 'Machine arrives last';
             storage.setState({ sessions: waitingForSession ? {} : sessions, machineListByServerId: { [serverId]: waitingForMachine ? [] : machines },
                 machineListStatusByServerId: { [serverId]: 'idle' } });
-            receivingInstallation = saved === 'different computer key' ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24)) : installation;
+            receivingInstallation = saved === 'different computer key' ? installationKeyPairFixture(new Uint8Array(32).fill(24)) : installation;
             homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
-                installationId, installationPublicKey: encodeBase64(receivingInstallation.publicKey), access } } });
+                installationId, installationMlDsa65PublicKey: encodeBase64(receivingInstallation.publicKey, 'base64url'), access } } });
             const [artifactId, dataKey] = ['01a28ad6-9e6e-7a0b-8c0e-3a5f6f1f0a01', new Uint8Array(32).fill(47)];
             const cipher = new ArtifactEncryption(dataKey);
             const encryption = await createEncryptionFromAuthCredentials(account.credentials);
@@ -828,7 +828,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                     ...(byAgent ? { approvedAction: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: action,
                         askedBy: { surface: 'agent', authority: 'account_automation' as const,
                             actionCaller: { kind: 'session' as const, sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } } } : {}),
-                    machineCustody: { accountMode, installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } });
+                    machineCustody: { accountMode, installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: 'custodian' } } });
             };
             const assertAction = async (id: string, value: unknown) => {
                 const result = await act(id, value);
@@ -902,7 +902,7 @@ describe("an encrypted person's saved Capture choice on another person's compute
                     ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({ ...sealing, ownerMetadata }) } }) },
             machineListByServerId: { [serverId]: [createMachineFixture({ id: machineId, isShared: true, access })] }, machineListStatusByServerId: { [serverId]: 'idle' } });
             homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'custodian' }),
-                installationId, installationPublicKey: encodeBase64(installation.publicKey), access } } });
+                installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), access } } });
             const encryption = await createEncryptionFromAuthCredentials(account.credentials);
             async function store(index: number, header: Parameters<ArtifactEncryption['encryptHeader']>[0], body: string, served: object = { kind: null, kindHint: null }) {
                 const [artifactId, dataKey] = [`01a28ad6-9e6e-7a0b-8c0e-3a5f6f1f0b0${index}`, new Uint8Array(32).fill(50 + index)];

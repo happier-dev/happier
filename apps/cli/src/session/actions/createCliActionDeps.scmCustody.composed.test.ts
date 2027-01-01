@@ -1,7 +1,6 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, FeaturesResponseSchema, HomeConnectionDescriptorV1Schema, ScmDiffSummaryGenerateOutputSchema, createActionExecutor } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -56,7 +55,7 @@ describe('original terminal saved-result custody', () => {
         const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: {
           'scm.diffSummary.result.edit': ['cli'], 'scm.diffSummary.result.delete': ['cli'],
         } });
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(42));
         const scm = createTestRpcManager({ machineId: 'machine', workingDirectory: home,
           scopePrefix: 'machine',
           admissionBoundary: { machineId: 'machine', resolveInstallationId: () => 'installation',
@@ -104,7 +103,7 @@ describe('original terminal saved-result custody', () => {
           return response.json();
         });
         const machine = { id: 'machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-          installationId: 'installation', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+          installationId: 'installation', installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
           access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         vi.spyOn(axios, 'get').mockImplementation(async url => {
           const path = new URL(String(url)).pathname;

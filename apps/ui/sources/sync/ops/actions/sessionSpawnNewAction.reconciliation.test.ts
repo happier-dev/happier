@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -161,7 +161,7 @@ describe('manual Start acknowledgement reconciliation', () => {
         } else {
             const installationId = 'installed-controller';
             const homeId = 'srv_start_reconcile';
-            const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
             http.answer(serverId, mintPath, { select: raw => {
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
                 return { body: { v: 1, token: 'operation-read-proof',

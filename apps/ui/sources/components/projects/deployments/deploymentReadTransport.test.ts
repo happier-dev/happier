@@ -18,7 +18,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readTelemetryCollectorKeyPinsV1 } from '@happier-dev/deployments/telemetry';
-import { installationRecipientFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationKeyFingerprintsFixture, installationXWingPublicKeyFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -1962,18 +1962,18 @@ describe('deployment scoped read transport', () => {
         const scope = { serverId, accountId };
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const xWingKey = installationXWingPublicKeyFixture(keys.publicKey);
-        const deliveredKeys = foreign?.differentKey ? nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(25)) : keys;
-        const installationPublicKey = encodeBase64(deliveredKeys.publicKey);
+        const deliveredKeys = foreign?.differentKey ? installationKeyPairFixture(new Uint8Array(32).fill(25)) : keys;
+        const installationMlDsa65PublicKey = encodeBase64(deliveredKeys.publicKey, 'base64url');
         const access = { custodian: { accountId: foreign ? 'computer-custodian' : accountId, displayName: 'Owner' }, resourceMode: 'e2ee', accessState: 'ready', role: 'manage' } as const;
-        const machine = createMachineFixture({ id: machineId, installationId, installationPublicKey, access, storageMode: 'e2ee',
+        const machine = createMachineFixture({ id: machineId, installationId, installationMlDsa65PublicKey, access, storageMode: 'e2ee',
             metadata: createMachineMetadataFixture(machineMetadataKeysFixture(keys.publicKey)) });
-        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId, machine }), access, installationId, installationPublicKey,
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId, machine }), access, installationId, installationMlDsa65PublicKey,
             installationXWingPublicKey: encodeBase64(xWingKey, 'base64url'),
             ...(!foreign ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
                 contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(11)),
-                target: { homeId, accountId, machineId, installationId, installationPublicKey: keys.publicKey,
+                target: { homeId, accountId, machineId, installationId, installationMlDsa65PublicKey: keys.publicKey,
                     installationXWingPublicKey: xWingKey }, randomBytes: nacl.randomBytes,
             }) } : {}),
         };

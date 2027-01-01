@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosHeaders } from 'axios';
-import nacl from 'tweetnacl';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, SessionSpawnNewInputV2Schema, accountSettingsParse } from '@happier-dev/protocol';
@@ -64,7 +64,7 @@ it.each([
   const credentials = { token, encryption: null };
   const rootMachineId = differentRoot ? 'parent-machine' : 'machine-1';
   const targetInstallationId = differentRoot ? 'target-installation' : 'installation-1';
-  const targetKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const targetKey = installationKeyPairFixture(new Uint8Array(32).fill(9));
   const exactDaemon = localMachineId === 'machine-1';
   const checkoutCreationDraft = checkout ? { kind: 'git_worktree' as const, displayName: 'bot', baseRef: 'main', branchMode: 'new' as const } : undefined;
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'finite-template-birth',
@@ -169,7 +169,7 @@ it.each([
     throw new Error(`Unexpected HTTP method ${request.method}`);
   });
   const targetMachine = { id: 'machine-1', active,
-    installationId: targetInstallationId, installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64'),
+    installationId: targetInstallationId, installationPublicKey: Buffer.from(targetKey.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(targetKey.publicKey).toString('base64url'),
     kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     // Home's opaque projection need not provide the daemon's opened metadata.
     // Target admission remains readable; native spawn uses its held publication.
@@ -268,7 +268,7 @@ it.each([
   const executor = createCliActionExecutor({ credentials, token, sessionId: '', mode: 'plain', ctx: null,
     serverId: 'home-a', serverIdentityId: 'home-a', serverHttpBaseUrl: 'https://home-a.example.test',
     externalActionMachineInstallationId: 'installation-1',
-    externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey,
     actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ memoryUpkeepInNewBots: false }) }),
     ...(exactDaemon ? { sessionSpawnDirectTargetTransport: (() => {
       const transport = registerMachineSessionServerStartRpcHandler({ registerHandler() {} }, { machineId: 'machine-1',
@@ -310,7 +310,7 @@ it.each([
   const projected = projectedAccount && await projectExternalActionRequesterHttpAuthorization({
     authorization: projectedAccount, serverId: 'home-a', serverIdentityId: 'home-a',
     serverHttpBaseUrl: 'https://home-a.example.test', target: envelope.target, installationId: 'installation-1',
-    privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
+    privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey,
     isCurrent: async () => true, rootAdmitted: true,
   });
   expect(projected).not.toBeNull();
@@ -392,7 +392,7 @@ it('classifies a persistent template manager through the admitted child requeste
         homeServerIdentityId: 'home-a', machineId: 'machine-1', serverUrl: 'https://home-a.example.test',
         sourceSessionId: 'child', destinationSessionId: 'manager', sourceDataEncryptionKey: null,
         externalAction: { context: childContext, effectActionId: 'session.spawn_new', installationId: 'installation-1',
-          privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey },
+          privateKey: installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey },
       });
       return { ok: true, result: { type: 'success', sessionId: 'child' } };
     },

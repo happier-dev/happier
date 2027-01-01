@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
 import {
     admitAccountWritePolicy,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
@@ -167,7 +167,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const installationId = randomUUID();
         await db.machine.create({ data: { id: controllerId, accountId,
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+            installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId,
             name: storedPlainPrivateLabel('Automation pool'),
@@ -370,7 +370,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         await db.machine.create({ data: { id: controllerMachineId, accountId: requester.id,
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: controllerInstallationId,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId: requester.id, teamId: team.id,
             name: storedPlainPrivateLabel('Birth pool'),
@@ -1076,10 +1076,10 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 }),
             })) } });
         const assignment = await db.automationAssignment.findFirstOrThrow({ where: { automationId: own.automationId } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationId = randomUUID();
         await db.machine.update({ where: { id: assignment.machineId },
-            data: { installationId, installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            data: { installationId, installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         await db.automationRunAssignment.create({ data: { runId: root.id, machineId: assignment.machineId } });
         await withAuthenticatedTestApp(registerSessionArchiveRoutes, async (app) => {
             const url = `/v2/sessions/${current.sessionId}/archive`;

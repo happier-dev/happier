@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
@@ -21,7 +22,7 @@ import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/bro
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import type { AutomationArmingResourceV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { createPluginInstallationManifestPublisherSigningInputV1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { createPublisherBodyHash } from '@/app/plugins/installations/publisherProofSignature';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -58,7 +59,7 @@ async function createRentalFixture() {
     const receiptSeed = randomBytes(32);
     const guestSeed = randomBytes(32);
     const guestKeys = await createXWingDraft11Recipient(guestSeed);
-    const guestSigner = deriveEd25519KeyPair(randomBytes(32));
+    const guestSigner = installationKeyPairFixture(randomBytes(32));
     const guestFacts = createHostedPlainGuest(homeId, guestSigner).facts;
     for (const [name, value] of Object.entries(homeGuestCliEnv())) vi.stubEnv(name, value);
     const provider = createBoatWeb(homeId, Date.now, () => createHostedPlainGuest(homeId, guestSigner, {
@@ -436,11 +437,11 @@ it('delivers the exact held Run’s pinned sign-in again to its confirmed rental
     const deliver = (changes: Partial<typeof original> = {}) => {
         const delivery = { ...original, ...changes, operationId: randomUUID() };
         const proof = {
-            v: 1 as const, alg: 'ed25519-machine-installation-v1' as const, machineId, installationId,
+            v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const, machineId, installationId,
             issuedAt: Date.now(), nonce: randomUUID(), method: 'POST' as const, path: HOME_BROKER_JOBS_PATH_V1,
             bodySha256Base64Url: createPublisherBodyHash(delivery),
         };
-        const signature = signEd25519Message(createPluginInstallationManifestPublisherSigningInputV1({ proof }), guestSigner.secretKey);
+        const signature = signMachineInstallationMessage(createPluginInstallationManifestPublisherSigningInputV1({ proof }), guestSigner.secretKey);
         const publisher = Buffer.from(JSON.stringify({ proof: { ...proof, signatureBase64Url: encodeBase64(signature, 'base64url') } })).toString('base64url');
         return { delivery, response: post(BROKER_JOBS_PATH_V1, { delivery, publisher }) };
     };

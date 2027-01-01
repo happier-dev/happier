@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
 import {
     AutomationSourceSelectorIdV1Schema,
     AutomationTriggerIdSchema,
@@ -92,7 +92,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
             accountId: account.id,
             machineId,
             installationId: `inst-${randomUUID()}`,
-            keyPair: tweetnacl.sign.keyPair(),
+            keyPair: installationKeyPairFixture(),
         });
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
             v: 2,
@@ -157,7 +157,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = `machine-w5be03-${randomUUID()}`;
         const installationId = `inst-${randomUUID()}`;
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({
             accountId: account.id,
             machineId,
@@ -167,7 +167,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
 
         const machine2Id = `machine-w5be03-b-${randomUUID()}`;
         const installation2Id = `inst-${randomUUID()}`;
-        const keyPair2 = tweetnacl.sign.keyPair();
+        const keyPair2 = installationKeyPairFixture();
         await createTrustedMachineInstallation({
             accountId: account.id,
             machineId: machine2Id,
@@ -237,7 +237,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain" } });
         const wfMachineId = `machine-w5be03-wf-${randomUUID()}`;
         const wfInstallationId = `inst-wf-${randomUUID()}`;
-        const wfKeyPair = tweetnacl.sign.keyPair();
+        const wfKeyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({
             accountId: custodian.id,
             machineId: wfMachineId,
@@ -383,14 +383,14 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
         const version = "1.0.0";
         const eventLocalId = "message-received";
         const serverIdentityId = await getOrCreateServerIdentityId();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
 
         await db.machine.create({
             data: {
                 id: machineId,
                 accountId: account.id,
                 installationId,
-                installationPublicKey: Buffer.from(keyPair.publicKey),
+                installationMlDsa65PublicKey: Buffer.from(keyPair.publicKey),
                 metadata: "{}",
                 pluginMaterializationRevision: 1n,
             },

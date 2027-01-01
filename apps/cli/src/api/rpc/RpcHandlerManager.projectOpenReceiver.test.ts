@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { describe, expect, it } from 'vitest';
@@ -6,7 +8,7 @@ import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -49,7 +51,7 @@ describe('Project Open writer-target ingress', () => {
       sourceMachineId: 'source', sourceRootPath: '/original', originalActionEnvelope: envelope,
       sourceContext: { machineAdmission: sourceAdmission, callerAuthority: 'account_automation' as const, callerInputConstraints } };
     // D's signed SOURCE packet, exactly as the honest writer carries it to the TARGET.
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const packetMethod = `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const execution = { method: packetMethod, requestId: 'transport', params: StrictJsonValueSchema.parse(input), externalActionExecution: { v: 1 as const,
       authorization, effectActionId: 'projects.open', target: authorization.binding.target, installationId: 'target-installation',
@@ -124,7 +126,7 @@ describe('Project Open writer-target ingress', () => {
     const sourceContext = { machineAdmission: sourceAdmission, callerAuthority: 'account_automation' as const, callerInputConstraints };
     const source = { v: 1 as const, phase: 'prepare' as const, operationId: 'materialize', accountServerId: home,
       sourceMachineId: 'source', sourceRootPath: '/original', originalActionEnvelope: envelope, sourceContext };
-    const key = tweetnacl.sign.keyPair();
+    const key = installationKeyPairFixture();
     const packetMethod = `source:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
     const execution = { method: packetMethod, requestId: 'transport', params: StrictJsonValueSchema.parse(input), externalActionExecution: { v: 1 as const,
       authorization, effectActionId: 'projects.open', target, installationId: 'child-installation',

@@ -30,9 +30,9 @@ it('toggles enrollment through its Machine Action with the configured slot limit
     vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
     vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
     await db.machine.createMany({ data: machines.map(id => ({ id, accountId: owner.id, metadata: '{}', active: true })) });
-    await db.machine.update({ where: { id: first }, data: { installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 2) } });
+    await db.machine.update({ where: { id: first }, data: { installationId: randomUUID(), installationMlDsa65PublicKey: Buffer.alloc(32, 2) } });
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
-        installationId: randomUUID(), installationPublicKey: Buffer.alloc(32, 1),
+        installationId: randomUUID(), installationMlDsa65PublicKey: Buffer.alloc(32, 1),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),

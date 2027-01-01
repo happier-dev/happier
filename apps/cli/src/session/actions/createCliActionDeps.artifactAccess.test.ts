@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createCliActionDeps } from './createCliActionDeps';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, buildWidgetDefinitionArtifactHeaderV1,
@@ -65,7 +65,7 @@ it.each([{ mode: 'plain', signed: false }, { mode: 'plain', signed: true }, { mo
     [definition.id, await row(definition.id, buildWidgetDefinitionArtifactHeaderV1(definition), JSON.stringify(definition))],
   ]);
   const target = { kind: 'machine' as const, machineId: 'machine' };
-  const keyPair = nacl.sign.keyPair();
+  const keyPair = installationKeyPairFixture();
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sharing-proof', binding: {
     accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
     machineId: target.machineId, installationId: 'installation', actionId: 'artifact.access.grants.set', requestId: 'sharing-request',
@@ -246,7 +246,7 @@ it('lists an owned Artifact and reviews a Team audience through a signed Session
   const executor = createActionExecutor(createCliActionDeps({ token: credentials.token, credentials,
     sessionId: 'source-session', mode: 'plain', ctx: null, serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl,
     rawSession: { metadata: JSON.stringify(createTestMetadata()) },
-    externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation',
+    externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation',
   }));
   const context = { surface: 'mcp' as const, authority: 'account_automation' as const, defaultSessionId: 'source-session',
     actionCaller: { kind: 'session' as const, sessionId: 'source-session', starterDepth: 0, turnDepth: 0 },

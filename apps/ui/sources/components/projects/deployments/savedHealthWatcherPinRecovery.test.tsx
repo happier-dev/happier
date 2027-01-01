@@ -1,4 +1,4 @@
-import { installationKeyFingerprintsFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyFingerprintsFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { Pressable } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -41,10 +41,10 @@ it('finishes a failed pin write after closing and retries the same saved check a
     const { environment } = detail;
     const watcherId = 'saved-watcher';
     const installationId = 'fixture-installation';
-    const publicKey = new Uint8Array(32).fill(17);
+    const { publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const watcher = createHydratedPlainMachineFixture({ id: watcherId, accountId,
         machine: { active: true, activeAt: Date.now(), installationId,
-            installationPublicKey: encodeBase64(publicKey), presenceProtocolVersion: 1 } });
+            installationMlDsa65PublicKey: encodeBase64(publicKey, 'base64url'), presenceProtocolVersion: 1 } });
     await publishMachineInventoryForTest(lifetime.scope, [watcher]);
     const row = createPlainMachineRowFixture({ id: watcherId, accountId, machine: watcher });
     const account = await captureLazyActionAccountContext(serverId);

@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { PassThrough, Writable } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -806,7 +806,7 @@ describe('one operation-scoped sudo stdin hand-off', () => {
         let hold = false, held = false, finished = false;
         let release!: () => void;
         const parentCheck = new Promise<void>(resolve => { release = resolve; });
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(37));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(37));
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'owner' })), 'base64url')}.signature`;
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());

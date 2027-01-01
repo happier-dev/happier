@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, rmSync } from 'node:fs';
@@ -92,9 +93,9 @@ const testMetadata = {
 // A real Ed25519 public key: MachineInstallationPublicKeySchema rejects small-order
 // points (packages/protocol/src/crypto/ed25519.ts), so an all-zero placeholder is
 // not a valid registration identity.
-const testInstallationPublicKey = Buffer.from(
-    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
-).toString('base64url');
+const testInstallationKeys = installationKeyPairFixture(new Uint8Array(32).fill(7));
+const testInstallationPublicKey = Buffer.from(testInstallationKeys.ed25519PublicKey).toString('base64url');
+const testInstallationMlDsa65PublicKey = Buffer.from(testInstallationKeys.publicKey).toString('base64url');
 
 const testMachineMetadata = {
     host: 'localhost',
@@ -779,10 +780,11 @@ describe('Api server error handling', () => {
                 registrationIdentity: {
                     installationId: 'installation-1',
                     installationPublicKey: testInstallationPublicKey,
+                    installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                     installationProof: {
                         version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                        algorithm: 'ml-dsa-65',
+                        signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                     },
                     replacesMachineId: 'machine-old',
                     replacementReason: 'reauth',
@@ -794,10 +796,11 @@ describe('Api server error handling', () => {
             expect(body).toEqual(expect.objectContaining({
                 installationId: 'installation-1',
                 installationPublicKey: testInstallationPublicKey,
+                installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                 installationProof: {
                     version: 1,
-                    algorithm: 'ed25519',
-                    signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                    algorithm: 'ml-dsa-65',
+                    signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                 },
                 replacesMachineId: 'machine-old',
                 replacementReason: 'reauth',
@@ -826,10 +829,11 @@ describe('Api server error handling', () => {
                 registrationIdentity: {
                     installationId: 'installation-1',
                     installationPublicKey: testInstallationPublicKey,
+                    installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                     installationProof: {
                         version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                        algorithm: 'ml-dsa-65',
+                        signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                     },
                     replacesMachineId: 'machine-old',
                     replacementReason: 'reauth',
@@ -865,10 +869,11 @@ describe('Api server error handling', () => {
                 registrationIdentity: {
                     installationId: 'installation-1',
                     installationPublicKey: testInstallationPublicKey,
+                    installationMlDsa65PublicKey: testInstallationMlDsa65PublicKey,
                     installationProof: {
                         version: 1,
-                        algorithm: 'ed25519',
-                        signature: Buffer.from(new Uint8Array(64)).toString('base64url'),
+                        algorithm: 'ml-dsa-65',
+                        signature: Buffer.from(new Uint8Array(3309)).toString('base64url'),
                     },
                     replacesMachineId: 'machine-old',
                     replacementReason: 'reauth',

@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createSignedDiscussionHttpFixture } from '@/app/api/routes/actions/discussionExecutionAuthorization.testkit';
@@ -30,7 +30,7 @@ describe('workspace.sync.conflict.resolve external-action authorization and RPC 
     it('authorizes POST /v1/account/action-executions/authorize and verifies DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE only for its exact controller machine and action', async () => {
         const f = await createSignedDiscussionHttpFixture();
         try {
-            const otherKeys = nacl.sign.keyPair();
+            const otherKeys = installationKeyPairFixture();
             const otherMachine = await db.machine.create({
                 data: {
                     id: randomUUID(),
@@ -39,7 +39,7 @@ describe('workspace.sync.conflict.resolve external-action authorization and RPC 
                     dataEncryptionKey: f.machine.dataEncryptionKey,
                     metadataVersion: 1,
                     installationId: randomUUID(),
-                    installationPublicKey: new Uint8Array(otherKeys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(otherKeys.publicKey),
                 },
             });
             for (const machineId of [f.machine.id, otherMachine.id]) {

@@ -1152,7 +1152,7 @@ describe('mounted Social native Trigger approval', () => {
             execute() { throw new Error('The App timer reached the Machine Action boundary'); },
         });
         await publishManageMachine(lifetime.scope, project.machineId, { activeAt: Date.now(),
-            access: machine.machine.access, installationId, installationPublicKey: machine.machine.installationPublicKey });
+            access: machine.machine.access, installationId, installationMlDsa65PublicKey: machine.machine.installationMlDsa65PublicKey });
         if (decision !== 'default') await homes.requireUiApproval(serverId, WORKFLOW_TRIGGER_ADD_ACTION_ID);
         // The plugin fixture reaches the same native child without needing a provider or Broker.
         const schedule: PluginAccountActionHandler = async (_input, context) => {

@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -276,10 +277,10 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                             // As the daemon registers it: its own X-Wing key, signed by its installation key.
                             const { installationXWing } = await readOwnInstallationRecipient(installation);
                             await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
-                                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: Uint8Array.from(installationXWing.publicKey),
+                                installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationMlDsa65PublicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'), installationXWingPublicKey: Uint8Array.from(installationXWing.publicKey),
                                 ...(machineCodec ? { metadata: machineCodec.encodeStored(MachinePublishedMetadataV1Schema.parse({
                                     host: 'cloud-start-fixture', platform: process.platform, happyCliVersion: '0.3.0',
-                                    homeDir: '/fixture', happyHomeDir: '/fixture/.happier', installationPublicKey: installation.publicKey,
+                                    homeDir: '/fixture', happyHomeDir: '/fixture/.happier', installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')),
                                     installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationXWing.publicKey),
                                 })) } : {}),
                             } });

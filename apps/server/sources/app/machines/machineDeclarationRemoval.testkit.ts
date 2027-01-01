@@ -13,7 +13,7 @@ import { revokeMachineInTx } from './machineMutations';
 export async function expectGoneMachineDeclarations(ending: 'removed' | 'same installation replaced' | 'other installation replaced') {
     const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
     try {
-        const machine = async (identity = { installationId: randomUUID(), installationPublicKey: randomBytes(32) }) => {
+        const machine = async (identity = { installationId: randomUUID(), installationMlDsa65PublicKey: randomBytes(32) }) => {
             const { id } = await db.machine.create({ data: { id: randomUUID(), accountId, active: false, ...identity,
                 metadata: encodePlainMachineStoredContent({ host: 'claims' }), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
             return { machineId: id, identity };

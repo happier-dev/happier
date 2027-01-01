@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createActionExecutor, type ActionExecutorDeps } from "@happier-dev/protocol/actions/actionExecutor";
@@ -45,10 +46,10 @@ describe("the record of a shared Saved Secret (SQLite integration)", () => {
         const resourceId = "recorded_secret";
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id, displayName: "Shared key",
             kind: "token", encryptionMode: "e2ee", storedContent: "{}" } });
-        const signingKey = tweetnacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "encrypted-test-metadata",
-            active: true, installationId, installationPublicKey: new Uint8Array(signingKey.publicKey) } });
+            active: true, installationId, installationMlDsa65PublicKey: new Uint8Array(signingKey.publicKey) } });
         const token = await auth.createToken(owner.id, undefined, { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
         const app = createAuthenticatedTestApp({ authentication: "real" });
         const kvRequests: string[] = [];

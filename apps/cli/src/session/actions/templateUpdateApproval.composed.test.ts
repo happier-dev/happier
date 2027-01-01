@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -17,7 +18,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { encryptWithDataKey } from '@/api/encryption';
@@ -50,10 +51,10 @@ it.each(['plain', 'e2ee'] as const)('projects a supplied signed Session-agent or
   const installationId = 'update-installation';
   // This test supplies the signed origin and signer. It exercises projection
   // and approval storage, not the runner that produces that authority.
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(18));
   const machine = { id: machineId, kind: 'persistent', active: true,
     revokedAt: null, replacedByMachineId: null, installationId,
-    installationPublicKey: encodeBase64(keys.publicKey),
+    installationPublicKey: encodeBase64(keys.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
     access: { custodian: { accountId, displayName: 'Template owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' } };
   app.get(`/v1/machines/${machineId}`, async () => ({ machine }));
   app.get('/v1/machines', async () => [machine]);

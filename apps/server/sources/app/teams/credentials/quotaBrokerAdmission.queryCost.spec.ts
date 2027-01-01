@@ -219,7 +219,7 @@ describe('quotaBrokerAdmission query cost', () => {
                 providerBrokerIngress: { protocolVersions: [1, 4] },
             },
             operationProtocolCapabilitiesRevision: 1,
-            installationPublicKey: Uint8Array.from(brokerKey.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(brokerKey.publicKey),
             installationXWingPublicKey: Uint8Array.from(recipientKey.publicKey),
         } });
         const createPlacement = (id: string) => db.machinePool.create({ data: {

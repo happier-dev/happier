@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
     encodePlainMachineStoredContent,
@@ -79,13 +79,13 @@ describe('W24-E Workflows & Automations Strictly Dialect-Neutral SQL Diet (SQLit
         });
         const machineId = `mach-w24e-${randomUUID()}`;
         const installationId = `inst-w24e-${randomUUID()}`;
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.create({
             data: {
                 id: machineId,
                 accountId: account.id,
                 installationId,
-                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                 metadata: encodePlainMachineStoredContent(
                     MachinePublishedMetadataV1Schema.parse({
                         host: 'w24e-host',

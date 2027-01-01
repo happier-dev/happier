@@ -133,7 +133,7 @@ describe('deployment teardown through the canonical Action front door', () => {
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: home.installationId, createdAt: 1,
-                publicKey: encodeBase64(home.keys.publicKey, 'base64url'), privateKey: encodeBase64(home.keys.secretKey, 'base64url') });
+                publicKey: encodeBase64(home.keys.secretKey.subarray(32), 'base64url'), privateKey: encodeBase64(home.keys.secretKey, 'base64url') });
             const sourceResponse = await fetch(`${home.baseUrl}/v1/projects/sources`, {
                 method: 'POST', headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({ serverId: home.serverId, requestKey: randomUUID(), name: 'Teardown source', audience: [],
@@ -289,7 +289,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                     Reflect.set(configuration, 'installationIdentityFile', join(root, 'installation-identity.json'));
                     await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
                         installationId: home.installationId, createdAt: 1,
-                        publicKey: encodeBase64(home.keys.publicKey, 'base64url'),
+                        publicKey: encodeBase64(home.keys.secretKey.subarray(32), 'base64url'),
                         privateKey: encodeBase64(home.keys.secretKey, 'base64url') }), { mode: 0o600 });
                     const docker = scenario === 'admitted-deployment' ? await createOwnServerDockerBoundary(join(root, 'docker')) : undefined;
                     const image = docker ? await docker.registerImage('app', 'teardown') : undefined;
@@ -372,7 +372,7 @@ describe('deployment teardown through the canonical Action front door', () => {
                 Reflect.set(configuration, 'installationIdentityFile', join(root, 'installation-identity.json'));
                 await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1,
                     installationId: home.installationId, createdAt: 1,
-                    publicKey: encodeBase64(home.keys.publicKey, 'base64url'),
+                    publicKey: encodeBase64(home.keys.secretKey.subarray(32), 'base64url'),
                     privateKey: encodeBase64(home.keys.secretKey, 'base64url') }), { mode: 0o600 });
                 const retainedRetry = caller === 'retained-retry-failed' || caller === 'retained-retry-network-refused';
                 const retainedDomain = retainedRetry || caller === 'reviewed-ingress-domains' || caller === 'reviewed-ingress-domain-retirement-fails'

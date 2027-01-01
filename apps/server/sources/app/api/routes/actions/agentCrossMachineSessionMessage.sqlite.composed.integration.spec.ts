@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSessionTurnLifecycle } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
 import { readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { resolveNativeSteerAuthority } from '@happier-dev/agent-session-host/nativeSessionInput';
@@ -183,7 +184,7 @@ describe('Agent Session message to a Session on another Machine', () => {
     const sessionKey = accountKeys ? nacl.randomBytes(32) : null;
     const encryptedAccountContent = (accountId: string) => accountId === account.id ? accountKeys : null;
     const createMachine = async (accountId: string, host: string) => {
-      const keys = nacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const ownerKeys = encryptedAccountContent(accountId);
       const machineKey = ownerKeys ? nacl.randomBytes(32) : null;
       const metadata = {
@@ -207,7 +208,7 @@ describe('Agent Session message to a Session on another Machine', () => {
               recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes }))
             : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
           installationId: crypto.randomUUID(),
-          installationPublicKey: new Uint8Array(keys.publicKey),
+          installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
           operationProtocolCapabilities: {
             sessionInputAdmission: { protocolVersions: [1, 2] },
             requesterExecutionIsolation: { protocolVersions: [1] },
@@ -428,7 +429,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       version: 1 as const,
       installationId: machine.installationId,
       createdAt: 1,
-      publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+      publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'),
       privateKey: Buffer.from(machine.keys.secretKey).toString('base64url'),
     });
     const installedIdentity = new AsyncLocalStorage<ReturnType<typeof identityOf>>();

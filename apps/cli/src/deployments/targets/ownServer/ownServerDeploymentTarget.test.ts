@@ -1,4 +1,6 @@
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as secretGrantCrypto from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { beforeEach, afterEach, describe, expect, it, onTestFailed, onTestFinished, vi, type TestContext } from 'vitest';
@@ -6,7 +8,7 @@ import { executeOwnServerDatabaseOperationForHost } from './databaseConnection';
 import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { randomBytes } from 'node:crypto';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecutorContext } from '@happier-dev/protocol';
-import { signExternalActionApprovalInputV1, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -23,7 +25,6 @@ import axios from 'axios';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
-import { ed25519 } from '@noble/curves/ed25519';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -136,7 +137,6 @@ import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployme
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createDaemonDeploymentActionDeps } from '../../createDaemonDeploymentActionDeps';
 import { createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -658,7 +658,7 @@ describe('own-server target at the Action host boundary', () => {
             try { return requester.identity; } finally { await requester.dispose(); }
         };
         const installationSeed = new Uint8Array(32).fill(7);
-        const installationPublicKey = ed25519.getPublicKey(installationSeed);
+        const { publicKey: installationPublicKey, ed25519PublicKey, secretKey: installationSecretKey } = installationKeyPairFixture(installationSeed);
         const installationXWingPublicKey = (await machineSecretGrantTestKeys(installationSeed)).xWingPublicKey;
         const destinationGrantAnchor = scenario === 'public_copy'
             ? { value: 'A'.repeat(43), runningDeployment: runningDeploymentDigestForEnvironment(serving.content) }
@@ -848,8 +848,8 @@ describe('own-server target at the Action host boundary', () => {
         // Only installed-identity, Home HTTP/socket and the Docker executable are
         // substituted. Target review/execution, SCM, service owner and C1 are real.
         const readInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(installationPublicKey).toString('base64url'),
-            privateKey: Buffer.concat([installationSeed, installationPublicKey]).toString('base64url') });
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(ed25519PublicKey).toString('base64url'),
+            privateKey: Buffer.from(installationSecretKey).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(axios, 'request').mockImplementation(async httpRequest => {
             if (publicCopy && httpRequest.method?.toUpperCase() === 'GET'
@@ -3279,7 +3279,7 @@ describe('own-server target at the Action host boundary', () => {
                                         ?? (requested.environmentId === promotionSource.environment.id ? copySourceGrants : undefined);
                                     if (!grants) throw new Error('Secret admission needs the actual stored Environment');
                                     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-                                        publicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                                        mlDsa65PublicKey: Buffer.from(installationPublicKey).toString('base64url'),
                                         xWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') };
                                     return { status: 200, data: EnvironmentSecretLaunchAdmissionResultV1Schema.parse({ ok: true, grants,
                                         bindingPreparation: { runtimeInstallations: [installation], buildInstallation: installation } }) };
@@ -3621,7 +3621,7 @@ describe('own-server target at the Action host boundary', () => {
                                         : { deploymentPreparationAdmission: projectDeploymentPreparationAdmissionV1(createActionId, createInput) }),
                                     workflowActionOrigin: { runId, requestId },
                                 } });
-                                const privateKey = Buffer.concat([installationSeed, installationPublicKey]);
+                                const privateKey = Buffer.from(installationSecretKey);
                                 const verify = (args: { authorization: typeof signedRoot; effectActionId: string; target: typeof signedRoot.binding.target }) =>
                                     verifyExternalActionExecutionAuthorizationCurrent({ ...args, privateKey, installationId: 'installation-a', serverHttpBaseUrl });
                                 const reviewPolicy = setScopedActionApprovalPreference({ settings: accountSettings.actionsSettingsV1!,
@@ -3871,7 +3871,7 @@ describe('own-server target at the Action host boundary', () => {
                                             }),
                                         },
                                     });
-                                    const privateKey = Buffer.concat([installationSeed, installationPublicKey]);
+                                    const privateKey = Buffer.from(installationSecretKey);
                                     admittedDeploy = await prepareRequesterAccountActionContext({
                                         authorization: signedRoot,
                                         purpose: { kind: 'external_action' }, machineId: 'machine-a',
@@ -6776,12 +6776,12 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     deploymentReadAdmission: projectDeploymentReadAdmissionV1('deployments.logs.read', { ...input, kind: 'runtime' }),
                 } });
                 const admitted = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
-                    machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: Buffer.concat([installationSeed, installationPublicKey]),
+                    machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: Buffer.from(installationSecretKey),
                     serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl, ownCredentials: credentials,
                     // The real owner deliberately separates installed custody from the current Home root.
                     isCustodyCurrent: async () => true,
                     isCurrent: () => verifyExternalActionExecutionAuthorizationCurrent({ authorization, effectActionId: 'deployments.logs.read',
-                        target: authorization.binding.target, installationId: 'installation-a', privateKey: Buffer.concat([installationSeed, installationPublicKey]).toString('base64url'), serverHttpBaseUrl }),
+                        target: authorization.binding.target, installationId: 'installation-a', privateKey: Buffer.from(installationSecretKey).toString('base64url'), serverHttpBaseUrl }),
                     createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),
                 });
                 expect(admitted).not.toBeNull();

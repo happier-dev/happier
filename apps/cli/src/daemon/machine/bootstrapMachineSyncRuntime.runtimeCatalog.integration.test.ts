@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import fastify from 'fastify';
@@ -122,7 +124,7 @@ import { readProcessIdentityByPid } from '../processIdentity';
 import { isSessionRunnerActive } from '../sessions/isSessionRunnerActive';
 import type { TrackedSession } from '../types';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from 'zod/mini';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -3125,15 +3127,15 @@ describe('bootstrapMachineSyncRuntime', () => {
         const accountId = 'account_1';
         const restricted = keyKind === 'installationSignature';
         const bindInstallation = async (identity: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>) => {
-            const installationPublicKey = Buffer.from(identity.publicKey, 'base64url');
+            const installationPublicKey = Buffer.from(readInstallationMlDsa65PublicKey(identity), 'base64url');
             const recipient = await createXWingDraft11Recipient(randomBytes(32));
             return {
                 installationId: identity.installationId,
-                installationPublicKey: installationPublicKey.toString('base64'),
+                installationMlDsa65PublicKey: installationPublicKey.toString('base64url'),
                 installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url'),
                 installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, restricted: true,
                     target: { homeId, accountId, machineId: machine.id, installationId: identity.installationId,
-                        installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
+                        installationMlDsa65PublicKey: installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
             };
         };
         const installation = restricted ? await bindInstallation(await readOrCreateInstallationIdentity()) : undefined;
@@ -3827,7 +3829,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: 'machine-k5',
                 installationId: installation.installationId, accountId: 'machine-owner', rpcAdmission: {
                     context: body.context, method: body.method, custodySubjectAccountId: body.custodySubjectAccountId,
-                } }, proof: body.proof, publicKey: installation.publicKey })).toBe(true);
+                } }, proof: body.proof, publicKey: readInstallationMlDsa65PublicKey(installation) })).toBe(true);
             return { v: 1, ok: true };
         });
         app.patch('/v2/sessions/startup-orphan', async request => {

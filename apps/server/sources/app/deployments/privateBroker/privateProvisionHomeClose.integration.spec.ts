@@ -3,7 +3,8 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeSchemaV2';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ManagedBootstrapRegistrationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
@@ -86,7 +87,7 @@ it('deletes the Broker computer on cancellation and refuses its first, late Home
         const runtimeOrigin = await app.listen({ port: 0, host: '127.0.0.1' });
         const identity = await readOrCreateInstallationIdentity();
         const guest = createHostedPlainGuest(homeId, undefined, { installationId: identity.installationId,
-            installationEd25519Pk: identity.publicKey, installationXWingPk: await readInstallationXWingPublicKey(identity) });
+            installationMlDsa65Pk: encodeBase64(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(identity.privateKey, 'base64url')), 'base64url'), installationXWingPk: await readInstallationXWingPublicKey(identity) });
         let claim: (() => ReturnType<ReturnType<typeof createAutomationClaimClient>['claimRun']>) | undefined;
         let enrollmentStatus: number | undefined;
         let arrived = false;

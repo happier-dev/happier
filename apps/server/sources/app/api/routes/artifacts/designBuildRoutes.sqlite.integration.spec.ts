@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -12,8 +13,9 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import {
-    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionHttpBodyV1,
-    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionHttpBodyV1,
+  encodeExternalActionResolvedTargetV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildAudienceWidenedV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -494,9 +496,9 @@ it('conceals the entire identity of uninspectable Design readers on admission an
 it.each(['plain', 'e2ee'] as const)('binds a %s signed Build upload to the Design in the original Save Action', async mode => {
     const owner = await createEncryptionFixtureAccount(mode);
     const serverId = await getOrCreateServerIdentityId();
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId: owner.id, installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        id: randomUUID(), accountId: owner.id, installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'build', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/build', happyHomeDir: '/home/build/.happier' }) : 'encrypted',
         dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) : null,

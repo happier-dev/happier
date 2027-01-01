@@ -1,7 +1,6 @@
-import { installationRecipientFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
@@ -66,7 +65,7 @@ async function withAdaOnGracesComputer(run: (fixture: Readonly<{
         const receive = async (machineId: string) => {
             const account = await captureLazyActionAccountContext(homes.homes.home!.id);
             try {
-                const installation = tweetnacl.sign.keyPair();
+                const installation = installationKeyPairFixture();
                 const installationId = randomUUID();
                 const sealed = sealSessionRequesterBootstrapRpcRequestV1({ request: { kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
                     input: { executionTarget: { serverId: homeId, machineId }, scopeId: 'nightly', operation: 'retain' },

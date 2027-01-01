@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,11 +8,9 @@ import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/pr
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { MachineStorageTrashMoveInputV1, PileReviewV1 } from '@happier-dev/protocol/storage/storageV1';
-import tweetnacl from 'tweetnacl';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -117,7 +117,7 @@ function buildStorageProposal(count: number): ApprovalRequestV2 {
       }),
     },
   };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
   return ApprovalRequestV2Schema.parse({
     v: 2,
     status: 'open',

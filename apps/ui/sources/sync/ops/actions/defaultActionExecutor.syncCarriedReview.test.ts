@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -63,7 +62,7 @@ describe('person Add a machine through the source daemon’s carried review', ()
   it.each([false, true])(
     'exact replica: review → confirm links on the reviewed request (destination changed: %s)',
     async (destinationChanged) => {
-      const installation = tweetnacl.sign.keyPair.fromSeed(
+      const installation = installationKeyPairFixture(
         new Uint8Array(32).fill(21),
       );
       const source = {
@@ -72,7 +71,7 @@ describe('person Add a machine through the source daemon’s carried review', ()
           accountId: 'owner',
         }),
         installationId: 'source-installation',
-        installationPublicKey: encodeBase64(installation.publicKey),
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       };
       // Another person's Worker with an ordinary Manage grant: Add a machine runs at the source.
       const worker = {

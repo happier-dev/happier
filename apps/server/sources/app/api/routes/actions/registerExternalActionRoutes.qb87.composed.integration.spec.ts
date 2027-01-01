@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { symbols, type DestinationStream } from 'pino';
@@ -49,12 +49,12 @@ describe('QB87 Create admission through the real Home route', () => {
     it('admits the captured 2 CPU / 4 GiB / 16 GiB request and returns a typed controller refusal', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = managedQb56Input.selection.controller;
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             active: true, pluginMaterializationRevision: 1n, operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
                 externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });

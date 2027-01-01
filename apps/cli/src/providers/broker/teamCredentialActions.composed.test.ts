@@ -1,6 +1,5 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -82,10 +81,10 @@ describe('two-Account declared provisioner Action material admission', () => {
     });
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const token = await createAccountTokenForTests(selected.recipient.id, { kind: 'account', authority: 'present_user' });
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     await db.machine.update({ where: { id: selected.machine.id }, data: {
-      installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
+      installationId, installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1,
     } });
     await db.pluginMachineMaterialization.create({ data: { accountId: selected.recipient.id, serverIdentityId: homeId,
       machineId: selected.machine.id, materializationId: installationId, pluginId: manifest.id, version: manifest.version,

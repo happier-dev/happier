@@ -1,4 +1,6 @@
-import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture, machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyFingerprintsFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -24,8 +26,10 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
 import { SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, HandoffFiniteCarrierClaimV1Schema,
-  verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  HandoffFiniteCarrierClaimV1Schema,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import * as executionAuthorizationOwner from './externalActionExecutionAuthorization';
 import { prepareInstalledWorkflowActionAuthorizationResult } from './installedWorkflowActionAuthorization';
 import { createSessionListActionDeps } from '@/session/actions/sessionListActionDependency';
@@ -36,7 +40,7 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { prepareExternalActionRequesterAccountAuthorization, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionActionRpcOriginV1Schema, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { logger } from '@/ui/logger';
 import { createDaemonPatVerifier } from '@/daemon/auth/daemonPatVerifier';
@@ -67,7 +71,7 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 
 const predecessorPolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
-const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(18));
 // Only the Home HTTP boundary is mocked; exercise the real local provenance reader.
 const encodeTokenPart = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
 const accountToken = `${encodeTokenPart({ alg: 'none' })}.${encodeTokenPart({
@@ -361,7 +365,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (privateChild && String(url).endsWith('/v1/machines/' + target.machineId)) return { status: 200, data: { machine: {
         id: target.machineId, kind: 'persistent', active: true, installationId: 'alice-installation',
         managedMachineRef: null, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
         access: { custodian: { accountId: custodianAccountId, displayName: 'Receiver' }, role: 'manage',
           resourceMode: accountEncryptionMode, accessState: 'ready' },
       } } };
@@ -523,7 +527,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
       installationId: 'alice-installation', revokedAt: null, replacedByMachineId: null,
       dataEncryptionKey: null, runnerContentKeyBinding: null,
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage',
         resourceMode: 'e2ee', accessState: 'ready' } };
     // Home mode and installed publication are genuine HTTP boundaries. There is
@@ -551,7 +555,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const machineKey = new Uint8Array(32).fill(57);
     const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
       installationId: 'installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
       ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
@@ -582,7 +586,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const machineKey = new Uint8Array(32).fill(58);
     const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
       installationId: 'installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
       ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
@@ -648,7 +652,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         const machineKey = new Uint8Array(32).fill(59);
         const machine = { id: target.machineId, managedMachineRef: null, kind: 'persistent', active: true,
           installationId: 'installation', revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-          installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+          installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
           access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
         vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
           ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
@@ -1218,7 +1222,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
       if (String(url) === `https://home.test/v1/machines/${controller.machineId}`) return { status: 200, data: { machine: {
         id: controller.machineId, kind: 'persistent', active: true, installationId: 'controller-installation',
         managedMachineRef: null, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
         access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
       } } };
       throw new Error(`Unexpected read ${String(url)}`);
@@ -1321,13 +1325,13 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     const context = { surface: 'agent', authority: 'account_automation', actionRequestId: requestId,
       executionRunWorkflowRunId: runId, actionCaller: { kind: 'workflowRun', runId,
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } satisfies ActionExecutorContext;
-    const recipient = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const recipient = installationKeyPairFixture(new Uint8Array(32).fill(23));
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url) === 'https://home.test/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (String(url) === `https://home.test/v1/machines/${controller.machineId}`) return { status: 200, data: { machine: {
         id: controller.machineId, kind: 'persistent', active: true, installationId: 'alice-controller-installation',
         managedMachineRef: null, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-        installationPublicKey: Buffer.from(recipient.publicKey).toString('base64'),
+        installationPublicKey: Buffer.from(recipient.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(recipient.publicKey).toString('base64url'),
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
       } } };
       throw new Error(`Unexpected read ${String(url)}`);
@@ -1880,7 +1884,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     });
 
     await expect(executionAuthorizationOwner.prepareAdmittedExternalActionHandoffCarrier({
-      authorization: admitted, carrierPublicKey: Buffer.from(keys.publicKey).toString('base64url'),
+      authorization: admitted, carrierPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
       installation: { machineId: target.machineId, installationId: 'alice-installation', privateKey: keys.secretKey },
       installedAccountToken: accountToken, serverHttpBaseUrl: 'https://bob-home.test',
     })).resolves.toEqual({ kind: 'unavailable', allowServerRelay: true });
@@ -1989,7 +1993,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         role: 'use' as const, encryptionMode: 'plain' as const, effectiveAccessClass: 'restricted' as const },
       ownership: 'foreign' as const, accessClass: 'restricted' as const,
       destinationInstallation: { machineId: 'target', installationId: 'target-installation',
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } };
+        installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } };
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       const machineId = request.machineId;
@@ -2027,7 +2031,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         role: 'use' as const, encryptionMode: 'plain' as const, effectiveAccessClass: accessClass },
       ownership: 'foreign' as const, accessClass,
       destinationInstallation: { machineId: 'target', installationId: 'target-installation',
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
+        installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
     // The TARGET preflight that authorized the capture, as Home issued it.
     const capture = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'target-capture-preflight', installationRecipient: installationRecipientAnswerFixture(keys, 'target-installation'), binding: {
       ...root.binding, machineId: 'target', installationId: 'target-installation', custodianAccountId: 'carol',
@@ -2067,7 +2071,7 @@ describe('requester HTTP authority on the existing external Action carrier', () 
   });
 
   it('signs the exact destination RPC with the explicitly admitted original source installation rather than impersonating the destination', async () => {
-    const destination = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+    const destination = installationKeyPairFixture(new Uint8Array(32).fill(29));
     const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
       caller: { kind: 'session', sessionId: 'lead', starterDepth: 1, turnDepth: 2 },
       sourceTurnId: 'turn-2', callerPermissionMode: 'read-only', causalPermissionAuthority: null, requestId: 'move' });

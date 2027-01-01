@@ -312,7 +312,7 @@ async function setup(options: Readonly<{
     createHydratedPlainMachineFixture({ id: 'pool-worker', accountId: 'artifact-account', machine: {
       activeAt: Date.now(), installationId: workerStatusBoundary.machine.installationId,
       metadata: { ...baseMachine.metadata!, displayName: 'pool-worker' },
-      installationPublicKey: workerStatusBoundary.machine.installationPublicKey,
+      installationMlDsa65PublicKey: workerStatusBoundary.machine.installationMlDsa65PublicKey,
     } })];
   const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
   await publishMachineInventoryForTest(scope, machines);

@@ -1,3 +1,5 @@
+import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1, signRunnerEndpointProjectionProofV1, signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { io as connectSocket } from 'socket.io-client';
 
@@ -31,13 +33,8 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import { AutomationDefinitionCreateRequestSchema, projectSessionDisplayV1, sealSessionOwnerDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1Sync } from '@happier-dev/protocol';
-import { createRunnerEndpointFactsBoxContextV1, RunnerEndpointFactsV1Schema, signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
-import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
+import { createRunnerEndpointFactsBoxContextV1, RunnerEndpointFactsV1Schema, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { RunnerCredentialSelectionResolutionResponseV1Schema } from '@happier-dev/protocol/teams/credentials/runnerSelectionV1';
-import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
-import { signRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
-import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 import { claimEphemeralRunnerActivation } from './activationClaim';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -409,7 +406,7 @@ describe('Runner activation and draft lifecycle', () => {
             endpointTemplateId: 'vercel-responses', protocol: 'openai-responses' as const };
         const created = await createEphemeralRunnerActivation({ creatorAccountId: fixture.account.id, request: fixture.request }, fixture.options);
         if (created.status !== 'created') throw new Error('Activation setup failed');
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const claim = signRunnerClaimV1({
             payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey),
             activationSecretKey: fixture.activationKey.secretKey,
@@ -505,7 +502,7 @@ describe('Runner activation and draft lifecycle', () => {
             request: fixture.request,
         }, fixture.options);
         if (created.status !== 'created') throw new Error('Activation setup failed');
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const claim = signRunnerClaimV1({
             payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey),
             activationSecretKey: fixture.activationKey.secretKey,
@@ -643,7 +640,7 @@ describe('Runner activation and draft lifecycle', () => {
         }, fixture.options);
         expect(created).toMatchObject({ status: 'created' });
         if (created.status !== 'created') throw new Error('Activation setup failed');
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const claim = signRunnerClaimV1({
             payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey),
             activationSecretKey: fixture.activationKey.secretKey,
@@ -795,7 +792,7 @@ describe('Runner activation and draft lifecycle', () => {
             request: fixture.request,
         }, fixture.options);
         if (created.status !== 'created') throw new Error('Activation setup failed');
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const claim = signRunnerClaimV1({
             payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey),
             activationSecretKey: fixture.activationKey.secretKey,
@@ -1357,7 +1354,7 @@ describe('Runner activation and draft lifecycle', () => {
         expect(created).toMatchObject({ status: 'created', activation: { endpointFactsRecipient: recipient } });
         if (created.status !== 'created') throw new Error('Expected the rotated Runner activation');
         const binding = runnerActivationProjectionBindingV1(created.activation);
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const claim = signRunnerClaimV1({
             payload: runnerClaimPayload(binding, installation), activationSecretKey: fixture.activationKey.secretKey,
         });
@@ -2067,11 +2064,11 @@ describe('Runner activation and draft lifecycle', () => {
     it.each([
         ['consent', 'consent_required', (request: ReturnType<typeof materializationRequest>) => ({
             ...request,
-            consent: { ...request.consent, installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url') },
+            consent: { ...request.consent, installationSignature: encodeBase64(new Uint8Array(3_309).fill(9), 'base64url') },
         })],
         ['readiness', 'readiness_required', (request: ReturnType<typeof materializationRequest>) => ({
             ...request,
-            readiness: { ...request.readiness, installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url') },
+            readiness: { ...request.readiness, installationSignature: encodeBase64(new Uint8Array(3_309).fill(9), 'base64url') },
         })],
     ] as const)('refuses a substituted %s proof before writing any materialized rows', async (_name, expectedReason, substitute) => {
         const fixture = await materializationFixture();
@@ -2206,8 +2203,9 @@ describe('Runner activation and draft lifecycle', () => {
         // Signed with the activation key instead of the installation key.
         await expect(submit(fixture.activationKey.secretKey, activationId)).resolves.toEqual(refused);
         await expect(submit(fixture.installationKey.secretKey, randomUUID())).resolves.toEqual(refused);
+        // Signing the same bytes again gives another valid signature. Home has checked it and keeps the stored statement.
         await expect(submit(fixture.installationKey.secretKey, activationId)).resolves.toEqual({
-            facts: 'stored', consent: 'stored', broker: 'verified', readiness: 'stored', progress: 'stored',
+            facts: 'conflict', consent: 'conflict', broker: 'verified', readiness: 'conflict', progress: 'stored',
             projection: 'pending', decline: 'declined',
         });
     });
@@ -2313,7 +2311,7 @@ describe('Runner activation and draft lifecycle', () => {
                 : presentUserAuthentication,
         }, options);
         if (created.status !== 'created') throw new Error('Activation setup failed');
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const claim = signRunnerClaimV1({ payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey), activationSecretKey: activationKey.secretKey });
         const factsContent = (directory: string) => ({
             v: 1 as const,
@@ -2358,10 +2356,10 @@ describe('Runner activation and draft lifecycle', () => {
                     context: createRunnerEndpointFactsBoxContextV1(claim.payload.binding) });
                 expect(opened && JSON.parse(new TextDecoder().decode(opened))).toEqual(factsContent('/work/selected-project'));
             }
-            expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, installationSignature: claim.signature } })).statusCode).toBe(404);
+            expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, installationSignature: claim.signature } })).statusCode).toBe(400);
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, payload: { ...payload, content: { t: 'plain', v: factsContent('/work/substituted') } } } })).statusCode).toBe(404);
             const loser = signRunnerEndpointFactsV1({ payload: { ...payload, content: await createContent('/work/loser-package') },
-                installationSecretKey: tweetnacl.sign.keyPair().secretKey });
+                installationSecretKey: installationKeyPairFixture().secretKey });
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: loser })).statusCode).toBe(404);
             expect((await app.inject({ method: 'PUT', url: factsUrl, payload: { ...facts, payload: { ...payload, unexpected: true } } })).statusCode).toBe(400);
             const wrongMode = signRunnerEndpointFactsV1({ payload: { ...payload, content: mode === 'plain'
@@ -2462,7 +2460,7 @@ describe('Runner activation and draft lifecycle', () => {
                     creatorAccountId: outsider.account.id, request: outsider.request, authentication: presentUserAuthentication,
                 }, outsider.options);
                 if (outsideActivation.status !== 'created') throw new Error('Outsider activation setup failed');
-                const outsideInstallation = tweetnacl.sign.keyPair();
+                const outsideInstallation = installationKeyPairFixture();
                 const outsideClaim = signRunnerClaimV1({
                     payload: runnerClaimPayload(runnerActivationProjectionBindingV1(outsideActivation.activation), outsideInstallation),
                     activationSecretKey: outsider.activationKey.secretKey,

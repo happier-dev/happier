@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from 'node:crypto';
-import sodium from 'libsodium-wrappers';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -51,7 +50,7 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
   let resourceSocket: ReturnType<typeof installHostResourceWatchSocket> | null = null;
 
   function installationKeys() {
-    const { publicKey, privateKey } = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(29));
+    const { publicKey, secretKey: privateKey } = installationKeyPairFixture(new Uint8Array(32).fill(29));
     return { publicKey, secretKey: privateKey };
   }
 
@@ -186,7 +185,6 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
     });
     expect(profileId).not.toBe(HOME_IDENTITY_ID);
 
-    await sodium.ready;
     const machine = createHydratedPlainMachineFixture({
       id: MACHINE_ID,
       accountId: ACCOUNT_ID,
@@ -194,7 +192,7 @@ describe('Machine Services portable Home identity (profile ID !== serverIdentity
         activeAt: Date.now(),
         isShared: false,
         installationId: 'installation-1',
-        installationPublicKey: encodeBase64(installationKeys().publicKey, 'base64'),
+        installationMlDsa65PublicKey: encodeBase64(installationKeys().publicKey, 'base64url'),
       },
     });
     const row = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: ACCOUNT_ID, machine });

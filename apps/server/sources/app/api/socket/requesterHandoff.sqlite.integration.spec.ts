@@ -1,12 +1,17 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
-import nacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { computeExternalActionRequestEnvelopeDigestV1, createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema,
-    prepareExternalActionResponseEnvelopeV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  createExternalActionDaemonDispatchResponseV1,
+  ExternalActionDaemonDispatchRequestSchema,
+  prepareExternalActionResponseEnvelopeV1,
+} from '@happier-dev/protocol/actions';
 import type { ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { db } from '@/storage/db';
@@ -41,16 +46,16 @@ describe('requester handoff placement and exact signed ingress', () => {
     async function fixture() {
         const alice = await db.account.create({ data: { encryptionMode: 'plain' } });
         const bob = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineData = { metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }), active: true,
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 requesterExecutionIsolation: { protocolVersions: [1] } } };
         const source = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: alice.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const target = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: bob.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const grant = { machineId: source.id, accountId: bob.id, accessLevel: 'view' as const, createdByAccountId: alice.id };
         await db.machineGrant.create({ data: { ...grant, principalKind: 'account' } });
         const session = await db.session.create({ data: { accountId: bob.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -228,7 +233,7 @@ describe('requester handoff placement and exact signed ingress', () => {
     it('admits target bootstrap prepare/release for Can use requester via Home session.handoff source root while refusing raw, preflight, foreign target, and installation mismatches', async () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const sourceKeys = nacl.sign.keyPair();
+        const sourceKeys = installationKeyPairFixture();
         const machineData = {
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
@@ -241,11 +246,11 @@ describe('requester handoff placement and exact signed ingress', () => {
             },
         };
         const source = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: requester.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(sourceKeys.publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(sourceKeys.publicKey) } });
         const target = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: custodian.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const foreign = await db.machine.create({ data: { ...machineData, id: randomUUID(), accountId: custodian.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         await db.machineGrant.create({ data: { machineId: target.id, accountId: requester.id, accessLevel: 'view',
             createdByAccountId: custodian.id, principalKind: 'account' } });
         await db.machineGrant.create({ data: { machineId: foreign.id, accountId: requester.id, accessLevel: 'view',

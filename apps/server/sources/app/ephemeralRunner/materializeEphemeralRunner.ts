@@ -1,6 +1,7 @@
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -25,7 +26,7 @@ import { readSessionDraftInTx } from "@/app/account/sessionDrafts/sessionDraftSe
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { acquireRunnerActivationLockInTx } from './activationLock';
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { validateMachineInstallationProof } from "@/app/machines/installationProof";
+import type { VerifiedMachineInstallationIdentity } from "@/app/machines/installationProof";
 import { createMachineWithInstallationIdentityInTx } from "@/app/machines/machineMutations";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { classifyLayout1SessionCreateThrow, createFreshBoundLayout1SessionInTx } from "@/app/session/create/createFreshBoundLayout1Session";
@@ -293,18 +294,16 @@ export async function materializeEphemeralRunner(params: Readonly<{
 
             const claim = RunnerClaimV1Schema.safeParse(row.claim);
             if (!claim.success) return { status: "conflict", reason: "binding_mismatch" };
-            const installation = validateMachineInstallationProof({
-                accountId: row.creatorAccountId,
-                machineId: row.machineId,
-                installationId: claim.data.payload.installation.installationId,
-                installationPublicKey: claim.data.payload.installation.publicKey,
-                installationXWingPublicKey: claim.data.payload.installation.installationXWingPublicKey,
-                installationProof: claim.data.payload.installation.proof,
-                replacesMachineId: null,
-                replacementReason: null,
+            // `verifyRunnerReadinessForActivation` above checked this claim with the computer's own proof in it.
+            const { installation } = claim.data.payload;
+            const installationIdentity: VerifiedMachineInstallationIdentity = {
+                installationId: installation.installationId,
+                installationPublicKey: new Uint8Array(decodeBase64(installation.publicKey, "base64url")),
+                installationMlDsa65PublicKey: new Uint8Array(decodeBase64(installation.mlDsa65PublicKey, "base64url")),
+                installationXWingPublicKey: new Uint8Array(decodeBase64(installation.installationXWingPublicKey, "base64url")),
                 contentPublicKeyFingerprint: null,
-            });
-            if (!installation.ok || installation.identity === null) return { status: "conflict", reason: "encryption_mismatch" };
+                replacesMachineId: null,
+            };
 
             if (current.endpointFactsRecipient.mode === "plain") {
                 if (!isPlainMachineDataKeyMarker(request.machine.dataEncryptionKey)
@@ -385,7 +384,7 @@ export async function materializeEphemeralRunner(params: Readonly<{
                 daemonState: null,
                 dataEncryptionKey: request.machine.dataEncryptionKey,
                 runnerContentKeyBinding: request.machine.runnerContentKeyBinding,
-                installationIdentity: installation.identity,
+                installationIdentity,
                 contentPublicKeyFingerprint: null,
                 replacementReason: "machine_rotation",
             });

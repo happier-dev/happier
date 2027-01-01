@@ -1,3 +1,7 @@
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { HTTPMethods } from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -50,7 +54,6 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXW
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1, type PrivateLabelBindingV1, type PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import {
     buildMachineContentRootUpgradePathV1,
@@ -239,17 +242,18 @@ describe('Account recovery key rotation', () => {
             expect(rejoined.statusCode, rejoined.body).toBe(200);
             expect(rejoined.json()).toMatchObject({ machine: { id: incumbent.payload.id, metadata: incumbent.payload.metadata,
                 dataEncryptionKey: incumbent.payload.dataEncryptionKey, contentPublicKeyFingerprint: incumbent.payload.contentPublicKeyFingerprint } });
-            const { id: replacesMachineId, installationId, installationPublicKey } = incumbent.payload;
+            const { id: replacesMachineId, installationId, installationPublicKey, installationMlDsa65PublicKey } = incumbent.payload;
             const machineId = randomUUID();
             const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(decodeBase64(f.enrollment.xWingDraft11Pk, 'base64url'));
             const machineKey = new Uint8Array(randomBytes(32));
             const envelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'machine', dataKey: machineKey,
                 contentRoot: f.contentRoot, randomBytes });
             const payload = {
-                id: machineId, installationId, installationPublicKey, contentPublicKeyFingerprint, replacesMachineId,
+                id: machineId, installationId, installationPublicKey, installationMlDsa65PublicKey, contentPublicKeyFingerprint, replacesMachineId,
                 dataEncryptionKey: encodeBase64(envelope), metadata: 'encrypted-replacement-metadata', replacementReason: 'reauth',
                 installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: f.accountId,
-                    machineId, installationId, contentPublicKeyFingerprint, replacesMachineId, replacementReason: 'reauth' },
+                    machineId, installationId, installationPublicKey, installationMlDsa65PublicKey,
+                    contentPublicKeyFingerprint, replacesMachineId, replacementReason: 'reauth' },
                 privateKey: toWire(incumbent.installation.secretKey) }),
             };
             const replace = () => app.inject({ method: 'POST', url: '/v1/machines', headers: incumbent.headers, payload });
@@ -295,17 +299,17 @@ describe('Account recovery key rotation', () => {
             const publicKey = encodeBase64(terminal.publicKey);
             const machineId = randomUUID();
             const installationId = randomUUID();
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const xwing = await createXWingDraft11Recipient(randomBytes(32));
             const candidate = {
                 v: 1 as const, machineId, installationId, supportsRestrictedMachine: true as const,
-                installationEd25519Pk: toWire(installation.publicKey), installationXWingPk: toWire(xwing.publicKey),
+                installationMlDsa65Pk: toWire(installation.publicKey), installationXWingPk: toWire(xwing.publicKey),
             };
             const pairing = { terminalEphemeralPublicKey: terminal.publicKey, pairingSecret: new Uint8Array(randomBytes(32)),
                 createdAtMs: 1, expiresAtMs: 100, randomBytes };
             const scope = { v: 1 as const, homeId, machineId, installationId };
             const installationBinding = await signMachineInstallationBindingV1({
-                payload: { ...scope, accountId: f.accountId, installationEd25519Pk: candidate.installationEd25519Pk,
+                payload: { ...scope, accountId: f.accountId, installationMlDsa65Pk: candidate.installationMlDsa65Pk,
                     installationXWingPk: candidate.installationXWingPk },
                 accountMlDsa65Pk: f.enrollment.mlDsa65Pk, recoverySecret: f.recoverySecret, randomBytes,
             });
@@ -373,16 +377,16 @@ describe('Account recovery key rotation', () => {
             const accountEnvelope = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey: machineKey,
                 recipientPublicKey: accountRecipient, randomBytes, kem: await loadXWingDraft11() });
             const machineEnvelope = await sealMachineInstallationDataKeyEnvelopeV1({ binding: installationBinding,
-                expected: { ...scope, accountId: f.accountId, installationEd25519Pk: candidate.installationEd25519Pk,
+                expected: { ...scope, accountId: f.accountId, installationMlDsa65Pk: candidate.installationMlDsa65Pk,
                     installationXWingPk: candidate.installationXWingPk },
                 accountMlDsa65Pk: pqBinding.binding.mlDsa65Pk, dataKey: machineKey, scope: { purpose: 'machine' }, randomBytes });
             if (!machineEnvelope) throw new Error('Expected a Machine key sealed to its installation');
             const registration = async (targetMachineId = machineId, targetInstallationId = installationId) => app.inject({
                 method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${wire.token}` }, payload: {
                     id: targetMachineId, installationId: targetInstallationId, metadata: 'encrypted-metadata',
-                    installationPublicKey: candidate.installationEd25519Pk,
+                    ...machineRegistrationKeys(installation),
                     installationXWingPublicKey: candidate.installationXWingPk, installationBinding,
-                    installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: f.accountId,
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installation), accountId: f.accountId,
                         machineId: targetMachineId, installationId: targetInstallationId,
                         installationXWingPublicKey: candidate.installationXWingPk, contentPublicKeyFingerprint },
                     privateKey: toWire(installation.secretKey) }),
@@ -460,19 +464,19 @@ describe('Account recovery key rotation', () => {
             const accountRecipient = decodeBase64(pqBinding.binding.xWingDraft11Pk, 'base64url');
             const machineId = randomUUID();
             const installationId = randomUUID();
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const xwing = await createXWingDraft11Recipient(randomBytes(32));
             const facts = { v: 1 as const, homeId, accountId, machineId, installationId,
-                installationEd25519Pk: toWire(installation.publicKey), installationXWingPk: toWire(xwing.publicKey) };
+                installationMlDsa65Pk: toWire(installation.publicKey), installationXWingPk: toWire(xwing.publicKey) };
             const signWithRecoveryKey = (payload: Parameters<typeof signMachineInstallationBindingV1>[0]['payload']) => signMachineInstallationBindingV1({ payload,
                 accountMlDsa65Pk: f.enrollment.mlDsa65Pk, recoverySecret: f.recoverySecret, randomBytes });
             let installationBinding: unknown = await signWithRecoveryKey(facts);
             if (answeredBy === 'daemon') {
-                const approverKeys = tweetnacl.sign.keyPair();
+                const approverKeys = installationKeyPairFixture();
                 const approver = await signWithRecoveryKey({ ...facts, machineId: own.payload.id, installationId: own.payload.installationId,
-                    installationEd25519Pk: toWire(approverKeys.publicKey) });
+                    installationMlDsa65Pk: toWire(approverKeys.publicKey) });
                 if (!approver) throw new Error('Expected the paired computer binding');
-                installationBinding = signMachineInstallationBindingV3({ payload: facts, approver, approverEd25519SecretKey: approverKeys.secretKey });
+                installationBinding = signMachineInstallationBindingV3({ payload: facts, approver, approverInstallationSecretKey: approverKeys.secretKey, signMessage: signMachineInstallationMessage });
             }
             const pair = async () => {
                 const terminal = tweetnacl.box.keyPair();
@@ -484,7 +488,7 @@ describe('Account recovery key rotation', () => {
                     claimSecretHash: createHash('sha256').update(claimSecret).digest('base64url'),
                     installationBindingCandidate: tagMachineInstallationPairingCandidateV1({ pairingSecret: pairing.pairingSecret, terminalPublicKey: terminal.publicKey,
                         candidate: { v: 1, machineId, installationId, supportsRestrictedMachine: true,
-                            installationEd25519Pk: facts.installationEd25519Pk, installationXWingPk: facts.installationXWingPk } }) } })).statusCode).toBe(200);
+                            installationMlDsa65Pk: facts.installationMlDsa65Pk, installationXWingPk: facts.installationXWingPk } }) } })).statusCode).toBe(200);
                 return {
                     answer: (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/auth/response', headers, payload: { publicKey, ...payload } }),
                     seal: (material: Parameters<typeof terminalProvisioning.sealTerminalProvisioningV3Response>[1]) =>
@@ -500,8 +504,8 @@ describe('Account recovery key rotation', () => {
             const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(accountRecipient);
             const register = (token: string, extra: Record<string, unknown>, rePairSignInId?: string) => app.inject({ method: 'POST', url: '/v1/machines',
                 headers: { authorization: `Bearer ${token}` }, payload: { id: machineId, installationId, metadata: 'encrypted-metadata',
-                    installationPublicKey: facts.installationEd25519Pk, installationXWingPublicKey: facts.installationXWingPk, installationBinding, contentPublicKeyFingerprint,
-                    installationProof: signMachineInstallationProof({ payload: { version: 1, accountId, machineId, installationId,
+                    ...machineRegistrationKeys(installation), installationXWingPublicKey: facts.installationXWingPk, installationBinding, contentPublicKeyFingerprint,
+                    installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installation), accountId, machineId, installationId,
                         installationXWingPublicKey: facts.installationXWingPk, contentPublicKeyFingerprint,
                         ...(rePairSignInId ? { rePairSignInId } : {}) }, privateKey: toWire(installation.secretKey) }), ...extra } });
 
@@ -511,7 +515,7 @@ describe('Account recovery key rotation', () => {
             expect(unattendedFull.statusCode, unattendedFull.body).toBe(403);
             expect(unattendedFull.json()).toEqual({ error: 'present_user_required' });
             const seal = sealMachineInstallationKeySelfBindingV1({ contentRoot: f.contentRoot, randomBytes, restricted: true,
-                target: { homeId, accountId, machineId, installationId, installationPublicKey: installation.publicKey, installationXWingPublicKey: xwing.publicKey } });
+                target: { homeId, accountId, machineId, installationId, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: xwing.publicKey } });
             const restrictedAnswer = { responseKind: 'restricted', accessClass: 'restricted', installationBinding,
                 response: first.seal({ type: 'restricted', accountPqBindingDigest: computeAccountPqBindingDigest(pqBinding.binding) }),
                 admittedManagedMachine: { ...admittedManagedMachine, installationKeySelfBindingV1: seal } };
@@ -1079,28 +1083,29 @@ describe('Account recovery key rotation', () => {
                 let signIn = await claimCloudSignIn(pairing);
                 const machineId = `${input.name}-${accountId}`;
                 const installationId = `${input.name}-installation-${accountId}`;
-                const installation = tweetnacl.sign.keyPair();
+                const installation = installationKeyPairFixture();
                 const recipient = await createXWingDraft11Recipient(randomBytes(32));
                 const xwingPk = toWire(recipient.publicKey);
                 recipient.secretKey.fill(0);
                 const register = async (rePair?: Readonly<{ metadata: string; dataEncryptionKey: string | null;
-                    installation?: tweetnacl.SignKeyPair; accountXWingPk?: string }>) => {
+                    installation?: ReturnType<typeof installationKeyPairFixture>; accountXWingPk?: string }>) => {
                     const key = rePair?.installation ?? installation;
                     const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(
                         decodeBase64(rePair?.accountXWingPk ?? pairing.accountXWingPk, 'base64url'));
                     // The approving device signs the installation binding under the Account's current key.
                     const installationBinding = rePair ? await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId, machineId,
-                        installationId, installationEd25519Pk: toWire(key.publicKey), installationXWingPk: xwingPk },
+                        installationId, installationMlDsa65Pk: toWire(key.publicKey), installationXWingPk: xwingPk },
                         recoverySecret: pairing.recoverySecret, accountMlDsa65Pk: pairing.accountMlDsa65Pk,
                         randomBytes: length => new Uint8Array(randomBytes(length)) }) : undefined;
+                    const installationKeys = { installationPublicKey: toWire(key.ed25519PublicKey), installationMlDsa65PublicKey: toWire(key.publicKey) };
                     return await app.inject({ method: 'POST', url: '/v1/machines', headers: headers(signIn.token), payload: {
-                        id: machineId, installationId, installationPublicKey: toWire(key.publicKey),
+                        id: machineId, installationId, ...installationKeys,
                         installationXWingPublicKey: xwingPk, contentPublicKeyFingerprint,
                         metadata: rePair?.metadata ?? 'encrypted-metadata',
                         dataEncryptionKey: rePair ? rePair.dataEncryptionKey : encodeBase64(
                             createMachineDataEncryptionKeyV1({ contentRoot: pairing.root, randomBytes }).dataEncryptionKey),
                         installationProof: signMachineInstallationProof({ privateKey: toWire(key.secretKey), payload: {
-                            version: 1, accountId, machineId, installationId, installationXWingPublicKey: xwingPk, contentPublicKeyFingerprint,
+                            version: 1, accountId, machineId, installationId, ...installationKeys, installationXWingPublicKey: xwingPk, contentPublicKeyFingerprint,
                             ...(rePair ? { rePairSignInId: signIn.signInId } : {}) } }),
                         ...(rePair ? { rePairSignIn: true, installationBinding } : {}),
                     } });
@@ -1115,7 +1120,7 @@ describe('Account recovery key rotation', () => {
                 const path = buildMachineContentRootUpgradePathV1(machineId);
                 const readiness = () => {
                     const request: MachineContentRootUpgradeRequestV1 = { v: 1, homeId, accountId, machineId, installationId,
-                        signInId: signIn.signInId, installationEd25519Pk: toWire(installation.publicKey), xwingPk };
+                        signInId: signIn.signInId, installationEd25519Pk: toWire(installation.ed25519PublicKey), xwingPk };
                     const ack: MachineContentRootUpgradeDirectAckV1 = { v: 1, requestId: computeMachineContentRootRequestIdV1(request),
                         accountXWingPk: pairing.accountXWingPk, source: 'paired' };
                     return { request, ack };
@@ -1124,10 +1129,10 @@ describe('Account recovery key rotation', () => {
                     machineId,
                     // The daemon's first step: read the upgrade state with its installation proof.
                     read: () => {
-                        const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const, machineId, installationId,
+                        const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const, machineId, installationId,
                             issuedAt: Date.now(), nonce: randomUUID(), method: 'GET' as const, path,
                             bodySha256Base64Url: createHash('sha256').update(stringifyPluginInstallationManifestCanonicalJsonV1(null)).digest('base64url') };
-                        const signatureBase64Url = toWire(tweetnacl.sign.detached(
+                        const signatureBase64Url = toWire(signMachineInstallationMessage(
                             createPluginInstallationManifestPublisherSigningInputV1({ proof }), installation.secretKey));
                         return app.inject({ method: 'GET', url: path, headers: { ...headers(signIn.token),
                             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: Buffer.from(JSON.stringify({ proof: {
@@ -1145,7 +1150,7 @@ describe('Account recovery key rotation', () => {
                         accountId, machineId, installationId: target.installationId ?? installationId })),
                     convertKey: () => convertMachineKey({ token: signIn.token, machineId, root: pairing.root }),
                     // Approve again: a device holding the current root approves a new pairing, and the same Machine re-pairs.
-                    approveAgain: async (next: CloudPairing, change: Readonly<{ installation?: tweetnacl.SignKeyPair;
+                    approveAgain: async (next: CloudPairing, change: Readonly<{ installation?: ReturnType<typeof installationKeyPairFixture>;
                         accountXWingPk?: string }> = {}) => {
                         pairing = next;
                         signIn = await claimCloudSignIn(next);
@@ -1528,15 +1533,16 @@ describe('Account recovery key rotation', () => {
             const terminalToken = terminalLogin.json().token;
             const signInId = (await auth.verifyToken(terminalToken))?.signIn?.id;
             if (!signInId) throw new Error('Expected fresh terminal sign-in provenance');
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const { id: machineId, installationId } = await db.machine.create({ data: {
                 id: `rotated-machine-${accountId}`, accountId, signInId, metadata: 'encrypted-metadata',
-                installationId: `rotated-installation-${accountId}`, installationPublicKey: installation.publicKey,
+                installationId: `rotated-installation-${accountId}`, installationPublicKey: installation.ed25519PublicKey,
+                installationMlDsa65PublicKey: installation.publicKey,
             } });
             if (!installationId) throw new Error('Expected registered installation');
             const request: MachineContentRootUpgradeRequestV1 = { v: 1, homeId, accountId, machineId, installationId, signInId,
-                installationEd25519Pk: toWire(installation.publicKey), xwingPk: toWire(installationRecipient.publicKey) };
+                installationEd25519Pk: toWire(installation.ed25519PublicKey), xwingPk: toWire(installationRecipient.publicKey) };
             const ack: MachineContentRootUpgradeDirectAckV1 = { v: 1, requestId: computeMachineContentRootRequestIdV1(request),
                 accountXWingPk: second.xWingDraft11Pk, source: 'local-recovery' };
             const ackInput = createMachineContentRootDirectAcknowledgementInputV1(ack);
@@ -1557,22 +1563,23 @@ describe('Account recovery key rotation', () => {
             if (!pairedSignInId) throw new Error('Expected claimed terminal sign-in provenance');
             const pairedMachineId = `paired-rotated-machine-${accountId}`;
             const pairedInstallationId = `paired-rotated-installation-${accountId}`;
-            const pairedInstallation = tweetnacl.sign.keyPair();
+            const pairedInstallation = installationKeyPairFixture();
             const pairedInstallationRecipient = await createXWingDraft11Recipient(randomBytes(32));
             const installationXWingPublicKey = toWire(pairedInstallationRecipient.publicKey);
             pairedInstallationRecipient.secretKey.fill(0);
-            const installationEd25519Pk = toWire(pairedInstallation.publicKey);
+            const installationKeys = { installationPublicKey: toWire(pairedInstallation.ed25519PublicKey),
+                installationMlDsa65PublicKey: toWire(pairedInstallation.publicKey) };
             const machineKey = createMachineDataEncryptionKeyV1({ contentRoot: second.newRoot, randomBytes });
             const registerPairedMachine = async (xwingPk: string) => {
                 const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(decodeBase64(xwingPk, 'base64url'));
                 const installationProof = signMachineInstallationProof({
                     payload: { version: 1, accountId, machineId: pairedMachineId, installationId: pairedInstallationId,
-                        installationXWingPublicKey, contentPublicKeyFingerprint },
+                        ...installationKeys, installationXWingPublicKey, contentPublicKeyFingerprint },
                     privateKey: toWire(pairedInstallation.secretKey),
                 });
                 return await app.inject({ method: 'POST', url: '/v1/machines', headers: headers(pairedWire.token), payload: {
                     id: pairedMachineId, metadata: 'encrypted-metadata', dataEncryptionKey: encodeBase64(machineKey.dataEncryptionKey),
-                    installationId: pairedInstallationId, installationPublicKey: installationEd25519Pk,
+                    installationId: pairedInstallationId, ...installationKeys,
                     installationXWingPublicKey, installationProof, contentPublicKeyFingerprint,
                 } });
             };
@@ -1585,7 +1592,7 @@ describe('Account recovery key rotation', () => {
             const paired = { token: pairedWire.token, machineId: pairedMachineId };
             expect(await convertMachineKey({ ...paired, root: second.newRoot })).toBe('refused');
             const pairedRequest = { ...request, machineId: pairedMachineId, installationId: pairedInstallationId,
-                installationEd25519Pk, signInId: pairedSignInId, xwingPk: installationXWingPublicKey };
+                installationEd25519Pk: installationKeys.installationPublicKey, signInId: pairedSignInId, xwingPk: installationXWingPublicKey };
             const pairedAck = { ...ack, requestId: computeMachineContentRootRequestIdV1(pairedRequest), source: 'paired' as const };
             const pairedAcknowledgement = await app.inject({
                 method: 'POST', url: buildMachineContentRootUpgradePathV1(pairedMachineId),
@@ -1626,7 +1633,7 @@ describe('Account recovery key rotation', () => {
             // that isn't the Account's current one, and an Account whose older sign-ins were never revoked.
             const [refusedEarlier] = earlierMachines;
             const beforeRefusals = await refusedEarlier.stored();
-            const otherInstallation = await refusedEarlier.approveAgain(current, { installation: tweetnacl.sign.keyPair() });
+            const otherInstallation = await refusedEarlier.approveAgain(current, { installation: installationKeyPairFixture() });
             expect(otherInstallation.statusCode, otherInstallation.body).not.toBe(200);
             const previousContentKey = await refusedEarlier.approveAgain(current, { accountXWingPk: first.xWingDraft11Pk });
             expect(previousContentKey.statusCode, previousContentKey.body).toBe(409);

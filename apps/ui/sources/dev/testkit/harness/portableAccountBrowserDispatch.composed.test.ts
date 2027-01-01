@@ -130,7 +130,7 @@ inputSchema:defineProtocolObject({note:defineProtocolString()},{policy:'closed'}
         const { createMachineFixture } = await import('../fixtures/machineFixtures');
         const { publishMachineInventoryForTest } = await import('./machinePresence');
         const machine = createMachineFixture({ id: boundary.machine.id, installationId: boundary.machine.installationId,
-            installationPublicKey: boundary.machine.installationPublicKey, access: boundary.machine.access });
+            installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey, access: boundary.machine.access });
         await publishMachineInventoryForTest(lifetime.scope, [machine]);
         const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
         const loaded = await loadDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId: lifetime.scope.serverId,

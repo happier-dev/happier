@@ -1,5 +1,8 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -50,7 +53,6 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { logger } from '../../../../cli/src/ui/logger';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -81,7 +83,6 @@ import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/pro
 import type { Socket } from 'socket.io';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
@@ -184,9 +185,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
     it.skipIf(process.platform !== 'linux')('offers a Manage grantee a Shell only in its requester root and refuses foreign terminals', async () => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-            installationId: randomUUID(), installationPublicKey: installation.publicKey, active: true,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installation.publicKey, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'shared-shell', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -304,7 +305,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const { installed } = setup;
         const machine = await db.machine.create({ data: { id: installed.machineId, accountId: custodian.id,
             installationId: installed.installation.installationId,
-            installationPublicKey: decodeBase64(installed.installation.publicKey, 'base64url'), active: true,
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installed.installation.privateKey, 'base64url')), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'shared-sync', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -336,7 +337,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
             const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
                 purpose: { kind: 'machine_rpc', method: rpcMethod, params: request }, credentials: await encodeRequesterCredentials(setup.credentials),
-                ...installationRecipientFixture({ publicKey: decodeBase64(installed.installation.publicKey, 'base64url') }), randomBytes: tweetnacl.randomBytes });
+                ...installationRecipientFixture({ publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installed.installation.privateKey, 'base64url')) }), randomBytes: tweetnacl.randomBytes });
             const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: custodian.id, method: `${installed.machineId}:${rpcMethod}`, callParams: request,
                 callerAuthority: 'present_user', createCallerInputAuthorization: async () => authorization, originalActionEnvelope: envelope,
                 machineAdmission: { actorAccountId: member.id, custodianAccountId: custodian.id, machineId: installed.machineId,
@@ -398,7 +399,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const { installed } = setup;
         const machine = await db.machine.create({ data: { id: installed.machineId, accountId: custodian.id,
             installationId: installed.installation.installationId,
-            installationPublicKey: decodeBase64(installed.installation.publicKey, 'base64url'), active: true,
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installed.installation.privateKey, 'base64url')), active: true,
             metadata: encodePlainMachineStoredContent({ host: 'shared-sync', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
@@ -425,7 +426,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const root = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
             purpose: { kind: 'machine_rpc', method: rpcMethod, params: request }, credentials: await encodeRequesterCredentials(setup.credentials),
-            ...installationRecipientFixture({ publicKey: decodeBase64(installed.installation.publicKey, 'base64url') }), randomBytes: tweetnacl.randomBytes });
+            ...installationRecipientFixture({ publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installed.installation.privateKey, 'base64url')) }), randomBytes: tweetnacl.randomBytes });
         expect(setup.targetPath.startsWith(`${setup.member.workspaceRoot}/`)).toBe(false);
         const result = await forwardRpcCall({ scope: 'machine', io, targetUserId: custodian.id, method: `${installed.machineId}:${rpcMethod}`, callParams: request,
             callerAuthority: 'present_user', createCallerInputAuthorization: async () => authorization, originalActionEnvelope: envelope,
@@ -683,12 +684,12 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         }
         const source = await db.machine.create({ data: { ...machineData, id: setup.installed.machineId,
             accountId: foreignSource ? custodian.id : requester.id, installationId: setup.installed.installation.installationId,
-            installationPublicKey: decodeBase64(setup.installed.installation.publicKey, 'base64url'),
-            installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(setup.installed.installation.publicKey, 'base64url')), ...sealedMachine(setup.sourceResource) } });
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.installed.installation.privateKey, 'base64url')),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.installed.installation.privateKey, 'base64url'))), ...sealedMachine(setup.sourceResource) } });
         const target = await db.machine.create({ data: { ...machineData, id: 'target-parent', accountId: targetCustodian.id,
             installationId: setup.targetInstallation.installationId,
-            installationPublicKey: decodeBase64(setup.targetInstallation.publicKey, 'base64url'),
-            installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(setup.targetInstallation.publicKey, 'base64url')), ...sealedMachine(setup.targetResource) } });
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.targetInstallation.privateKey, 'base64url')),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.targetInstallation.privateKey, 'base64url'))), ...sealedMachine(setup.targetResource) } });
         // Only the socket transport is substituted: Home's real dispatcher and
         // forwarder mint and stamp the packet received by the SOURCE owner.
         actionDaemon = createAuthenticatedFakeSocket({ id: 'preview-action-source', data: {
@@ -1242,7 +1243,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 } });
                 const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(packet.workspaceSyncSourceWriterTargetRouting);
                 const content = createWorkspaceSyncTargetContent({ destination: { machineId: target.id,
-                    installationId: setup.targetInstallation.installationId }, recipient: installationRecipientFixture({ publicKey: Buffer.from(setup.targetInstallation.publicKey, 'base64url') }), method: packet.method, routing });
+                    installationId: setup.targetInstallation.installationId }, recipient: installationRecipientFixture({ publicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(setup.targetInstallation.privateKey, 'base64url')) }), method: packet.method, routing });
                 const callId = randomUUID().replaceAll('-', '');
                 const encodedParams = await socketRpcCodec.encodeParams(content, changed, { method: packet.method, callId });
                 if (typeof packet.requestId !== 'string') throw new Error('Missing signed retirement RPC request identity');
@@ -1436,14 +1437,14 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const memberToken = await createAccountTokenForTests(member.id, { kind: 'account', authority: 'present_user' });
         const source = await db.machine.create({ data: { id: setup.installed.machineId, accountId: custodian.id,
             installationId: setup.installed.installation.installationId,
-            installationPublicKey: decodeBase64(setup.installed.installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(setup.installed.installation.publicKey, 'base64url')), active: true,
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.installed.installation.privateKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.installed.installation.privateKey, 'base64url'))), active: true,
             metadata: sourceResource.metadata, dataEncryptionKey: decodeBase64(sourceResource.ownerDataEncryptionKey),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
                 externalActionExecutionAuthorization: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
         const target = await db.machine.create({ data: { id: 'target-parent', accountId: custodian.id,
             installationId: setup.targetInstallation.installationId,
-            installationPublicKey: decodeBase64(setup.targetInstallation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(setup.targetInstallation.publicKey, 'base64url')), active: true,
+            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.targetInstallation.privateKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.targetInstallation.privateKey, 'base64url'))), active: true,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
                 externalActionExecutionAuthorization: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
@@ -1478,7 +1479,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
             purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, params: request },
             credentials: await encodeRequesterCredentials(setup.credentials), accountProofKeys: resolveAccountProofKeys(setup.credentials),
-            ...installationRecipientFixture({ publicKey: decodeBase64(setup.installed.installation.publicKey, 'base64url') }), randomBytes: tweetnacl.randomBytes });
+            ...installationRecipientFixture({ publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(setup.installed.installation.privateKey, 'base64url')) }), randomBytes: tweetnacl.randomBytes });
         const rowsBeforeRefusal = structuredClone(setup.rows);
         // This request brings none of the link's rows. The computer has no key for this person's Account, so the
         // link ends before anything reaches the destination.
@@ -1498,10 +1499,10 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
         const actor = await db.account.create({ data: version === 1 ? { encryptionMode: 'plain' } : {
             encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentPublicKey) } });
-        const sourceKeys = tweetnacl.sign.keyPair(), targetKeys = tweetnacl.sign.keyPair();
+        const sourceKeys = installationKeyPairFixture(), targetKeys = installationKeyPairFixture();
         const machineKey = tweetnacl.randomBytes(32);
         const createMachine = (keys: typeof sourceKeys) => db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-            installationId: randomUUID(), installationPublicKey: keys.publicKey, active: true,
+            installationId: randomUUID(), installationMlDsa65PublicKey: keys.publicKey, active: true,
             metadata: version === 2 ? 'opaque-metadata' : encodePlainMachineStoredContent({ host: 'sync-host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/custodian', happyHomeDir: '/home/custodian/.happier' }),
             daemonState: version === 2 ? 'opaque-daemon-state' : encodePlainMachineStoredContent({ status: 'running' }),
@@ -1588,7 +1589,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             const result = await verify(selected);
             expect(result.statusCode, result.body).toBe(200);
             expect(result.json()).toMatchObject({ v: 1, ok: true, destinationInstallation: { machineId: target.id,
-                installationId: target.installationId, installationPublicKey: Buffer.from(targetKeys.publicKey).toString('base64url') } });
+                installationId: target.installationId, installationMlDsa65PublicKey: Buffer.from(targetKeys.publicKey).toString('base64url') } });
         }
         const method = `${target.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
         const compatibility = evaluateAccountStoredContentCompatibility(parseAccountStoredContentCompatibilitySocketAuthV1({
@@ -1799,7 +1800,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 const installation = await readOrCreateInstallationIdentity();
                 machine = await db.machine.update({ where: { id: machine.id }, data: {
                     installationId: installation.installationId,
-                    installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(installation.publicKey, 'base64url')),
+                    installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
                 } });
                 apiMachine = new ApiMachineClient(credentials.token, { id: machine.id,
                     installationId: installation.installationId, encryptionMode: 'plain',

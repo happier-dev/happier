@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import tweetnacl from "tweetnacl";
+import { signMachineInstallationMessage } from "@happier-dev/protocol/machines/identity/installationSignature";
+import { installationKeyPairFixture } from "../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
@@ -36,14 +37,14 @@ function parseVaryTokens(value: string | string[] | undefined): string[] {
 }
 
 function createSignedGetPublisherHeader(params: Readonly<{
-    keyPair: tweetnacl.SignKeyPair;
+    keyPair: ReturnType<typeof installationKeyPairFixture>;
     machineId: string;
     installationId: string;
     path: string;
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: "ed25519-machine-installation-v1" as const,
+        alg: "ml-dsa-65-machine-installation-v1" as const,
         machineId: params.machineId,
         installationId: params.installationId,
         issuedAt: Date.now(),
@@ -72,7 +73,7 @@ function createSignedGetPublisherHeader(params: Readonly<{
         proof: {
             ...proof,
             signatureBase64Url: Buffer.from(
-                tweetnacl.sign.detached(signingInput, params.keyPair.secretKey),
+                signMachineInstallationMessage(signingInput, params.keyPair.secretKey),
             ).toString("base64url"),
         },
     });
@@ -153,7 +154,7 @@ describe("Automations v3 and MCP catalog ETag / 304 (real SQLite + real auth)", 
 
         const machineIdA = `mach-auto-a-${randomUUID().slice(0, 8)}`;
         const installationIdA = `inst-auto-a-${randomUUID().slice(0, 8)}`;
-        const keyPairA = tweetnacl.sign.keyPair();
+        const keyPairA = installationKeyPairFixture();
         await createTrustedMachineInstallation({
             accountId: accountA.id,
             machineId: machineIdA,
@@ -163,7 +164,7 @@ describe("Automations v3 and MCP catalog ETag / 304 (real SQLite + real auth)", 
 
         const machineIdB = `mach-auto-b-${randomUUID().slice(0, 8)}`;
         const installationIdB = `inst-auto-b-${randomUUID().slice(0, 8)}`;
-        const keyPairB = tweetnacl.sign.keyPair();
+        const keyPairB = installationKeyPairFixture();
         await createTrustedMachineInstallation({
             accountId: accountB.id,
             machineId: machineIdB,

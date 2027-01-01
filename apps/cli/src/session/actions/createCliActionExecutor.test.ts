@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -1081,7 +1082,7 @@ describe('createCliActionExecutor', () => {
     const requestId = 'voice-review';
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
-    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey;
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-account-root', binding: {
       serverIdentityId: 'home-identity', accountId, custodianAccountId: accountId,
       authentication: { kind: 'account', tokenEpoch: 1 }, machineId: target.machineId,
@@ -1688,7 +1689,7 @@ describe('createCliActionExecutor', () => {
 
   it('enforces persisted API action policy through external Action admission', async () => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
-    const privateKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey;
+    const privateKey = installationKeyPairFixture(new Uint8Array(32).fill(7)).secretKey;
     // An API token reaches this Action without a sealed request only on a plain Account.
     const executor = createPlainExecutor({ token, credentials: { token, credentialProvenance: 'stored_session', encryption: null },
       serverIdentityId: 'home-identity',

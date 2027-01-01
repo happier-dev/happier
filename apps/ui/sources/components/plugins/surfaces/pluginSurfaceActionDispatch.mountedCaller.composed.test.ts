@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
     CALLER_PLUGIN_ID,
     CLIENT_ACTION_ARTIFACT_GRAPH,
@@ -645,8 +646,8 @@ it('reuses the verified Workbench Action page during a signed invoke', async () 
     await publishMachineInventoryForTest({ serverId: home.id, accountId }, [createMachineFixture({
         id: machineId, storageMode: 'e2ee', dataEncryptionKey: boundary.machine.dataEncryptionKey,
         access: boundary.machine.access, installationId, activeAt: Date.now(),
-        metadata: createMachineMetadataFixture({ installationPublicKey: Buffer.from(boundary.machine.installationPublicKey!, 'base64').toString('base64url') }),
-        installationPublicKey: boundary.machine.installationPublicKey,
+        metadata: createMachineMetadataFixture(machineMetadataKeysFixture(boundary.machine.installationMlDsa65PublicKey!)),
+        installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
     })]);
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(home.id);
@@ -741,7 +742,7 @@ it.each(['own active mount', 'foreign mount', 'inactive mount'] as const)(
         await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
             id: machineId, accountId: lifetime.scope.accountId, machine: {
                 activeAt: Date.now(), access: boundary.machine.access, installationId,
-                installationPublicKey: boundary.machine.installationPublicKey,
+                installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
             },
         })]);
         daemonRpc.mockImplementation(async request => {
@@ -915,7 +916,7 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
     await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
         id: scope.machineId, accountId: scope.accountId, machine: {
             activeAt: Date.now(), access: boundary.machine.access, installationId,
-            installationPublicKey: boundary.machine.installationPublicKey,
+            installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         },
     })]);
     daemonRpc.mockImplementation(async request => {
@@ -1139,7 +1140,7 @@ it.each([
     await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
         id: machineId, accountId: lifetime.scope.accountId, machine: {
             activeAt: Date.now(), access: boundary.machine.access, installationId,
-            installationPublicKey: boundary.machine.installationPublicKey,
+            installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         },
     })]);
     const daemonAction = PluginProjectedActionV2Schema.parse({
@@ -1299,7 +1300,7 @@ it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-
     await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
         id: boundaryMachineId, accountId: lifetime.scope.accountId, machine: {
             activeAt: Date.now(), access: boundary.machine.access,
-            installationId, installationPublicKey: boundary.machine.installationPublicKey,
+            installationId, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey,
         },
     }), ...(boundaryMachineId === enclosingMachineId ? [] : [createHydratedPlainMachineFixture({
         id: enclosingMachineId, accountId: lifetime.scope.accountId,
@@ -3667,7 +3668,7 @@ describe('Board task controls through the contributed Action front door', () => 
             { isPluginActionApprovalRequestCreated }, { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary },
             { answerExternalActionAccountForHome }, { executeExternalAction },
             { scheduledWorkflow }, { WorkflowDefinitionV1Schema }, { AutomationStoredWorkflowDefinitionV2Schema },
-            externalActionApi, { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 }] = await Promise.all([
+            externalActionApi, { encodeExternalActionResolvedTargetV1 }, { signExternalActionMachineRequestV1 }] = await Promise.all([
             import('../../../../../../packages/plugins/social/src/manifest'),
             import('@happier-dev/plugins-social/action-ids'),
             import('../../../../../../packages/plugins/social/src/socialAccountActions'),
@@ -3683,6 +3684,7 @@ describe('Board task controls through the contributed Action front door', () => 
             import('@happier-dev/protocol/automations/automationWorkflowRecipeV2'),
             import('@happier-dev/protocol/actions/externalActionApi'),
             import('@happier-dev/protocol/actions/externalActionExecutionAuthorization'),
+            import('@happier-dev/protocol/actions/externalActionMachineSignature'),
         ]);
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -3775,7 +3777,7 @@ describe('Board task controls through the contributed Action front door', () => 
             },
         });
         await publishManageMachine(lifetime.scope, machineId, { activeAt: Date.now(),
-            access: machine.machine.access, installationId: 'cancel-installation', installationPublicKey: machine.machine.installationPublicKey });
+            access: machine.machine.access, installationId: 'cancel-installation', installationMlDsa65PublicKey: machine.machine.installationMlDsa65PublicKey });
         for (const method of ['GET', 'PATCH', 'PUT'] as const) {
             homes.answer(serverId, `${method} /v3/automations/${automationId}`, { select: async (_raw, http) => {
                 const response = await automations.handle(new URL(http.url), http.init);

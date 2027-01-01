@@ -69,9 +69,9 @@ describe('Machine detail navigation and terminal entry', () => {
                 execute: () => ({ ok: true, terminals: [], machineShell: { ok: true, cwd: '/members/account-a' } }),
             });
             machine = { ...machine, access: shell.machine.access, installationId: shell.machine.installationId,
-                installationPublicKey: shell.machine.installationPublicKey };
+                installationMlDsa65PublicKey: shell.machine.installationMlDsa65PublicKey };
         } else {
-            machine = { ...machine, installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+            machine = { ...machine, installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         }
         const row = machine.isShared
             ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: 'account-owner', role: 'use', machine })

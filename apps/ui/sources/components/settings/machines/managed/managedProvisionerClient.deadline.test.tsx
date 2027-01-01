@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -32,14 +31,14 @@ afterEach(async () => {
 });
 
 // Substitute only Home HTTP: real custody, authorization and cancellation owners execute.
-const installationKeys = nacl.sign.keyPair();
-const installationPublicKey = encodeBase64(installationKeys.publicKey, 'base64');
+const installationKeys = installationKeyPairFixture();
+const installationMlDsa65PublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
 function controllerHttp(path: string, homeId: string, init?: RequestInit): Response | null {
     if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === 'controller'
-        ? { ...createPlainMachineRowFixture({ id, accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id, installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey } : null);
+        ? { ...createPlainMachineRowFixture({ id, accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id, installationId: 'installation', installationMlDsa65PublicKey }) }), installationId: 'installation', installationMlDsa65PublicKey } : null);
     // The App reads whose Machine the controller is before it sends a request there.
     if (path === '/v1/machines/controller' || path === '/v1/machines/controller/access') {
-        const machine = { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id: 'controller', installationId: 'installation', installationPublicKey }) }), installationId: 'installation', installationPublicKey };
+        const machine = { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'catalog-owner', machine: createManagedControllerMachineFixture({ id: 'controller', installationId: 'installation', installationMlDsa65PublicKey }) }), installationId: 'installation', installationMlDsa65PublicKey };
         return Response.json(path.endsWith('/access') ? { machineId: machine.id, custodian: machine.access.custodian, access: machine.access,
             canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [] } : { machine });
     }
@@ -124,7 +123,7 @@ describe('managed catalog request lifetime', () => {
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, { token });
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await publishMachineInventoryForTest({ serverId: homeId, accountId: 'catalog-owner' }, [createManagedControllerMachineFixture({
-            id: 'controller', installationId: 'installation', installationPublicKey, activeAt: Date.now(), kind: 'persistent',
+            id: 'controller', installationId: 'installation', installationMlDsa65PublicKey, activeAt: Date.now(), kind: 'persistent',
         })]);
         let issued!: () => void;
         const dispatched = new Promise<void>(resolve => { issued = resolve; });

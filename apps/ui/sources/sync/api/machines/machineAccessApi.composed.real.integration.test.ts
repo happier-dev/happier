@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { encodeHex } from 'privacy-kit';
@@ -64,10 +65,10 @@ async function serveNewEncryptedComputer(
     onTestFinished(() => realSocket.dispose());
     const machineKey = createMachineDataEncryptionKeyV1({ contentRoot: owner.cliEncryption.contentRoot, randomBytes });
     const codec = createMachineContentCodec({ encryptionMode: 'e2ee', ...machineKey });
-    const installation = nacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: owner.id, active: true,
-        installationId: randomUUID(), installationPublicKey: installation.publicKey,
+        installationId: randomUUID(), installationMlDsa65PublicKey: installation.publicKey,
         metadata: codec.encodeStored({ host: 'test-host', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
         dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),

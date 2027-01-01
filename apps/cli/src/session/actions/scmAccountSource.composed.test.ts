@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import * as undici from 'undici';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
   sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
@@ -43,7 +44,6 @@ import { createCliActionExecutorHarness } from './createCliActionExecutorHarness
 import { executeAccountPluginAction } from './executeAccountPluginAction';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
@@ -284,7 +284,7 @@ it.each(['cli', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-rev
     const handlers = new Map<string, RpcHandler>();
     const machineAdmission = { actorAccountId: accountId, custodianAccountId: accountId, machineId,
       installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
-    const installationKey = tweetnacl.sign.keyPair();
+    const installationKey = installationKeyPairFixture();
     const host = { token: hostToken, credentials: { ...credentials, token: hostToken },
       happyHomeDir: home, sessionId: reviewed ? sessionId : '', mode: 'plain', ctx: null,
       ...(reviewed ? { getCurrentSessionMetadata: () => ({ machineId, path: fixture.rootPath }) } : {}),

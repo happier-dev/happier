@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
+import { deriveMachineInstallationMlDsa65PublicKey, signMachineInstallationMessage, signMachineInstallationStatement } from "@happier-dev/protocol/machines/identity/installationSignature";
 import { createReviewCommentPrincipalSigningInputV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, type ReviewCommentPrincipalHeaderV1 } from "@happier-dev/protocol/reviews/comments/actions";
 import { executeReviewCommentTransportV1 } from "@happier-dev/protocol/reviews/comments/transport";
 import * as serverEncryption from "@/modules/encrypt";
@@ -62,11 +63,11 @@ function createDefaultPrincipalHarness() {
 function signedWorkflowRead(workflowScope: NonNullable<ReviewCommentPrincipalHeaderV1["workflowScope"]>) {
     const keyPair = tweetnacl.sign.keyPair();
     database.automationRun.findFirst.mockResolvedValue({ originSessionId: null, claimedByMachineId: "machine-1", workflowCustodyState: "pending", state: "running", assignments: [{ machineId: "machine-1", admittedMachineInstallationId: "installation-1" }] });
-    database.machine.findFirst.mockResolvedValue({ installationId: "installation-1", installationPublicKey: keyPair.publicKey, revokedAt: null, replacedByMachineId: null });
+    database.machine.findFirst.mockResolvedValue({ installationId: "installation-1", installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(keyPair.secretKey), revokedAt: null, replacedByMachineId: null });
     database.workflowRunInvocation.findFirst.mockResolvedValue({ parentRecordId: null, memberOrdinal: 0, attempt: 0, lifecycle: "active" });
     const actor = { kind: "workflow" as const, runId: "run-1" };
-    const proof = { v: 1 as const, alg: "ed25519-machine-installation-v1" as const, machineId: "machine-1", installationId: "installation-1", issuedAt: Date.now(), nonce: "nonce-1", method: "GET" as const, path: "/v1/reviews/comments", bodySha256Base64Url: createHash("sha256").update("null").digest("base64url") };
-    const header: ReviewCommentPrincipalHeaderV1 = { actor, workflowScope, proof: { ...proof, signatureBase64Url: Buffer.from(tweetnacl.sign.detached(createReviewCommentPrincipalSigningInputV1({ actor, workflowScope, proof }), keyPair.secretKey)).toString("base64url") } };
+    const proof = { v: 1 as const, alg: "ml-dsa-65-machine-installation-v1" as const, machineId: "machine-1", installationId: "installation-1", issuedAt: Date.now(), nonce: "nonce-1", method: "GET" as const, path: "/v1/reviews/comments", bodySha256Base64Url: createHash("sha256").update("null").digest("base64url") };
+    const header: ReviewCommentPrincipalHeaderV1 = { actor, workflowScope, proof: { ...proof, signatureBase64Url: signMachineInstallationStatement(createReviewCommentPrincipalSigningInputV1({ actor, workflowScope, proof }), keyPair.secretKey, signMachineInstallationMessage) } };
     return { userId: "user-1", authAuthority: "present_user" as const, headers: { [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: Buffer.from(JSON.stringify(header)).toString("base64url") } };
 }
 

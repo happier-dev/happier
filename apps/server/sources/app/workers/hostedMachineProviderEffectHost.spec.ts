@@ -1,4 +1,4 @@
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
@@ -23,7 +23,7 @@ const nativeRef = <T>(value: T) => ({
 const reportResult = async () => {};
 
 const guestFacts = (key: Uint8Array) => JSON.stringify({ installationId: 'guest-installation',
-    installationEd25519Pk: encodeBase64(key, 'base64url'), installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') });
+    installationMlDsa65Pk: encodeBase64(key, 'base64url'), installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') });
 const guestAnswer = (stdout: string) => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(stdout)), stderrBase64: '',
     stdoutTruncated: false, stderrTruncated: false,
     termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 0 } } });
@@ -80,7 +80,7 @@ describe('Happier on a computer the Home makes', () => {
                         return guestAnswer('');
                     }
                     const present = [...installed].some(path => command.includes(path));
-                    return present ? guestAnswer(guestFacts(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5)).publicKey))
+                    return present ? guestAnswer(guestFacts(installationKeyPairFixture(new Uint8Array(32).fill(5)).publicKey))
                         : { ...guestAnswer(''), termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: 127 } } };
                 });
             } } });
@@ -153,7 +153,7 @@ describe('managed provider effect host', () => {
         const recipient = await createXWingDraft11Recipient(seed);
         recipient.secretKey.fill(0);
         const identity = { installationId: 'guest-installation',
-            installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair.fromSeed(seed).publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(installationKeyPairFixture(seed).publicKey, 'base64url'),
             installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') };
         // Native process execution is the boundary; a prepared guest has no CLI on PATH.
         const exec = vi.fn(async (input: { argv: string[] }) => {
@@ -232,7 +232,7 @@ describe('managed provider effect host', () => {
     });
 
     it('reconciles an unreported submitted create without acquiring again', async () => {
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey;
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(13)).publicKey;
         const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));
         const reconcile = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'recovered' }) }));
         const reports = vi.fn(reportResult);
@@ -269,7 +269,7 @@ describe('managed provider effect host', () => {
                 api.actions.register('acquire', acquire);
                 api.actions.register('reconcile', reconcile);
                 api.actions.register('exec', async () => guestAnswer(guestFacts(
-                    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey)));
+                    installationKeyPairFixture(new Uint8Array(32).fill(13)).publicKey)));
             },
         };
         vi.useFakeTimers();
@@ -319,7 +319,7 @@ describe('managed provider effect host', () => {
         vi.useFakeTimers();
         try {
             const controller = new AbortController();
-            const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19)).publicKey;
+            const key = installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey;
             const pending = { kind: 'pending', nativeOperationRef: nativeRef('operation') };
             const bound = { kind: 'bound', resource: nativeRef({ sandboxId: 'late' }) };
             const reports = vi.fn(reportResult);
@@ -379,7 +379,7 @@ describe('managed provider effect host', () => {
     });
 
     it('materializes a credential and extracts only the sandbox public key', async () => {
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey;
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey;
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
             { id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' }, bootstrapTransport: { kind: 'native', exec: 'exec' } },
         ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
@@ -394,12 +394,12 @@ describe('managed provider effect host', () => {
         const result = await runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
             fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
-        expect(result).toMatchObject({ nativeResource: { sandboxId: 'sandbox-1' }, installationPublicKey: key });
+        expect(result).toMatchObject({ nativeResource: { sandboxId: 'sandbox-1' }, installationMlDsa65PublicKey: key });
         expect(policy.materialize).toHaveBeenCalledOnce();
     });
 
     it('uses the provisioner declared acquire and exec actions', async () => {
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey;
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey;
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
             { id: policy.localId, actions: { acquire: 'sandbox-acquire', inspect: 'inspect', destroy: 'destroy' },
                 bootstrapTransport: { kind: 'native', exec: 'sandbox-exec' } },
@@ -410,7 +410,7 @@ describe('managed provider effect host', () => {
         await expect(runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
             fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-2' }))
-            .resolves.toMatchObject({ nativeResource: { sandboxId: 'sandbox-2' }, installationPublicKey: key });
+            .resolves.toMatchObject({ nativeResource: { sandboxId: 'sandbox-2' }, installationMlDsa65PublicKey: key });
     });
 
     it('reports the bound identity before shutdown can interrupt bootstrap', async () => {
@@ -442,13 +442,13 @@ describe('managed provider effect host', () => {
         const seed = new Uint8Array(32).fill(17);
         const recipient = await createXWingDraft11Recipient(seed);
         recipient.secretKey.fill(0);
-        const installationEd25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(seed).publicKey, 'base64url');
+        const installationMlDsa65Pk = encodeBase64(installationKeyPairFixture(seed).publicKey, 'base64url');
         const installationXWingPk = encodeBase64(recipient.publicKey, 'base64url');
-        const identity = { installationId: 'guest-installation', installationEd25519Pk, installationXWingPk };
+        const identity = { installationId: 'guest-installation', installationMlDsa65Pk, installationXWingPk };
         const pinnedResource = { sandboxId: 'admitted-instance' };
         const exec = vi.fn(async (input: { argv: string[]; resource: typeof pinnedResource }) => {
             const output = input.argv.includes('--format=installation') && response !== 'signing-key-only'
-                ? JSON.stringify(identity) : installationEd25519Pk;
+                ? JSON.stringify(identity) : installationMlDsa65Pk;
             return {
                 stdoutBase64: encodeBase64(new TextEncoder().encode(output), 'base64'),
                 stderrBase64: '',
@@ -482,7 +482,7 @@ describe('managed provider effect host', () => {
 
     it('does not destroy a resource shared with another worker when bootstrap fails', async () => {
         const destroy = vi.fn(async () => ({ kind: 'confirmed' }));
-        const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey;
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(11)).publicKey;
         const run = async (bootstrapSucceeds: boolean) => runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
                 { id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' },

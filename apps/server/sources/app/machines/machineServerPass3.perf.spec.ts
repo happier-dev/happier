@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { generateKeyPairSync } from 'node:crypto';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
 const mocks = vi.hoisted(() => ({
@@ -177,7 +177,7 @@ describe('server machine paths pass 3 cost contracts', () => {
                     accountId: 'owner-1',
                     kind: 'persistent',
                     installationId: 'guest-inst-1',
-                    installationPublicKey: null,
+                    installationMlDsa65PublicKey: null,
                     active: false,
                     lastActiveAt: new Date(1_700_000_000_000),
                     revokedAt: null,
@@ -212,7 +212,7 @@ describe('server machine paths pass 3 cost contracts', () => {
                         accountId: 'owner-1',
                         kind: 'persistent',
                         installationId: 'guest-inst-1',
-                        installationPublicKey: null,
+                        installationMlDsa65PublicKey: null,
                         active: false,
                         lastActiveAt: new Date(1_700_000_000_000),
                         revokedAt: null,
@@ -319,12 +319,7 @@ describe('server machine paths pass 3 cost contracts', () => {
     });
 
     it('reuses the initial Machine read in POST /v1/machines/:id/admission/verify (2 reads + inReadSnapshot -> 1 read)', async () => {
-        const { publicKey, privateKey } = generateKeyPairSync('ed25519');
-        const rawPublicKey = new Uint8Array(publicKey.export({ format: 'der', type: 'spki' }).subarray(-32));
-        const rawSeed = new Uint8Array(privateKey.export({ format: 'der', type: 'pkcs8' }).subarray(-32));
-        const naclSecretKey = new Uint8Array(64);
-        naclSecretKey.set(rawSeed, 0);
-        naclSecretKey.set(rawPublicKey, 32);
+        const installation = installationKeyPairFixture();
         const context = {
             actorAccountId: 'acct-1',
             custodianAccountId: 'acct-1',
@@ -355,7 +350,7 @@ describe('server machine paths pass 3 cost contracts', () => {
                 accountId: 'acct-1',
                 rpcAdmission: { context, method },
             },
-            privateKey: encodeBase64(naclSecretKey, 'base64url'),
+            privateKey: encodeBase64(installation.secretKey, 'base64url'),
         });
 
         mocks.dbMachineFindUnique.mockResolvedValue({
@@ -363,7 +358,7 @@ describe('server machine paths pass 3 cost contracts', () => {
             kind: 'persistent',
             accountId: 'acct-1',
             installationId: 'inst-1',
-            installationPublicKey: new Uint8Array(rawPublicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             metadata: '{}',
             metadataVersion: 1,
             daemonState: null,

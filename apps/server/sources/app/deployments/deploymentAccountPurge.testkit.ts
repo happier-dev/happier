@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { createArtifact, updateArtifact } from '@/app/artifacts/artifactWriteService';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { expect, it, vi } from 'vitest';
 import { sealArtifactPrivateRevisionMetadata } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
@@ -132,7 +133,7 @@ async function liveTeamDeploymentFixture(otherRole: 'owner' | 'member', contentO
     } });
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: colleague.id, active: true, installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
         dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
@@ -652,16 +653,16 @@ export function deploymentAccountPurgeCases() {
         const grant = (createdByAccountId: string) => teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId });
         await db.projectSource.update({ where: { id: owner.source.id }, data: { owner: { kind: 'team', teamId: team.id } } });
         const environment = await db.deploymentEnvironment.update({ where: { id: owner.environment.id }, data: { deletedAt: null } });
-        const key = nacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const machineMetadata = {
             active: true,
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
         };
-        await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationPublicKey: new Uint8Array(key.publicKey) } });
+        await db.machine.update({ where: { id: owner.machine.id }, data: { ...machineMetadata, installationMlDsa65PublicKey: new Uint8Array(key.publicKey) } });
         const authorMachine = await db.machine.create({ data: { ...machineMetadata, id: randomUUID(), accountId: author.id,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(nacl.sign.keyPair().publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         await db.machineGrant.create({ data: { machineId: authorMachine.id, ...grant(author.id) } });
         await db.machineGrant.create({ data: { machineId: owner.machine.id, ...grant(owner.account.id) } });
         await db.machineGrant.create({ data: { machineId: owner.machine.id, principalKind: 'account',

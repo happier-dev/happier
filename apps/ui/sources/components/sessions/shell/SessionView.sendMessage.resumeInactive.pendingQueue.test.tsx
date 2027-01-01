@@ -1,4 +1,6 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -53,9 +55,8 @@ import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/ac
 import { getActionSpec, SessionSendMessageInputSchema, type SessionMessageSendAuthoredInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { SessionMessageSendResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import sodium from 'libsodium-wrappers';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -513,11 +514,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
                 if (managedInspectAskFirst) {
                     // The native daemon, not a client-local policy mock, owns this
                     // Ask receipt. Persist its real signed origin through the Home Artifact codec.
-                    await sodium.ready;
                     const [{ captureLazyActionAccountContext }, { readOriginalAccountActionAuthentication }] = await Promise.all([
                         import('@/sync/ops/actions/actionAccountContext'), import('@/sync/api/externalActionAccountTransport'),
                     ]);
-                    const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(7));
+                    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(7));
                     const account = await captureLazyActionAccountContext(runtime.serverId);
                     let artifactId: string;
                     try {
@@ -539,7 +539,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
                                 requestId: envelope.requestId, externalActionExecutionAuthorization: authorization,
                                 externalActionInputSignature: signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
                                     actionId: 'machines.managed.inspect', input: envelope.input, target: envelope.target,
-                                    privateKey: installationKey.privateKey }) } });
+                                    privateKey: installationKey.secretKey }) } });
                         artifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(request), JSON.stringify(request));
                     } finally { account.dispose(); }
                     return Response.json({ v: 1, actionId: 'machines.managed.inspect', requestId: envelope.requestId,
@@ -1992,12 +1992,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     it.each(['active during admission', 'active after dispatch', 'left during admission'] as const)(
         'keeps a guest Resume in flight when the Session is %s', async transition => {
         await stoppedSession();
-        await sodium.ready;
         const { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema }
             = await import('@happier-dev/protocol/actions/externalActionApi');
-        const key = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(23));
+        const key = installationKeyPairFixture(new Uint8Array(32).fill(23));
         const machine = createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true, activeAt: Date.now(),
-            installationId: 'guest-resume-installation', installationPublicKey: sodium.to_base64(key.publicKey, sodium.base64_variants.ORIGINAL),
+            installationId: 'guest-resume-installation', installationMlDsa65PublicKey: encodeBase64(key.publicKey, 'base64url'),
             access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } });
         storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
         const reached = deferred<void>();
@@ -2014,7 +2013,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                         reached.resolve();
                         await response.promise;
                     }
-                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-resume-proof', installationRecipient: installationRecipientAnswerFixture({ publicKey: key.publicKey, secretKey: key.privateKey }, machine.installationId), binding: {
+                    return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-resume-proof', installationRecipient: installationRecipientAnswerFixture(key, machine.installationId), binding: {
                         serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', authentication: { kind: 'account', tokenEpoch: 0 },
                         machineId: machine.id, installationId: machine.installationId, custodianAccountId: 'custodian',
                         accountEncryptionMode: 'plain', admittedMachineRole: 'use', actionId: 'session.open',

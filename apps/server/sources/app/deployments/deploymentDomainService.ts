@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentDomainCapturedPlacementsV1Schema,
@@ -10,7 +11,6 @@ import { DeploymentDomainCapturedPlacementsV1Schema,
 import { deploymentDomainIdInUseV1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { DeploymentDomainHeaderV1Schema, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol';
 import { isDeploymentDomainAddActionIdV1, isDeploymentDomainChildActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Tx } from '@/storage/inTx';
@@ -67,7 +67,7 @@ async function publishDeploymentDomainChangesInTx(tx: Tx, custody: Pick<Deployme
 
 async function readDeploymentDomainCollectorPlacementWithMachineInTx(tx: Tx, machineId: string) {
     const selected = await tx.machine.findFirst({ where: { id: machineId, revokedAt: null, replacedByMachineId: null },
-        select: { id: true, installationId: true, installationPublicKey: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true } });
+        select: { id: true, installationId: true, installationMlDsa65PublicKey: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true } });
     if (!selected?.installationId) return null;
     const app = (await readDeploymentAppEnrollmentsForMachinesInTx(tx, { machines: [selected] })).get(machineId);
     if (selected.deploymentAppDeploymentId && !app) return null;
@@ -134,6 +134,7 @@ export function projectDeploymentDomainMachineReferences(row: Readonly<{ id: str
         .map(({ placement }) => ({ environmentId: row.environmentId, targetLinkId: placement.targetLinkId,
             domainId: row.id, machineId, installationId: placement.installationId }));
 }
+/** A capture names the controller's ML-DSA-65 key as `installationPublicKey`. */
 function publicCapture({ installationPublicKey: _key, execution: _execution, networkExposure: _exposure, dnsHealth: _dns,
     routedReplicas: _replicas, analyticsOrigin: _origin, publicHttpsVerified: _verified,
     ...capture }: Captures[number]): DeploymentDomainPlacementV1 { return capture; }
@@ -220,8 +221,8 @@ export async function projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx(t
             select: { installationId: true, installationXWingPublicKey: true } });
     if (!target?.installationXWingPublicKey) return null;
     return { controller: { machineId: controller.machineId, installationId: controller.installationId,
-        publicKey: encodeBase64(controller.publicKey, 'base64url'), xWingPublicKey: encodeBase64(controller.xWingPublicKey, 'base64url') },
-        target: { machineId, installationId, publicKey: job.capture.installationPublicKey,
+        mlDsa65PublicKey: encodeBase64(controller.publicKey, 'base64url'), xWingPublicKey: encodeBase64(controller.xWingPublicKey, 'base64url') },
+        target: { machineId, installationId, mlDsa65PublicKey: job.capture.installationPublicKey,
             xWingPublicKey: encodeBase64(target.installationXWingPublicKey, 'base64url') },
         actionOperationId: job.capture.placement.actionOperationId };
 }
@@ -341,14 +342,14 @@ export async function readAcceptedDeploymentTeardownDomainContentInTx(tx: Tx,
 /** The authenticated installed receiver acquires secrets only for its captured, still-active desired Domain job. */
 export async function readAcceptedDeploymentDomainSecretDestinationInTx(tx: Tx,
     input: Readonly<{ environmentId: string; domainId: string; expectedDomainRevision: number; actionOperationId: string;
-        capture: DeploymentDomainPlacementV1; machineId: string; installationId: string; installationPublicKey: Uint8Array }>,
+        capture: DeploymentDomainPlacementV1; machineId: string; installationId: string; installationMlDsa65PublicKey: Uint8Array }>,
     admittedJob?: DeploymentDomainJobAdmission,
 ): Promise<ProjectSourceOwnerV1 | null> {
     const job = admittedJob ?? await readActiveJobCaptureInTx(tx, input);
     if (!job) return null;
     const { capture } = job;
     if (!capture.desired || capture.placement.machineId !== input.machineId || capture.placement.installationId !== input.installationId
-        || capture.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url')) return null;
+        || capture.installationPublicKey !== encodeBase64(input.installationMlDsa65PublicKey, 'base64url')) return null;
     const environment = await tx.deploymentEnvironment.findUnique({ where: { id: input.environmentId }, select: { projectSourceId: true } });
     return environment ? (await readProjectSourceCustodyInTx(tx, environment.projectSourceId))?.owner ?? null : null;
 }
@@ -409,7 +410,7 @@ function domainResult(row: DeploymentDomainRow, revision: number) {
 export async function readDeploymentDomainOperationalDestinationsInTx(tx: Tx,
     input: Readonly<{ environmentId: string; domainIds: readonly string[] }>,
 ) {
-    const domains: { domainId: string; placements: { machineId: string; installationId: string; installationPublicKey: string }[] }[] = [];
+    const domains: { domainId: string; placements: { machineId: string; installationId: string; installationMlDsa65PublicKey: string }[] }[] = [];
     let complete = true;
     for (const ids of portableQueryChunks({ values: [...new Set(input.domainIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.deploymentDomain.findMany({
@@ -424,7 +425,7 @@ export async function readDeploymentDomainOperationalDestinationsInTx(tx: Tx,
             const destinations = [...new Map(desired.map(capture => [`${capture.placement.machineId}:${capture.placement.installationId}`, capture])).values()];
             domains.push({ domainId: row.id, placements: destinations.map(capture => ({
                 machineId: capture.placement.machineId, installationId: capture.placement.installationId,
-                installationPublicKey: capture.installationPublicKey,
+                installationMlDsa65PublicKey: capture.installationPublicKey,
             })) });
         }
     }
@@ -545,7 +546,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
                 || !link.machines.some(member => member.state === 'active' && member.machineId === workload.machineId
                     && member.installationId === workload.installationId) : link.sourceKind !== 'plugin'))
             return deploymentFailure('deployment_conflict');
-        let admittedController: Readonly<{ id: string; installationId: string; installationPublicKey: Uint8Array | null }> | null = null;
+        let admittedController: Readonly<{ id: string; installationId: string; installationMlDsa65PublicKey: Uint8Array | null }> | null = null;
         if (workload) {
             const native = executionBinding?.deploymentNativeAdmission;
             if (executionBinding && (!isDeploymentDomainNativeAdmissionV1(native) || native.temporaryOriginMachineId !== workload.machineId))
@@ -565,7 +566,7 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
                     admittedController = {
                         id: placement.machineId,
                         installationId: placement.installationId,
-                        installationPublicKey: admitted.installationPublicKeys.get(loaded.row.controllerMachineId) ?? null,
+                        installationMlDsa65PublicKey: admitted.installationPublicKeys.get(loaded.row.controllerMachineId) ?? null,
                     };
                 }
             }
@@ -574,15 +575,15 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         const contentFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, owner, input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
         if (contentFailure) return contentFailure;
         const controller = admittedController ?? await tx.machine.findFirst({ where: { id: loaded.row.controllerMachineId,
-            revokedAt: null, replacedByMachineId: null }, select: { id: true, installationId: true, installationPublicKey: true } });
-        if (!controller?.installationId || !controller.installationPublicKey
+            revokedAt: null, replacedByMachineId: null }, select: { id: true, installationId: true, installationMlDsa65PublicKey: true } });
+        if (!controller?.installationId || !controller.installationMlDsa65PublicKey
             || executionBinding && executionBinding.installationId !== controller.installationId) return deploymentMachineUnavailable(loaded.row.controllerMachineId, 'controller');
         const capturedPlacements = DeploymentDomainProviderCaptureV1Schema.parse({ kind: 'provider',
             placement: { serverId: input.serverId, accountId: actorAccountId, environmentId: input.environmentId,
                 targetLinkId: link.id, domainId: input.domainId, controller: { machineId: controller.id,
                     installationId: controller.installationId }, actionOperationId: input.actionOperationId, requestId: input.requestId,
                 ...(workload ? { workload } : {}) },
-            installationPublicKey: encodeBase64(controller.installationPublicKey, 'base64url'), content: deploymentContentReference(input),
+            installationPublicKey: encodeBase64(controller.installationMlDsa65PublicKey, 'base64url'), content: deploymentContentReference(input),
             environmentContent, targetLinkContent,
             ...(executionBinding?.requestEnvelopeDigest ? { requestEnvelopeDigest: executionBinding.requestEnvelopeDigest } : {}) });
         const row = previous ? await tx.deploymentDomain.update({ where: { id: previous.id }, data: {
@@ -639,10 +640,10 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     } else {
         for (const ids of portableQueryChunks({ values: [...new Set(input.placements.map(item => item.machineId))], bindingsPerValue: 1 })) {
             const machines = await tx.machine.findMany({ where: { id: { in: [...ids] }, revokedAt: null, replacedByMachineId: null },
-                select: { id: true, installationId: true, installationPublicKey: true } });
-            for (const machine of machines) if (machine.installationPublicKey && input.placements.some(item =>
+                select: { id: true, installationId: true, installationMlDsa65PublicKey: true } });
+            for (const machine of machines) if (machine.installationMlDsa65PublicKey && input.placements.some(item =>
                 item.machineId === machine.id && item.installationId === machine.installationId)) {
-                keys.set(machine.id, encodeBase64(machine.installationPublicKey, 'base64url'));
+                keys.set(machine.id, encodeBase64(machine.installationMlDsa65PublicKey, 'base64url'));
             }
         }
     }
@@ -800,10 +801,10 @@ export async function prepareDeploymentTeardownDomainsInTx(tx: Tx, actorAccountI
     if (providers.length) {
         // Home already admitted this controller. Capture its key once for the retained Domain job.
         const controller = await tx.machine.findUnique({ where: { id: binding.machineId },
-            select: { installationId: true, installationPublicKey: true } });
-        if (!controller?.installationPublicKey || controller.installationId !== binding.installationId)
+            select: { installationId: true, installationMlDsa65PublicKey: true } });
+        if (!controller?.installationMlDsa65PublicKey || controller.installationId !== binding.installationId)
             return deploymentMachineUnavailable(binding.machineId, 'controller');
-        const controllerPublicKey = encodeBase64(controller.installationPublicKey, 'base64url');
+        const controllerPublicKey = encodeBase64(controller.installationMlDsa65PublicKey, 'base64url');
         for (const job of providers) updates.push({
             id: job.row.id,
             capturedPlacements: { ...job.capture,
@@ -873,11 +874,11 @@ export async function removeDeploymentDomainInTx(tx: Tx, actorAccountId: string,
             return deploymentFailure('deployment_conflict');
         if (!loaded.row.controllerMachineId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.remove.controller', causeKind: 'binding_missing' });
         const controller = await tx.machine.findFirst({ where: { id: loaded.row.controllerMachineId,
-            revokedAt: null, replacedByMachineId: null }, select: { id: true, installationId: true, installationPublicKey: true } });
-        if (!controller?.installationId || !controller.installationPublicKey
+            revokedAt: null, replacedByMachineId: null }, select: { id: true, installationId: true, installationMlDsa65PublicKey: true } });
+        if (!controller?.installationId || !controller.installationMlDsa65PublicKey
             || executionBinding && executionBinding.installationId !== controller.installationId) return deploymentMachineUnavailable(loaded.row.controllerMachineId, 'controller');
         const changed = await tx.deploymentDomain.update({ where: { id: row.id }, data: { state: 'removing', revision: { increment: 1 },
-            capturedPlacements: { ...provider, installationPublicKey: encodeBase64(controller.installationPublicKey, 'base64url'),
+            capturedPlacements: { ...provider, installationPublicKey: encodeBase64(controller.installationMlDsa65PublicKey, 'base64url'),
                 placement: { ...provider.placement, accountId: actorAccountId, controller: {
                     machineId: controller.id, installationId: controller.installationId },
                     actionOperationId: input.actionOperationId, requestId: input.requestId },

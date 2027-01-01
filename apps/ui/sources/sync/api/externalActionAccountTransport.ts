@@ -208,7 +208,6 @@ import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier
 import { readSessionProjectFilesCopySourceOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/useTargetSelection';
 import { readManualSpawnPublication, retainManualSpawnPublication, type ManualSpawnCommittedSession } from '@/sync/domains/session/spawn/manualSpawnPublication';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -228,7 +227,7 @@ import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/acti
 import { isWorkspaceSyncRelationshipWriteActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { WORKSPACE_SYNC_RELATIONSHIP_WRITE_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AccountScopedContentRootRequiredError, admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { fetchAccountEncryptionIdentity, fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveAccountScopedCryptoMaterialFromCredentials, resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -257,7 +256,7 @@ type MachineCustody = Readonly<{
     accessClass?: MachinePublishedRowV1['accessClass'];
     managedMachineRef?: MachinePublishedRowV1['managedMachineRef'];
     role?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['role'];
-    accountMode: 'plain' | 'e2ee'; installationId: string; installationPublicKey?: Uint8Array;
+    accountMode: 'plain' | 'e2ee'; installationId: string; installationMlDsa65PublicKey?: string;
     custodian: Readonly<{ accountId: string; displayName?: string | null }>;
 }>;
 
@@ -461,7 +460,7 @@ export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | nul
         return requireOpenedContent ? null : undefined;
     }
     return readExecutorKeyPinFromMachineContentV1({ machineId, contentMode: machine.storageMode,
-        installationPublicKey: machine.metadata.installationPublicKey,
+        installationKeyFingerprint: machine.metadata.installationKeyFingerprint,
         installationXWingKeyFingerprint: machine.metadata.installationXWingKeyFingerprint });
 }
 
@@ -526,7 +525,7 @@ function isEncryptedSessionHere(account: LazyActionAccountContext, sessionId: st
 }
 
 function projectActionMachine(source: (Pick<MachinePublishedRowV1, 'id' | 'kind' | 'active' | 'revokedAt' | 'replacedByMachineId'
-    | 'installationId' | 'dataEncryptionKey' | 'runnerContentKeyBinding' | 'access' | 'installationPublicKey'>
+    | 'installationId' | 'dataEncryptionKey' | 'runnerContentKeyBinding' | 'access' | 'installationMlDsa65PublicKey'>
     & Partial<Pick<MachinePublishedRowV1, 'managedMachineRef' | 'accessClass' | 'operationProtocolCapabilities'>>) | null | undefined) {
     const projection = ExternalActionMachineBootstrapV1Schema.safeParse(source && {
         id: source.id, kind: source.kind, active: source.active, revokedAt: source.revokedAt,
@@ -537,7 +536,7 @@ function projectActionMachine(source: (Pick<MachinePublishedRowV1, 'id' | 'kind'
     });
     return projection.success ? { ...projection.data, accessClass: source?.accessClass,
         operationProtocolCapabilities: source?.operationProtocolCapabilities,
-        installationPublicKey: readMachineInstallationPublicKey(source?.installationPublicKey) } : null;
+        installationMlDsa65PublicKey: source?.installationMlDsa65PublicKey ?? null } : null;
 }
 
 /** The reader's own Home header read and Artifact opener supply Environment collector pins. */
@@ -904,6 +903,7 @@ function readCurrentActionMachineEntry(account: LazyActionAccountContext, machin
         revokedAt: machine.revokedAt ?? null,
         replacedByMachineId: machine.replacedByMachineId ?? null,
         managedMachineRef: machine.managedMachineRef ?? null,
+        installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey ?? null,
     });
     return row ? { row, machine } : null;
 }
@@ -2057,7 +2057,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     if (!retainedSessionTranscript && !foreignSessionSpawn && !restrictedWorkflowCandidate && !scopedDetachedCandidate
         && (foreignGuest || params.invocation) && custody) {
-        if (!custody.installationPublicKey) return failure('content_unavailable');
+        if (!custody.installationMlDsa65PublicKey) return failure('content_unavailable');
     }
     // App producers carry native optional object members. Project them once
     // before either strict envelope codec; non-JSON values still fail closed.
@@ -2224,7 +2224,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? readRequesterRunTeamCredentialSelectionV1(input, binding.target.kind === 'session'
             ? binding.target.sessionId : typeof requestedParent === 'string' ? requestedParent : undefined)
         : null;
-    if (runTeamSelection && (!custody?.installationPublicKey || params.authority !== 'present_user' || params.pluginInvocation
+    if (runTeamSelection && (!custody?.installationMlDsa65PublicKey || params.authority !== 'present_user' || params.pluginInvocation
         || params.invocation?.caller.kind !== 'host' || params.invocation.surface !== 'ui'
         || params.invocation.authority !== 'present_user' || account.credentialAuthorityKind !== 'account')) return failure('admission_unavailable');
     const resent = retainedRunStart ?? (matchingRequest && !matchingRequest.runStartPools
@@ -3477,7 +3477,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (priorMove) return acceptedMove(priorMove.sessionId);
                     const scopedInstallation = !moved
                         ? { machineId: verified.expected.machineId, ...computeMachineInstallationKeyFingerprintsV1({
-                            installationPublicKey: startRecipient.installationPublicKey, installationXWingPublicKey: startRecipient.installationXWing.publicKey }) }
+                            installationMlDsa65PublicKey: startRecipient.installationMlDsa65PublicKey, installationXWingPublicKey: startRecipient.installationXWing.publicKey }) }
                         : undefined;
                     restrictedSessionBirth = {
                         sessionId, sessionDataKey: encodeBase64(key.dataKey), dataEncryptionKey: key.dataEncryptionKey,
@@ -3535,7 +3535,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const kept = await readUiRentedSessionSignIns(account, direct, {
                         kind: 'rental-session-sign-in', managedId: rental.managedId, machineId: root.machineId,
                         installationId: root.installationId, sessionId: restrictedSessionBirth.sessionId,
-                        installationEd25519Pk: encodeBase64(startRecipient.installationPublicKey, 'base64url'),
+                        installationMlDsa65Pk: encodeBase64(startRecipient.installationMlDsa65PublicKey, 'base64url'),
                         installationXWingPk: encodeBase64(startRecipient.installationXWing.publicKey, 'base64url'),
                     }, caller?.kind === 'session' ? caller.sessionId : undefined, params.signal);
                     for (const { account: { service, accountId }, authenticationModeId, credentialRevision, packet } of kept.brokerSignIns) {
@@ -3807,7 +3807,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     restrictedProjectCopy: { request: params.input, rows,
                         receivingInstallation: { machineId: root.machineId, installationId: root.installationId,
-                            installationPublicKey: encodeBase64(receiver.installationPublicKey, 'base64url'),
+                            installationMlDsa65PublicKey: encodeBase64(receiver.installationMlDsa65PublicKey, 'base64url'),
                             installationXWingPublicKey: encodeBase64(receiver.installationXWing.publicKey, 'base64url') },
                         source: { ...source, ...sourceRoute, executorKeyPin: sourcePin } },
                 });
@@ -4500,7 +4500,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         && settledOwnRow.replacedByMachineId === null
         && settledOwnRow.access?.accessState === 'ready'
         && Boolean(settledOwnRow.installationId)
-        && settledOwnRow.installationPublicKey !== null
+        && settledOwnRow.installationMlDsa65PublicKey !== null
     )) ? settledOwnRow : null;
     const settledOwnMachine = currentOwnRow ? settledOwnEntry?.machine : undefined;
     const settleRead = <T>(promise: Promise<T>): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>> =>
@@ -4548,12 +4548,12 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const access = row?.access;
     const custody = scopedController ? {
         installationId: scopedController.controller.installationId,
-        installationPublicKey: decodeBase64(scopedController.access.installationPublicKey, 'base64url'),
+        installationMlDsa65PublicKey: scopedController.access.installationMlDsa65PublicKey,
         custodian: scopedController.access.custodian, resourceMode: undefined, managed: true, accessClass: undefined, sessionStart: undefined, role: undefined,
     } : row?.kind === 'persistent' && row.revokedAt === null && row.replacedByMachineId === null
         && (access?.accessState === 'ready' || reviewedWorkflow && access?.accessState === 'key_pending'
             && row.accessClass === 'restricted' && access.sessionStart === 'scoped' && access.custodian.accountId !== account.accountId) ? {
-            installationId: row.installationId, installationPublicKey: row.installationPublicKey,
+            installationId: row.installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey,
             custodian: access.custodian, resourceMode: access.resourceMode, managed: Boolean(row.managedMachineRef), accessClass: row.accessClass,
             sessionStart: access.sessionStart, role: access.role,
         } : null;
@@ -4713,7 +4713,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     }
     const missingInstallation = needsCustody && !custody?.installationId;
     const missingInstallationKey = !restrictedSpawn && !restrictedWorkflow && !restrictedRunOrReview
-        && (foreignCustody || params.invocation) && !custody?.installationPublicKey;
+        && (foreignCustody || params.invocation) && !custody?.installationMlDsa65PublicKey;
     if (!telemetryRead && !deploymentCarrierDispatch && (missingInstallation || missingInstallationKey)) {
         const offline = runtimeDemand && custody?.managed === false ? readOfflineActionMachineFailure(homeRead?.machine) : null;
         return offline ?? failure('content_unavailable');
@@ -4774,7 +4774,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             accountMode, ...(buildLogInstallationId ? { buildLogInstallationId } : {}) } } : {}),
         ...(needsCustody && custody?.installationId ? { machineCustody: {
             ...(target.kind === 'session' ? { sessionReceiverMachineId: params.machineId } : {}),
-            accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
+            accountMode, installationId: custody.installationId, ...(custody.installationMlDsa65PublicKey ? { installationMlDsa65PublicKey: custody.installationMlDsa65PublicKey } : {}),
             operationProtocolCapabilities: homeRead?.machine?.operationProtocolCapabilities,
             custodian: custody.custodian,
             ...(row?.managedMachineRef ? { managedMachineRef: row.managedMachineRef } : {}),

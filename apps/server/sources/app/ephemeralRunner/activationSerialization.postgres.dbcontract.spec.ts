@@ -1,10 +1,11 @@
+import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerActivationProgressUpdateV1 } from '@happier-dev/protocol/ephemeralRunner/progressProof';
 import { db, initDbPostgres } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
@@ -38,12 +39,12 @@ async function fixture() {
         endpointFactsRecipient: { mode: 'plain', creatorAccountId: account.id },
     } });
     function endpoint() {
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const claim = signRunnerClaimV1({ activationSecretKey: activationKey.secretKey, payload: {
             v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding: runnerActivationBinding(row),
             protocolEpoch: 1,
-            installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
+            installation: { installationId, publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
                 proof: signMachineInstallationProof({ payload: {
                     version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId: row.machineId, accountId: account.id,
                 }, privateKey: installationKey.secretKey }) },

@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { ManagedMachinePresetGetResultV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { projectAdmittedManagedMachinePresetForRecipientV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentCarrierV1';
@@ -42,10 +44,21 @@ import { ManagedControllerRequestFailureDetailsV1Schema, type ManagedControllerR
 import { projectActionExecuteFailure, readActionFailureCauseV1, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { invalidActionOutputFailure, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { core, type z } from 'zod/mini';
-import { MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, encodeManagedPolicyProofV1, isManagedCreationCleanupV1,
-    ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1,
-    type ManagedPolicyProofPurposeV1, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationOutputV1Schema,
-    MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1, ManagedControllerWorkspaceCliReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+import {
+  MANAGED_POLICY_PROOF_HEADER,
+  encodeManagedPolicyProofV1,
+  isManagedCreationCleanupV1,
+  ManagedPolicyAdmissionInputV1Schema,
+  ManagedPolicyAdmissionOutputV1Schema,
+  type ManagedPendingAcquisitionWakeV1,
+  type ManagedPolicyPurposeV1,
+  type ManagedTargetRequesterV1,
+  type ManagedPolicyProofPurposeV1,
+  MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1,
+  ManagedControllerStoppedObservationOutputV1Schema,
+  MANAGED_CONTROLLER_WORKSPACE_CLI_REPORT_PATH_V1,
+  ManagedControllerWorkspaceCliReportOutputV1Schema,
+} from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resolveExternalActionServerRequestHeaders, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import type { ManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
@@ -629,10 +642,10 @@ export function createManagedMachineControllerClient(input: ManagedMachineAcquis
                     path, body, privateKey: input.externalActionMachineRequestPrivateKey,
                     ...(options.actionOrigin ? { actionOrigin: options.actionOrigin } : {}) };
                 const proof = isManagedOpaquePresetMachineV1(policyMachine) || hydrator.isOpaque(policyMachine)
-                    ? createManagedPolicyProofV1({ ...binding, purpose })
-                    : policyMachine.resource ? createManagedPolicyProofV1({ ...binding, purpose, resource: policyMachine.resource })
+                    ? createManagedPolicyProofV1({ ...binding, purpose }, signCliMachineInstallationMessage)
+                    : policyMachine.resource ? createManagedPolicyProofV1({ ...binding, purpose, resource: policyMachine.resource }, signCliMachineInstallationMessage)
                     : purpose.kind === 'creation-cleanup' && policyMachine.nativeOperationRef
-                        ? createManagedPolicyProofV1({ ...binding, purpose, nativeOperation: policyMachine.nativeOperationRef }) : undefined;
+                        ? createManagedPolicyProofV1({ ...binding, purpose, nativeOperation: policyMachine.nativeOperationRef }, signCliMachineInstallationMessage) : undefined;
                 if (!proof) return { ok: false as const };
                 return { ok: true as const, headers: { Authorization: `Bearer ${input.token}`,
                     [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(proof),

@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { signRunnerBrokerReadinessRequestV1, verifyRunnerBrokerReadinessRequestV1 } from '../../ephemeralRunner/runnerStatements.js';
 import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../../machines/identity/installationProof.js';
+import { describe, expect, it } from 'vitest';
 
 import { encodeBase64 } from '../../crypto/base64.js';
-import { signMachineInstallationProof } from '../../machines/identity/installationIdentity.js';
 import { signRunnerClaimV1 } from '../../ephemeralRunner/endpoint.js';
 import { IrohMachineHandshakeV1Schema } from '../../connectivity/iroh/machineHandshakeV1.js';
 import {
@@ -12,8 +14,6 @@ import {
   RunnerBrokerReadinessResponseV1Schema,
   RunnerBrokerReadinessRequestV1Schema,
   TeamCredentialResourceReadinessV1Schema,
-  signRunnerBrokerReadinessRequestV1,
-  verifyRunnerBrokerReadinessRequestV1,
 } from './readinessV1.js';
 import { TeamCredentialUsageLimitMetricV1Schema } from './usageV1.js';
 
@@ -21,7 +21,7 @@ const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64
 
 function fixture() {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
-  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
     homeServerIdentityId: 'srv_runner_broker_readiness',
@@ -42,7 +42,7 @@ function fixture() {
     binding,
     installation: {
       installationId: 'runner-installation',
-      publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
       installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
         payload: {

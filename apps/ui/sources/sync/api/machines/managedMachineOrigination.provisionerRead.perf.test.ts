@@ -63,7 +63,7 @@ it('reuses settled own-controller machine custody for machines.provisioners.list
         active: true,
         activeAt: Date.now(),
         installationId: controller.installationId,
-        installationPublicKey: listBoundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
         access: {
           role: 'manage',
           custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -73,7 +73,7 @@ it('reuses settled own-controller machine custody for machines.provisioners.list
       }),
     }),
     installationId: controller.installationId,
-    installationPublicKey: listBoundary.machine.installationPublicKey,
+    installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
   };
   await publishMachineInventoryForTest(scope, [
     createMachineFixture({
@@ -82,7 +82,7 @@ it('reuses settled own-controller machine custody for machines.provisioners.list
       activeAt: Date.now(),
       storageMode: 'plain',
       installationId: controller.installationId,
-      installationPublicKey: listBoundary.machine.installationPublicKey,
+      installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
       access: {
         role: 'manage',
         custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -121,7 +121,7 @@ it('reuses settled own-controller machine custody for machines.provisioners.list
   expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
 });
 
-it('still reads fresh Home custody via /v1/machines/read-batch when the own controller installationPublicKey is absent from local store', async () => {
+it('still reads fresh Home custody via /v1/machines/read-batch when the own controller installationMlDsa65PublicKey is absent from local store', async () => {
   const serverId = await homes.addHome({
     name: 'Provisioner unsettled controller',
     serverUrl: 'https://provisioner-unsettled-controller-ph4b.test',
@@ -152,7 +152,7 @@ it('still reads fresh Home custody via /v1/machines/read-batch when the own cont
         active: true,
         activeAt: Date.now(),
         installationId: controller.installationId,
-        installationPublicKey: listBoundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
         access: {
           role: 'manage',
           custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -162,9 +162,9 @@ it('still reads fresh Home custody via /v1/machines/read-batch when the own cont
       }),
     }),
     installationId: controller.installationId,
-    installationPublicKey: listBoundary.machine.installationPublicKey,
+    installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
   };
-  // Local store lacks installationPublicKey -> must fall back to fresh /v1/machines/read-batch.
+  // Local store lacks installationMlDsa65PublicKey -> must fall back to fresh /v1/machines/read-batch.
   await publishMachineInventoryForTest(scope, [
     createMachineFixture({
       id: controller.machineId,
@@ -172,7 +172,7 @@ it('still reads fresh Home custody via /v1/machines/read-batch when the own cont
       activeAt: Date.now(),
       storageMode: 'plain',
       installationId: controller.installationId,
-      installationPublicKey: null,
+      installationMlDsa65PublicKey: null,
       access: {
         role: 'manage',
         custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -261,7 +261,7 @@ it.each([
         active: true,
         activeAt: Date.now(),
         installationId: controller.installationId,
-        installationPublicKey: listBoundary.machine.installationPublicKey,
+        installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
         access: {
           role: 'manage',
           custodian: { accountId: scope.accountId, displayName: 'Owner' },
@@ -271,7 +271,7 @@ it.each([
       }),
     }),
     installationId: controller.installationId,
-    installationPublicKey: listBoundary.machine.installationPublicKey,
+    installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
   };
   const storeResourceMode = storeOverrides.resourceMode ?? 'plain';
   const storeCustodianId = storeOverrides.custodianAccountId ?? scope.accountId;
@@ -282,7 +282,7 @@ it.each([
       activeAt: Date.now(),
       storageMode: storeResourceMode,
       installationId: storeOverrides.installationId ?? controller.installationId,
-      installationPublicKey: listBoundary.machine.installationPublicKey,
+      installationMlDsa65PublicKey: listBoundary.machine.installationMlDsa65PublicKey,
       access: {
         role: 'manage',
         custodian: { accountId: storeCustodianId, displayName: storeCustodianId === scope.accountId ? 'Owner' : 'Foreign' },

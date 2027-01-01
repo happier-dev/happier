@@ -95,7 +95,7 @@ import { connectJourneyApp } from '@/app/sandboxes/homeComputeJourney.composed.t
 
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
-import { installationRecipientFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '../../../../../cli/src/deployments/secrets/machineSecretGrant.testkit';
 import { testAccountActionCustody } from '../../../../../cli/src/rpc/handlers/externalAction.testkit';
 
@@ -341,10 +341,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         contributionRef: admitted.presetContent.content.v.launch!.provider, schemaVersion: 1, value: nativeResource } } });
                 if (!report) throw new Error('Expected the hosted acquisition report');
                 await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: report.content });
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: admitted.machine.id, nativeResource,
-                    installationPublicKey: keys.publicKey, hostedInstallation: { installationId: randomUUID(),
-                        installationEd25519Pk: Buffer.from(keys.publicKey).toString('base64url'),
+                    installationMlDsa65PublicKey: keys.publicKey, hostedInstallation: { installationId: randomUUID(),
+                        installationMlDsa65Pk: Buffer.from(keys.publicKey).toString('base64url'),
                         installationXWingPk: Buffer.alloc(1216, 7).toString('base64url') } }));
                 if (enrolled.nativeRegistration?.kind !== 'hosted-plain') throw new Error('Expected the plain guest sign-in');
                 // The sign-in its Home gave this computer, as the daemon reads it back from its store.
@@ -365,7 +365,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         enrolledMachineId: machineId, expectedInstallationId: installation.installationId }))).toMatchObject({ bound: true });
                 }
                 const identity = { version: 1 as const, createdAt: 1,
-                    installationId: installation.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                    installationId: installation.installationId, publicKey: Buffer.from(keys.secretKey.slice(32)).toString('base64url'),
                     privateKey: Buffer.from(keys.secretKey).toString('base64url') };
                 vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
                 vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(identity);

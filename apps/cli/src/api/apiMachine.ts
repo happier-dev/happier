@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, callSocketRpc, isAccountModeDowngradeUnverifiedError, isSocketIoAckTimeoutError, markRpcRequestDisposition, type RpcRequestDisposition, type SocketRpcContent } from '@happier-dev/sync-client';
 import { readDaemonStartLimitReachedAt } from '@/daemon/service/readDaemonStartLimitReachedAt';
@@ -459,7 +461,6 @@ import type { MachineWorkSummaryRpcOwner } from './machine/rpcHandlers.machineWo
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createLiveWorkProducerGroup, sameActivityDecision, type LiveWorkInventoryV1 } from '@/daemon/lifecycle/managedActivity';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { projectMachineRpcTransportAcknowledgement } from './machine/projectMachineRpcTransportAcknowledgement';
 import { resolveMachineRpcWorkingDirectory } from './machine/resolveMachineRpcWorkingDirectory';
@@ -493,6 +494,7 @@ import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/a
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { attestTeamControllerArmingKeyV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readPairedAccountSigningKey } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import {
@@ -2744,7 +2746,7 @@ export class ApiMachineClient {
                 const accountMlDsa65Pk = await readPairedAccountSigningKey({ homeId, accountId, machineId: this.machine.id });
                 if (!accountMlDsa65Pk) throw scheduledProjectFilesUnavailable();
                 const sourceRecipient = { machineId: this.machine.id, installationId: installation.installationId,
-                    installationPublicKey: installation.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(installation) };
+                    installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation), installationXWingPublicKey: await readInstallationXWingPublicKey(installation) };
                 const actionKey = decodeBase64(actionKeyBase64, 'base64');
                 if (actionKey.byteLength !== 32) throw scheduledProjectFilesUnavailable();
                 try {
@@ -3421,7 +3423,7 @@ export class ApiMachineClient {
                                     version: 1, machineId: this.machine.id, installationId: installation.installationId,
                                     accountId: context.machineAdmission.custodianAccountId,
                                     rpcAdmission: { context: context.machineAdmission, method, managedTarget, managedIdleDecision: decision },
-                                } }),
+                                } }, signCliMachineInstallationMessage),
                             };
                         },
                     } satisfies ManagedActivityRpcOwner,
@@ -6333,7 +6335,7 @@ export class ApiMachineClient {
         receiver: SocketRpcWorkflowProjectFilesCopyAdmissionV1;
         operand: import('@happier-dev/protocol/socketRpc').SocketRpcWorkflowProjectFilesCopyOperandV1;
         encrypted?: Readonly<{
-            source: Readonly<{ machineId: string; installationId: string; installationPublicKey: string; installationXWingPublicKey: string }>;
+            source: Readonly<{ machineId: string; installationId: string; installationMlDsa65PublicKey: string; installationXWingPublicKey: string }>;
             request: unknown;
         }>;
         signal?: AbortSignal;
@@ -6481,7 +6483,7 @@ export class ApiMachineClient {
             const readMachine = this.lifecycleDependencies.readWorkspaceSyncParentMachine;
             try {
                 if (!publication) throw recipientUnavailable(destination.machineId);
-                const recipient = await loadInstallationKeysV1({ ...publication, installationPublicKey: destination.installationPublicKey });
+                const recipient = await loadInstallationKeysV1({ ...publication, installationMlDsa65PublicKey: destination.installationMlDsa65PublicKey });
                 const executorKeyPin = useBoundRecipient || !credentials || this.getMachineEncryptionMode() === 'plain' ? undefined
                     : await readRecipientMachineExecutorKeyPin({
                     credentials, machineId: destination.machineId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
@@ -6683,7 +6685,7 @@ export class ApiMachineClient {
                 ? { installationXWingPublicKey: restrictedWriterRecipient.installationXWingPublicKey }
                 : retainedWriterRelease ? input.physicalEndpoint?.recipient : verified?.destinationRecipient;
             const physicalEndpoint = { ...destination,
-                ...(restrictedWriterRecipient ? { installationPublicKey: restrictedWriterRecipient.installationPublicKey } : {}),
+                ...(restrictedWriterRecipient ? { installationMlDsa65PublicKey: restrictedWriterRecipient.installationMlDsa65PublicKey } : {}),
                 recipient: publication };
             const { content, recipient } = await sealToDestination(physicalEndpoint, writerTarget, publication,
                 retainedWriterRelease || restrictedWriterRecipient !== undefined);

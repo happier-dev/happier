@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -314,7 +315,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       const source = await readOrCreateInstallationIdentity(join(directory, 'source-installation.json'));
       const receiverXWing = await readInstallationXWingPublicKey(receiver);
       const sourceRecipient = { machineId: 'machine-source', installationId: source.installationId,
-        installationPublicKey: source.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(
+        installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(source), installationXWingPublicKey: await readInstallationXWingPublicKey(
           source, join(directory, 'source-installation.json')) };
       const accountId = 'source-account';
       const receiverMachineId = 'machine-copying';
@@ -347,7 +348,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         delegation, delegateSigningSeed, randomBytes,
         scope: { homeId, accountId, automationId: scope.automationId, templateVersion: scope.templateVersion,
           armingGrantId: scope.armingGrantId, runId, automationRunId: runId, managedId, machineId: receiverMachineId,
-          installationId: receiver.installationId, installationEd25519Pk: receiver.publicKey, installationXWingPk: receiverXWing },
+          installationId: receiver.installationId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(receiver), installationXWingPk: receiverXWing },
       });
       if (!binding) throw new Error('Expected the hosted installation binding');
 
@@ -360,7 +361,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       const hostedEndpoint = { endpointId: copyingEndpointId };
       const ordinaryRead = () => readExpectedMachineEndpoint({
         id: receiverMachineId, accountMode: 'e2ee', access: undefined,
-        installation: { installationId: receiver.installationId, installationPublicKey: receiver.publicKey,
+        installation: { installationId: receiver.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(receiver),
           installationXWingPublicKey: receiverXWing },
         opened: { encryptionMode: 'e2ee', daemonState: { status: 'running', peerMediation: { iroh: {
           endpoint: hostedEndpoint, endpointProof: createMachineEndpointProof(

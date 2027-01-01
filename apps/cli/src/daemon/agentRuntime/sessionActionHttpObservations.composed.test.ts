@@ -1,4 +1,6 @@
-import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
@@ -22,7 +24,6 @@ import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import {
   accountSettingsParse, normalizeActionsSettingsV1, SessionListQueryV1Schema,
@@ -42,7 +43,7 @@ import { ConnectedPresentationRowReadResponseV1Schema, ConnectedAcknowledgements
   CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1,
 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readExternalActionSessionSpawnAdmission, verifyExternalActionMachineRpcExecution } from '../../../../server/sources/app/auth/externalActionExecutionAuthorization';
 import { parseSessionListQueryActionResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -174,7 +175,6 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } fro
 import { DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonPluginUiTargetedContributionsReadResponseSchema, DaemonPluginTargetedSourceDeclarationV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createConfidentialActionInputsExecutor } from '@/daemon/surfaces/confidentialSecretFill';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -206,7 +206,7 @@ vi.mock('../../../../server/sources/storage/prisma', async importOriginal => {
   return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
 });
 
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
 const sessionId = 'c123456789012345678901230';
 const childId = 'c123456789012345678901231';
 const serverId = 'signed-session-home';
@@ -800,7 +800,7 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
       app => { registerPlainArtifactRoutes(app, storage.account.id); });
     storage.state.sessionAccessKeyIds.add(childId);
     const installed = { version: 1 as const, installationId: storage.state.installationId, createdAt: 1,
-      publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+      publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(installation.secretKey).toString('base64url') };
     writeJsonAtomicSync(configuration.installationIdentityFile, installed);
     await updateMachineRegistration(current => ({ ...current,
@@ -2511,7 +2511,7 @@ it('reuses admitted Stop custody while Home authorizes each signed observation',
   const f = await fixture();
   const channel = await createRequesterCurrentnessSocketHarness();
   const installed = { version: 1 as const, installationId: storage.state.installationId, createdAt: 1,
-    publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+    publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(installation.secretKey).toString('base64url') };
   const localInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
   // Home feature delivery and installation storage are system boundaries.
@@ -3069,12 +3069,12 @@ it('keeps the generic refusal and admits an Agent Session origin for a requester
   const machineId = 'owners-computer';
   let shared = true;
   let publishedStartKey = false;
-  const destinationSigning = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const destinationSigning = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const destinationKey = destinationSigning.publicKey;
   const destination = { ...source, id: machineId, accountId: storage.otherAccount.id, account: storage.otherAccount,
     installationId: 'owner-installation', accessClass: 'full',
     installationBinding: null,
-    installationPublicKey: destinationKey,
+    installationMlDsa65PublicKey: destinationKey,
     installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKey),
     operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
       sessionSpawn: { protocolVersions: [1, 2, 3, 4] }, requesterExecutionIsolation: { protocolVersions: [1] },

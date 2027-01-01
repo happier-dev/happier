@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes } from 'node:crypto';
 import { createKeepingArtifactHome } from './accountArtifactStore.testkit';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
@@ -7,7 +9,7 @@ import axios from 'axios';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema, type ApprovalRequesterConfirmationV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -63,7 +65,7 @@ async function fixture(mode: 'plain' | 'e2ee', recipientAccessAccountId: string 
   const actionId = 'session.title.set' as const;
   const actionArgs = { sessionId: 'bot-session', title: 'Request title' };
   const machineSeed = new Uint8Array(randomBytes(32));
-  const machineSecretKey = new Uint8Array([...machineSeed, ...ed25519.getPublicKey(machineSeed)]);
+  const machineSecretKey = installationKeyPairFixture(machineSeed).secretKey;
   const actionRequestAttributionV1 = { requestRef: 'bob-input', requester: { serverId: 'home', accountId: 'bob' },
     persona: { serverId: 'home', sessionId: 'bot-session' }, origin: null };
   const signedOrigin = (actionId: ApprovalRequestV2['actionId'], input: unknown, requesterConfirmation: ApprovalRequesterConfirmationV1) => {

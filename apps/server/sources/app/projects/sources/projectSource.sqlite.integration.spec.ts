@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -475,7 +476,7 @@ describe('Source catalog real SQLite owner', () => {
             ] } } });
             const project = await source(owner.id);
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey) } });
+                metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey) } });
             await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
                 teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id } });
             const current = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [memberId]))).get(memberId);

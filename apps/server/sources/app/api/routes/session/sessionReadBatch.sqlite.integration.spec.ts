@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import type { InjectOptions } from 'fastify';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
@@ -14,8 +16,10 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -387,7 +391,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const installationId = crypto.randomUUID();
         const installationXWing = await createXWingDraft11Recipient(randomBytes(32));
         const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id, signInId: signIn.id,
-            active: true, installationId, installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            active: true, installationId, installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey),
             installationXWingPublicKey: Buffer.from(installationXWing.publicKey), accessClass: 'restricted',
             metadata: encodePlainMachineStoredContent({ host: 'restricted', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/restricted', happyHomeDir: '/home/restricted/.happier' }),
@@ -1206,12 +1210,12 @@ describe('Session id-batched reads (SQLite integration)', () => {
 
     it('admits only signed snapshot preparation within requester access and applies subtree filters and currentness', async () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { accountId: owner.id, id: crypto.randomUUID(),
             metadata: encodePlainMachineStoredContent({ host: 'snapshot-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const createSession = (accountId = owner.id) => db.session.create({ data: { accountId, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
             ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }), active: true, lastActiveAt: new Date() } });

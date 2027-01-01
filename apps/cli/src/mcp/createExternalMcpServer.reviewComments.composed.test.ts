@@ -17,7 +17,7 @@ import {
   encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol/storage/artifactStoredContent';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -203,12 +203,12 @@ async function withStandaloneReviewMcp(
     };
     const verified =
       'v' in proof &&
-      tweetnacl.sign.detached.verify(
+      verifyMachineInstallationStatement(
         createReviewCommentPrincipalSigningInputV1({
           actor: principal.actor,
           proof,
         }),
-        Buffer.from(signatureBase64Url, 'base64url'),
+        signatureBase64Url,
         installationPublicKey,
       );
     if (
@@ -262,10 +262,10 @@ async function withStandaloneReviewMcp(
     accountId,
     initialMachineId: 'mcp-machine',
   });
-  installationPublicKey = Buffer.from(
-    (await readOrCreateInstallationIdentity()).publicKey,
+  installationPublicKey = deriveMachineInstallationMlDsa65PublicKey(Buffer.from(
+    (await readOrCreateInstallationIdentity()).privateKey,
     'base64url',
-  );
+  ));
   publishAccountActionSettings(token, { v: 1, actions: {
     'review.apply': { toolExposureModes: { mcp: 'direct' } },
     'review.publication.preview': { toolExposureModes: { mcp: 'direct' } },

@@ -137,7 +137,7 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
             ...(resolveAccountId ? { accountId: true } : {}),
             ...(includeVerifiedMachine ? { kind: true, account: { select: { encryptionMode: true } } } : {}),
             installationId: true,
-            installationPublicKey: true,
+            installationMlDsa65PublicKey: true,
             ...(params.onVerifiedInstallationXWingPublicKey ? { installationXWingPublicKey: true } : {}),
             replacedByMachineId: true,
             revokedAt: true,
@@ -148,14 +148,14 @@ export async function verifyPluginInstallationPublisherHeaderBeforeBody(params: 
         || machine.revokedAt
         || machine.replacedByMachineId
         || machine.installationId !== proof.installationId
-        || !machine.installationPublicKey
+        || !machine.installationMlDsa65PublicKey
     ) {
         throw new PluginInstallationPublisherProofError(
             "invalid",
             "Plugin installation publisher proof machine is not trusted",
         );
     }
-    if (!verifyPluginInstallationPublisherSignature(proof, new Uint8Array(machine.installationPublicKey))) {
+    if (!verifyPluginInstallationPublisherSignature(proof, new Uint8Array(machine.installationMlDsa65PublicKey))) {
         throw new PluginInstallationPublisherProofError(
             "invalid",
             "Plugin installation publisher proof signature is invalid",

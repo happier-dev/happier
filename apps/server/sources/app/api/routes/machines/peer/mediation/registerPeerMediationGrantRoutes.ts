@@ -1,10 +1,10 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { z } from "zod/mini";
 import type { RouteShorthandOptions, FastifyRequest } from "fastify";
 import { DIRECT_ROUTE_GRANT_TTL_MS, clampDirectRouteGrantTtlMs } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
 import { VoiceMediaGrantScopeV1Schema, LiveStreamGrantScopeV1Schema, TcpTunnelGrantScopeV1Schema, type LiveStreamGrantScopeV1 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantScopesV1';
 import { DirectRouteGrantRequestV2Schema, type DirectRouteGrantScopeV2, type IrohPeerRouteBindingV2 } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { MachineLiveStreamCapsV1Schema, MachineLiveStreamSourceAdmissionV1Schema, type MachineLiveStreamCapsV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineLiveStreamCodecIdV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { PeerTcpTunnelDestinationV1Schema } from '@happier-dev/protocol/machines/peer/mediation/tunnel/v1';
 import { PEER_MEDIATION_RECEIPTS } from '@happier-dev/protocol/machines/peer/mediation/receipts';
@@ -613,13 +613,13 @@ export function registerPeerMediationGrantRoutes(
                     || binding.homeServerIdentityId !== await getOrCreateServerIdentityId()) return sourceDenied;
                 const admitted = await inReadSnapshot(async tx => {
                     const machine = await tx.machine.findUnique({ where: { id: sourceAdmission.payload.machineId }, select: {
-                        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+                        accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
                     } });
-                    if (!machine?.installationPublicKey || classifyMachineAvailabilityState(machine) !== 'available'
+                    if (!machine?.installationMlDsa65PublicKey || classifyMachineAvailabilityState(machine) !== 'available'
                         || machine.accountId !== sourceAdmission.payload.accountId
                         || machine.installationId !== sourceAdmission.payload.installationId
                         || !verifyMachineInstallationProof({ payload: sourceAdmission.payload,
-                            proof: sourceAdmission.proof, publicKey: machine.installationPublicKey })) return null;
+                            proof: sourceAdmission.proof, publicKey: machine.installationMlDsa65PublicKey })) return null;
                     if (binding.sessionBrowserSessionId) {
                         if (binding.streamFamily !== 'browser.streamed') return null;
                         const decision = await resolveSessionAccessForOperation(tx, { accountId,

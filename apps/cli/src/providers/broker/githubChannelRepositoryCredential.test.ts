@@ -1,6 +1,7 @@
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import tweetnacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createConnectedAccountPurposeMaterializer } from '@happier-dev/cli-common/connectedAccounts';
@@ -42,7 +43,7 @@ import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../../../packages/plugin
 import { readGitHubChannelRepositoryCredential } from './githubChannelRepositoryCredential';
 
 async function machine() {
-    const pair = tweetnacl.sign.keyPair();
+    const pair = installationKeyPairFixture();
     const recipient = await machineSecretGrantTestKeys(pair.secretKey.subarray(0, 32));
     return {
         pair,
@@ -51,7 +52,7 @@ async function machine() {
             machineId: 'owner-daemon',
             identity: {
                 version: 1 as const, installationId: 'owner-placement', createdAt: 1,
-                publicKey: Buffer.from(pair.publicKey).toString('base64url'),
+                publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(pair.secretKey).toString('base64url'),
             },
         },
@@ -229,8 +230,8 @@ describe('GitHub Channel repository credential transport', () => {
             );
             proofs.push(proof.bodySha256Base64Url === createHash('sha256')
                 .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url')
-                && tweetnacl.sign.detached.verify(createPluginInstallationManifestPublisherSigningInputV1({ proof }),
-                    Buffer.from(signatureBase64Url, 'base64url'), owner.pair.publicKey));
+                && verifyMachineInstallationStatement(createPluginInstallationManifestPublisherSigningInputV1({ proof }),
+                    signatureBase64Url, owner.pair.publicKey));
             if (body.selection.repositoryId !== selection.repositoryId) {
                 response.writeHead(403, { 'content-type': 'application/json' });
                 response.end(JSON.stringify({ ok: false, code: 'team_seat_required' }));

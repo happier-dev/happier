@@ -6,7 +6,6 @@ import type { z } from 'zod/v4';
 
 import { HappyError } from '@/utils/errors/errors';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -52,13 +51,13 @@ export async function publishSavedHealthWatcherPin(
         // Like collector selection, an E2EE Machine must supply the keys from its opened content.
         const contentPin = readExecutorKeyPinFromMachineContentV1({
             machineId: watcher.machineId, contentMode: machine.storageMode,
-            installationPublicKey: machine.metadata?.installationPublicKey,
+            installationKeyFingerprint: machine.metadata?.installationKeyFingerprint,
             installationXWingKeyFingerprint: machine.metadata?.installationXWingKeyFingerprint,
         });
         if (contentPin === null) unavailable('installation_key_unbound');
-        const plainKey = contentPin === undefined ? readMachineInstallationPublicKey(machine.installationPublicKey) : null;
+        const plainKey = contentPin === undefined ? machine.installationMlDsa65PublicKey : null;
         const fingerprint = contentPin?.installationKeyFingerprint
-            ?? (plainKey && computeMachineInstallationKeyFingerprintV1(plainKey));
+            ?? (plainKey && computeMachineInstallationKeyFingerprintV1(decodeBase64(plainKey, 'base64url')));
         if (!fingerprint) unavailable('installation_key_unbound');
         // The inventory row leaves out the X-Wing key; a plain Machine's key is read from its exact row.
         const plainXWingKey = plainKey ? (await readMachineRows({ readTransport: account.readTransport, request: account.request,

@@ -1,8 +1,7 @@
 import { answerOtherComputerSignInForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import * as React from 'react';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { act } from 'react-test-renderer';
 import { ReviewEngineInventorySchema, type ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -41,7 +40,7 @@ const { useExecutionRunLaunchContext } = await import('./useExecutionRunLaunchCo
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let machineSequence = 0;
-const foreignInstallationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+const foreignInstallationKeys = installationKeyPairFixture(new Uint8Array(32).fill(5));
 const COMPARISON_ID = 'a'.repeat(64);
 const SELECTED_COMPARISON_ID = 'b'.repeat(64);
 const CAPTURED_COMPARISON_ID = '1'.padStart(64, '0');
@@ -578,7 +577,7 @@ describe('comparison review controller — real readiness and admission lifetime
         let resumeRequests = 0;
         const foreignMachine = createMachineFixture({ id: 'm1', kind: 'persistent', storageMode: 'plain', accessClass: 'full',
             revokedAt: null, replacedByMachineId: null,
-            installationId: 'foreign-installation', installationPublicKey: Buffer.from(foreignInstallationKeys.publicKey).toString('base64'),
+            installationId: 'foreign-installation', installationMlDsa65PublicKey: Buffer.from(foreignInstallationKeys.publicKey).toString('base64url'),
             access: createPlainMachineRowFixture({ id: 'm1', accountId: 'machine-owner' }).access,
         });
         fixture = await createSessionFilesViewFixture({ ...reviewHome, rootPath: '/repo', machine: foreignMachine,
@@ -611,7 +610,7 @@ describe('comparison review controller — real readiness and admission lifetime
             expect({ identity: account.serverIdentityId, authority: account.credentialAuthorityKind,
                 machine: await readOriginalAccountActionMachine(account, 'm1') }).toMatchObject({
                 identity: 'srv_review_lifetime', authority: 'account', machine: { kind: 'persistent', revokedAt: null,
-                    replacedByMachineId: null, accessClass: 'full', installationId: 'foreign-installation', installationPublicKey: expect.any(Uint8Array),
+                    replacedByMachineId: null, accessClass: 'full', installationId: 'foreign-installation', installationMlDsa65PublicKey: expect.any(String),
                     access: { custodian: { accountId: 'machine-owner' }, accessState: 'ready' } },
             });
         } finally { account.dispose(); }

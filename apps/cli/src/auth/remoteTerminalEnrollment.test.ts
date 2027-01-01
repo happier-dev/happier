@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
@@ -72,7 +75,7 @@ describe('managed remote terminal enrollment', () => {
       const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
       const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
       const local = await readOrCreateInstallationIdentity();
-      const installation = { installationId: local.installationId, installationEd25519Pk: local.publicKey,
+      const installation = { installationId: local.installationId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(local),
         installationXWingPk: matches || foreignApprover ? await readInstallationXWingPublicKey(local) : key(recipient.publicKey) };
       recipient.secretKey.fill(0);
       const { deriveManagedRestrictedMachineIdV1 } = await import('@happier-dev/protocol/machines/enrollmentV1');
@@ -80,22 +83,22 @@ describe('managed remote terminal enrollment', () => {
         managedId: correlation.managedId, installationId: installation.installationId });
       const payload = { homeId: correlation.homeId, accountId: 'account', machineId: plain ? plainMachineId : 'machine', ...installation };
       // The paired computer that Home names as controller signs for the Restricted computer it creates.
-      const approverKeys = tweetnacl.sign.keyPair();
+      const approverKeys = installationKeyPairFixture();
       const approver = await signMachineInstallationBindingV1({ payload: { v: 1, ...payload, ...correlation.controller,
-        ...(foreignApprover ? { machineId: 'another-computer' } : {}), installationEd25519Pk: key(approverKeys.publicKey) }, accountMlDsa65Pk, recoverySecret: secret, randomBytes });
+        ...(foreignApprover ? { machineId: 'another-computer' } : {}), installationMlDsa65Pk: key(approverKeys.publicKey) }, accountMlDsa65Pk, recoverySecret: secret, randomBytes });
       if (!approver) throw new Error('Expected the approving computer');
-      const { installationEd25519Pk: _ed25519, installationXWingPk: _xWing, ...base } = payload;
+      const { installationMlDsa65Pk: _ed25519, installationXWingPk: _xWing, ...base } = payload;
       const scope = { ...base, managedId: correlation.managedId, runId: correlation.requestId, automationRunId: correlation.requestId,
         automationId: 'workflow', templateVersion: 1, armingGrantId: randomUUID() };
       const grantScope = { ...scope, ...installation };
       let restrictedRunGrant;
       let installationBinding: ReturnType<typeof signMachineInstallationBindingV3> | Awaited<ReturnType<typeof signMachineInstallationBindingV2>>
-        = signMachineInstallationBindingV3({ payload: { v: 1, ...payload }, approver, approverEd25519SecretKey: approverKeys.secretKey });
+        = signMachineInstallationBindingV3({ payload: { v: 1, ...payload }, approver, approverInstallationSecretKey: approverKeys.secretKey, signMessage: signCliMachineInstallationMessage });
       if (run || hosted) {
         const arming = { v: 1 as const, homeId: scope.homeId, accountId: scope.accountId, automationId: scope.automationId,
           templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId, presetId: 'preset', resources: [],
           capability: 'restrictedEnrollmentAndFirstRun' as const };
-        const controller = hosted ? null : tweetnacl.sign.keyPair();
+        const controller = hosted ? null : installationKeyPairFixture();
         const attestation = controller ? await attestTeamControllerArmingKeyV1({
           scope: { ...arming, delegate: { kind: 'teamController', accountId: scope.accountId, ...correlation.controller } },
           installationSecretKey: controller.secretKey, contentRoot: deriveAccountContentRootV2(secret),
@@ -152,7 +155,7 @@ describe('managed remote terminal enrollment', () => {
         expect(String(url)).toBe(`${descriptor.canonicalServerUrl}/v1/machines/${payload.machineId}`);
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         return httpResult({ machine: { id: payload.machineId, accessClass: 'restricted', installationId: local.installationId,
-          installationPublicKey: Buffer.from(local.publicKey, 'base64url').toString('base64'), metadata: 'encrypted', metadataVersion: 0,
+          installationPublicKey: Buffer.from(local.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(local), metadata: 'encrypted', metadataVersion: 0,
           daemonState: null, daemonStateVersion: 0, storageMode: plain ? 'plain' : 'e2ee' } });
       });
       const { configuration } = await import('@/configuration');
@@ -200,7 +203,7 @@ describe('managed remote terminal enrollment', () => {
           brokerId: 'broker', entryDigest: 'entry-digest', retention: { kind: 'run' as const, endsAt: expiresAt }, size: 'standard' as const, installation };
         if (plain) {
           const registration = { kind: 'hosted-plain' as const, token, managedId: correlation.managedId,
-            machineId: payload.machineId, installationId: installation.installationId, installationEd25519Pk: local.publicKey };
+            machineId: payload.machineId, installationId: installation.installationId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(local) };
           const outer = await sealBrokerComputerSignIn({ receipt, registration, expiresAt, randomBytes });
           if (!outer) throw new Error('Expected the sealed Plain registration');
           await expect(enrollFromStdin({ ...outer, renterTrust })).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
@@ -347,7 +350,7 @@ describe('managed remote terminal enrollment', () => {
         ...await readManagedEnrollmentInputFromStdin(Readable.from([Buffer.from(JSON.stringify({
           homeTarget: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' }, managedEnrollment,
           bootstrapRegistration: { kind: 'hosted-plain', managedId: correlation.managedId, machineId: 'cloud-machine', token: bearer,
-            installationId: matches ? local.installationId : 'another-installation', installationEd25519Pk: local.publicKey },
+            installationId: matches ? local.installationId : 'another-installation', installationMlDsa65Pk: readInstallationMlDsa65PublicKey(local) },
         }))])), target, timeoutMs: 5_000, onPairingRequest: () => { throw new Error('Ordinary pairing opened'); },
       });
       if (!matches) {

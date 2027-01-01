@@ -413,8 +413,8 @@ beforeEach(async () => {
       }
       if (refusedMachine && request.method === 'POST' && request.path === '/v1/machines/read-batch') {
         // The shared Machine is enrolled and lends full access: only Home's own refusal can stop this Start.
-        const { installationId, installationPublicKey } = runAction.projectMachineRow({ headers: request.headers });
-        const shared = { ...refusedMachine, accessClass: 'full' as const, installationId, installationPublicKey };
+        const { installationId, installationMlDsa65PublicKey } = runAction.projectMachineRow({ headers: request.headers });
+        const shared = { ...refusedMachine, accessClass: 'full' as const, installationId, installationMlDsa65PublicKey };
         return createMachineReadBatchResponseFixture(request.body, id => id === shared.id ? shared
           : id === 'machine-1' ? runAction.projectMachineRow({ headers: request.headers }) : null);
       }

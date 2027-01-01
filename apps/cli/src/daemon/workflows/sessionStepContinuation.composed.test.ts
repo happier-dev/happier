@@ -2,6 +2,7 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { loadSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { EventEmitter, once } from 'node:events';
@@ -1526,7 +1527,7 @@ describe('a guest Workflow step on a restricted computer', () => {
         metadata: encodePlainMachineStoredContent({ host: 'workflow-home', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/workspace', happyHomeDir: '/workspace/.happier' }),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+        installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url'),
         installationXWingPublicKey: Buffer.from(installationXWingPk, 'base64url'), signInId: signIn.id,
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
           requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] },

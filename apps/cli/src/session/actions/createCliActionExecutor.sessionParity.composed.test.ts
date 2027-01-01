@@ -3,7 +3,7 @@ import '../../../../ui/sources/dev/vitestSetup';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -165,7 +165,7 @@ describe('CLI current-Session control owners', () => {
     const row = {
       ...createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
         machine: createMachineFixture({ id: machineId, activeAt: Date.now(), presenceProtocolVersion: 1, accessClass: 'full' }) }),
-      ...machineRowKeysFixture(tweetnacl.sign.keyPair(), 'test-installation'),
+      ...machineRowKeysFixture(installationKeyPairFixture(), 'test-installation'),
     };
     homes.answer(serverId, '/v1/machines', { body: [row] });
     homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: row } });
@@ -223,7 +223,7 @@ describe('CLI current-Session control owners', () => {
     const row = {
       ...createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
         machine: createMachineFixture({ id: machineId, activeAt: Date.now(), presenceProtocolVersion: 1, accessClass: 'full' }) }),
-      ...machineRowKeysFixture(tweetnacl.sign.keyPair(), 'test-installation'),
+      ...machineRowKeysFixture(installationKeyPairFixture(), 'test-installation'),
     };
     homes.answer(serverId, '/v1/machines', { body: [row] });
     homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: row } });

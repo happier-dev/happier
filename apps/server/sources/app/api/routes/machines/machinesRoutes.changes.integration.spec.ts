@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -129,10 +130,10 @@ describe("machinesRoutes (AccountChange integration)", () => {
         const owner = await db.account.create({ data: { encryptionMode,
             ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });
-        const installationPublicKey = Uint8Array.from(tweetnacl.sign.keyPair().publicKey);
+        const installationMlDsa65PublicKey = Uint8Array.from(installationKeyPairFixture().publicKey);
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const selfBinding = encryptionMode === "e2ee" ? sealMachineInstallationKeySelfBindingV1({
-            target: { homeId: "home", accountId: owner.id, machineId: "exact", installationId: "current", installationPublicKey, installationXWingPublicKey },
+            target: { homeId: "home", accountId: owner.id, machineId: "exact", installationId: "current", installationMlDsa65PublicKey, installationXWingPublicKey },
             contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
         }) : undefined;
         const dataEncryptionKey = encryptionMode === "plain" ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")
@@ -145,7 +146,7 @@ describe("machinesRoutes (AccountChange integration)", () => {
         const daemonState = encryptionMode === "plain" ? encodePlainMachineStoredContent({ status: "running" })
             : Buffer.alloc(4096, 1).toString("base64");
         // The daemon's signed registration supplies these stored installation facts in the live flow.
-        const machine = await db.machine.create({ data: { id: "exact", installationId: "current", installationPublicKey,
+        const machine = await db.machine.create({ data: { id: "exact", installationId: "current", installationMlDsa65PublicKey,
             installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey),
             ...(selfBinding ? { installationKeySelfBindingV1: Buffer.from(selfBinding, "base64") } : {}),
             accountId: owner.id, active: true, metadata, daemonState, dataEncryptionKey } });
@@ -165,7 +166,7 @@ describe("machinesRoutes (AccountChange integration)", () => {
                 const row = MachinePublishedRowWireV1Schema.parse(full.json().machine);
                 expect(row.installationKeySelfBindingV1).toBe(selfBinding);
                 expect(row).toMatchObject({ metadata: machine.metadata, daemonState: machine.daemonState,
-                    installationId: machine.installationId, installationPublicKey: Buffer.from(installationPublicKey).toString("base64"),
+                    installationId: machine.installationId, installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey).toString("base64url"),
                     installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString("base64url"),
                     dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64"), access: { accessState: "ready" } });
                 console.info("Exact Machine bootstrap bytes", { encryptionMode, withClass,

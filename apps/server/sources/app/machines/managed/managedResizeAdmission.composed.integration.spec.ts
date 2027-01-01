@@ -1,9 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import fastify, { type FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -55,13 +55,13 @@ describe('managed resize admission and observed settlement', () => {
     it('admits Manage, refuses Can use, and records the active request without revalidating changed policy or declarations', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'resize-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: controller.installationId, installationPublicKey: keys.publicKey, pluginMaterializationRevision: 1n } });
+            installationId: controller.installationId, installationMlDsa65PublicKey: keys.publicKey, pluginMaterializationRevision: 1n } });
         const { fixture } = await import('../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit');
         const previousManifest = fixture().manifest;
         const manifest = await publishFixtureManifest(owner.id, homeId, controller.machineId, { ...previousManifest,
@@ -207,9 +207,9 @@ describe('managed resize admission and observed settlement', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, active: true,
-            installationId: controller.installationId, installationPublicKey: keys.publicKey, pluginMaterializationRevision: 1n,
+            installationId: controller.installationId, installationMlDsa65PublicKey: keys.publicKey, pluginMaterializationRevision: 1n,
             metadata: encodePlainMachineStoredContent({ host: 'resize-controller', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), operationProtocolCapabilitiesRevision: 1,

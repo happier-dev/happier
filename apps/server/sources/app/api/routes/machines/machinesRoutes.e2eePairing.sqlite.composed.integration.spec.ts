@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -7,9 +9,7 @@ import type { Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from 'privacy-kit';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, computeContentPublicKeyFingerprint, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { registerApiRoutes } from '@/app/api/api';
@@ -50,11 +50,11 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             recipientPublicKey: content.publicKey, randomBytes: tweetnacl.randomBytes }) : null;
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         // Home stores the canonical SELF envelope opaquely. Only the requester can authenticate it.
         const installationKeySelfBindingV1 = restartBinding ? sealMachineInstallationKeySelfBindingV1({
             target: { homeId: await getOrCreateServerIdentityId(), accountId: account.id, machineId,
-                installationId, installationPublicKey: installation.publicKey,
+                installationId, installationMlDsa65PublicKey: installation.publicKey,
                 installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey) },
             contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
         }) : undefined;
@@ -69,8 +69,8 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
         const payload = { id: machineId, metadata, daemonState,
             dataEncryptionKey: envelope ? encodeBase64(new Uint8Array(envelope)) : null,
             contentPublicKey: encodeBase64(binding.contentPublicKey), contentPublicKeySig: encodeBase64(binding.contentPublicKeySig),
-            installationId, installationPublicKey: encodeProtocolBase64(installation.publicKey, 'base64url'), contentPublicKeyFingerprint,
-            installationProof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId, accountId: account.id, contentPublicKeyFingerprint }, privateKey: installation.secretKey }) };
+            installationId, ...machineRegistrationKeys(installation), contentPublicKeyFingerprint,
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installation), installationId, machineId, accountId: account.id, contentPublicKeyFingerprint }, privateKey: installation.secretKey }) };
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         app.register(import('@fastify/rate-limit'), resolveApiRateLimitPluginOptions(process.env));
         app.setValidatorCompiler(validatorCompiler);

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -6,7 +7,6 @@ import {
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import {
   encodePlainMachineStoredContent,
@@ -88,8 +88,8 @@ describe('Home relay Machine admission refusal cause', () => {
           'base64',
         ),
         installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(
-          tweetnacl.sign.keyPair().publicKey,
+        installationMlDsa65PublicKey: new Uint8Array(
+          installationKeyPairFixture().publicKey,
         ),
         active: true,
         lastActiveAt: new Date(),
@@ -398,7 +398,7 @@ describe('Home relay Machine admission refusal cause', () => {
         metadata: encodePlainMachineStoredContent({ host: 'own', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/home/own', happyHomeDir: '/home/own/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), active: true } });
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), active: true } });
       const agent = await createMachineTerminalTokenForTests({ accountId: account.id, machineId: own.id });
       return { account, person, agent };
     };

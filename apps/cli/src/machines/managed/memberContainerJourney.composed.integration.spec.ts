@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
@@ -152,7 +153,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     const binding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes: nacl.randomBytes,
         accountMlDsa65Pk: enrollment.binding.mlDsa65Pk,
         payload: { v: 1, homeId: home.serverId, accountId: member.id, machineId: memberMachineId,
-            installationId: memberInstallation.installationId, installationEd25519Pk: memberInstallation.publicKey,
+            installationId: memberInstallation.installationId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(memberInstallation),
             installationXWingPk: memberXWing },
     });
     recoverySecret.fill(0);
@@ -161,7 +162,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     await db.machine.create({ data: {
         id: memberMachineId, accountId: member.id, signInId, accessClass: 'full', active: true,
         installationId: memberInstallation.installationId, installationBinding: binding,
-        installationPublicKey: Buffer.from(memberInstallation.publicKey, 'base64url'),
+        installationPublicKey: Buffer.from(memberInstallation.publicKey, 'base64url'), installationMlDsa65PublicKey: Buffer.from(readInstallationMlDsa65PublicKey(memberInstallation), 'base64url'),
         installationXWingPublicKey: Buffer.from(memberXWing, 'base64url'),
         metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: memberMachineKey,
             encryptionVariant: 'dataKey' }).encodeStored({ host: 'Team member computer' }),

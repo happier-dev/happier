@@ -1,3 +1,4 @@
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { prepareStandaloneVoicePolicyHarness } from '../../../../../../../apps/ui/sources/dev/testkit/harness/standaloneVoicePolicyHarness';
 import { allowRealServerSocketBoundary } from '../../../../../../../apps/ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 import { createServer } from 'node:net';
@@ -10,7 +11,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { beforeEach, afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
-import { accountSettingsParse, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -559,7 +560,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
               requesterAccountContext: execution.authorization.requesterAccountContext,
               effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
               event: SOCKET_RPC_EVENTS.CALL, method: packet.method, requestId: packet.requestId, params: packet.params,
-              signature: execution.machineSignature, publicKey: Buffer.from(startBoundary.machine.installationPublicKey, 'base64') })).toBe(true);
+              signature: execution.machineSignature, publicKey: Buffer.from(startBoundary.machine.installationMlDsa65PublicKey, 'base64url') })).toBe(true);
             if (packet.method === `voice-machine:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`) {
               // This separate daemon process is represented at its genuine socket boundary.
               const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);

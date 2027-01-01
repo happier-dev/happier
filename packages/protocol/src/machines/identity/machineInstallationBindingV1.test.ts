@@ -1,10 +1,10 @@
-import { encodeBase64 } from '../../crypto/base64.js';
+import { installationKeyPairFixture } from './installationRecipientV1.testkit.js';
+import { signMachineInstallationMessage } from './installationSignature.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { describe, expect, it } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey } from '../../crypto/accountMlDsa65.js';
-import { deriveEd25519KeyPair } from '../../crypto/ed25519.js';
 import { deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import { createXWingDraft11Recipient } from '../../crypto/xWingDraft11.js';
 import { encodeCanonicalBase64Url } from '../peer/mediation/strictBase64Url.js';
@@ -31,15 +31,14 @@ describe('own Machine installation self-binding', () => {
         accountId: 'account-fixture',
         machineId: 'machine-fixture',
         installationId: 'installation-3',
-        installationPublicKey: deriveEd25519KeyPair(new Uint8Array(32).fill(3)).publicKey,
+        installationMlDsa65PublicKey: installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey,
     };
     const contentRoot = new Uint8Array(32).fill(1);
 
-    it('refuses a binding that names only the signing key', async () => {
-        // Serialized by the Ed25519-only writer from ba3c79b2c88 using this target and fixedRandom.
+    it('refuses a binding that names other keys than the row', async () => {
         const binding = 'AQcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHB2f6Gg+CXMOzyEPI45X/4qMONNipAxWhOXW9j7LHh3N1ANTTFDdjHIPoF9F8ykWyAA==';
         const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
-        const machine = { id: target.machineId, installationId: target.installationId, installationPublicKey: encodeBase64(target.installationPublicKey),
+        const machine = { id: target.machineId, installationId: target.installationId, installationMlDsa65PublicKey: encodeCanonicalBase64Url(target.installationMlDsa65PublicKey),
             installationKeySelfBindingV1: binding };
         for (const published of [machine, { ...machine, installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey) }]) {
             expect(readOwnMachineExecutorKeyPinV1({ homeId: target.homeId, accountId: target.accountId, contentRoot, machine: published })).toBeNull();
@@ -57,11 +56,11 @@ describe('own Machine installation self-binding', () => {
         expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: otherTarget, contentRoot })).toBe(false);
 
         const row = (recipient: Uint8Array) => ({ id: target.machineId, installationId: target.installationId,
-            installationPublicKey: encodeBase64(target.installationPublicKey), installationXWingPublicKey: encodeCanonicalBase64Url(recipient),
+            installationMlDsa65PublicKey: encodeCanonicalBase64Url(target.installationMlDsa65PublicKey), installationXWingPublicKey: encodeCanonicalBase64Url(recipient),
             installationKeySelfBindingV1: binding });
         const read = (machine: ReturnType<typeof row>) => readOwnMachineRecipientV1({ homeId: target.homeId, accountId: target.accountId, contentRoot, machine });
         expect(read(row(installationXWingPublicKey))).toEqual({ machineId: target.machineId, installationId: target.installationId,
-            installationPublicKey: encodeBase64(target.installationPublicKey, 'base64url'),
+            installationMlDsa65PublicKey: encodeCanonicalBase64Url(target.installationMlDsa65PublicKey),
             installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey) });
         expect(read(row(otherRecipient))).toBeNull();
     });
@@ -72,7 +71,7 @@ describe('own Machine installation self-binding', () => {
         const read = (restricted?: true) => {
             const binding = sealMachineInstallationKeySelfBindingV1({ target: currentTarget, contentRoot, randomBytes: fixedRandom, restricted });
             const row = { homeId: target.homeId, accountId: target.accountId, contentRoot, machine: { id: target.machineId,
-                installationId: target.installationId, installationPublicKey: encodeBase64(target.installationPublicKey),
+                installationId: target.installationId, installationMlDsa65PublicKey: encodeCanonicalBase64Url(target.installationMlDsa65PublicKey),
                 installationXWingPublicKey: encodeCanonicalBase64Url(installationXWingPublicKey), installationKeySelfBindingV1: binding } };
             return { signIn: readOwnMachineExecutorKeyPinV1(row)?.machineId, recipient: readOwnMachineRecipientV1(row)?.machineId,
                 full: verifyMachineInstallationKeySelfBindingV1({ binding, expected: currentTarget, contentRoot }),
@@ -88,7 +87,7 @@ async function installation(seedByte: number) {
     const { publicKey: xwing } = await createXWingDraft11Recipient(new Uint8Array(32).fill(seedByte + 1));
     return {
         installationId: `installation-${seedByte}`,
-        installationEd25519Pk: encodeCanonicalBase64Url(deriveEd25519KeyPair(new Uint8Array(32).fill(seedByte)).publicKey),
+        installationMlDsa65Pk: encodeCanonicalBase64Url(installationKeyPairFixture(new Uint8Array(32).fill(seedByte)).publicKey),
         installationXWingPk: encodeCanonicalBase64Url(xwing),
     };
 }
@@ -142,10 +141,10 @@ describe('Machine installation binding', () => {
             payload: facts, recoverySecret, accountMlDsa65Pk, randomBytes: fixedRandom }))!;
         const approverFacts = { ...payload, machineId: 'controller', ...await installation(5) };
         const approver = await accountSigned(approverFacts);
-        const approverKey = deriveEd25519KeyPair(new Uint8Array(32).fill(5)).secretKey;
-        const ownKey = deriveEd25519KeyPair(new Uint8Array(32).fill(3)).secretKey;
+        const approverKey = installationKeyPairFixture(new Uint8Array(32).fill(5)).secretKey;
+        const ownKey = installationKeyPairFixture(new Uint8Array(32).fill(3)).secretKey;
         const sign = (input: Partial<Parameters<typeof signMachineInstallationBindingV3>[0]> = {}) =>
-            signMachineInstallationBindingV3({ payload, approver, approverEd25519SecretKey: approverKey, ...input });
+            signMachineInstallationBindingV3({ payload, approver, approverInstallationSecretKey: approverKey, signMessage: signMachineInstallationMessage, ...input });
         const verify = (binding: unknown, expected = payload) => verifyMachineInstallationBindingV1({ binding, expected, accountMlDsa65Pk });
         const signed = sign();
         await expect(verify(signed)).resolves.toEqual(signed);
@@ -157,7 +156,7 @@ describe('Machine installation binding', () => {
         const refused: Readonly<Record<string, readonly [unknown, MachineInstallationBindingPayloadV1?]>> = {
             'keys swapped by the Home': [{ ...signed, ...replacement }, { ...payload, ...replacement }],
             'another computer': [{ ...signed, machineId: 'machine-other' }, { ...payload, machineId: 'machine-other' }],
-            'the new computer signed for itself': [sign({ approverEd25519SecretKey: ownKey })],
+            'the new computer signed for itself': [sign({ approverInstallationSecretKey: ownKey })],
             'the approver belongs to another Account': [sign({ approver: await accountSigned({ ...approverFacts, accountId: 'account-other' }) })],
             'the approver belongs to another Home': [sign({ approver: await accountSigned({ ...approverFacts, homeId: 'srv_otherHome' }) })],
             'the approver was signed with replaced Account keys': [sign({ approver: foreignApprover! })],
@@ -181,7 +180,7 @@ describe('Machine installation binding', () => {
         const input = new TextDecoder().decode(createMachineInstallationBindingSigningInputV1(payload));
         expect(input).toBe(
             '{"binding":{"accountId":"account-fixture","homeId":"srv_bindingFixture",'
-            + `"installationEd25519Pk":"${payload.installationEd25519Pk}","installationId":"installation-3",`
+            + `"installationId":"installation-3","installationMlDsa65Pk":"${payload.installationMlDsa65Pk}",`
             + `"installationXWingPk":"${payload.installationXWingPk}","machineId":"machine-fixture","v":1},`
             + '"domain":"happier:machine-installation-binding:v1"}',
         );
@@ -258,4 +257,4 @@ describe('Machine installation pairing candidate', () => {
 
 // FIPS 204 hedged signing with fixed entropy is deterministic; any change to the
 // signed bytes, the seed derivation or the ML-DSA provider changes this digest.
-const SIGNATURE_VECTOR_SHA256 = '082b6318d1f18f700a49113653ff18e315eae1d9680043cdf1b5f99130c2b82a';
+const SIGNATURE_VECTOR_SHA256 = '5ed66376a4c0aeba3621a217bf954347353959a20ed9b0b8db6e87b4df553110';

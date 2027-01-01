@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -99,7 +99,7 @@ it.each([
             }, targetLinkId: 'data-link', contribution: { pluginId: 'happier.neon', contributionId: 'database' },
             platformProjectId: 'project', branchId: 'branch', database: 'selected' },
         } };
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
         const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation',
             projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes });
@@ -227,7 +227,7 @@ it.each([
     } };
     const target = { kind: 'machine' as const, machineId: 'resource-machine' };
     const accountMaterial = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const executor = createActionExecutor(createUnavailableActionTransportDeps());
     const run = async (method: typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ | typeof RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE,
         selected = resource, stream?: { id?: string; signal: AbortSignal; receive(value: unknown): void }) => {

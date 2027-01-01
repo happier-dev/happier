@@ -1,4 +1,5 @@
-import { installationRecipientFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -24,8 +25,14 @@ import axios from 'axios';
 import { z } from 'zod/mini';
 import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify';
 import tweetnacl from 'tweetnacl';
-import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, createActionExecutor, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
-  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
+import {
+  API_TOKEN_FULL_GRANT_V1,
+  ApiTokenGrantV1Schema,
+  createActionExecutor,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+} from '@happier-dev/protocol';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { projectUsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageSummary';
@@ -970,7 +977,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const listEnvironments = vi.fn(async (environmentIds: string[]) => ({ ok: true as const, nextCursor: null,
       items: environmentIds.filter(id => ownedEnvironmentCalls.has(id)).map(id =>
         createDeploymentEnvironmentHeaderV1({ id, serverId: 'home', telemetryMachineId: collectorMachineId })) }));
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     app.post('/v1/deployments/environments', async request => {
       const framed = decodeExternalActionHttpBodyV1(request.body);
       if (!framed) throw new Error('The signed Environment request must be framed');
@@ -997,7 +1004,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       ...createUnavailableActionTransportDeps(),
       ...createAccountServerActionDeps({
         token: 'daemon-token', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'http://usage.test',
-        externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
+        externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
         externalActionMachineInstallationId: 'installation',
       }),
       deploymentAction: deploymentDeps.deploymentAction,
@@ -1350,7 +1357,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(ExternalActionHttpErrorSchema.parse(refusal)).toEqual(refusal);
     const app = fastify();
     const origin = 'http://usage-recap-refusal.test';
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = 'installation';
     const target = { kind: 'machine', machineId: 'machine' } as const;
     const externalActionCredential = { accountId: 'account', principalId: 'principal', credentialId: 'credential',
@@ -1957,7 +1964,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       });
     });
     const origin = 'http://usage.test';
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     if (signedCoach) {
       app.post('/v1/account/encryption/currentness', getCurrentness);
       app.post('/v2/account/settings', getSettings);
@@ -2025,7 +2032,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       };
       if (ownAgent) {
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-          installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+          installationId: 'installation', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
           privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const execute = async (actionId: typeof USAGE_COACH_APPLY_ACTION_ID | typeof USAGE_COACH_UNDO_ACTION_ID, input: unknown) => {
           const prepared = await prepareInstalledRequesterAccountActionContext({
@@ -2863,7 +2870,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     const actionId = USAGE_CALENDAR_EXPORT_ACTION_ID_V1;
     const custodian = { accountId: 'installed-account', token: 'installed-bearer', encryption: null };
     const requester = { accountId: 'agent-requester', token: 'requester-bearer' };
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const caller = { kind: 'session', sessionId: 'requester-agent-session', starterDepth: 0, turnDepth: 1 } as const;
     const invocation = projectExternalActionRequesterInvocationContextV1({
       surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: caller.sessionId,
@@ -2909,7 +2916,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), async () => ({ ok: true }));
     cleanup = installAxiosFastifyAdapter({ app, origin });
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId, createdAt: 1, publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      installationId, createdAt: 1, publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'),
       privateKey: encodeBase64(installation.secretKey, 'base64url') });
 
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({
@@ -3090,7 +3097,7 @@ describe('CLI and MCP personal usage Account transport', () => {
   });
   it.each([1, 51])('signs the exact query effect and preserves an unmarked Home scope denial (%s slices)', async count => {
     const app = fastify();
-    const signer = tweetnacl.sign.keyPair();
+    const signer = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-minted-invocation', binding: {
       serverIdentityId: 'home', accountId: 'account', principalId: 'principal', credentialId: 'credential',
@@ -3138,7 +3145,7 @@ describe('CLI and MCP personal usage Account transport', () => {
 
   it.each(['current', 'route-absent', 'refused'] as const)('shares Account admission and preserves exact signed quota on a %s Home', async home => {
     const app = fastify();
-    const signer = tweetnacl.sign.keyPair();
+    const signer = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-minted-invocation', binding: {
       serverIdentityId: 'home', accountId: 'requester', principalId: 'principal', credentialId: 'credential',
@@ -3261,7 +3268,7 @@ describe('CLI and MCP personal usage Account transport', () => {
 
   it('projects a signed recipient’s broker quota without substituting the installed Account', async () => {
     const app = fastify();
-    const signer = tweetnacl.sign.keyPair();
+    const signer = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine' };
     const sessionId = 'borrower-session';
     const selection = { resourceId: 'shared-muse', service: { pluginId: 'example.accounts', localId: 'muse' } };

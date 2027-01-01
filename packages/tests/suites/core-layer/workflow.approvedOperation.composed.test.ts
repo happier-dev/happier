@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { resolveMachineRegistrationPath } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { projectManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -96,7 +97,6 @@ import { createGitWorkspace, runGit } from '../../../../apps/cli/src/scm/rpc/__t
 import { removeTempDir } from '../../../../apps/cli/src/testkit/fs/tempDir';
 import { pluginReloadController } from '../../../../apps/cli/src/plugins/runtime/reload/singleton';
 import { acquireRequesterAccountEncryptionCurrentness } from '../../../../apps/cli/src/api/client/accountEncryptionCurrentnessObservation';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { registerExternalActionRpcHandler, type ExternalActionIngressOwner } from '../../../../apps/cli/src/rpc/handlers/externalAction';
 import type { RpcHandler, RpcHandlerContext } from '../../../../apps/cli/src/api/rpc/types';
 import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -384,7 +384,7 @@ async function createNativeSetupApp(server: ServerBoundary, machine: Machine, ca
     const project = await server.createDeploymentProjectSource();
     nativeBoundary.credentials = credentials;
     nativeBoundary.identity = { version: 1, createdAt: 1, installationId: machine.installationId,
-        publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
+        publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
     // Pre-seeding runs at the enrolled host before its RPC front doors start.
     // Retain the same authenticated local-root custody as controlServer; the
     // real physical requester owner decides identity without inventing a role.
@@ -589,7 +589,7 @@ describe('explicit present-user Workflow parent approval replay', () => {
         nativeBoundary.credentials = credentials;
         nativeBoundary.machineId = host.id;
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
-            publicKey: encodeBase64(host.keys.publicKey, 'base64url'), privateKey: encodeBase64(host.keys.secretKey, 'base64url') };
+            publicKey: encodeBase64(host.keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(host.keys.secretKey, 'base64url') };
         const client = await runWithServerHttpBaseUrl(server.baseUrl, async () => {
             const api = await ApiClient.create(credentials);
             const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: server.baseUrl, token: credentials.token });
@@ -1033,7 +1033,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
         const previousIdentity = nativeBoundary.identity;
         nativeBoundary.machineId = host.id;
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
-            publicKey: Buffer.from(host.keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(host.keys.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
         cleanups.push(async () => { nativeBoundary.machineId = previousMachineId; nativeBoundary.identity = previousIdentity; });
     }
@@ -1080,7 +1080,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     }
     if (nativeApp && registeredSetup) {
         nativeBoundary.identity = { version: 1, createdAt: 1, installationId: host.installationId,
-            publicKey: Buffer.from(host.keys.publicKey).toString('base64url'), privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
+            publicKey: Buffer.from(host.keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(host.keys.secretKey).toString('base64url') };
     }
     if (nativeApp && registeredSetup) {
         const target = setupInput.targets[0];
@@ -1671,7 +1671,7 @@ async function fixture(control: 'exact' | 'stricter' | 'reader_removed' | 'secon
     };
     for (const machine of [first, second, ...(authoredSetup || installedParent ? [host] : [])]) {
         const installation: NonNullable<typeof nativeBoundary.identity> = { version: 1, createdAt: 1,
-            installationId: machine.installationId, publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+            installationId: machine.installationId, publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') };
         const receiving = await receiver(machine, installation);
         const { executor, installed, accountExecutor } = receiving;

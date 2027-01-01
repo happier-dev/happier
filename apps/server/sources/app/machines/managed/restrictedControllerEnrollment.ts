@@ -26,10 +26,10 @@ export function requiresRestrictedHomeComputerEnrollment(row: Parameters<typeof 
 
 /** A new Machine ID at sign-in still carries the guest's retained installation identity. */
 export async function installationRequiresRestrictedHomeComputerEnrollmentInTx(tx: Pick<Tx, 'machine'>,
-    input: Readonly<{ accountId: string; accountMode: string; installationId: string; installationPublicKey: Uint8Array<ArrayBuffer> }>) {
+    input: Readonly<{ accountId: string; accountMode: string; installationId: string; installationMlDsa65PublicKey: Uint8Array<ArrayBuffer> }>) {
     if (input.accountMode !== 'e2ee') return false;
     const installed = await tx.machine.findMany({ where: { accountId: input.accountId, installationId: input.installationId,
-        installationPublicKey: input.installationPublicKey, managedResource: { isNot: null } },
+        installationMlDsa65PublicKey: input.installationMlDsa65PublicKey, managedResource: { isNot: null } },
         select: { managedResource: { select: { launch: true, admittedInput: true } } } });
     return installed.some(({ managedResource }) => managedResource && requiresRestrictedHomeComputerEnrollment(managedResource, input.accountMode));
 }
@@ -122,9 +122,9 @@ export async function issueRestrictedControllerMachineEnrollmentInTx(tx: Tx, inp
     const managedId = row.id;
     const controller = await tx.machine.findUnique({ where: { id: input.controllerMachineId }, select: { installationBinding: true } });
     if (!sameManagedInput(controller?.installationBinding, installationBinding.approver)) throw new ManagedMachineError('controller_pairing_required');
-    const { installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
+    const { installationId, installationMlDsa65Pk, installationXWingPk } = installationBinding;
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-    const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+    const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk };
     if (!await verifyRestrictedMachineProof({ binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk })) {
         throw new ManagedMachineError('permission_denied');
     }
@@ -145,9 +145,9 @@ export async function issueRestrictedBrokerRentalEnrollmentInTx(tx: Tx, input: R
 )>) {
     const { row, expiresAt } = input;
     const { id: managedId, homeId, admittedActionRequestId: requestId, custodianAccountId: accountId } = row;
-    const { installationId, installationEd25519Pk, installationXWingPk } = input.kind === 'issue' ? input.installationBinding : input.installation;
+    const { installationId, installationMlDsa65Pk, installationXWingPk } = input.kind === 'issue' ? input.installationBinding : input.installation;
     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-    const installation = { machineId, installationId, installationEd25519Pk, installationXWingPk };
+    const installation = { machineId, installationId, installationMlDsa65Pk, installationXWingPk };
     if (input.kind === 'issue' && !await verifyRestrictedMachineProof({
         binding: input.installationBinding,
         expected: { v: 1, homeId, accountId, ...installation },
@@ -162,7 +162,7 @@ export async function issueRestrictedBrokerRentalEnrollmentInTx(tx: Tx, input: R
         const previousPlain = 'installation' in previous;
         const prior = previousPlain ? previous.installation : previous.installationBinding;
         if (previousPlain !== (input.kind === 'issue-machine-plain') || prior.machineId !== machineId
-            || prior.installationId !== installationId || prior.installationEd25519Pk !== installationEd25519Pk
+            || prior.installationId !== installationId || prior.installationMlDsa65Pk !== installationMlDsa65Pk
             || prior.installationXWingPk !== installationXWingPk) throw new ManagedMachineError('resource_mismatch');
     }
     const { token, signInId } = await mintRestrictedControllerEnrollmentInTx(tx, {
@@ -214,9 +214,9 @@ export async function issueRestrictedControllerEnrollmentInTx(tx: Tx, input: Rea
 }>) {
     const { grant, accountBinding, runId, managedId, registration } = input;
     const { installationBinding, restrictedRunGrant } = registration;
-    const { installationId, installationEd25519Pk, installationXWingPk, machineId } = installationBinding;
+    const { installationId, installationMlDsa65Pk, installationXWingPk, machineId } = installationBinding;
     const { homeId, accountId, automationId, templateVersion, armingGrantId } = grant;
-    const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+    const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk };
     const delegation = grant.armingDelegation;
     if (!delegation || delegation.delegate.kind !== 'teamController'
         || delegation.delegate.accountId !== accountId) throw new ManagedMachineError('permission_denied');
@@ -224,7 +224,7 @@ export async function issueRestrictedControllerEnrollmentInTx(tx: Tx, input: Rea
     if (!await verifyRestrictedMachineProof({
         binding: installationBinding, expected, accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk,
         delegated: { currentArm: grant, presetId: delegation.presetId, delegate,
-            scope: { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk,
+            scope: { homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk,
                 automationId, templateVersion, armingGrantId, runId, automationRunId: runId, managedId } },
         run: { scope: { automationId, templateVersion, armingGrantId, runId, managedId }, grant: restrictedRunGrant },
     })) {
@@ -310,10 +310,10 @@ async function mintRestrictedControllerEnrollmentInTx(tx: Tx, input: Readonly<{
     boundSignInId?: string | null; freshSignIn?: true; pressedWorkflow?: true;
 }>) {
     const { homeId, accountId, managedId, requestId, installationBinding, armingGrantId } = input;
-    const { machineId, installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
+    const { machineId, installationId, installationMlDsa65Pk, installationXWingPk } = installationBinding;
     // Replayed issuance for the same attempt and immutable recipient reuses the sign-in.
     const signInId = input.freshSignIn ? randomUUID() : `managed_restricted_${createHash('sha256').update(JSON.stringify([homeId, accountId, requestId,
-        managedId, armingGrantId, machineId, installationId, installationEd25519Pk, installationXWingPk])).digest('hex')}`;
+        managedId, armingGrantId, machineId, installationId, installationMlDsa65Pk, installationXWingPk])).digest('hex')}`;
     const retained = await tx.accountSignIn.findUnique({ where: { id: signInId }, select: { id: true } });
     if (input.boundSignInId !== undefined && (input.boundSignInId !== signInId || !retained)) {
         throw new ManagedMachineError('enrollment_retired');

@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { AccountSettingsSchema, decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
@@ -44,11 +45,11 @@ describe('Agent personal Session pin composition', () => {
         let publisherCurrent = true;
         try {
             const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-            const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+            const keys = installationKeyPairFixture(new Uint8Array(32).fill(39));
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: account.id,
                 metadata: encodePlainMachineStoredContent({ host: 'pin-host', platform: 'linux', happyCliVersion: 'test' }),
                 metadataVersion: 1, daemonStateVersion: 0, installationId: crypto.randomUUID(),
-                installationPublicKey: keys.publicKey, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+                installationMlDsa65PublicKey: keys.publicKey, dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
             const caller = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(),
                 metadata: JSON.stringify({ bot: { kind: 'bot' } }), encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
             const bot = caller;

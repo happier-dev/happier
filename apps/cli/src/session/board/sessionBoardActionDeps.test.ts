@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -12,7 +14,6 @@ import {
   EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  verifyExternalActionMachineRequestV1,
   projectSessionAccessCapabilitiesV1,
   FeaturesResponseSchema,
   ExternalActionExecutionAuthorizationV1Schema,
@@ -20,7 +21,6 @@ import {
   type PluginInputTypeContributionV1,
 } from '@happier-dev/protocol';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import tweetnacl from 'tweetnacl';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -370,7 +370,7 @@ describe('CLI Board Action family', () => {
     app.get('/v1/artifacts', async () => []);
     app.get(`/v2/sessions/${sessionId}/system-records/record`, async () => ({ record: null }));
     app.get(`/v2/sessions/${sessionId}/system-records`, async () => ({ records: [], hasNext: false, nextCursor: null }));
-    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const signingKey = installationKeyPairFixture(new Uint8Array(32).fill(31));
     let resourceReads = 0;
     const { executor, deps } = createCliActionExecutorHarness({ credentials: { token, encryption: null }, token,
       sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: 'local-profile', serverIdentityId, serverHttpBaseUrl: 'http://board.test',
@@ -447,7 +447,7 @@ describe('CLI Board Action family', () => {
       const accountId = 'owner';
       const sessionId = 'c000000000000000000000052';
       const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-      const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
+      const signingKey = installationKeyPairFixture(new Uint8Array(32).fill(32));
       const target = { kind: 'machine' as const, machineId: 'machine-one' };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'agent-read-proof', binding: {
         accountId, authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
@@ -1082,7 +1082,7 @@ describe('CLI Board Action family', () => {
       const token = surface === 'session-agent' ? 'runner-session-token' : `fixture.${Buffer.from(JSON.stringify({ sub: 'account',
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null };
-      const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
       const target = { kind: 'machine' as const, machineId: 'machine-one' };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'folder-authority', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
@@ -1410,7 +1410,7 @@ describe('CLI Board Action family', () => {
     // Old Home never qualifies Team/Group detail; at most a bare owner/direct read occurs.
   });
   it('signs every external Board Home read without sending the daemon bearer', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'session-one' };
     const authorization = {
       v: 1,
@@ -1493,7 +1493,7 @@ describe('CLI Board Action family', () => {
   it('creates a current external widget reference through the exact signed Board writer and refuses retired shapes', async () => {
     const previousMetadata = rawSession.metadata;
     rawSession.metadata = JSON.stringify({ machineId: 'machine-session' });
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'session-one' };
     const authorization = {
       v: 1,

@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { LOCAL_SERVICE_START_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -22,7 +23,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { prepareProjectCheckoutRemoval } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { createProjectFiniteAction } from '@/workspaces/projectSetup/projectFiniteAction';
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { logger } from '@/ui/logger';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
@@ -32,9 +33,8 @@ import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import nacl from 'tweetnacl';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema, type ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -1358,7 +1358,7 @@ describe('accepted Project Service declaration starter', () => {
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: h.serverIdentityId, serverHttpBaseUrl: 'https://home.example',
-            target: authorization.binding.target, installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey });
+            target: authorization.binding.target, installationId: 'installation', privateKey: installationKeyPairFixture().secretKey });
         if (!carrier) throw new Error('Worker requester HTTP projection was not admitted');
         const api = await ApiClient.create(h.runtime.credentials!);
         Object.assign(h.runtime, { inspectSourceProjectManifest: createProjectFiniteSourceManifestInspector({
@@ -1568,9 +1568,9 @@ describe('accepted Project Service declaration starter', () => {
             });
             // The bootstrap schema projects public host facts; installed custody
             // additionally publishes its key for the real requester carrier.
-            const keyPair = nacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             machineInstallationKeys.set(value.machineId, keyPair.secretKey);
-            return { ...machine, installationId, installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64') };
+            return { ...machine, installationId, installationPublicKey: Buffer.from(keyPair.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keyPair.publicKey).toString('base64url') };
         });
         const sourceHandlers = new Map<string, (input: unknown, context?: RpcHandlerContext) => Promise<unknown>>();
         let sourceListed = true;
@@ -1643,7 +1643,7 @@ describe('accepted Project Service declaration starter', () => {
                 const machine = machines.find(machine => machine.id === targetWorkspace.machineId)!;
                 expect(request.machineId).toBe(machine.id);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-issued-worker-status', installationRecipient: installationRecipientAnswerFixture({ publicKey: machineInstallationKeys.get(machine.id)!.slice(32), secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    v: 1, token: 'home-issued-worker-status', installationRecipient: installationRecipientAnswerFixture({ secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId,
                         machineId: machine.id, installationId: machine.installationId, actionId: 'projects.worker.status',
                         requestId: envelope.requestId, target: envelope.target,
@@ -1669,7 +1669,7 @@ describe('accepted Project Service declaration starter', () => {
                     serverId: homeId, workspaceId: inspected.id, machineId: inspected.machineId, rootPath: inspected.rootPath,
                 } } });
                 if (path !== '/v1/actions/projects.inspect') return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({
-                    v: 1, token: 'home-issued-source-inspection', installationRecipient: installationRecipientAnswerFixture({ publicKey: machineInstallationKeys.get(machine.id)!.slice(32), secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    v: 1, token: 'home-issued-source-inspection', installationRecipient: installationRecipientAnswerFixture({ secretKey: machineInstallationKeys.get(machine.id)! }, machine.installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'terminal', tokenEpoch: mintedEpoch }, accountEncryptionMode: 'plain', serverIdentityId,
                         machineId: machine.id, installationId: machine.installationId, actionId: 'projects.inspect',
                         requestId: envelope.requestId, target: envelope.target,
@@ -2366,7 +2366,7 @@ describe('accepted Project Service declaration starter', () => {
             expect(envelope.target).toEqual({ kind: 'machine', machineId: f.targetWorkspace.machineId });
             const stop = LocalServiceActionRequestV1Schema.parse(envelope.input);
             expect(stop).toMatchObject({ target: started.currentTarget, action: 'stop_managed' });
-            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-incumbent-stop', installationRecipient: installationRecipientAnswerFixture({ publicKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)!.slice(32), secretKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)! }, f.ingress.machineAdmission!.installationId), binding: {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-incumbent-stop', installationRecipient: installationRecipientAnswerFixture({ secretKey: f.machineInstallationKeys.get(f.targetWorkspace.machineId)! }, f.ingress.machineAdmission!.installationId), binding: {
                 accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 1 },
                 accountEncryptionMode: 'plain', serverIdentityId: f.serverIdentityId, machineId: f.targetWorkspace.machineId,
                 installationId: f.ingress.machineAdmission!.installationId, actionId, requestId: envelope.requestId,
@@ -2909,7 +2909,7 @@ describe('accepted Project Service declaration starter', () => {
         });
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
-            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+            installationId: 'installation', privateKey: installationKeyPairFixture().secretKey, isCurrent: admitted.isCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         // This replaces constructor state, not admission or native review logic.
         Reflect.deleteProperty(h.runtime, 'credentials');
@@ -2990,7 +2990,7 @@ describe('accepted Project Service declaration starter', () => {
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', target: authorization.binding.target,
-            installationId: 'installation', privateKey: nacl.sign.keyPair().secretKey, isCurrent: admitted.isCurrent });
+            installationId: 'installation', privateKey: installationKeyPairFixture().secretKey, isCurrent: admitted.isCurrent });
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         // This replaces constructor state, not admission or native review logic.
         Reflect.deleteProperty(h.runtime, 'credentials');
@@ -5039,7 +5039,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                 resolveCustodianAccountId: async () => 'owner', resolveInstallationId: () => 'installation',
                 resolveHomeServerIdentityId: async () => h.serverIdentityId,
                 verifyMachineAdmission: async () => true }) });
-        const signingKey = nacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const homePost = h.post.getMockImplementation()!;
         h.post.mockImplementation(async (url, body, options) => {
             if (String(url).endsWith(bindExternalActionExecutionAuthorizationVerifyHttpPathV1('approval.request.create'))

@@ -6,14 +6,13 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import axios from '@/api/client/credentialAxios';
 import { type AxiosRequestConfig, type AxiosResponse } from 'axios';
-import tweetnacl from 'tweetnacl';
 
 import { createReviewCommentPrincipalSigningInputV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentActionIdV1Schema, ReviewCommentActionInputSchemasV1, ReviewCommentActionOutputSchemasV1, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewCommentPlainMutationTransportInputV1, ReviewCommentMutationActionIdV1Schema, REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1 } from '@happier-dev/protocol/reviews/comments/content';
 import { executeReviewCommentTransportV1, executeReviewCommentCreateBatchTransportV1, type ReviewCommentCreateBatchTransportResultV1, type ReviewCommentCreateBatchItemV1, type ReviewCommentTransportContextV1, type ReviewCommentTransportRequestV1 } from '@happier-dev/protocol/reviews/comments/transport';
 import { buildReviewCommentPublicationTransportRequestV1, openReviewCommentPublicationTransportResponseV1, REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import type { ReviewCommentPublicationCryptoContextV1, ReviewCommentClaimPublicationDispatchRequestV1, ReviewCommentPrincipalHeaderV1, ReviewCommentActionIdV1, ReviewCommentMutationActionIdV1, ReviewCommentPublicationPlanV1, ReviewCommentPrincipalProofV1 } from '@happier-dev/protocol';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -23,6 +22,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/ac
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { type StoredCredentials } from '@/persistence';
@@ -236,7 +236,7 @@ async function signedReviewCommentPrincipalHeader(params: Readonly<{
     const signingContext = await (params.resolvePrincipalSigningContext ?? resolveCliReviewCommentPrincipalSigningContext)();
     const proof = {
         v: 1 as const,
-        alg: 'ed25519-machine-installation-v1' as const,
+        alg: 'ml-dsa-65-machine-installation-v1' as const,
         machineId: signingContext.machineId,
         installationId: signingContext.installationId,
         issuedAt: Date.now(),
@@ -245,15 +245,15 @@ async function signedReviewCommentPrincipalHeader(params: Readonly<{
         path: params.request.path,
         bodySha256Base64Url: createReviewCommentPrincipalBodyHash(params.request.body),
     };
-    const privateKey = decodeBase64(signingContext.privateKeyBase64Url, 'base64url');
-    const signature = tweetnacl.sign.detached(
+    const signatureBase64Url = signMachineInstallationStatement(
         createReviewCommentPrincipalSigningInputV1({
             actor: params.principal.actor,
             ...(params.principal.currentIntent ? { currentIntent: params.principal.currentIntent } : {}),
             ...(params.principal.workflowScope ? { workflowScope: params.principal.workflowScope } : {}),
             proof,
         }),
-        privateKey,
+        signingContext.privateKeyBase64Url,
+        signCliMachineInstallationMessage,
     );
     return {
         actor: params.principal.actor,
@@ -261,7 +261,7 @@ async function signedReviewCommentPrincipalHeader(params: Readonly<{
         ...(params.principal.workflowScope ? { workflowScope: params.principal.workflowScope } : {}),
         proof: {
             ...proof,
-            signatureBase64Url: Buffer.from(signature).toString('base64url'),
+            signatureBase64Url,
         },
     };
 }

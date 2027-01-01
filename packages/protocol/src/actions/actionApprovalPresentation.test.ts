@@ -222,7 +222,7 @@ describe('approval field presentation', () => {
       v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
       serverId: 'home', serverIdentityId: 'srv_home', accountId: 'owner', machineId: 'controller',
       actionId, requestId: 'delete-request', target,
-      externalActionInputSignature: 'a'.repeat(86),
+      externalActionInputSignature: 'a'.repeat(4412),
       externalActionExecutionAuthorization: { v: 1, token: 'synthetic-scoped-authorization', binding: {
         serverIdentityId: 'srv_home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
         machineId: 'controller', custodianAccountId: 'owner', installationId: 'installation',

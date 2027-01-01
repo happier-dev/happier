@@ -1,12 +1,11 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -55,11 +54,11 @@ describe('an Agent\'s Ask that its Session does not outlive', () => {
         try {
             const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
             const accountId = account.id;
-            const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+            const keys = installationKeyPairFixture(new Uint8Array(32).fill(41));
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
                 metadata: encodePlainMachineStoredContent({ host: 'ask-host', platform: 'linux', happyCliVersion: 'test' }),
                 metadataVersion: 1, daemonStateVersion: 0, installationId: crypto.randomUUID(),
-                installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+                installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
             const installationId = machine.installationId!;
             const [asker, other] = await Promise.all([0, 1].map(() => db.session.create({ data: { accountId, tag: crypto.randomUUID(),
                 metadata: '{}', encryptionMode: 'plain', active: true, lastActiveAt: new Date() } })));

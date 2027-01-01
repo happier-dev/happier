@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -88,7 +88,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
   ] as const)('opens a $mode read after inventory returns 404 (restricted: $restricted, own: $own)', async ({ mode, restricted, own }) => {
     const guest = makeGuestCredentials().credentials;
     const credentials = mode === 'plain' ? { ...guest, encryption: null } : guest;
-    const daemonSignKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const daemonSignKey = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const input = makeDatabaseStatementInput();
     const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
     const requestId = 'req-link-guest-1';
@@ -305,7 +305,7 @@ describe('CLI dispatchOriginalAccountAction Link-only Guest deployment read carr
   it.each(['automation', 'api token'] as const)('carries %s to a Link host only as its own authority or not at all', async caller => {
     const credentials: StoredCredentials = { ...makeGuestCredentials().credentials,
       ...(caller === 'api token' ? { credentialProvenance: 'api_token' as const } : {}) };
-    const machineKeyPair = nacl.sign.keyPair();
+    const machineKeyPair = installationKeyPairFixture();
     const input = makeDatabaseStatementInput();
     const expectedAdmission = projectDeploymentReadAdmissionV1('action.invoke', input);
     const requestId = 'req-automation-refusal-1';

@@ -1,9 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AccountProfileResponseSchema } from "@happier-dev/protocol";
 import { AccountSelfProfileV1Schema } from "@happier-dev/protocol/account/profile";
 import { buildConnectedAccountCatalogPhysicalKeyV1 } from "@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { signMachineContentRootRequestV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
 
@@ -64,7 +64,7 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
 
     it("names only this Account's unanswered Machine key requests in the start-up read", async () => {
         const base64Url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-        const installation = deriveEd25519KeyPair(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const { publicKey: xwingPk } = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
         const [owner, other] = await Promise.all(["owner", "other"].map(() => db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "e2ee" }, select: { id: true },
@@ -72,7 +72,7 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
         const seedMachine = async (accountId: string, waiting: boolean, revokedAt: Date | null = null) => {
             const id = randomUUID();
             const request = { v: 1 as const, homeId: "srv_waiting", accountId, machineId: id, installationId: randomUUID(),
-                installationEd25519Pk: base64Url(installation.publicKey), signInId: null, xwingPk: base64Url(xwingPk) };
+                installationEd25519Pk: base64Url(installation.ed25519PublicKey), signInId: null, xwingPk: base64Url(xwingPk) };
             await db.machine.create({ data: { id, accountId, metadata: "opaque", revokedAt, ...(waiting ? { contentRootUpgradeV1: {
                 phase: "pending", request: { op: "request", request,
                     installationSignature: signMachineContentRootRequestV1(request, installation.secretKey) },

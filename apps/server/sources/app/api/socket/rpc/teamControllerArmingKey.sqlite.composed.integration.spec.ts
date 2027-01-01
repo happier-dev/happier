@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { io as connect, type Socket as ClientSocket } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountArmedWorkflowGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { openTeamControllerArmedWorkflowGrantV1, projectWorkflowMaterializationLaunchFacts, prepareAutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -66,12 +66,12 @@ describe('Arming key request to the person\'s own controller', () => {
         const actorRecipient = recipients.get(actor.accountId);
         if (!ownerRecipient || !actorRecipient) throw new Error('Expected both enrolled recipients');
         const installation = { accountId: actor.accountId, machineId: randomUUID(), installationId: randomUUID() };
-        const signer = tweetnacl.sign.keyPair();
+        const signer = installationKeyPairFixture();
         const installationXWingSeed = randomBytes(32);
         const opener = await createXWingDraft11Recipient(installationXWingSeed);
         opener.secretKey.fill(0);
         const installationPayload = { v: 1 as const, homeId, ...installation,
-            installationEd25519Pk: encodeBase64(signer.publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(signer.publicKey, 'base64url'),
             installationXWingPk: encodeBase64(opener.publicKey, 'base64url') };
         const binding = await signMachineInstallationBindingV1({ payload: installationPayload,
             recoverySecret: new Uint8Array(32).fill(81), accountMlDsa65Pk: actorRecipient.signedXWingRecipient.binding.mlDsa65Pk, randomBytes });
@@ -82,7 +82,7 @@ describe('Arming key request to the person\'s own controller', () => {
         const custodianEnvelope = decodeBase64(actorSeal.encryptedDataKey);
         const machine = await db.machine.create({ data: { id: installation.machineId, accountId: actor.accountId,
             kind: 'persistent', accessClass: 'full', installationId: installation.installationId,
-            installationPublicKey: signer.publicKey, installationXWingPublicKey: opener.publicKey, installationBinding: binding,
+            installationMlDsa65PublicKey: signer.publicKey, installationXWingPublicKey: opener.publicKey, installationBinding: binding,
             metadata: 'encrypted-metadata', dataEncryptionKey: custodianEnvelope } });
         const team = await db.team.create({ data: { name: 'Arming controller' } });
         await db.teamMembership.createMany({ data: [owner, actor].map(member => ({ teamId: team.id, accountId: member.accountId, role: 'member' })) });
@@ -323,7 +323,7 @@ describe('Arming key request to the person\'s own controller', () => {
         const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
         guestRecipient.secretKey.fill(0);
         const guest = { homeId, accountId: actor.accountId, machineId: randomUUID(), installationId: randomUUID(),
-            installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
             installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url') };
         const runId = randomUUID();
         const runScope = { ...guest, automationId: scope.automationId, templateVersion: scope.templateVersion,
@@ -333,7 +333,7 @@ describe('Arming key request to the person\'s own controller', () => {
             accountMlDsa65Pk: actorRecipient.signedXWingRecipient.binding.mlDsa65Pk,
             delegated: { currentArm: retained, presetId: scope.presetId, scope: runScope, delegate: currentController } });
         const prepared = await openTeamControllerArmedWorkflowGrantV1({ grant: retained, presetId: scope.presetId,
-            installation: installationPayload, installationEd25519SecretKey: signer.secretKey,
+            installation: installationPayload, installationSecretKey: signer.secretKey,
             installationXWingSeed, requesterBinding: actorRecipient.signedXWingRecipient,
             use: async ({ material, delegation, delegateSigningSeed }) => ({ definition: material.definition,
                 binding: await signMachineInstallationBindingV2({ scope: runScope, delegation, delegateSigningSeed, randomBytes }) }),

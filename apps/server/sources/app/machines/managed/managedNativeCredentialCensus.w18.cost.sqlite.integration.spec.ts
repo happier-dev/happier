@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 
@@ -263,10 +263,10 @@ type ExpectedNativePolicy = Readonly<{
 
 async function seedNativeCredentialFleet(eligibleCount: number) {
     const base = await createNativeSessionTeamCredentialFixture();
-    const controllerKeys = tweetnacl.sign.keyPair();
+    const controllerKeys = installationKeyPairFixture();
     await db.machine.update({
         where: { id: base.controller.id },
-        data: { installationPublicKey: new Uint8Array(controllerKeys.publicKey) },
+        data: { installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey) },
     });
 
     const revokedCredential = await db.teamCredentialResource.create({
@@ -536,10 +536,10 @@ describe('W18 F1: Managed native credential census batching, tx serialization, a
 
     it('short-circuits all downstream reads when zero native bindings exist and honors disabled feature gate', async () => {
         const base = await createNativeSessionTeamCredentialFixture();
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         await db.machine.update({
             where: { id: base.controller.id },
-            data: { installationPublicKey: new Uint8Array(controllerKeys.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey) },
         });
         const emptyIds = [base.row.id];
         for (let index = 1; index < 5; index += 1) {
@@ -632,10 +632,10 @@ describe('W18 F1: Managed native credential census batching, tx serialization, a
 
     it('serializes multi-chunk selected managedIds policy census inside tx (maxConcurrentTxOps === 1)', async () => {
         const base = await createNativeSessionTeamCredentialFixture();
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         await db.machine.update({
             where: { id: base.controller.id },
-            data: { installationPublicKey: new Uint8Array(controllerKeys.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey) },
         });
         const controller = {
             machineId: base.controller.id,

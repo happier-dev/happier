@@ -15,8 +15,7 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64 } from '@/encryption/base64';
-import sodium from '@/encryption/libsodium.lib';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -84,7 +83,7 @@ const LOOKED_AFTER: AccountPlanResponseV1 = {
       serverMonitors: { active: 0, included: 25, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 500 } } },
 };
 
-const installationKey = () => sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
+const installationKey = () => installationKeyPairFixture(new Uint8Array(32).fill(19));
 let mounts = 0;
 /** A server the Home looks after, on its page; `repair` is what that Home answers for its SSH access. */
 async function mount(repair: Reply, options: Readonly<{ online?: boolean; platform?: string; role?: 'manage' | 'use' }> = {}) {
@@ -103,7 +102,7 @@ async function mount(repair: Reply, options: Readonly<{ online?: boolean; platfo
     access: { role, resourceMode: 'plain', accessState: 'ready', custodian: { accountId: 'alice', displayName: 'Alice' } } });
   const machine = { ...base, metadata: { ...base.metadata!, platform, host: HOST } };
   homes.answer(serverId, '/v1/machines/vps', { body: { machine: {
-    ...createPlainMachineRowFixture({ id: 'vps', accountId: 'alice', machine }), installationPublicKey: encodeBase64(installationKey().publicKey, 'base64') } } });
+    ...createPlainMachineRowFixture({ id: 'vps', accountId: 'alice', machine }), installationMlDsa65PublicKey: encodeBase64(installationKey().publicKey, 'base64url') } } });
   await publishMachineInventoryForTest(account.accountLifetime.scope, [machine]);
   const page = { target: { machineId: 'vps', requestedServerId: serverId, serverId, activeServerId: serverId, machine, machineName: 'hetzner-vps',
     machineSentenceName: 'hetzner-vps' }, managedEnrolled: null, refreshKey: 0, reload: async () => {} };
@@ -129,9 +128,8 @@ async function mount(repair: Reply, options: Readonly<{ online?: boolean; platfo
     homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: input => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
-      const { publicKey, privateKey } = installationKey();
       return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'repair-setup',
-        installationRecipient: installationRecipientAnswerFixture({ publicKey, secretKey: privateKey }, 'vps-installation'), binding: {
+        installationRecipient: installationRecipientAnswerFixture(installationKey(), 'vps-installation'), binding: {
           accountId: 'alice', authentication: readOriginalAccountActionAuthentication(account.credentials.token), serverIdentityId, machineId: 'vps',
           custodianAccountId: 'alice', installationId: 'vps-installation', actionId, accountEncryptionMode: 'plain',
           requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),

@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -48,12 +50,14 @@ import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthoriza
 import { resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createRequesterSessionCredentialCustody, resolveRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import { verifyMachineInstallationProof, MachineInstallationProofV1Schema,
-  MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import {
+  MachineInstallationProofV1Schema,
+  MachineInstallationProofPayloadV1Schema,
+} from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { assertResolvedHomeTargetIdentity, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -139,8 +143,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot)) });
       const sessionKey = await createResourceDataKey({ credentials, suite: 'self', purpose: 'session', mode: 'e2ee' });
       if (sessionKey.mode !== 'e2ee') throw new Error('Expected an encrypted Session fixture');
-      const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(16));
-      const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+      const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(16));
+      const targetKeys = installationKeyPairFixture(new Uint8Array(32).fill(17));
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-root', binding: {
         accountId, accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: 'srv_rotated',
         custodianAccountId: accountId, machineId: 'source', installationId: 'source-installation', actionId: 'session.handoff',
@@ -149,7 +153,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           sourceInstallationId: 'source-installation', targetInstallationId: 'target-installation' },
       } });
       const targetInstallation = { homeId: root.binding.serverIdentityId, accountId, machineId: 'target',
-        installationId: 'target-installation', installationPublicKey: targetKeys.publicKey,
+        installationId: 'target-installation', installationPublicKey: targetKeys.ed25519PublicKey, installationMlDsa65PublicKey: targetKeys.publicKey,
         installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) };
       const targetBinding = sealMachineInstallationKeySelfBindingV1({ target: targetInstallation, contentRoot, randomBytes: nacl.randomBytes });
       vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -406,7 +410,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     await withTempDir('handoff-read-only-root-', async activeServerDir => {
       const sessionId = `c${'f'.repeat(24)}`;
       handoffSourceHttpBoundary(sessionId);
-      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(21));
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-root', binding: {
         accountId: 'bob', authentication: { kind: 'account', tokenEpoch: 7 }, serverIdentityId: 'srv_bob',
         machineId: 'source', custodianAccountId: 'alice', installationId: 'source-installation', actionId: 'session.handoff',
@@ -464,7 +468,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     await withTempDir('handoff-restricted-target-', async activeServerDir => {
       const sessionId = `c${'r'.repeat(24)}`;
       handoffSourceHttpBoundary(sessionId);
-      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
       const machineAdmission = { actorAccountId: 'person', custodianAccountId: custodian, machineId: 'target',
         installationId: 'target-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-root', binding: {
@@ -482,7 +486,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
             workspaceTargetAdmission: { machineAdmission: { ...machineAdmission, effectiveAccessClass: accessClass }, accessClass,
               ownership: custodian === 'person' ? 'owned' : 'foreign', destinationInstallation: { machineId: 'target',
-                installationId: 'target-installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } } } } } };
+                installationId: 'target-installation', installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } } } } } };
       });
       const target = new RpcHandlerManager({ scopePrefix: 'target', localMachineId: 'target', encryptionMode: 'plain',
         authorizeRequest: async () => ({ ok: true }), logger: () => undefined });
@@ -516,8 +520,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     onTestFailed(() => console.error('Cold requester Project handoff fixture failed', { scenario, phase }));
     await withTempDir('handoff-requester-continuation-', async activeServerDir => {
       const sessionId = `c${'b'.repeat(24)}`;
-      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(32));
-      const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
+      const keys = installationKeyPairFixture(new Uint8Array(32).fill(32));
+      const targetKeys = installationKeyPairFixture(new Uint8Array(32).fill(33));
       const targetCustodian = scenario === 'refuses without sending requester custody' ? 'carol' : 'alice';
       const continuationRefused = scenario === 'different custody root' || scenario === 'rotated signer';
       const privateDiagnostic = 'Native startup failed at /home/target/private with token=synthetic-secret\n    at native (target.js:1:2)';
@@ -559,7 +563,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         if (path === '/v1/machines/source' || path === '/v1/machines/target') {
           const id = path.split('/').at(-1)!;
           return { status: 200, data: { machine: { id, active: true, installationId: `${id}-installation`,
-            installationPublicKey: Buffer.from(id === 'target' ? targetKeys.publicKey : keys.publicKey).toString('base64'),
+            installationMlDsa65PublicKey: Buffer.from(id === 'target' ? targetKeys.publicKey : keys.publicKey).toString('base64url'),
             access: { custodian: { accountId: id === 'target' ? targetCustodian : 'alice',
               displayName: id === 'target' && targetCustodian === 'carol' ? 'Carol' : 'Alice' },
             role: 'use', resourceMode: 'plain', accessState: 'ready' },
@@ -1448,7 +1452,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     const action = { kind: 'copy_once' as const,
       contentPolicy: { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) } };
     const prepared = { kind: 'copy_once' as const, operationId: 'operation-1', action };
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     // The requester (guest-b) differs from both installed Accounts.
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-root-token', binding: {
       accountId: 'guest-b', custodianAccountId: 'owner-a', admittedMachineRole: 'use',
@@ -1464,7 +1468,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         installationId: 'target-installation', role: 'use' as const, encryptionMode: 'plain' as const, effectiveAccessClass: accessClass },
       ownership: 'foreign' as const, accessClass,
       destinationInstallation: { machineId: 'target-1', installationId: 'target-installation',
-        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
+        installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } });
     const presented: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -1599,7 +1603,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     // Another folder of the computer the Session already runs on.
     const targetMachineId = scenario.target === 'same' ? 'source-1' : 'target-1';
     const targetInstallationId = scenario.target === 'same' ? 'source-installation' : 'target-installation';
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const actionInput = { sessionId: 'session-1', targetMachineId, targetPath: '/target/workspace',
       accountServerId: 'server-1', workspaceAction: action };
     const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'operation-1',
@@ -1626,7 +1630,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
               installationId: targetInstallationId, role: 'manage', encryptionMode: 'plain', effectiveAccessClass: 'full' },
             ownership: scenario.target === 'own' ? 'owned' : 'foreign', accessClass: 'full',
             destinationInstallation: { machineId: targetMachineId, installationId: targetInstallationId,
-              installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } } } } } };
+              installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url') } } } } } };
     });
     const prepare = vi.fn(async (_input: unknown, _authority?: unknown, _context?: unknown) => {
       throw Object.assign(new Error('Workspace preparation reached'), { code: 'workspace_preparation_reached' });
@@ -1964,7 +1968,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       contentPolicy: { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) } };
     const machineAdmission = { actorAccountId: 'guest-b', custodianAccountId: 'owner-a', machineId: 'source-1',
       installationId: 'source-installation', role: 'use' as const, encryptionMode: 'plain' as const };
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const requester = { credentials: { token: 'guest-b-token', encryption: null }, serverHttpBaseUrl: 'https://home.test',
       attribution: { serverId: 'server-1', accountId: 'guest-b', machineId: 'source-1', installationId: 'source-installation' },
       getBoundSessionId: () => 'session-1', isCurrent: async () => true,

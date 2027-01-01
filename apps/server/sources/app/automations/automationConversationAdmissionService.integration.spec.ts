@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import tweetnacl from "tweetnacl";
@@ -915,7 +916,7 @@ describe("Automation Conversation admission database boundary", () => {
         installationRecipient.secretKey.fill(0);
         await db.machine.create({ data: {
             id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             installationXWingPublicKey: new Uint8Array(installationRecipient.publicKey),
             metadata: encodePlainMachineStoredContent({ host: "worker", platform: "linux", happyCliVersion: "0.3.0",
                 homeDir: "/home/worker", happyHomeDir: "/home/worker/.happier" }),

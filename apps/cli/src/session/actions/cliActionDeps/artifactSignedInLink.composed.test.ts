@@ -1,5 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 import { accountSettingsParse, createActionExecutor, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -8,7 +9,6 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -54,7 +54,7 @@ const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token:
 
 function joinHome(options: Readonly<{ direct?: 'cli' | 'mcp'; forbidden?: true; returnedRecipient?: string }> = {}) {
   const app = fastify();
-  const signing = nacl.sign.keyPair();
+  const signing = installationKeyPairFixture();
   const materialReaders: string[] = [];
   const joins: { method: string; body: unknown }[] = [];
   const wireBodies: unknown[] = [];

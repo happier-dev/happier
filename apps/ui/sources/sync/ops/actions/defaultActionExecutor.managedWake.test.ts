@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineProvisionerActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -23,7 +23,6 @@ import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { ExternalActionExecutionAuthorizationRequestV1Schema,
     ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/encryption/base64';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { invalidateServerReachabilitySupervisor } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
@@ -202,7 +201,7 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
     });
     const guest = createPlainMachineRowFixture({ id: 'guest', accountId: 'owner', machine: guestMachine });
     const deliveryGuest = deliverSend ? { ...guest, installationId: 'guest-installation',
-        installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey) } : guest;
+        installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey, 'base64url') } : guest;
     const sendTrace: string[] = [];
     let hostPid = 1;
     const sessions = createSessionReadBatchHttpBoundary(request => {
@@ -277,7 +276,7 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
         if ((mode === 'person-send-now' || sendAfterWake) && request.path.endsWith('/actions/list')) return Response.json({ machines: [] });
         if (deliverSend && request.path === '/v1/actions/session.message.send/execution-authorization') {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
-            return Response.json({ v: 1, token: 'send-root', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)), 'guest-installation'), binding: {
+            return Response.json({ v: 1, token: 'send-root', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(7)), 'guest-installation'), binding: {
                 accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 },
                 serverIdentityId: homeId, machineId: 'guest', installationId: 'guest-installation', custodianAccountId: 'owner',
                 accountEncryptionMode: 'plain', actionId: 'session.message.send', requestId: envelope.requestId,

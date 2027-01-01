@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import { resolveExternalActionServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import axios from 'axios';
@@ -302,7 +302,7 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
     remoteSessionId: 'cloud-session', cursor: 'last-page-tail' };
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const postUrls: string[] = [];
   let receivedAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
   const delta = { ok: true, items: [], nextCursor: 'new-tail', hasMore: false, truncated: false };
@@ -311,7 +311,7 @@ it('sends a linked cloud transcript read with the CLI requester sealed to its ex
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     expect(path).toBe(`/v1/machines/${machineId}`);
     return { status: 200, data: { machine: {
-      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
       metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
@@ -376,7 +376,7 @@ it.each([
   const sessionId = 'requester-session';
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const restricted = accessClass === 'restricted';
   const target = restricted && !detached ? { kind: 'session' as const, sessionId } : { kind: 'machine' as const, machineId };
   const expectedInput = restricted && !detached ? { sessionId } : { sessionId: null, machineId };
@@ -387,7 +387,7 @@ it.each([
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     expect(path).toBe(`/v1/machines/${machineId}`);
     return { status: 200, data: { machine: {
-      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+      id: machineId, active: true, installationId, installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
       kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test' }),
       metadataVersion: 1, daemonState: null, daemonStateVersion: 0, revokedAt: null, replacedByMachineId: null,
@@ -451,13 +451,13 @@ it.each([
 ])('admits the original detached $runActionId under its semantic root', async ({ runActionId, rootActionId, rootInput }) => {
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'member', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const key = nacl.sign.keyPair().publicKey;
+  const key = installationKeyPairFixture().publicKey;
   // Home HTTP is the system boundary. Keep the original requester projection,
   // Machine selection and admission issuer real, and retain Home's typed refusal.
   vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/v1/account/encryption')
     ? { status: 200, data: { mode: 'plain', updatedAt: 1 } }
     : { status: 200, data: { machine: {
-      id: 'machine', active: true, installationId: 'installation', installationPublicKey: Buffer.from(key).toString('base64'),
+      id: 'machine', active: true, installationId: 'installation', installationMlDsa65PublicKey: Buffer.from(key).toString('base64url'),
       kind: 'persistent', managedMachineRef: null, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
       metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: process.platform,
         happyCliVersion: '0.0.0-test', homeDir: '/home/member', happyHomeDir: '/home/member/.happier' }),
@@ -608,7 +608,7 @@ it('delivers the reviewed Agent install operand to Home and retains the receivin
   vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('No receiving child admission'));
   const params = { token, credentials: { token, encryption: null, credentialProvenance: 'stored_session' as const },
     serverId: 'srv_home', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example.test',
-    externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
     machineActionDirectTargetTransport: { machineId: target.machineId, invoke: vi.fn() } };
   const deps = createCliMachineActionDeps(params, { ...createCliMachineActionTransport(params),
     resolveServerRequestHeaders: () => ({}) });

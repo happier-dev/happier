@@ -1,4 +1,4 @@
-import { machineMetadataKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -106,7 +106,7 @@ describe('ApiMachineClient updates', () => {
     ] };
     const metadata = { host: 'worker', platform: 'linux', homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier',
       happyCliVersion: 'test', setup };
-    const keys = machineMetadataKeysFixture(tweetnacl.sign.keyPair.fromSeed(key).publicKey);
+    const keys = machineMetadataKeysFixture(installationKeyPairFixture(key).publicKey);
     const machine = { id: 'worker', encryptionKey: key, encryptionVariant: 'legacy' as const,
       metadata, metadataVersion: 34, daemonState: null, daemonStateVersion: 0 };
     const writes: unknown[] = [];
@@ -656,7 +656,7 @@ describe('ApiMachineClient updates', () => {
     const holder = tweetnacl.box.keyPair();
     const key = new Uint8Array(32).fill(53);
     const contentRoot = new Uint8Array(32).fill(59);
-    const installationKey = tweetnacl.sign.keyPair();
+    const installationKey = installationKeyPairFixture();
     const token = `header.${Buffer.from(JSON.stringify({ sub: identity.accountId })).toString('base64url')}.signature`;
     const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot } };
     const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
@@ -669,7 +669,7 @@ describe('ApiMachineClient updates', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: identity.homeId } } })));
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: identity.installationId,
-      publicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
+      publicKey: Buffer.from(installationKey.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(installationKey.secretKey).toString('base64url'), createdAt: 1 });
     vi.spyOn(persistence, 'readStoredCredentialsForServerId').mockResolvedValue(credential);
     let cursor = 0;

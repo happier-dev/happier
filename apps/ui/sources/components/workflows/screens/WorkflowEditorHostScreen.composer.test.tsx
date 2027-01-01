@@ -4924,8 +4924,7 @@ describe('editor workflow composer', () => {
         const actor = { ...controller, tokenEpoch: 0, custodian: { accountId: 'company', displayName: 'Company' },
             requesterInvocation: 'optional' as const };
         const managedId = 'team-workflow-computer';
-        const controllerAccess = { custodian: { accountId: 'company' }, installationPublicKey: encodeBase64(
-            decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url') };
+        const controllerAccess = { custodian: { accountId: 'company' }, installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
         const resource = { contributionRef: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, value: { id: 'guest' } };
         let requestId: string | undefined;
         home.answer(serverId, '/v1/account/encryption', { body: { mode: 'plain', updatedAt: 1 } });

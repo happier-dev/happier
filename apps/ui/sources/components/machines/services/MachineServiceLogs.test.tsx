@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
-import nacl from 'tweetnacl';
 import { createHash } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
@@ -107,7 +106,7 @@ describe('Machine service shared log viewer', () => {
         }) });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
+            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation'), binding: {
                 serverIdentityId: 'srv_service_logs', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -182,7 +181,7 @@ describe('Machine service shared log viewer', () => {
         }) });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
+            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation'), binding: {
                 serverIdentityId: 'srv_service_logs', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -223,7 +222,7 @@ describe('Machine service shared log viewer', () => {
         }) });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
+            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation'), binding: {
                 serverIdentityId: 'srv_service_logs', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -410,7 +409,7 @@ describe('Machine service shared log viewer', () => {
         }) });
         homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
-            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation'), binding: {
+            return { body: { v: 1, token: 'home-service-log-proof', installationRecipient: installationRecipientAnswerFixture(installationKeyPairFixture(new Uint8Array(32).fill(27)), 'installation'), binding: {
                 serverIdentityId: 'srv_service_logs', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
                 actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
                 machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',

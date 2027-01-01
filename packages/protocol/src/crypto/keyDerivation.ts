@@ -103,6 +103,15 @@ export function deriveAccountSigningSeedV2(recoverySecret: Uint8Array): Uint8Arr
   return deriveKey(recoverySecret, ACCOUNT_SIGNING_KEY_USAGE_V2, ['v2']);
 }
 
+/**
+ * The seed of a computer's ML-DSA-65 key, from the whole 64-byte secret it stores. The key signs every statement of that
+ * computer; nothing else derives it, and it is never stored.
+ */
+export function deriveMachineInstallationMlDsa65Seed(installationSecretKey: Uint8Array): Uint8Array {
+  if (installationSecretKey.byteLength !== 64) throw new RangeError('Expected the 64-byte installation secret');
+  return deriveKey(installationSecretKey, 'Happier Computer Signing', ['ml-dsa-65', 'v1']);
+}
+
 function deriveContentRootChild(contentRoot: Uint8Array, label: string): Uint8Array {
   requireKeyBytes(contentRoot);
   return hmacSha512(contentRoot, encodeUtf8(label)).slice(0, 32);

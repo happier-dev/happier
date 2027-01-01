@@ -88,9 +88,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (relayed) return relayed;
         const machineId = /^\/v1\/machines\/([^/]+)$/.exec(path)?.[1];
         if (machineId && machineIds.includes(machineId)) {
-            const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+            const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
             return Response.json({ machine: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a',
-                machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationPublicKey }) }) });
+                machine: createMachineFixture({ id: machineId, activeAt: Date.now(), installationMlDsa65PublicKey }) }) });
         }
         if (path === '/v2/account/settings' && (init?.method ?? 'GET') === 'GET') return Response.json({
             content: { t: 'plain', v: { featureToggles: { 'terminal.embeddedPty': true },
@@ -210,7 +210,7 @@ describe('SessionRightPanelTerminalView.web', () => {
             metadata: { machineId: 'machine-1', path: '/tmp', host: 'mbp.local' },
         })]);
         storage.getState().applyMachines([createMachineFixture({
-            installationId: 'test-installation', installationPublicKey: await servedMachineActionRelayInstallationPublicKey(), storageMode: 'plain', activeAt: Date.now(),
+            installationId: 'test-installation', installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(), storageMode: 'plain', activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, host: 'mbp.local' },
         })], true, { sourceServerId: runtime.serverId });
         const cache = await import('@/components/sessions/terminal/terminalSurfaceStateCache');
@@ -361,12 +361,12 @@ describe('SessionRightPanelTerminalView.web', () => {
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: runtime.serverId,
             metadata: { machineId: 'm-stale', path: '/workspace/repo', host: 'mbp.local' },
         })]);
-        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
         storage.getState().applyMachines([
-            createMachineFixture({ id: 'm-stale', installationId: 'test-installation', installationPublicKey,
+            createMachineFixture({ id: 'm-stale', installationId: 'test-installation', installationMlDsa65PublicKey,
                 storageMode: 'plain', active: false, activeAt: 1,
                 replacedByMachineId: 'm-project', metadata: { ...createMachineFixture().metadata!, host: 'mbp.local' } }),
-            createMachineFixture({ id: 'm-project', installationId: 'test-installation', installationPublicKey,
+            createMachineFixture({ id: 'm-project', installationId: 'test-installation', installationMlDsa65PublicKey,
                 storageMode: 'plain', activeAt: Date.now(),
                 metadata: { ...createMachineFixture().metadata!, host: 'mbp.local' } }),
         ], true, { sourceServerId: runtime.serverId });

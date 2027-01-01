@@ -144,6 +144,7 @@ type MachineTerminalBinding = Readonly<{
     replacedByMachineId: string | null;
     installationId: string | null;
     installationPublicKey: Uint8Array | null;
+    installationMlDsa65PublicKey: Uint8Array | null;
 }>;
 
 export type MachineRegistrationCredential = Readonly<{
@@ -398,6 +399,7 @@ export async function createMachineWithInstallationIdentityInTx(
                 ? {
                     installationId: params.installationIdentity.installationId,
                     installationPublicKey: params.installationIdentity.installationPublicKey,
+                    installationMlDsa65PublicKey: params.installationIdentity.installationMlDsa65PublicKey,
                     installationXWingPublicKey: params.installationIdentity.installationXWingPublicKey,
                     ...(params.installationIdentity.installationBinding
                         ? { installationBinding: params.installationIdentity.installationBinding } : {}),

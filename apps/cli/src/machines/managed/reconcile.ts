@@ -927,8 +927,8 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                     const { token } = await params.client.post(path, { ...homeCorrelation,
                         restrictedEnrollment: { kind: 'issue-machine-plain', installation } },
                     ManagedRestrictedEnrollmentCredentialV1Schema, signal);
-                    const { installationId, installationEd25519Pk } = installation;
-                    return { kind: 'hosted-plain', managedId, installationId, installationEd25519Pk, token,
+                    const { installationId, installationMlDsa65Pk } = installation;
+                    return { kind: 'hosted-plain', managedId, installationId, installationMlDsa65Pk, token,
                         machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId }) };
                 };
             } else if (context.kind === 'machine') {
@@ -962,6 +962,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                 }
                 const { sealManagedEnrollmentRestrictedGrant } = await import('./enrollmentRestrictedGrant');
                 const { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } = await import('@/daemon/identity/store');
+                const { readInstallationMlDsa65PublicKey } = await import('@/daemon/identity/readInstallationMlDsa65PublicKey');
                 const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
                 const identity = readInstallationIdentityIfExistsSync();
                 if (!identity || identity.installationId !== params.input.controller.installationId) {
@@ -969,7 +970,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                 }
                 const controller = { v: 1 as const, homeId, accountId: grant.accountId,
                     machineId: params.input.controller.machineId, installationId: identity.installationId,
-                    installationEd25519Pk: identity.publicKey, installationXWingPk: await readInstallationXWingPublicKey(identity) };
+                    installationMlDsa65Pk: readInstallationMlDsa65PublicKey(identity), installationXWingPk: await readInstallationXWingPublicKey(identity) };
                 bootstrapRegistration = async (installation): Promise<Extract<ManagedRestrictedEnrollmentRegistrationV1,
                     { restrictedRunGrant: unknown }>> => {
                     const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: grant.accountId, managedId,
@@ -982,7 +983,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                         delivery = await sealManagedEnrollmentRestrictedGrant({ grant, accountBinding: context.accountBinding,
                             controller, placement, installation, frozenInputs,
                             lender: { credentials, serverHttpBaseUrl: params.input.serverUrl, signal, isCurrent: async () => !signal?.aborted },
-                            installationEd25519SecretKey: secretKey, installationXWingSeed: seed });
+                            installationSecretKey: secretKey, installationXWingSeed: seed });
                     } finally {
                         secretKey.fill(0);
                         seed.fill(0);

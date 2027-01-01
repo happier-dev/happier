@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { createActionExecutor, ScmDiffSummaryGenerateOutputSchema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionApprovalInputV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createFrontDoorActionExecute, createScmDiffSummaryResultOperations, createUiAccountActionTransport } from '@happier-tests/ui-scm-refine-admission';
 import { createCliActionDeps } from '../../../../apps/cli/src/session/actions/createCliActionDeps';
@@ -53,7 +53,7 @@ it('admits the UI saved-reading Refine through Account relay and protected Machi
       outputs: { walkthrough: { state: 'complete', value: { title: 'Saved', intro: '', stops: [], otherChangeRefs: [] } } },
       analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } });
     const saved = await runWithScmAccountScope(accountId, () => scmDiffSummaryResultStore.create({ cwd, sessionId, output }));
-    const installation = nacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const app = fastify();
     app.get('/v1/account/encryption/currentness', async () => ({ mode: 'e2ee', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));

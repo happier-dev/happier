@@ -282,12 +282,12 @@ export async function admitDeploymentCopyRestoreRecipientInTx(tx: Tx, actorAccou
 ): Promise<Readonly<{ ok: true; machineId: string; installationId: string; publicKey: Uint8Array;
     xWingPublicKey: Uint8Array }> | DeploymentFailure> {
     const machine = await tx.machine.findUnique({ where: { id: recipient.machineId }, select: { accountId: true,
-        installationId: true, installationPublicKey: true, installationXWingPublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true, revokedAt: true, replacedByMachineId: true } });
     if (!machine || machine.accountId !== actorAccountId || machine.revokedAt || machine.replacedByMachineId
-        || machine.installationId !== recipient.installationId || !machine.installationPublicKey || !machine.installationXWingPublicKey) {
+        || machine.installationId !== recipient.installationId || !machine.installationMlDsa65PublicKey || !machine.installationXWingPublicKey) {
         return deploymentFailure('deployment_access_denied', { phase: 'deployment.copy_restore.recipient', causeKind: 'access_denied' });
     }
-    return { ok: true, machineId: recipient.machineId, installationId: recipient.installationId, publicKey: machine.installationPublicKey,
+    return { ok: true, machineId: recipient.machineId, installationId: recipient.installationId, publicKey: machine.installationMlDsa65PublicKey,
         xWingPublicKey: machine.installationXWingPublicKey };
 }
 
@@ -365,7 +365,7 @@ export async function readDeploymentDefinitionMachinesInTx(tx: Tx,
 
 export type AdmittedDeploymentMachineRow = Readonly<{
     installationId: string | null;
-    installationPublicKey: Uint8Array | null;
+    installationMlDsa65PublicKey: Uint8Array | null;
     /** The `machine-secret-grant` recipient; grant producers refuse a placement without it. */
     installationXWingPublicKey?: Uint8Array | null;
     revokedAt: Date | null;
@@ -402,7 +402,7 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
     const enforceMaintenanceWindow = options?.enforceMaintenanceWindow === true;
     for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
-            select: { id: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+            select: { id: true, installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
                 revokedAt: true, replacedByMachineId: true,
                 ...(enforceMaintenanceWindow ? { maintenancePolicyV1: true } : {}) } });
         rows.forEach(row => machines.set(row.id, row));
@@ -419,7 +419,7 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
             failed.push(input);
         } else {
             placements.set(input.machineId, { machineId: input.machineId, installationId: machine.installationId });
-            if (machine.installationPublicKey) installationPublicKeys.set(input.machineId, machine.installationPublicKey);
+            if (machine.installationMlDsa65PublicKey) installationPublicKeys.set(input.machineId, machine.installationMlDsa65PublicKey);
             if (machine.installationXWingPublicKey) installationXWingPublicKeys.set(input.machineId, machine.installationXWingPublicKey);
         }
     }

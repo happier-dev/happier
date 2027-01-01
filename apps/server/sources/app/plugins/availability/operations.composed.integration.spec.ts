@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -385,10 +386,10 @@ describe("plugin Availability operations", () => {
             await enrollE2eeFixtureAccount(accountId, recoverySecret);
         }
         const service = operations();
-        const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: tweetnacl.sign.keyPair() };
+        const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: installationKeyPairFixture() };
         await db.machine.update({
             where: { id: MACHINE_ID },
-            data: { installationPublicKey: new Uint8Array(publisher.keyPair.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(publisher.keyPair.publicKey) },
         });
         const { packLocalPlugin } = await import("../../../../../cli/src/plugins/packaging/pack");
         const { createPluginReloadController } = await import("../../../../../cli/src/plugins/runtime/reload/controller");
@@ -2002,8 +2003,8 @@ describe("plugin Availability operations", () => {
         it("admits a signed startup batch, keeps per-plugin receipts, and refuses a changed signature", async () => {
             await seedAccountAndMachine();
             const installationId = "machine-installation-availability";
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const publisher = { machineId: MACHINE_ID, installationId, keyPair };
             const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
             const manifest = PluginManifestV2Schema.parse(claimManifest([CLAIMED_TASKS_V1]));
@@ -2044,8 +2045,8 @@ describe("plugin Availability operations", () => {
         it("publishes the first signed bundled declarations from a freshly enrolled daemon despite an incompatible peer", async () => {
             await seedAccountAndMachine();
             const installationId = "machine-installation-availability";
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const cliRoot = new URL("../../../../../cli/", import.meta.url);
             const manifests = new Map(["machine-services", "machine-vercel", "machine-railway", "triage"].map(name => {
                 const locator = { manifestRelativePath: `assets/bundled-plugin-manifests/${name}.json` };
@@ -2259,9 +2260,9 @@ describe("plugin Availability operations", () => {
             const newerVersion = { ...newerCollection, schemaVersion: issues.schemaVersion + 1 };
             const machineManifest = { ...declaration.manifest, version: "1.0.0",
                 contributes: { ...declaration.manifest.contributes, accountCollections: [newerVersion] } };
-            const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: tweetnacl.sign.keyPair() };
+            const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: installationKeyPairFixture() };
             await db.machine.create({ data: { id: publisher.machineId, accountId: ACCOUNT_ID, metadata: "{}",
-                installationId: publisher.installationId, installationPublicKey: new Uint8Array(publisher.keyPair.publicKey) } });
+                installationId: publisher.installationId, installationMlDsa65PublicKey: new Uint8Array(publisher.keyPair.publicKey) } });
             const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
             const body = { claims: [{ manifest: machineManifest }] };
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
@@ -3125,8 +3126,8 @@ describe("plugin Availability operations", () => {
         it("rejoins digest-only declarations without manifest bytes and requests the full declaration only on a miss", async () => {
             await seedWebhookCapableMachine();
             const publisher = { machineId: MACHINE_ID, installationId: CALLER.machineInstallationId };
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const full = PluginManifestV2Schema.parse(declaredManifest());
             const digest = createReleaseLessDeclarationV1(full).manifestDigestSha256;
             await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
@@ -3188,10 +3189,10 @@ describe("plugin Availability operations", () => {
             const service = operations();
             const publisher = { machineId: MACHINE_ID, installationId: CALLER.machineInstallationId };
             const sibling = { machineId: "machine-declaration-sibling", installationId: "installation-declaration-sibling" };
-            const keyPair = tweetnacl.sign.keyPair();
-            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            const keyPair = installationKeyPairFixture();
+            await db.machine.update({ where: { id: MACHINE_ID }, data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             await db.machine.create({ data: { id: sibling.machineId, accountId: ACCOUNT_ID,
-                metadata: "{}", installationId: sibling.installationId, installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+                metadata: "{}", installationId: sibling.installationId, installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
             const claim = (manifest: ReturnType<typeof declaredManifest>, identity = publisher) => withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
                 const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim'];
                 const body = { manifest };
@@ -3535,11 +3536,11 @@ describe("plugin Availability operations", () => {
         const oldHome = "srv_availabilityRetiredHome";
         let currentHome = oldHome;
         const service = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => currentHome });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair };
         await db.machine.update({
             where: { id: MACHINE_ID },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) },
         });
 
         const reportPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.report"];

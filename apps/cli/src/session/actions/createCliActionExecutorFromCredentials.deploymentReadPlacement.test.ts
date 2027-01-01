@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
@@ -400,7 +401,8 @@ describe('deployment read placement from a CLI on another Machine', () => {
                 machineReads.push(path);
                 if (path === '/v1/machines/publisher-machine') return { status: 200, data: { machine: {
                     id: 'publisher-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-                    installationId: 'publisher-installation', installationPublicKey: Buffer.from(identity.publicKeyBase64, 'base64url').toString('base64'),
+                    installationId: 'publisher-installation', installationPublicKey: Buffer.from(identity.privateKeyBase64, 'base64url').subarray(32).toString('base64'),
+                    installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey({ privateKey: identity.privateKeyBase64 }),
                     dataEncryptionKey: null, runnerContentKeyBinding: null,
                     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
                         resourceMode: 'plain', accessState: 'ready' } } } };

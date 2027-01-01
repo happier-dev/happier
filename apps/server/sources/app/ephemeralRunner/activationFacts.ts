@@ -1,6 +1,7 @@
 import { isStoredJsonContentEnvelopeModeCompatible } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
-import { verifyRunnerEndpointFactsV1, type RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import type { RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { verifyRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';

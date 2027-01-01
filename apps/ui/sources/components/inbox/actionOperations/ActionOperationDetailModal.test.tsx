@@ -393,7 +393,7 @@ describe('ActionOperationDetailModal', () => {
             if (kind === 'refused') {
                 // The selected Home cannot reach the computing installation after Activity fetched its receipt.
                 const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'project-owner' }),
-                    installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
+                    installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey() };
                 homes.answer(ownHome, '/v1/machines', { body: [row] });
                 homes.answer(ownHome, 'POST /v1/machines/read-batch', { select: async body => ({
                     body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),

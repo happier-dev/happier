@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationRecipientAnswerFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -145,11 +146,11 @@ describe('daemon RPC to protected Session input admission composition', () => {
       const metadata = MachinePublishedMetadataV1Schema.parse({
         host: 'fixture', platform: process.platform, happyCliVersion: '0.0.0-test',
         homeDir: fixtureHome, happyHomeDir: fixtureHome,
-        ...machineMetadataKeysFixture(installation.publicKey),
+        ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(installation)),
       });
       return { machine: {
         ...createAvailableSessionSpawnMachineSnapshot(machineId), kind: 'persistent', active: true,
-        installationId: installation.installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
+        installationId: installation.installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
         runnerContentKeyBinding: null,
         managedMachineRef: null, storageMode: accountMode,
         dataEncryptionKey: accountMode === 'e2ee' ? machineDataEncryptionKey : createAvailableSessionSpawnMachineSnapshot(machineId).dataEncryptionKey,

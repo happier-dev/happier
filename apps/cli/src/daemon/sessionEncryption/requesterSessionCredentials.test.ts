@@ -1,4 +1,6 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { registerMachineSessionRpcHandlers } from '@/api/machine/rpcHandlers.sessions';
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -27,7 +29,6 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { beforeEach, afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { SessionMetadataInactiveModelIntentOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -149,7 +150,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizat
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { prepareInstalledRequesterAccountActionContext } from './requesterAccountActionProjection';
 import * as installationStore from '@/daemon/identity/store';
-import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { resolveSessionRunnerFailureExitCode } from '@/cli/resolveSessionRunnerFailureExitCode';
@@ -292,7 +293,7 @@ it('retains shared Workflow requester custody after the mounted Sessions role ch
   onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
   await ensureLocalMachineId({ accountId: 'alice', initialMachineId: 'machine' });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: 'installation', createdAt: 1,
-    publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
+    publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
   const launch = vi.fn(async () => ({ type: 'success' as const, sessionId: 'unexpected' }));
   const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
     authorizeRequest: async () => ({ ok: true }) });
@@ -334,7 +335,7 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
     requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home',
       readInstallation: async () => ({ machineId: 'machine', identity: { installationId: 'installation',
-        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') } }),
       spawnLifecycleHandler: async input => { launched.push(input); return { type: 'success', sessionId: 'unexpected' }; } },
   });
@@ -362,7 +363,7 @@ it('retains and retires sealed Workflow trigger custody for Machine Use without 
   expect(await acquireWorkflowRequesterCredentials(binding)).toBeNull();
   // An encrypted guest's schedule brings its Workflow in the same sealed request.
   const nightly = request('retain');
-  const installation = { installationId: 'installation', publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url') };
+  const installation = { installationId: 'installation', publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url') };
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ ...installation, version: 1, createdAt: 1,
     privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') }), { mode: 0o600 });
   const holder = { homeId: 'srv_workflow_home', accountId: 'bob',
@@ -428,7 +429,7 @@ it('finishes a guest schedule save when Home refuses the custody read', async ()
     requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_workflow_home',
       readInstallation: async () => ({ machineId: attribution.machineId, identity: { installationId: attribution.installationId,
-        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+        version: 1, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') } }),
       spawnLifecycleHandler: async () => { throw new Error('Keeping custody does not start a Session'); } },
   });
@@ -627,7 +628,7 @@ async function home(options: Readonly<{ sessionId?: string; creationMachineId?: 
   app = fastify();
   // The Home frames signed reads as a POST body (97b90c85251; plain http Homes too since ff895781dbd), so every fixture Home unframes them.
   enableExternalActionHttpBody(app.withTypeProvider());
-  const keyPair = tweetnacl.sign.keyPair();
+  const keyPair = installationKeyPairFixture();
   let installationId = 'installation';
   let accountId = 'bob';
   let access = true;
@@ -1610,7 +1611,7 @@ describe('requester Session lifecycle custody', () => {
       verifyMachineAdmissionCurrent: current, boundSessionId: sessionId, preparedSessionId: sessionId });
     if (!prepared) throw new Error('Missing real retained requester bootstrap');
     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') });
     const handlers = new Map<string, RpcHandler>();
     const admittedInputs: unknown[] = [];
@@ -1728,7 +1729,7 @@ describe('requester Session lifecycle custody', () => {
       // A supplied but unopened box must not fall back to retained Session custody.
       const wrongRecipient = sealExternalActionRequesterAccountContextV1({ authorization,
         purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials), ...(mode === 'e2ee' ? { transportMaterial: material } : {}),
-        ...installationRecipientFixture(tweetnacl.sign.keyPair()), randomBytes: tweetnacl.randomBytes });
+        ...installationRecipientFixture(installationKeyPairFixture()), randomBytes: tweetnacl.randomBytes });
       await expectRefused({ ...dispatch, executionAuthorization: wrongRecipient });
       host.setAccess(false);
       await expectRefused();
@@ -1776,7 +1777,7 @@ describe('requester Session lifecycle custody', () => {
     });
     if (!prepared) throw new Error('Missing retained requester bootstrap');
     const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+      installationId: attribution.installationId, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
       privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') });
     const handlers = new Map<string, RpcHandler>();
     let releases = 0;
@@ -2973,7 +2974,7 @@ describe('requester Session lifecycle custody', () => {
     const boundary = { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
       getObservedServerIdentityId: () => 'srv_requester_home',
       readInstallation: async () => ({ machineId: 'machine', identity: { installationId: 'installation',
-        version: 1 as const, createdAt: 1, publicKey: Buffer.from(host.keyPair.publicKey).toString('base64url'),
+        version: 1 as const, createdAt: 1, publicKey: Buffer.from(host.keyPair.ed25519PublicKey).toString('base64url'),
         privateKey: Buffer.from(host.keyPair.secretKey).toString('base64url') } }) };
     let bootstrap: requesterCredentialOwner.AdmittedRequesterSessionBootstrap | undefined;
     const context = { signal: new AbortController().signal, callerAuthority: 'present_user' as const,

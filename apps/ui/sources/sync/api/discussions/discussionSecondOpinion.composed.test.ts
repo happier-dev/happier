@@ -17,14 +17,13 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { SetSessionAccessGrantRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // The Machine's RPC transport is the boundary: the reviewer's folder exists there.
@@ -436,10 +435,10 @@ it.each(['is answered', 'is cut off', 'is followed by a refusal'] as const)('ask
     onTestFinished(() => connection.dispose());
     const machineId = 'colleagues-computer', installationId = 'colleagues-installation', reviewerSessionId = 'reviewer-session';
     const access = { custodian: { accountId: 'anna', displayName: 'Anna' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } as const;
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
     homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId, status: 'found', machine: {
         ...createPlainMachineRowFixture({ id: machineId, accountId: 'anna' }), kind: 'persistent', active: true, accessClass: 'restricted',
-        installationId, installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: null, runnerContentKeyBinding: null, access } }] } });
     await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: machineId, accountId: 'anna',
         machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access } })]);

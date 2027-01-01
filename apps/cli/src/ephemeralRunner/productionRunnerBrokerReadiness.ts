@@ -7,11 +7,11 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import type { RunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import type { RunnerLaunchManifestV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
-import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
+import { signRunnerBrokerReadinessRequestV1, signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import type { RunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
-import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/brokerReadinessRequestV1';
 import type { RunnerBrokerReadinessProjectionV1 } from '@happier-dev/protocol/teams';
 
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 
 import { checkRunnerBrokerNonInferenceReadiness } from './runnerBrokerReadinessClient';
@@ -111,7 +111,7 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
         },
         claim: input.claim,
         installationSecretKey: input.installationSecretKey,
-      });
+      }, signCliMachineInstallationMessage);
       return brokerReadinessRequest;
     },
     target: input.projection.target,
@@ -147,6 +147,6 @@ export async function checkProductionRunnerBrokerReadiness(input: Readonly<{
         brokerReadinessRequest,
       },
       installationSecretKey: input.installationSecretKey,
-    }),
+    }, signCliMachineInstallationMessage),
   };
 }

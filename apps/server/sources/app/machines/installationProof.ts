@@ -1,11 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import tweetnacl from "tweetnacl";
 import { ContentPublicKeyFingerprintSchema, computeContentPublicKeyFingerprint as computeProtocolContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, verifyMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
-import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { verifyMachineInstallationPredecessorProof, type MachineInstallationProofPayloadV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema, MachineRegistrationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineInstallationBindingV2Schema, MachineInstallationStoredBindingSchema, verifyMachineInstallationBindingV1, type MachineInstallationBindingPayloadV1, type MachineInstallationBindingV2, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -39,7 +38,7 @@ export async function verifyRestrictedMachineProof(
     if (!verified || (delegated && verified.v !== 2)) return null;
     if (!run) return verified;
 
-    const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = expected;
+    const { homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk } = expected;
     const { automationId, templateVersion, armingGrantId, runId, managedId } = run.scope;
     const scope = {
         homeId, accountId, machineId, installationId, automationId, templateVersion,
@@ -50,7 +49,7 @@ export async function verifyRestrictedMachineProof(
         || (delegated && !HostedRestrictedRunGrantOriginV2Schema.safeParse(originProof).success)) return null;
 
     if (!await verifyHostedRestrictedRunGrantOriginV1({
-        scope: { ...scope, installationEd25519Pk, installationXWingPk },
+        scope: { ...scope, installationMlDsa65Pk, installationXWingPk },
         sealedContent, proof: originProof, accountMlDsa65Pk, ...(delegated ? { delegated } : {}),
     })) return null;
     return verified;
@@ -58,7 +57,10 @@ export async function verifyRestrictedMachineProof(
 
 export type VerifiedMachineInstallationIdentity = Readonly<{
     installationId: string;
-    installationPublicKey: Uint8Array<ArrayBuffer>;
+    /** The Ed25519 key that names a computer from 0.2. Null for one that only Home or a Session's owner creates. */
+    installationPublicKey: Uint8Array<ArrayBuffer> | null;
+    /** The key every proof of this computer is checked with. */
+    installationMlDsa65PublicKey: Uint8Array<ArrayBuffer>;
     installationXWingPublicKey?: Uint8Array<ArrayBuffer>;
     contentPublicKeyFingerprint: string | null;
     replacesMachineId: string | null;
@@ -77,16 +79,9 @@ export function normalizeContentPublicKeyFingerprint(value: string | null): stri
     return parsed.success ? parsed.data : null;
 }
 
-function decodeBase64UrlField(value: string, expectedLength: number): Uint8Array<ArrayBuffer> | null {
-    try {
-        const decoded = decodeBase64(value, "base64url");
-        if (decoded.length !== expectedLength) return null;
-        const bytes = new Uint8Array(decoded.byteLength);
-        bytes.set(decoded);
-        return bytes;
-    } catch {
-        return null;
-    }
+/** For keys whose schema has already checked encoding and length. */
+function decodeParsedKey(value: string): Uint8Array<ArrayBuffer> {
+    return Uint8Array.from(decodeBase64(value, "base64url"));
 }
 
 /** Project the stored binding only in its admitted shape; readers verify the signature themselves. */
@@ -145,7 +140,7 @@ export async function verifyMachineInstallationBindingForRegistration(input: Rea
             accountId: input.accountId,
             machineId: input.machineId,
             installationId: identity.installationId,
-            installationEd25519Pk: Buffer.from(identity.installationPublicKey).toString('base64url'),
+            installationMlDsa65Pk: Buffer.from(identity.installationMlDsa65PublicKey).toString('base64url'),
             installationXWingPk: Buffer.from(identity.installationXWingPublicKey).toString('base64url'),
         },
         accountMlDsa65Pk: Buffer.from(input.accountSigningPublicKey).toString('base64url'),
@@ -161,6 +156,7 @@ export function canDiscardStaleMachineRegistrationBinding(input: Readonly<{
         id: string;
         installationId: string | null;
         installationPublicKey: Uint8Array | null;
+        installationMlDsa65PublicKey: Uint8Array | null;
         installationXWingPublicKey: Uint8Array | null;
         installationBinding: unknown;
     }>;
@@ -171,18 +167,27 @@ export function canDiscardStaleMachineRegistrationBinding(input: Readonly<{
     const binding = readStoredMachineInstallationBinding(input.binding).installationBinding;
     return !!binding && binding.homeId === input.homeId && binding.accountId === current.accountId && binding.machineId === current.id
         && binding.installationId === identity.installationId
-        && binding.installationEd25519Pk === Buffer.from(identity.installationPublicKey).toString('base64url')
+        && binding.installationMlDsa65Pk === Buffer.from(identity.installationMlDsa65PublicKey).toString('base64url')
         && !!identity.installationXWingPublicKey && binding.installationXWingPk === Buffer.from(identity.installationXWingPublicKey).toString('base64url')
         && matchesMachineInstallationIdentity(current, identity)
         && machineInstallationPublicKeysEqual(current.installationXWingPublicKey, identity.installationXWingPublicKey)
         && (current.installationBinding === null || createCanonicalJsonSigningInput(current.installationBinding) === createCanonicalJsonSigningInput(binding));
 }
 
+/**
+ * The Home's row decides which proof counts, never the request. This installation's row without an ML-DSA-65 key takes
+ * the Ed25519 proof that registers one; with that key, only its proof. An installation the row doesn't hold yet
+ * proves the key it names.
+ */
 export function validateMachineInstallationProof(params: Readonly<{
     accountId: string;
     machineId: string;
+    /** The stored row of this Machine, or null when there is none. */
+    machine: MachineInstallationKeys | null;
     installationId: string | null | undefined;
-    installationPublicKey: string | null | undefined;
+    /** Left out where no computer from 0.2 can come; an empty or missing registration field is refused. */
+    installationPublicKey?: string | null;
+    installationMlDsa65PublicKey: string | null | undefined;
     installationXWingPublicKey?: string;
     installationProof: unknown;
     installationKeySelfBindingV1?: Uint8Array<ArrayBuffer>;
@@ -191,34 +196,32 @@ export function validateMachineInstallationProof(params: Readonly<{
     rePairSignInId?: string;
     contentPublicKeyFingerprint: string | null;
 }>): { ok: true; identity: VerifiedMachineInstallationIdentity | null } | { ok: false; reason: string } {
-    const hasInstallationInput = Boolean(params.installationId || params.installationPublicKey || params.installationProof || params.installationXWingPublicKey !== undefined);
+    const hasInstallationInput = Boolean(params.installationId || params.installationPublicKey || params.installationMlDsa65PublicKey || params.installationProof || params.installationXWingPublicKey !== undefined);
     if (!hasInstallationInput) {
         return { ok: true, identity: null };
     }
 
     const installationId = typeof params.installationId === "string" ? params.installationId.trim() : "";
-    const installationPublicKeyInput = typeof params.installationPublicKey === "string" ? params.installationPublicKey.trim() : "";
-    if (!installationId || !installationPublicKeyInput) {
+    if (!installationId || !params.installationMlDsa65PublicKey) {
         return { ok: false, reason: "installation_identity_required" };
     }
 
-    const parsedInstallationPublicKey = MachineInstallationPublicKeySchema.safeParse(installationPublicKeyInput);
-    if (!parsedInstallationPublicKey.success) {
+    const parsedName = params.installationPublicKey === undefined ? null
+        : MachineInstallationPublicKeySchema.safeParse(params.installationPublicKey);
+    const parsedSigningKey = MachineInstallationMlDsa65PublicKeySchema.safeParse(params.installationMlDsa65PublicKey);
+    if (parsedName?.success === false || !parsedSigningKey.success) {
         return { ok: false, reason: "installation_public_key_invalid" };
     }
-
-    const installationPublicKey = decodeBase64UrlField(parsedInstallationPublicKey.data, tweetnacl.sign.publicKeyLength);
-    if (!installationPublicKey) {
-        return { ok: false, reason: "installation_public_key_invalid" };
-    }
+    const installationPublicKey = parsedName ? decodeParsedKey(parsedName.data) : null;
+    const installationMlDsa65PublicKey = decodeParsedKey(parsedSigningKey.data);
 
     const parsedRecipient = MachineInstallationXWingPublicKeySchema.safeParse(params.installationXWingPublicKey);
-    const recipient = parsedRecipient.success ? decodeBase64UrlField(parsedRecipient.data, XWING_DRAFT11_PUBLIC_KEY_BYTES) : null;
+    const recipient = parsedRecipient.success ? decodeParsedKey(parsedRecipient.data) : null;
     if (params.installationXWingPublicKey !== undefined && !recipient) {
         return { ok: false, reason: "installation_xwing_public_key_invalid" };
     }
 
-    const parsedProof = MachineInstallationProofV1Schema.safeParse(params.installationProof);
+    const parsedProof = MachineRegistrationProofV1Schema.safeParse(params.installationProof);
     if (!parsedProof.success) {
         return { ok: false, reason: "installation_proof_invalid" };
     }
@@ -247,16 +250,21 @@ export function validateMachineInstallationProof(params: Readonly<{
         ...(replacesMachineId ? { replacesMachineId } : null),
         ...(replacesMachineId && replacementReason ? { replacementReason } : null),
         ...(contentPublicKeyFingerprint ? { contentPublicKeyFingerprint } : null),
+        ...(parsedName ? { installationPublicKey: parsedName.data, installationMlDsa65PublicKey: parsedSigningKey.data } : {}),
         ...(parsedRecipient.success ? { installationXWingPublicKey: parsedRecipient.data } : {}),
         accountId: params.accountId,
         ...(params.rePairSignInId ? { rePairSignInId: params.rePairSignInId } : {}),
     };
 
-    const verified = verifyMachineInstallationProof({
-        payload,
-        proof: parsedProof.data,
-        publicKey: parsedInstallationPublicKey.data,
-    });
+    const { machine } = params;
+    const proof = parsedProof.data;
+    const incumbent = machine && matchesMachineInstallationIdentity(machine, { installationId, installationPublicKey, installationMlDsa65PublicKey })
+        ? machine : null;
+    const verified = incumbent?.installationPublicKey && !incumbent.installationMlDsa65PublicKey
+        ? proof.algorithm === 'ed25519'
+            && verifyMachineInstallationPredecessorProof({ payload, proof, publicKey: incumbent.installationPublicKey })
+        : proof.algorithm === 'ml-dsa-65'
+            && verifyMachineInstallationProof({ payload, proof, publicKey: incumbent?.installationMlDsa65PublicKey ?? installationMlDsa65PublicKey });
     if (!verified) {
         return { ok: false, reason: "installation_proof_invalid" };
     }
@@ -266,6 +274,7 @@ export function validateMachineInstallationProof(params: Readonly<{
         identity: {
             installationId,
             installationPublicKey,
+            installationMlDsa65PublicKey,
             ...(recipient ? { installationXWingPublicKey: recipient } : {}),
             ...(params.installationKeySelfBindingV1 ? { installationKeySelfBindingV1: params.installationKeySelfBindingV1 } : {}),
             contentPublicKeyFingerprint,
@@ -274,12 +283,18 @@ export function validateMachineInstallationProof(params: Readonly<{
     };
 }
 
-export function matchesMachineInstallationIdentity(
-    machine: Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null }>,
-    identity: Pick<VerifiedMachineInstallationIdentity, "installationId" | "installationPublicKey">,
-): boolean {
-    return machine.installationId === identity.installationId
-        && machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
+type MachineInstallationKeys = Readonly<{
+    installationId?: string | null;
+    installationPublicKey?: Uint8Array | null;
+    installationMlDsa65PublicKey?: Uint8Array | null;
+}>;
+
+/** Whether the row holds this installation. A computer that Home created is named by its ML-DSA-65 key alone. */
+export function matchesMachineInstallationIdentity(machine: MachineInstallationKeys, identity: MachineInstallationKeys): boolean {
+    if (!identity.installationId || machine.installationId !== identity.installationId) return false;
+    return machine.installationPublicKey && identity.installationPublicKey
+        ? machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey)
+        : machineInstallationPublicKeysEqual(machine.installationMlDsa65PublicKey, identity.installationMlDsa65PublicKey);
 }
 
 export function machineInstallationPublicKeysEqual(a: Uint8Array | null | undefined, b: Uint8Array | null | undefined): boolean {

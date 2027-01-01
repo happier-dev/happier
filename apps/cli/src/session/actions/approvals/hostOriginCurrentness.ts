@@ -1,12 +1,10 @@
+import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
-import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { isExternalActionRootHostChildOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readExternalActionInstalledMachineResult } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -68,10 +66,8 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
       ? stale('credential_changed') : false;
     const source = read.machine;
     if (source.installationId !== signed.authorization.binding.installationId) return stale('credential_changed');
-    if (!source.installationPublicKey) return false;
-    const publicKey = decodeBase64(source.installationPublicKey, 'base64');
-    if (encodeBase64(publicKey, 'base64') !== source.installationPublicKey
-      || !MachineInstallationPublicKeySchema.safeParse(encodeBase64(publicKey, 'base64url')).success) return false;
+    const publicKey = source.installationMlDsa65PublicKey;
+    if (!publicKey) return false;
     return verifyExternalActionApprovalInputV1({ authorizationToken: signed.authorization.token,
       actionId: request.actionId, target: signed.target,
       input: bindSessionStateFieldBasisToApprovalInputV1(request.actionId, request.actionArgs, request.preview),

@@ -1,3 +1,4 @@
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { beforeEach, afterAll, expect, it, onTestFinished, vi } from 'vitest';
@@ -8,7 +9,7 @@ import fastify from 'fastify';
 import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { decodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
     decodeExternalActionHttpBodyV1,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
@@ -79,6 +80,7 @@ import { prepareRunnerDaemonPluginServices } from '@/agent/runtime/session/proce
 import { decodeRunnerDaemonPluginServiceWireValueV1, RunnerDaemonPluginServiceOperationV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
 import type { publishRequesterMachineServiceObservation as PublishRequesterMachineServiceObservation } from './requesterMachineServicePublication';
 import * as installationStore from '@/daemon/identity/store';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
@@ -281,9 +283,10 @@ it.each([
             || !signature || !target || target.kind !== 'machine' || target.machineId !== 'machine') {
             return reply.code(403).send({ error: 'action_forbidden' });
         }
-        const { installationId, publicKey } = await readOrCreateInstallationIdentity();
+        const installed = await readOrCreateInstallationIdentity();
         if (!verifyExternalActionMachineRequestV1({
-            authorizationToken, effectActionId, target, requestId: 'original-request', installationId, publicKey,
+            authorizationToken, effectActionId, target, requestId: 'original-request',
+            installationId: installed.installationId, publicKey: readInstallationMlDsa65PublicKey(installed),
             signature, method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
         })) return reply.code(403).send({ error: 'action_forbidden' });
         signedCurrentnessReads += 1;

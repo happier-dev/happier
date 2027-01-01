@@ -1,10 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import Fastify from 'fastify';
 import {
   serializerCompiler,
   validatorCompiler,
   type ZodTypeProvider,
 } from 'fastify-type-provider-zod';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import {
@@ -23,8 +24,6 @@ import {
   bindExternalActionExecutionAuthorizationHttpPathV1,
   EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1,
   encodeExternalActionResolvedTargetV1,
-  signExternalActionMachineRequestV1,
-  signExternalActionMachineRpcRequestV1,
 } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -79,7 +78,7 @@ async function createFixture() {
   const account = await db.account.create({
     data: { publicKey: null, encryptionMode: 'plain' },
   });
-  const keys = tweetnacl.sign.keyPair();
+  const keys = installationKeyPairFixture();
   const machine = await db.machine.create({
     data: {
       id: crypto.randomUUID(),
@@ -96,7 +95,7 @@ async function createFixture() {
       daemonState: null,
       daemonStateVersion: 0,
       installationId: crypto.randomUUID(),
-      installationPublicKey: new Uint8Array(keys.publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
     },
   });
   const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
@@ -383,10 +382,10 @@ it('admits signed Machine pet Preview preparation and keeps Add behind review', 
     }
     // The same person's Agent on someone else's computer: that computer signs, so it reads none of this.
     const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-    const foreignKeys = tweetnacl.sign.keyPair();
+    const foreignKeys = installationKeyPairFixture();
     const foreign = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: outsider.id,
       metadata: machine.metadata, metadataVersion: 1, dataEncryptionKey: machine.dataEncryptionKey,
-      installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(foreignKeys.publicKey) } });
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(foreignKeys.publicKey) } });
     await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: outsider.id, machineId: foreign.id,
       principal: { kind: 'account', accountId: account.id }, level: 'admin' }));
     const foreignSession = await db.session.create({ data: {
@@ -482,7 +481,7 @@ it('admits the signed Session Revoke revision read only on its exact owned Machi
       );
     };
     expect(await verify(`${crypto.randomUUID()}:${CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD}`, keys.secretKey)).toBeNull();
-    expect(await verify(method, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+    expect(await verify(method, installationKeyPairFixture().secretKey)).toBeNull();
     expect(await verify(method, keys.secretKey)).toMatchObject({
       effectActionId: effect, principal: { accountId: account.id }, target,
       binding: { sessionActionOrigin: { caller: { kind: 'session', sessionId: session.id } } },
@@ -731,11 +730,11 @@ it('requires the bound Machine signer for the managed delete census on its Home'
     expect((await verify(deleteRoot, 'machines.managed.delete', 'GET',
       `/v1/deployments/machine-references?homeId=another-home&machineId=${encodeURIComponent(machine.id)}`, undefined)).admitted)
       .toBe(false);
-    const sourceKeys = tweetnacl.sign.keyPair();
+    const sourceKeys = installationKeyPairFixture();
     const source = await db.machine.create({ data: {
       id: crypto.randomUUID(), accountId: account.id, metadata: machine.metadata,
       dataEncryptionKey: machine.dataEncryptionKey, installationId: crypto.randomUUID(),
-      installationPublicKey: new Uint8Array(sourceKeys.publicKey),
+      installationMlDsa65PublicKey: new Uint8Array(sourceKeys.publicKey),
     } });
     const sourceSession = await db.session.create({ data: {
       accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain',

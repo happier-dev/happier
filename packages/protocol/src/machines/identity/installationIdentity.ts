@@ -10,12 +10,14 @@ import {
 } from '../../crypto/ed25519.js';
 import { MachineReplacementReasonSchema } from './machineReplacement.js';
 import { MachineLiveStreamSourceAdmissionBindingV1Schema, type MachineLiveStreamSourceAdmissionBindingV1 } from '../peer/mediation/stream/sourceAdmissionV1.js';
-import { MachineInstallationPrivateKeySchema,
-    MachineInstallationXWingPublicKeySchema, type MachineInstallationProofV1,
-    verifyMachineInstallationProofBytes } from './installationKeySchemas.js';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationPredecessorProofV1Schema, MachineInstallationPrivateKeySchema,
+    MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema, verifyEd25519InstallationSignature,
+    type MachineInstallationPredecessorProofV1 } from './installationKeySchemas.js';
 export { MachineInstallationPublicKeySchema, MachineInstallationPrivateKeySchema, MachineInstallationProofSignatureSchema,
     MachineInstallationIdentityV1Schema, type MachineInstallationIdentityV1,
-    MachineInstallationProofV1Schema, type MachineInstallationProofV1,
+    MachineInstallationProofV1Schema, type MachineInstallationProofV1, MachineInstallationMlDsa65PublicKeySchema,
+    MachineInstallationPredecessorProofV1Schema, type MachineInstallationPredecessorProofV1,
+    MachineRegistrationProofV1Schema, type MachineRegistrationProofV1,
     MachineInstallationPublicIdentityV1Schema, type MachineInstallationPublicIdentityV1 } from './installationKeySchemas.js';
 import { SocketRpcMachineAdmissionContextV1Schema } from '../machineAccessV1.js';
 import { ManagedActivityRpcRequestV1Schema } from '../managed/managedIntentV1.js';
@@ -55,6 +57,9 @@ export interface MachineInstallationProofPayloadV1 {
     replacementReason?: z.infer<typeof MachineReplacementReasonSchema>;
     rePairSignInId?: string;
     contentPublicKeyFingerprint?: z.infer<typeof ContentPublicKeyFingerprintSchema>;
+    /** A registration names both keys of the computer; nothing else does. */
+    installationPublicKey?: string;
+    installationMlDsa65PublicKey?: string;
     installationXWingPublicKey?: string;
     accountId?: string;
     liveStreamSourceAdmission?: MachineLiveStreamSourceAdmissionBindingV1;
@@ -109,6 +114,8 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     replacementReason: z.optional(MachineReplacementReasonSchema),
     rePairSignInId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     contentPublicKeyFingerprint: z.optional(ContentPublicKeyFingerprintSchema),
+    installationPublicKey: z.optional(MachineInstallationPublicKeySchema),
+    installationMlDsa65PublicKey: z.optional(MachineInstallationMlDsa65PublicKeySchema),
     installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
     accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     liveStreamSourceAdmission: z.optional(MachineLiveStreamSourceAdmissionBindingV1Schema),
@@ -238,6 +245,9 @@ export const MachineInstallationProofPayloadV1Schema: z.ZodMiniType<MachineInsta
     })),
     managedPolicyCensus: z.optional(z.strictObject({ homeId: z.string().check(z.minLength(1)) })),
 }).check(z.superRefine((value, ctx) => {
+    if ((value.installationPublicKey === undefined) !== (value.installationMlDsa65PublicKey === undefined)) {
+        ctx.addIssue({ code: 'custom', message: 'A registration names both keys of the computer' });
+    }
     if (value.machineRepairSetup) {
         const repairFields = new Set(['version', 'installationId', 'machineId', 'accountId', 'machineRepairSetup']);
         if (!value.accountId || Object.entries(value).some(([field, entry]) => entry !== undefined && !repairFields.has(field))) {
@@ -314,6 +324,8 @@ export function buildMachineInstallationProofPayloadBytes(
         ...(normalized.contentPublicKeyFingerprint
             ? { contentPublicKeyFingerprint: normalized.contentPublicKeyFingerprint }
             : null),
+        ...(normalized.installationMlDsa65PublicKey ? { installationPublicKey: normalized.installationPublicKey,
+            installationMlDsa65PublicKey: normalized.installationMlDsa65PublicKey } : {}),
         ...(normalized.installationXWingPublicKey ? { installationXWingPublicKey: normalized.installationXWingPublicKey } : {}),
         ...(normalized.accountId ? { accountId: normalized.accountId } : null),
         ...(normalized.rePairSignInId ? { rePairSignInId: normalized.rePairSignInId } : {}),
@@ -421,35 +433,36 @@ export function buildMachineInstallationProofPayloadBytes(
     }));
 }
 
-export function signMachineInstallationProof(params: Readonly<{
+/**
+ * Registers the ML-DSA-65 key of a computer whose row has none, signed with the Ed25519 key in that row. It signs
+ * nothing that doesn't name the new key, so it can't stand in for a proof of the computer.
+ */
+export function signMachineInstallationPredecessorProof(params: Readonly<{
     payload: MachineInstallationProofPayloadV1;
     privateKey: string | Uint8Array;
-}>, signMessage = signEd25519Message): MachineInstallationProofV1 {
-    const privateKeyBytes = typeof params.privateKey === 'string'
+}>, signMessage = signEd25519Message): MachineInstallationPredecessorProofV1 {
+    if (!params.payload.installationMlDsa65PublicKey) throw new Error('This proof only registers the ML-DSA-65 key of a computer');
+    const privateKey = typeof params.privateKey === 'string'
         ? decodeBase64(MachineInstallationPrivateKeySchema.parse(params.privateKey), 'base64url')
         : params.privateKey;
-    if (privateKeyBytes.length !== ED25519_SECRET_KEY_BYTES) {
+    if (privateKey.length !== ED25519_SECRET_KEY_BYTES) {
         throw new Error(`Invalid installation private key length: expected ${ED25519_SECRET_KEY_BYTES} bytes`);
     }
-    const signature = signMessage(
-        buildMachineInstallationProofPayloadBytes(params.payload),
-        privateKeyBytes,
-    );
     return {
         version: 1,
         algorithm: 'ed25519',
-        signature: encodeBase64(signature, 'base64url'),
+        signature: encodeBase64(signMessage(buildMachineInstallationProofPayloadBytes(params.payload), privateKey), 'base64url'),
     };
 }
 
-export function verifyMachineInstallationProof(params: Readonly<{
+/** `publicKey` is the Ed25519 key of the row, read only while that row has no ML-DSA-65 key. */
+export function verifyMachineInstallationPredecessorProof(params: Readonly<{
     payload: MachineInstallationProofPayloadV1;
-    proof: MachineInstallationProofV1;
+    proof: MachineInstallationPredecessorProofV1;
     publicKey: string | Uint8Array;
 }>): boolean {
-    return verifyMachineInstallationProofBytes({
-        buildPayloadBytes: () => buildMachineInstallationProofPayloadBytes(params.payload),
-        proof: params.proof,
-        publicKey: params.publicKey,
-    });
+    const proof = MachineInstallationPredecessorProofV1Schema.safeParse(params.proof);
+    const payload = MachineInstallationProofPayloadV1Schema.safeParse(params.payload);
+    return proof.success && payload.success && payload.data.installationMlDsa65PublicKey !== undefined
+        && verifyEd25519InstallationSignature(buildMachineInstallationProofPayloadBytes(payload.data), proof.data.signature, params.publicKey);
 }

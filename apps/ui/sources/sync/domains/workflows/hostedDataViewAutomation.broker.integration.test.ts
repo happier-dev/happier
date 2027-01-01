@@ -338,7 +338,7 @@ it.each([
                 });
                 await publishMachineInventoryForTest(accountLifetime.scope, [createHydratedPlainMachineFixture({ id: machine.machine.id, accountId,
                     machine: { activeAt: Date.now(), access: machine.machine.access, installationId: machine.machine.installationId,
-                        installationPublicKey: machine.machine.installationPublicKey },
+                        installationMlDsa65PublicKey: machine.machine.installationMlDsa65PublicKey },
                 })]);
                 await home.setActionPolicy(serverId, [ACTION_INVOKE_ACTION_ID_V1, 'secrets.shared.create',
                     formatQualifiedPluginActionId(SAVED_DATABASE_QUERY_READ_ACTION_V1),

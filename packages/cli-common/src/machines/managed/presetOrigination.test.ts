@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { bindManagedPresetAcquireOriginV1, prepareManagedWorkflowPlacementV1 } from './presetOrigination';
 import { projectExternalActionWorkflowPreparationTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 describe('fixed-controller preset origination', () => {
@@ -18,7 +18,7 @@ describe('fixed-controller preset origination', () => {
         contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(2), 'base64') }, recipients: [],
         teamAcquireDelegated: true });
     const resolvePool = async () => { throw new Error('Fixed presets never select a pool'); };
-    const controllerAccess = { installationPublicKey: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(17)).publicKey, 'base64url'),
+    const controllerAccess = { installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(17)).publicKey, 'base64url'),
         custodian: { accountId: 'owner' } };
     const resolveExact = async () => ({ kind: 'resolved', controller, controllerAccess });
 
@@ -82,7 +82,7 @@ describe('fixed-controller preset origination', () => {
         const pooled = ManagedMachinePresetV1Schema.parse({ ...preset, controller: undefined, controllerPoolId: poolId });
         const unbound = ManagedAcquireInputV1Schema.parse({ ...input, controller: undefined });
         const placement = { kind: 'resolved', poolId, machineId: controller.machineId, priorityTier: 0,
-            managedPreset: { preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'e2ee' }, controller, controllerAccess: { installationPublicKey: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(17)).publicKey, 'base64url'),
+            managedPreset: { preset: { id: preset.id, revision: preset.revision, contentEncryptionMode: 'e2ee' }, controller, controllerAccess: { installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(17)).publicKey, 'base64url'),
                 custodian: { accountId: 'owner' } } } };
         await expect(bindManagedPresetAcquireOriginV1({ input: unbound, preset: pooled, requestKey: 'pool',
             resolvePool: async () => placement, resolveExact })).resolves.toEqual({ kind: 'bound', controllerAccess: placement.managedPreset.controllerAccess,

@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
     AccountArmedWorkflowGrantV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -46,7 +47,6 @@ import { toAutomationDefinitionListItemApiDto } from "./automationApiProjection"
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import tweetnacl from 'tweetnacl';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -389,7 +389,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: requesterId, machineId, installationId, keyPair });
         const path = ".happier/workflows/private-checkout.yaml";
         const scheduledAt = new Date(Date.now() + 120_000);
@@ -825,7 +825,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const controller = await db.machine.create({ data: { id: `pool-controller-${randomUUID()}`,
             accountId: requester.id, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: randomUUID(), installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: Buffer.from(installationKeyPairFixture().publicKey),
             pluginMaterializationRevision: BigInt(1) } });
         const poolId = randomUUID();
         await db.machinePool.create({ data: { id: poolId, accountId: requester.id, teamId: team.id,

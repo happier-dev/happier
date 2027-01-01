@@ -33,7 +33,7 @@ describe('Finding #7 security-boundary proof: revocation and downgrade enforceme
                 accountId: owner.id,
                 kind: 'persistent',
                 installationId: `inst-${randomUUID()}`,
-                installationPublicKey: new Uint8Array(32).fill(1),
+                installationMlDsa65PublicKey: new Uint8Array(32).fill(1),
                 active: true,
                 metadata: encodePlainMachineStoredContent({
                     host: 'devbox',
@@ -136,7 +136,7 @@ describe('Finding #7 security-boundary proof: revocation and downgrade enforceme
                 accountId: owner.id,
                 kind: 'persistent',
                 installationId: `inst-revoke-${randomUUID()}`,
-                installationPublicKey: new Uint8Array(32).fill(2),
+                installationMlDsa65PublicKey: new Uint8Array(32).fill(2),
                 active: true,
                 metadata: encodePlainMachineStoredContent({
                     host: 'devbox-revoke',

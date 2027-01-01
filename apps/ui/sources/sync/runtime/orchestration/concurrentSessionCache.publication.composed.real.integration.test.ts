@@ -1,4 +1,5 @@
 // Cross-package Server→UI composition uses the integration runner's scoped aliases.
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
@@ -11,7 +12,6 @@ import { registerAccountApiTokenManagementRoutes } from '../../../../../server/s
 import { registerSessionMessageRoutes } from '../../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { plainPrivateLabel } from '../../../../../server/sources/testkit/privateLabelFixture';
 import { Server, type Socket } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { createConcurrentCacheNetworkHarness } from '@/dev/testkit/harness/concurrentCacheNetworkHarness';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -62,7 +62,7 @@ it.each(['secondary', 'focused'] as const)('delivers real grant and activation-f
     const requester = await db.account.create({ data: { id: home.accountId, encryptionMode: 'plain' } });
     const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: `${prefix}-0000-4000-8000-000000000001`, accountId: custodian.id, installationId: `${prefix}-0000-4000-8000-000000000002`,
-        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test', homeDir: '/test', happyHomeDir: '/test/.happier' }),
         dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });

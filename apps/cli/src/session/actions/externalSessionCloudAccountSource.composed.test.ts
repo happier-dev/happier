@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,7 +6,6 @@ import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import * as undici from 'undici';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountRefSchema,
   sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
@@ -69,11 +69,11 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
     extras: { tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } } }) };
   const { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } = await import('@happier-dev/protocol/actions/externalActionApi');
-  const { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } =
-    await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+  const { verifyExternalActionMachineRequestV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
   const { verifyExternalActionExecutionAuthorizationCurrent } = await import('@/api/externalActionExecutionAuthorization');
   const installationId = 'fixture-installation';
-  const installation = tweetnacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const patVerifications: string[] = [];
   const app = fastify();
   const modelsActionId = 'agents.models.list';

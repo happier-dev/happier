@@ -1,3 +1,6 @@
+import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createPredecessorSessionOwnerWriteContentFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,11 +24,7 @@ import {
     computeRunnerAuthoringCommitmentV1,
     type RunnerPreparedAuthoringV1,
 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
-import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
-import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
+import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { openRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { computeRunnerMachineContentKeyFingerprintV1, openRunnerMachineContentKeyVerifierFactV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
@@ -136,7 +135,7 @@ function claimedFixture(
     submittedAuthoring = preparedAuthoring,
 ) {
     const activationKey = creatorActivation?.key ?? tweetnacl.sign.keyPair();
-    const installationKey = tweetnacl.sign.keyPair();
+    const installationKey = installationKeyPairFixture();
     const binding = {
         activationId: creatorActivation?.activationId ?? '00000000-0000-4000-8000-000000000007',
         homeServerIdentityId: 'srv_runner',
@@ -151,7 +150,7 @@ function claimedFixture(
         payload: {
             v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding,
             installation: {
-                installationId: 'runner-installation', publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+                installationId: 'runner-installation', publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
                 installationXWingPublicKey: encodeBase64(runnerXWing.publicKey, 'base64url'),
                 proof: signMachineInstallationProof({ payload: { version: 1, installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId, installationXWingPublicKey: encodeBase64(runnerXWing.publicKey, 'base64url') }, privateKey: installationKey.secretKey }),
             }, protocolEpoch: 1,
@@ -270,7 +269,7 @@ describe('creator Runner review and materialization', () => {
         await expect(prepareRunnerActivationReviewV1({
             accountOwnerContent: createPredecessorSessionOwnerWriteContentFixture('e2ee', { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }),
             projection: { ...fixture.projection, endpointFacts: { ...fixture.projection.endpointFacts,
-                facts: { ...fixture.projection.endpointFacts.facts, installationSignature: 'A'.repeat(86) } } },
+                facts: { ...fixture.projection.endpointFacts.facts, installationSignature: 'A'.repeat(4_412) } } },
             expectedBinding: fixture.binding, preparedAuthoring,
             credentialSelectionBinding, reviewedProviderModel, displayFacts,
             credentials: { token: 'token', secret: encodeBase64(accountSecret, 'base64url') }, encryption,
@@ -777,15 +776,15 @@ describe('creator Runner review and materialization', () => {
                 custody: prepared.custody,
             });
         const own = statements(fixture.installationKey.secretKey);
-        expect(accept(own.consent, own.readiness)).toMatchObject({ consent: own.consent, readiness: own.readiness });
+        await expect(accept(own.consent, own.readiness)).resolves.toMatchObject({ consent: own.consent, readiness: own.readiness });
         for (const other of [
             // Signed with the activation key instead of the installation key.
             statements(fixture.activationKey.secretKey),
             statements(fixture.installationKey.secretKey, '00000000-0000-4000-8000-000000000008'),
         ]) {
             await expect(review(other.facts)).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
-            expect(() => accept(other.consent, own.readiness)).toThrow('runner_review_mismatch');
-            expect(() => accept(own.consent, other.readiness)).toThrow('runner_review_mismatch');
+            await expect(accept(other.consent, own.readiness)).rejects.toThrow('runner_review_mismatch');
+            await expect(accept(own.consent, other.readiness)).rejects.toThrow('runner_review_mismatch');
         }
     });
 

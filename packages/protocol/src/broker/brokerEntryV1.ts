@@ -6,7 +6,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { MachineInstallationIdentifierSchema } from '../machines/identity/installationKeySchemas.js';
+import { MachineInstallationIdentifierSchema, MachineInstallationKeyFingerprintV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
@@ -114,6 +114,8 @@ export const BrokerConnectedAccountCredentialV1Schema = lazyZodSchema(() => z.st
     entryDigest: digest,
     machinePermissions: z.optional(z.array(z.strictObject({
         installationId: MachineInstallationIdentifierSchema,
+        /** The computer's key that the permission names; the App makes one again when this is missing or another key. */
+        installationKeyFingerprint: z.optional(MachineInstallationKeyFingerprintV1Schema),
         permission: BrokerPermissionRefV1Schema,
         receiptPublicKey: z.string().check(base64url),
     })).check(z.refine(permissions => new Set(permissions.map(({ permission }) => permission.permissionId)).size === permissions.length))),

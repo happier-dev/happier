@@ -1,4 +1,5 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -6,7 +7,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -53,10 +54,10 @@ async function runBobsAgentAction(options: Readonly<{
 }>) {
     const guest = options.guest ?? 'bob';
     const channel = await createRequesterCurrentnessSocketHarness();
-    const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(81));
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId, createdAt: 1,
-        publicKey: Buffer.from(receiver.publicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') });
+        publicKey: Buffer.from(receiver.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') });
     const bobSecret = new Uint8Array(32).fill(82);
     const bob: StoredCredentials = { token: tokenFor(guest), credentialProvenance: 'stored_session', encryption: { type: 'legacy', secret: bobSecret } };
     const alice: StoredCredentials = { token: tokenFor('alice'), credentialProvenance: 'stored_session',

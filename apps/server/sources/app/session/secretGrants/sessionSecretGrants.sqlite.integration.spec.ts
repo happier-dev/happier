@@ -1,10 +1,11 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofCreationV1';
 import { sessionConnectedAccountPickProofRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { randomBytes } from "node:crypto";
 import { endSignInWithoutFullMachineAccess } from '@/app/machines/machineAccessCustody';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import tweetnacl from "tweetnacl";
-import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from "@happier-dev/protocol";
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import {
     computeSessionSecretGrantRequestDigestV1,
     openMachineSessionSecretGrantV1,
@@ -97,14 +98,14 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" }, select: { id: true } });
         const custodian = shared
             ? await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } }) : account;
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id,
             metadata: encodePlainMachineStoredContent({ host: "machine-r", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
-            installationId: "installation-r", installationPublicKey: Buffer.from(keys.publicKey) } });
+            installationId: "installation-r", installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const resource = await inTx(tx => createSavedSecretResourceInTx(tx, {
             accountId: account.id, resourceId, displayName: "Token", kind: "token",
             encryptionMode: "plain",
@@ -166,13 +167,13 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
     }
 
     async function addOwnMachine(f: Awaited<ReturnType<typeof fixture>>, machineId: string) {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: machineId, accountId: f.account.id,
             metadata: encodePlainMachineStoredContent({ host: machineId, platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/own", happyHomeDir: "/home/own/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
-            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationPublicKey: Buffer.from(keys.publicKey) } });
+            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         await db.accessKey.create({ data: { accountId: f.account.id, machineId: machine.id, sessionId: f.sessionA.id,
             data: "own-session-machine-binding" } });
         return machine;
@@ -180,14 +181,14 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
 
     async function addForeignMachine(f: Awaited<ReturnType<typeof fixture>>, machineId: string) {
         const custodian = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const xwing = await createXWingDraft11Recipient(randomBytes(32));
         const machine = await db.machine.create({ data: { id: machineId, accountId: custodian.id,
             metadata: encodePlainMachineStoredContent({ host: machineId, platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/foreign", happyHomeDir: "/home/foreign/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
-            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationPublicKey: Buffer.from(keys.publicKey),
+            operationProtocolCapabilitiesRevision: 1, installationId: `${machineId}-installation`, installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
             installationXWingPublicKey: Buffer.from(xwing.publicKey) } });
         await db.userRelationship.createMany({ data: [
             { fromUserId: custodian.id, toUserId: f.account.id, status: "friend" },
@@ -210,7 +211,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             .toString("base64url");
         const installationBinding = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId, accountId: f.custodian.id, machineId: f.machine.id, installationId: "installation-r",
-                installationEd25519Pk: Buffer.from(f.machine.installationPublicKey!).toString("base64url"),
+                installationMlDsa65Pk: Buffer.from(f.machine.installationMlDsa65PublicKey!).toString("base64url"),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
             recoverySecret, accountMlDsa65Pk, randomBytes,
         });
@@ -1163,7 +1164,7 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         const member = team.recipient;
         const reader = machineOwner === "member" ? member : machineOwner === "teamOwner" ? team.custodian
             : await db.account.create({ data: { encryptionMode: "plain" } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationXWingPublicKey = (await createXWingDraft11Recipient(randomBytes(32))).publicKey;
         const machine = await db.machine.create({ data: { id: `machine-${crypto.randomUUID()}`, accountId: reader.id,
             metadata: encodePlainMachineStoredContent({ host: "machine-t", platform: "linux", happyCliVersion: "test",
@@ -1171,11 +1172,11 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
-            installationId: "installation-t", installationPublicKey: Buffer.from(keys.publicKey) } });
+            installationId: "installation-t", installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const recoverySecret = randomBytes(32);
         const installationBinding = await signMachineInstallationBindingV1({
             payload: { v: 1, homeId: await getOrCreateServerIdentityId(), accountId: reader.id, machineId: machine.id,
-                installationId: "installation-t", installationEd25519Pk: Buffer.from(keys.publicKey).toString("base64url"),
+                installationId: "installation-t", installationMlDsa65Pk: Buffer.from(keys.publicKey).toString("base64url"),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString("base64url") },
             recoverySecret, randomBytes,
             accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString("base64url"),

@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { PET_ATLAS_V2, PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '@happier-dev/protocol/pets/constants';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -27,7 +27,6 @@ import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { listRegistrySourcesV1, projectPluginRegistrySourceDeclarationV1, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, RegistryFetchErrorV1, RegistryFetchRequestV1Schema, type RegistryFetchRequestV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -794,11 +793,11 @@ it('browses browser pets through the existing Machine carrier and adds an OpenPe
 
 it('opens authenticated Open VSX theme faces through captured requester custody while public reads stay metadata-only', async () => {
     const machineId = 'private-theme-machine', installationId = 'private-theme-installation', homeIdentityId = 'srv_private_theme_home';
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const machineRow = { ...ExternalActionMachineBootstrapV1Schema.parse({ id: machineId, kind: 'persistent', active: true,
         installationId, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'theme-custodian', displayName: 'Custodian' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }),
-        installationPublicKey: encodeBase64(installation.publicKey) };
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     const { runnerClaim: _runnerClaim, ...publishedThemeMachine } = machineRow;
     const themeSource: RegistrySourceV1 = { id: 'requester-private-themes', title: 'Private themes', enabled: true, addedAt: 0,
         token: { secretRef: 'happier:shared-secret:v1:requester-secret' },
@@ -888,7 +887,7 @@ it.each([
     { name: 'only a shared computer the person manages', own: false, role: 'manage' as const },
 ])('sends private registry work to nobody else\'s computer without a choice: $name', async ({ own, role }) => {
     const homeIdentityId = 'srv_registry_own_computers', accountId = 'registry-own-requester';
-    const friendInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const friendInstallation = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const token = { secretRef: 'happier:shared-secret:v1:requester-secret' as const };
     const sources: RegistrySourceV1[] = [
         { id: 'own-private-git', title: 'Private Git', format: 'git', kinds: ['skill'], url: 'https://git.own.example.test/a/b.git', enabled: true, addedAt: 0, token },
@@ -900,7 +899,7 @@ it.each([
     const friendRow = { ...createPlainMachineRowFixture({ id: 'friend-computer', accountId: 'friend',
         machine: createMachineFixture({ id: 'friend-computer', createdAt: 2, activeAt: Date.now(), installationId: 'friend-installation',
             access: { custodian: { accountId: 'friend', displayName: 'Friend' }, role, resourceMode: 'plain', accessState: 'ready' } }) }),
-        installationPublicKey: encodeBase64(friendInstallation.publicKey) };
+        installationMlDsa65PublicKey: encodeBase64(friendInstallation.publicKey, 'base64url') };
     const rows = own ? [friendRow, ownRow] : [friendRow];
     const asked: { machineId: string; actionId: string }[] = [];
     let friendGotSignIn = false;
@@ -1075,7 +1074,7 @@ it('answers a filtered list and a corrected App from a private registry on the c
 it.each(['anonymous refusal', 'browser transport failure'])('previews a requester-only GitHub Skill through the installed Action carrier after %s', async failure => {
     const browserFailure = failure === 'browser transport failure';
     transport.platform = 'web';
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(41));
     const serverIdentityId = 'srv_registry_preview_home';
     const accountId = 'registry-preview-requester';
     const machineId = 'registry-preview-shared-machine';
@@ -1094,7 +1093,7 @@ it.each(['anonymous refusal', 'browser transport failure'])('previews a requeste
     const executions: string[] = [];
     let directFetches = 0;
     const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'registry-preview-custodian' }),
-        installationId, installationPublicKey: encodeBase64(installation.publicKey),
+        installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         access: { custodian: { accountId: 'registry-preview-custodian', displayName: 'Custodian' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, sources: [source], disabledSourceIds: [] } }] });
@@ -1231,11 +1230,11 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
             results: checkedSources.map(source => ({ kind: 'skill', key: source.id, upstream: upstream.get(source.id),
                 ...(upstream.get(source.id)?.state === 'unchecked' ? { sourceId: source.id, sourceTitle: source.title } : {}) })) });
     };
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const machineId = 'shared-registry-machine';
     const unrelatedId = 'unrelated-copy-machine';
     const unrelatedInstallationId = 'unrelated-copy-installation';
-    const unrelatedInstallation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(20));
+    const unrelatedInstallation = installationKeyPairFixture(new Uint8Array(32).fill(20));
     let unrelatedVisible = false;
     let unrelatedMachineForRead: ReturnType<typeof createMachineFixture> | undefined;
     const updateCarriers: string[] = [];
@@ -1282,9 +1281,9 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     const machineRow = { ...ExternalActionMachineBootstrapV1Schema.parse({ id: machineId, kind: 'persistent', active: true,
         installationId, revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
         ...heldBy(requesterAccountId) }),
-        installationPublicKey: encodeBase64(installation.publicKey) };
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
     const unrelatedMachineRow = { ...machineRow, id: unrelatedId, installationId: unrelatedInstallationId,
-        installationPublicKey: encodeBase64(unrelatedInstallation.publicKey) };
+        installationMlDsa65PublicKey: encodeBase64(unrelatedInstallation.publicKey, 'base64url') };
     const absentCopies = createRegistryHostV1({ host: 'node', readSources: async () => [], http: {
         async getJson() { throw new Error('A has no selected source'); },
         async getText() { throw new Error('A has no selected source'); },

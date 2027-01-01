@@ -1,7 +1,6 @@
 import { applyManagedMachineEnrollmentPolicies, ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { decodeBase64 } from '@/encryption/base64';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectManagedAgentStartActionInputV1, readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ManagedControllerContextOutputV1Schema,
@@ -69,7 +68,7 @@ export async function completeUiManagedAccountGuest(params: Readonly<{
                 binding: { serverIdentityId: machine.homeId, accountId: account.accountId, authentication,
                     actionId: request.actionId, requestId: retained.requestId, target: { kind: 'machine', machineId: installation.machineId } },
                 machineCustody: { accountMode, installationId: installation.installationId,
-                    installationPublicKey: decodeBase64(installation.installationPublicKey, 'base64url'),
+                    installationMlDsa65PublicKey: installation.installationMlDsa65PublicKey,
                     custodian: { accountId: account.accountId } },
                 ...(requester?.success ? { invocation: requester.data } : {}),
                 managedContinuation, signal }),

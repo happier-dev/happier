@@ -12,18 +12,18 @@ import {
 } from './managedRows';
 
 const managedWakeInstallationSelect = {
-    id: true, accountId: true, installationId: true, installationPublicKey: true, accessClass: true,
+    id: true, accountId: true, installationId: true, installationMlDsa65PublicKey: true, accessClass: true,
     active: true, revokedAt: true, replacedByMachineId: true, kind: true,
 } as const;
 
 type WakeInstallation = Readonly<{
-    id: string; accountId: string; installationId: string | null; installationPublicKey: Uint8Array | null;
+    id: string; accountId: string; installationId: string | null; installationMlDsa65PublicKey: Uint8Array | null;
     accessClass: string; active: boolean; revokedAt: Date | null; replacedByMachineId: string | null; kind: string;
 }>;
 
 export function isOnlineFullWakeInstallation(machine: WakeInstallation, accountId: string): boolean {
     return machine.accountId === accountId && machine.kind === 'persistent' && machine.accessClass === 'full'
-        && !!machine.installationId && !!machine.installationPublicKey
+        && !!machine.installationId && !!machine.installationMlDsa65PublicKey
         && classifyMachineAvailabilityState(machine) === 'available' && !readMachineOnlineAvailabilityDiagnostic(machine, true);
 }
 
@@ -48,7 +48,7 @@ async function readOfflineWakeManagerInTx(tx: Tx, row: StoredManagedMachine, cla
 }
 
 function isOfflineWakeManager(row: StoredManagedMachine, incumbent: ManagedControllerV1,
-    machine: Omit<WakeInstallation, 'accessClass' | 'installationPublicKey'> | null | undefined): boolean {
+    machine: Omit<WakeInstallation, 'accessClass' | 'installationMlDsa65PublicKey'> | null | undefined): boolean {
     return !!machine && machine.accountId === row.custodianAccountId && machine.installationId === incumbent.installationId
         && classifyMachineAvailabilityState(machine) === 'available' && !!readMachineOnlineAvailabilityDiagnostic(machine, true);
 }

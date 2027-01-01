@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomUUID } from "node:crypto";
@@ -67,7 +69,7 @@ import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelopeV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, bindExternalActionExecutionAuthorizationHttpPathV1 } from "@happier-dev/protocol/actions/externalActionApi";
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { projectRequesterAccountActionAuthorization } from "../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection";
@@ -147,7 +149,7 @@ describe("composed saved Workflow start admission", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         await db.machine.update({ where: { id: machineId }, data: {
             active: true, lastActiveAt: new Date(), accessClass: "restricted",
@@ -200,7 +202,7 @@ describe("composed saved Workflow start admission", () => {
         const homeId = await getOrCreateServerIdentityId();
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const xWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const machineDataKey = tweetnacl.randomBytes(32);
         await createTrustedMachineInstallation({ accountId: custodian.id, machineId, installationId, keyPair });
@@ -245,7 +247,7 @@ describe("composed saved Workflow start admission", () => {
             const unsigned = await mint();
             expect(unsigned.json(), unsigned.payload).toMatchObject({ code: 'requester_account_material_unavailable' });
             const payload = { v: 1 as const, homeId, accountId: custodian.id, machineId, installationId,
-                installationEd25519Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
+                installationMlDsa65Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
                 installationXWingPk: Buffer.from(xWing.publicKey).toString('base64url') };
             const installationBinding = await signMachineInstallationBindingV1({ recoverySecret: custodianSecret,
                 randomBytes: tweetnacl.randomBytes, accountMlDsa65Pk: enrollment.binding.mlDsa65Pk, payload });
@@ -319,8 +321,7 @@ describe("composed saved Workflow start admission", () => {
         const machineId = randomUUID();
         const installation = pressed ? await readOrCreateInstallationIdentity() : undefined;
         const installationId = installation?.installationId ?? randomUUID();
-        const keyPair = installation ? tweetnacl.sign.keyPair.fromSecretKey(Buffer.from(installation.privateKey, 'base64url'))
-            : tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture(installation && Uint8Array.from(Buffer.from(installation.privateKey, 'base64url').subarray(0, 32)));
         const installationSeed = (encryptedPressed || 'teamModel' in fixture) && installation
             ? await readOrCreateInstallationXWingSeed(installation) : undefined;
         const installationXWing = installationSeed ? await createXWingDraft11Recipient(installationSeed) : undefined;
@@ -328,7 +329,7 @@ describe("composed saved Workflow start admission", () => {
             ? await signMachineInstallationBindingV1({ recoverySecret: custodianSecret, randomBytes: tweetnacl.randomBytes,
                 accountMlDsa65Pk: custodianEnrollment.binding.mlDsa65Pk,
                 payload: { v: 1, homeId: serverId, accountId: custodian.id, machineId, installationId,
-                    installationEd25519Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
+                    installationMlDsa65Pk: Buffer.from(keyPair.publicKey).toString('base64url'),
                     installationXWingPk: Buffer.from(installationXWing.publicKey).toString('base64url') },
             }) : undefined;
         const projectDirectory = pressed ? harness.baseDir : '/repo';
@@ -900,7 +901,7 @@ describe("composed saved Workflow start admission", () => {
                             actorAccountId: custodian.id, machineId, principal, level: 'view',
                         }))).toMatchObject({ kind: 'saved' });
                     }
-                    const other = { machineId: randomUUID(), installationId: randomUUID(), keyPair: tweetnacl.sign.keyPair() };
+                    const other = { machineId: randomUUID(), installationId: randomUUID(), keyPair: installationKeyPairFixture() };
                     await createTrustedMachineInstallation({ accountId: custodian.id, ...other });
                     const otherBearer = await install({ machineId: other.machineId, installationId: other.installationId });
                     const outsiderClaim = await claim(other, otherBearer);

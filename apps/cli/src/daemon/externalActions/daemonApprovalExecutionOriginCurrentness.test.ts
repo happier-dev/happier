@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import axios from 'axios';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -12,7 +13,6 @@ import {
   SessionAgentSpawnPolicyV1Schema,
   SessionInputAdmissionResultV1Schema,
   sealSessionOwnerMetadataEnvelopeV1,
-  signExternalActionApprovalInputV1,
   ApprovalRequestV2Schema,
   AccountProfileSchema,
   ApprovalExecutionOriginV1Schema,
@@ -307,7 +307,7 @@ describe('daemon approval execution-origin currentness', () => {
     await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
       state: 'paused', checkpointEnvelope: '{}' });
 
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(81));
     const target = { kind: 'machine', machineId } as const;
     const originalActionEnvelope = { v: 1 as const, target, requestId: actionRequestId, input: actionInput };
     const externalAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -365,7 +365,7 @@ describe('daemon approval execution-origin currentness', () => {
   });
 
   it('authenticates the retained publisher identity with the original signed plugin permission request', async () => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(47));
     const actionId = 'plugins.permissions.grants.request';
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const actionArgs = { pluginId: 'acme.voice', capability: 'reviews.comments.write.direct',
@@ -428,7 +428,7 @@ describe('daemon approval execution-origin currentness', () => {
   });
 
   it('replays a guest Archive on the exact placement verified by Home without the guest owner key', async () => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(58));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(58));
     const actionId = 'session.archive';
     const accountId = 'guest-account';
     const machineId = 'lending-machine';
@@ -488,7 +488,7 @@ describe('daemon approval execution-origin currentness', () => {
   ])('replays an approved terminal list from $source (local=$locallyTracked, Home=$homeCurrent, refusal=$authorizationRefusal)', async ({
     source, locallyTracked, homeCurrent, staleReason, authorizationRefusal, keepsApproval,
   }) => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(91));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(91));
     const actionId = 'machines.terminal.list';
     const target = { kind: 'machine' as const, machineId: 'receiver' };
     const actionArgs = { serverId: 'home-1', machineId: target.machineId };
@@ -588,7 +588,7 @@ describe('daemon approval execution-origin currentness', () => {
   it.each((['ui', 'session', 'external'] as const).flatMap(kind => [
     { kind, widening: false }, { kind, widening: true },
   ]))('executes only an admitted signed $kind narrowed process subset (widening: $widening)', async ({ kind, widening }) => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(23));
     const actionId = 'machines.processes.stop' as const;
     const target = { kind: 'session' as const, sessionId: 'session-1' };
     const process = { ref: 'process-one', expect: { level: 'proven' as const,
@@ -682,7 +682,7 @@ describe('daemon approval execution-origin currentness', () => {
       decision: { authority: 'present_user', narrowedInput } });
   });
   it('rechecks signed ordinary Account approval without requiring descriptive PAT fields', async () => {
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(19));
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const actionArgs = { homeId: 'home-1', managedId: 'managed', expectedIntentRevision: 0 };
     const authorization = { v: 1 as const, token: 'ordinary-home-proof', binding: {
@@ -816,7 +816,7 @@ describe('daemon approval execution-origin currentness', () => {
     const actionId = 'artifact.publish_from_file';
     const actionArgs = { path: 'window.png', title: 'Preview' };
     const caller = { kind: 'session' as const, sessionId: 'asker', starterDepth: 0, turnDepth: 0 };
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(59));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(59));
     const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({
       v: 1, caller, sourceTurnId: 'turn', requestId: 'file-ask', callerPermissionMode: null,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
@@ -897,7 +897,7 @@ describe('daemon approval execution-origin currentness', () => {
   });
 
   it('accepts a different current-device routing profile only for the same cryptographic Home identity', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const actionArgs = { sessionId: 'session-1', message: 'approved exact input' };
     const authorization = {
       v: 1 as const,
@@ -984,7 +984,7 @@ describe('daemon approval execution-origin currentness', () => {
   });
 
   it('replays an external approval only through its signed exact input, target, and Home currentness proof', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const actionArgs = { sessionId: 'session-1', message: 'approved exact input' };
     const authorization = {
       v: 1 as const,
@@ -1096,7 +1096,7 @@ describe('daemon approval execution-origin currentness', () => {
   });
 
   it('refuses an approved secret share whose recipients, keys or revision differ from the reviewed ones', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const actionId = 'secrets.shared.grants.set';
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const actionArgs = { resourceId: 'secret-1', expectedRevision: 1, accountGrants: ['approved'], teamGrants: [], groupGrants: [],
@@ -1125,7 +1125,7 @@ describe('daemon approval execution-origin currentness', () => {
   });
 
   it('keeps nested contributed PAT approval replay bound to its signed effect across a plugin update', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const actionArgs = { v: 1, teamId: 'team-1', membershipId: 'membership-1' };
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization = {

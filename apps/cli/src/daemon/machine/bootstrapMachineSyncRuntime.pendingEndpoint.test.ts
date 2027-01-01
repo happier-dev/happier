@@ -1,3 +1,6 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fastify from 'fastify';
@@ -386,7 +389,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
         updateMachineMetadata: async (reduce: Parameters<MachineClient['updateMachineMetadata']>[0]) => {
           metadataEntered = true;
           published = reduce(null);
-          publishedInstallationKey = published.installationPublicKey;
+          publishedInstallationKey = published.installationKeyFingerprint;
           await metadataAck.promise;
           return 'published' as const;
         },
@@ -439,7 +442,8 @@ describe('Pending recovery after Machine endpoint publication', () => {
         expect(running).toBe(pending === 'independent');
         expect(failedActivations).toEqual([]);
         if (pending === 'independent') {
-          await vi.waitFor(() => expect(publishedInstallationKey).toBe(installation.publicKey));
+          await vi.waitFor(() => expect(publishedInstallationKey).toBe(computeMachineInstallationKeyFingerprintV1(
+            decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'))));
         }
         endpointAck.resolve();
         if (pending === 'broker-blocked' && (publicationOutcome === 'published' || publicationOutcome === 'unchanged')) {

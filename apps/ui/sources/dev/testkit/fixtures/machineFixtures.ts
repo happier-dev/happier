@@ -1,7 +1,6 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { FetchedMachineRow } from '@/sync/engine/machines/syncMachines';
 import { AccessibleMachineAccessV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineKeyBasisV1Schema, MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -9,8 +8,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { PluginProjectionV2Schema, type PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { MachineAgentInventoryItemSchema, type CapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { BugReportMachineDiagnosticsSnapshot } from '@happier-dev/protocol/diagnostics/bugReportMachineDiagnostics';
@@ -27,21 +25,21 @@ export function createAnsweredMachineFixture(overrides: Parameters<typeof create
 }
 
 /** The X-Wing key a Home names beside this computer's Ed25519 key. */
-export function installationXWingPublicKeyAnswer(installationPublicKey: string | null | undefined) {
-    const key = readMachineInstallationPublicKey(installationPublicKey);
-    return key ? { installationXWingPublicKey: encodeBase64(installationXWingPublicKeyFixture(key), 'base64url') } : {};
+export function installationXWingPublicKeyAnswer(installationMlDsa65PublicKey: string | null | undefined) {
+    return installationMlDsa65PublicKey ? { installationXWingPublicKey:
+        encodeBase64(installationXWingPublicKeyFixture(decodeBase64(installationMlDsa65PublicKey, 'base64url')), 'base64url') } : {};
 }
 
 /** The published row of the person's own computer, whose keys their Account confirmed. */
 export async function createOwnMachineRowFixture(input: Readonly<{ homeId: string; accountId: string; contentRoot: Uint8Array; machineId: string; fill: number }>) {
     const { homeId, accountId, contentRoot, machineId, fill } = input;
     const installationId = `installation-${machineId}`;
-    const installationPublicKey = deriveEd25519KeyPair(new Uint8Array(32).fill(fill)).publicKey;
+    const installationMlDsa65PublicKey = installationKeyPairFixture(new Uint8Array(32).fill(fill)).publicKey;
     const { publicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(fill));
     const installationXWingPublicKey = encodeBase64(publicKey, 'base64url');
-    return { ...createPlainMachineRowFixture({ id: machineId, accountId }), installationId, installationPublicKey: encodeBase64(installationPublicKey), installationXWingPublicKey,
+    return { ...createPlainMachineRowFixture({ id: machineId, accountId }), installationId, installationMlDsa65PublicKey: encodeBase64(installationMlDsa65PublicKey, 'base64url'), installationXWingPublicKey,
         installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: length => new Uint8Array(length).fill(fill),
-            target: { homeId, accountId, machineId, installationId, installationPublicKey, installationXWingPublicKey: publicKey } }) };
+            target: { homeId, accountId, machineId, installationId, installationMlDsa65PublicKey, installationXWingPublicKey: publicKey } }) };
 }
 
 /** The Home's Machine reads for those rows. Its list leaves out the keys, which only a read of chosen Machines carries. */
@@ -129,8 +127,6 @@ export function createMachineMetadataFixture(overrides: Partial<NonNullable<Mach
         happyCliVersion: '0.0.0-test',
         happyHomeDir: '/Users/tester/.happy-dev',
         homeDir: '/Users/tester',
-        // A computer names both of its keys together.
-        ...(overrides.installationPublicKey ? machineMetadataKeysFixture(overrides.installationPublicKey) : {}),
         ...overrides,
     };
 }
@@ -184,8 +180,8 @@ export function createPlainMachineRowFixture(input: Readonly<{ id: string; accou
             ? { operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision } : {}),
         revokedAt: null, replacedByMachineId: null,
         installationId: machine.installationId === undefined ? 'test-installation' : machine.installationId,
-        ...(machine.installationPublicKey === undefined ? {} : { installationPublicKey: machine.installationPublicKey,
-            ...installationXWingPublicKeyAnswer(machine.installationPublicKey) }),
+        ...(machine.installationMlDsa65PublicKey === undefined ? {} : { installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey,
+            ...installationXWingPublicKeyAnswer(machine.installationMlDsa65PublicKey) }),
         ...(machine.accessClass === undefined ? {} : { accessClass: machine.accessClass }),
         access: AccessibleMachineAccessV1Schema.parse(machine.access ?? { custodian: { accountId: input.accountId, displayName: 'Test Account' },
             role: 'manage', resourceMode: 'plain', accessState: 'ready' }),
@@ -202,7 +198,7 @@ export function createHydratedPlainMachineFixture(input: Readonly<{ id: string; 
     const machine = createMachineFixture({ ...input.machine, id: input.id });
     const row = createPlainMachineRowFixture({ id: input.id, accountId: input.accountId, machine });
     return { ...machine, storageMode: 'plain', dataEncryptionKey: row.dataEncryptionKey, access: row.access,
-        installationId: row.installationId, installationPublicKey: row.installationPublicKey };
+        installationId: row.installationId, installationMlDsa65PublicKey: row.installationMlDsa65PublicKey };
 }
 
 /** Ready Plain recipient wire: no opening key; the custodian's write basis stays explicit. */

@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -73,7 +73,7 @@ describe('deployment maintenanceWindowV1 admission', () => {
         if (!source.ok) throw new Error(source.error);
 
         const createMachine = async (host: string) => {
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machineId = crypto.randomUUID();
             const installationId = crypto.randomUUID();
             await db.machine.create({
@@ -81,7 +81,7 @@ describe('deployment maintenanceWindowV1 admission', () => {
                     id: machineId,
                     accountId: owner.id,
                     installationId,
-                    installationPublicKey: new Uint8Array(keys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                     metadata: encodePlainMachineStoredContent({
                         host,
                         platform: 'linux',

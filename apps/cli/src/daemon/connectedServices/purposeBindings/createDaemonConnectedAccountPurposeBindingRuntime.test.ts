@@ -538,7 +538,7 @@ it.each(['account', 'group'] as const)('projects real %s reauthentication throug
       activationId: '00000000-0000-4000-8000-000000000010', launchManifestCommitment: 'A'.repeat(43),
       resourceId: selection.resourceId, agentTargetKey: application.agentTargetKey, protocol: application.protocol, modelId: 'gpt-5.5',
       initiator: { installationId: 'runner-installation', endpointId }, target: { machineId: worker.machineId, endpointId: 'b'.repeat(64) },
-      installationSignature: 'A'.repeat(86) }),
+      installationSignature: 'A'.repeat(4_412) }),
   });
   try {
     const response = await services.projectModels(request);

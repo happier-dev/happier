@@ -1,8 +1,8 @@
 import {
     RunnerEndpointProjectionRequestV1Schema,
-    verifyRunnerEndpointProjectionProofV1,
     type RunnerEndpointProjectionResponseV1,
 } from "@happier-dev/protocol/ephemeralRunner/endpointProjection";
+import { verifyRunnerEndpointProjectionProofV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import { RunnerClaimV1Schema } from "@happier-dev/protocol/ephemeralRunner/endpoint";
 import { RunnerActivationReviewV1Schema } from "@happier-dev/protocol/ephemeralRunner/review";
 
@@ -70,7 +70,7 @@ export function verifyRunnerEndpointProjectionProofAgainstRow(row: RunnerEndpoin
         const verified = verifyRunnerEndpointProjectionProofV1({
             request,
             expectedPayload,
-            installationPublicKey: claim.data.payload.installation.publicKey,
+            installationMlDsa65PublicKey: claim.data.payload.installation.mlDsa65PublicKey,
         });
         if (verified !== null) return verified;
     }

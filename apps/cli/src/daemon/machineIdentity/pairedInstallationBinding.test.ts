@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -67,7 +68,7 @@ describe('paired installation binding', () => {
         expect(await paired.recordPairedInstallationBinding({ binding, token: jwt('account-1'), homeServerIdentityId: HOME_ID })).toBe(true);
         const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-1' });
         expect(machineId).toBe(binding!.machineId);
-        const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token: jwt('account-1') });
+        const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ row: null, machineId, token: jwt('account-1') });
         expect(identity.installationBinding).toEqual(binding);
         expect(identity.installationXWingPublicKey).toBe(binding!.installationXWingPk);
     });
@@ -100,7 +101,7 @@ describe('paired installation binding', () => {
         expect(await paired.recordPairedInstallationBinding({ binding, token, homeServerIdentityId: HOME_ID })).toBe(true);
         const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-earlier' });
         expect(machineId).toBe(binding?.machineId);
-        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toEqual(binding);
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ row: null, machineId, token })).installationBinding).toEqual(binding);
         expect(await store.readMachineRegistration()).toMatchObject({ machineIdByAccountId: { 'account-current': 'machine-current' } });
     });
 
@@ -116,7 +117,7 @@ describe('paired installation binding', () => {
             binding: { ...binding, installationId: 'installation-elsewhere' }, token: jwt('account-1'), homeServerIdentityId: HOME_ID,
         })).toBe(false);
         const { machineId } = await store.ensureLocalMachineId({ accountId: 'account-1' });
-        const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token: jwt('account-1') });
+        const identity = await registrationIdentity.resolveMachineRegistrationIdentity({ row: null, machineId, token: jwt('account-1') });
         expect(identity.installationBinding).toBeUndefined();
     });
 
@@ -181,7 +182,7 @@ describe('paired installation binding', () => {
         const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
         const { readInstallationXWingPublicKey } = await import('@/daemon/identity/readInstallationXWingPublicKey');
         const installation = await readOrCreateInstallationIdentity();
-        const installationPublicFacts = { installationEd25519Pk: installation.publicKey,
+        const installationPublicFacts = { installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
             installationXWingPk: await readInstallationXWingPublicKey(installation) };
         const scope = { v: 1 as const, homeId: HOME_ID, machineId, installationId: installation.installationId,
             managedEnrollment: { managedId: 'managed-1', requestId: 'run-1' } };
@@ -214,10 +215,10 @@ describe('paired installation binding', () => {
         const binding = await approve(candidate, pairingSecret, terminalPublicKey, accountId);
         await paired.recordPairedInstallationBinding({ binding, token, homeServerIdentityId: HOME_ID });
         const { machineId } = await store.ensureLocalMachineId({ accountId });
-        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toEqual(binding);
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ row: null, machineId, token })).installationBinding).toEqual(binding);
 
         await paired.recordPairedInstallationBinding({ binding: undefined, token, homeServerIdentityId: HOME_ID });
 
-        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ machineId, token })).installationBinding).toBeUndefined();
+        expect((await registrationIdentity.resolveMachineRegistrationIdentity({ row: null, machineId, token })).installationBinding).toBeUndefined();
     });
 });

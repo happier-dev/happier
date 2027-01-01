@@ -19,7 +19,7 @@ const sealManifest = (value: unknown) => sealRunnerPacketV1({ packet: 'launch-ma
   randomBytes: (length) => new Uint8Array(length).fill(7) });
 const displayFacts = { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Platform' } } as const;
 const endpointFactsProof = {
-  installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),
+  installationSignature: encodeBase64(new Uint8Array(3_309).fill(9), 'base64url'),
 };
 const authoringCommitment = encodeBase64(new Uint8Array(32).fill(3), 'base64url');
 const credentialSelectionBinding = {
@@ -503,7 +503,7 @@ describe('ephemeral Runner HTTP control client', () => {
     const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const staleEndpointFactsProof = {
-      installationSignature: encodeBase64(new Uint8Array(64).fill(11), 'base64url'),
+      installationSignature: encodeBase64(new Uint8Array(3_309).fill(11), 'base64url'),
     };
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',

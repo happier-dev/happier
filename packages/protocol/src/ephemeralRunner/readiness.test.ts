@@ -1,9 +1,10 @@
+import { signRunnerBrokerReadinessRequestV1 } from './runnerStatements.js';
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signMachineInstallationProof } from '../machines/identity/installationProof.js';
 import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '../crypto/base64.js';
-import { signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
-import { signRunnerBrokerReadinessRequestV1 } from '../teams/credentials/readinessV1.js';
 import { signRunnerClaimV1 } from './endpoint.js';
 import { RunnerReadinessPayloadV1Schema } from './readiness.js';
 
@@ -13,7 +14,7 @@ const commitment = encodeBase64(new Uint8Array(32).fill(4), 'base64url');
 
 function fixture() {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
-  const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
+  const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(2));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000013',
     homeServerIdentityId: 'srv_runner_readiness_13',
@@ -43,7 +44,7 @@ function fixture() {
     binding,
     installation: {
       installationId: 'installation-13',
-      publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'),
       installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
         payload: {

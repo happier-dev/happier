@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomBytes } from 'node:crypto';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { writeFile } from 'node:fs/promises';
@@ -33,7 +35,6 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { ApiClient } from '@/api/api';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -187,12 +188,12 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
   const guestFolder = { serverId, id: 'workspace', machineId: 'machine', rootPath, projectKey: 'project', createdAtMs: 1 };
   const otherFolder = { ...guestFolder, id: 'another-workspace', projectKey: 'another-project', rootPath: otherRoot };
   const keptStart = encryptedGuest ? await (async () => {
-    const { installationId, publicKey } = h.f.installation;
+    const { installationId } = h.f.installation;
     const installationXWingPk = await readInstallationXWingPublicKey(h.f.installation);
     const dataKey = randomBytes(32);
     const machineEnvelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey, randomBytes,
       installation: { homeId, accountId: custodianAccountId, machineId: 'machine', installationId,
-        installationEd25519Pk: publicKey, installationXWingPk },
+        installationMlDsa65Pk: installationMlDsa65PublicKey, installationXWingPk },
       scope: { purpose: 'session', sessionId: h.sessionId } });
     if (!machineEnvelope) throw new Error('The guest device could not seal the Session key');
     const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
@@ -261,7 +262,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
       && args[1] && typeof args[1] === 'object') phases.push(args[1]);
   });
   let artifact: { id: string } & Record<string, unknown> | undefined;
-  const installationPublicKey = Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64');
+  const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const url = new URL(String(args[0]));
     const path = url.pathname;
@@ -275,7 +276,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     if (path === '/v1/machines') {
       const response = await homeRead('https://session-home.test/v1/machines/machine', args[1]);
       return { status: 200, data: [{ ...response.data.machine, active: true,
-        installationPublicKey }] };
+        installationMlDsa65PublicKey }] };
     }
     if (keptStart && path === `/v2/sessions/${h.sessionId}`
       && args[1]?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'home-signed-spawn') {
@@ -290,7 +291,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
       session: { ...response.data.session, metadata: JSON.stringify({ ...JSON.parse(response.data.session.metadata), permissionMode: 'default' }) } } };
     if (new URL(String(args[0])).pathname === '/v1/machines/machine') return { ...response, data: {
       ...response.data, machine: { ...response.data.machine, kind: 'persistent', active: true, revokedAt: null,
-        replacedByMachineId: null, installationPublicKey } } };
+        replacedByMachineId: null, installationMlDsa65PublicKey } } };
     return response;
   });
   vi.mocked(axios.post).mockImplementation(async (...args) => {
@@ -373,7 +374,7 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     if (actionId === 'localServices.launcher.start') {
     if (!request.sessionActionOrigin || !request.sessionActionSource || !request.installationProof) throw new Error('Missing Agent Session root proof');
     expect(request.sessionActionOrigin.caller).toMatchObject({ kind: 'session', sessionId: h.sessionId });
-    expect(verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof: request.installationProof,
+    expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof: request.installationProof,
       payload: { version: 1, accountId: 'requester', ...request.sessionActionSource,
         externalActionOrigin: { homeId, actionId: 'localServices.launcher.start', requestId: request.envelope.requestId!,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: request.sessionActionOrigin } } })).toBe(true);
@@ -382,9 +383,9 @@ it.each(['declared Service', 'owner with portable Home Start approval', 'guest d
     const sync = request.envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, request.envelope.input)
       : request.envelope.workspaceSyncAdmission;
     const installationRecipient = portableGuestStart && actionId === 'approval.request.decide' ? await (async () => {
-      const { installationId, publicKey } = h.f.installation;
+      const { installationId } = h.f.installation;
       const installationXWingPublicKey = await readInstallationXWingPublicKey(h.f.installation);
-      return { installationId, installationPublicKey: publicKey, installationXWingPublicKey };
+      return { installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(h.f.installation), installationXWingPublicKey };
     })() : undefined;
     return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'project-agent-root',
       ...(installationRecipient ? { installationRecipient } : {}), binding: {

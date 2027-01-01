@@ -240,7 +240,7 @@ async function withGuestRun(homeNames: keyof typeof secrets, run: (f: Awaited<Re
     const installationBinding = await signMachineInstallationBindingV1({
       recoverySecret: new Uint8Array(32).fill(72), accountMlDsa65Pk: signedXWingRecipient.binding.mlDsa65Pk, randomBytes,
       payload: { v: 1, homeId, accountId: 'alice', machineId, installationId: installed.installationId,
-        installationEd25519Pk: installed.installationEd25519Pk, installationXWingPk: installed.installationXWingPk },
+        installationMlDsa65Pk: installed.installationMlDsa65Pk, installationXWingPk: installed.installationXWingPk },
     });
     if (!installationBinding) throw new Error('Expected the Restricted installation’s signed pairing');
     await installed.install({ binding: installationBinding, token: token('alice'),
@@ -257,7 +257,7 @@ const pickPool = (groupId: string) => ({ v: 2 as const, bindingsByServiceId: {
   'happier.agent.claude/anthropic': { source: 'connected' as const, selection: 'group' as const, groupId } } });
 
 async function createFixture(homeNames: keyof typeof secrets,
-  installed: Readonly<{ installationId: string; installationEd25519Pk: string; installationXWingPk: string }>,
+  installed: Readonly<{ installationId: string; installationMlDsa65Pk: string; installationXWingPk: string }>,
   pairing?: Required<Pick<NonNullable<z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>['installationRecipient']>,
     'installationBinding' | 'custodianRecipient'>>) {
   const installation = await readOrCreateInstallationIdentity();
@@ -312,7 +312,7 @@ async function createFixture(homeNames: keyof typeof secrets,
         restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
         ...(home.sealsRequesterSignIn ? { sealsRequesterSignIn: true } : {}),
         ...(body.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: { ...body.enrolledWorkflowRunStep, pressed: true } } : {}),
-      }, installationRecipient: { installationId: installed.installationId, installationPublicKey: installed.installationEd25519Pk,
+      }, installationRecipient: { installationId: installed.installationId, installationMlDsa65PublicKey: installed.installationMlDsa65Pk,
         installationXWingPublicKey: home.installationXWingPk, accessClass: pairing ? 'restricted' : 'full', ...pairing } }) };
     }
     if (path === '/v1/sessions') {
@@ -2492,21 +2492,21 @@ describe('prepareHeldWorkflowSessionStart', () => {
         answerHome('/v4/connect/qualified/credential', { body: credentialRecord });
         const installationId = f.installation.installationId;
         const target = { kind: 'machine' as const, machineId };
-        const custody = { accountMode: 'e2ee' as const, installationId, installationPublicKey: decodeBase64(f.installed.installationEd25519Pk, 'base64url'),
+        const custody = { accountMode: 'e2ee' as const, installationId, installationMlDsa65PublicKey: decodeBase64(f.installed.installationMlDsa65Pk, 'base64url'),
           custodian: { accountId: 'alice', displayName: 'Alice' }, accessClass: 'restricted' as const, sessionStart: 'scoped' as const };
         const machineAdmission = f.admission;
         const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
         const actionPath = `/v1/actions/${actionId}`;
         const binding = { actionId, requestId: runId, accountId: 'bob', serverIdentityId: homeId, target, authentication: { kind: 'account' as const, tokenEpoch: 0 } };
         answerHome(`/v1/machines/${machineId}`, { body: { machine: { id: machineId, managedMachineRef: null, active: true,
-          accessClass: 'restricted', installationPublicKey: encodeBase64(custody.installationPublicKey), kind: 'persistent', storageMode: 'plain', metadata: null, daemonState: null,
+          accessClass: 'restricted', installationMlDsa65PublicKey: encodeBase64(custody.installationMlDsa65PublicKey, 'base64url'), kind: 'persistent', storageMode: 'plain', metadata: null, daemonState: null,
           installationId, revokedAt: null, replacedByMachineId: null, access: { role: 'use', resourceMode: 'plain',
             custodian: custody.custodian, accessState: 'ready', sessionStart: 'scoped', effectiveAccessClass: 'restricted' } } } });
         answerHome(bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: raw => {
           const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
           return { body: ExternalActionExecutionAuthorizationV1Schema.parse({
             v: 1, token: 'home-signed-workflow', installationRecipient: { installationId,
-              installationPublicKey: f.installed.installationEd25519Pk, installationXWingPublicKey: f.installed.installationXWingPk,
+              installationMlDsa65PublicKey: f.installed.installationMlDsa65Pk, installationXWingPublicKey: f.installed.installationXWingPk,
               accessClass: 'restricted', ...f.pairing },
             binding: { ...binding, machineId, installationId, custodianAccountId: 'alice', admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
               restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,

@@ -223,7 +223,7 @@ describe('mounted provisioner repair', () => {
                     status: 'unavailable', repairAction: { action, input: repairInput } }] } }) : createMachineProvisionerOptionsFixture(),
         });
         // Keep the declared controller capabilities and the carrier's actual installation key together.
-        const installedMachineRow = { ...machineRow, installationPublicKey: repairBoundary.machine.installationPublicKey };
+        const installedMachineRow = { ...machineRow, installationMlDsa65PublicKey: repairBoundary.machine.installationMlDsa65PublicKey };
         harness.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === installedMachineRow.id ? installedMachineRow : null).json(),
         }) });

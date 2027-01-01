@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { beforeEach, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -27,7 +29,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORI
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema, parseExternalActionDaemonDispatchResult,
   projectExternalActionApprovalDecisionAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration } from '@/configuration';
@@ -333,7 +335,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
       const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
       const installation = await readOrCreateInstallationIdentity();
       const privateKey = decodeBase64(installation.privateKey, 'base64url');
-      const publicKey = decodeBase64(installation.publicKey, 'base64url');
+      const publicKey = decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url');
       const currentnessChannel = await createRequesterCurrentnessSocketHarness();
       onTestFinished(() => currentnessChannel.close());
       const settings = AccountSettingsSchema.parse({});
@@ -637,7 +639,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
         http.push(`GET ${path}`);
         if (path === '/v1/machines/origin-machine') return { status: 200, data: { machine: {
           id: 'origin-machine', kind: 'persistent', active: true, installationId: installation.installationId,
-          installationPublicKey: encodeBase64(publicKey, 'base64'),
+          installationMlDsa65PublicKey: encodeBase64(publicKey, 'base64url'),
           revokedAt: null, replacedByMachineId: null, storageMode: 'plain',
           access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
             resourceMode: 'plain', accessState: 'ready' },

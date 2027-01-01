@@ -1,3 +1,5 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import type { CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { join } from 'node:path';
@@ -1210,7 +1212,7 @@ export async function composeInstalledBindTargetTransport(
       ...(sourceExecution ? { workspaceSyncSourceExecution: sourceExecution } : {}),
       ...(seed ? { workspaceSyncSeedRouting: seed } : b ? { workspaceSyncSourceWriterTargetRouting: b } : {}), ...(source ? { workspaceSyncSourceRouting: source } : {}),
       ...(target ? { workspaceSyncTargetRouting: target } : {}) };
-    expect(identity.verifyMachineInstallationProof({ publicKey: signer.publicKey,
+    expect(verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(signer),
       proof: identity.MachineInstallationProofV1Schema.parse(raw.proof), payload: { version: 1,
         machineId: signerMachineId, installationId: signer.installationId, accountId, rpcAdmission: purpose } })).toBe(true);
     if (b?.target.phase === 'release' && original && options.isRequesterAccessCurrent?.() === false) {
@@ -1218,9 +1220,9 @@ export async function composeInstalledBindTargetTransport(
     }
     const destinationMachineId = String(raw.method).slice(0, String(raw.method).indexOf(':'));
     const destination = installedAt(destinationMachineId);
-    const { installationPublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(destination, destination.installationId);
+    const { installationMlDsa65PublicKey: _publicKey, ...destinationRecipient } = installationKeysAnswerFixture(destination, destination.installationId);
     return { status: 200, data: { v: 1, ok: true, ...(b && (b.target.phase !== 'release' || signedPhase) ? { destinationInstallation: {
-      machineId: destinationMachineId, installationId: destination.installationId, installationPublicKey: destination.publicKey },
+      machineId: destinationMachineId, installationId: destination.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(destination) },
       destinationRecipient } : {}) } };
   };
   const managers = new Map(ids.map(machineId => {
@@ -1271,13 +1273,13 @@ export async function composeInstalledBindTargetTransport(
         if (!('requestId' in raw) || typeof raw.requestId !== 'string') throw new Error('Signed TARGET carrier lacks its request identity');
         if (!('externalActionExecution' in raw)) throw new Error('Effectful target transport did not sign its original Root');
         const signed = actions.ExternalActionMachineRpcExecutionV1Schema.parse(raw.externalActionExecution);
-        const { verifyExternalActionMachineRpcRequestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+        const { verifyExternalActionMachineRpcRequestV1 } = await import('@happier-dev/protocol/actions/externalActionMachineSignature');
         expect(signed).toMatchObject({ authorization: root, installationId: installedAt(machineId).installationId });
         expect(verifyExternalActionMachineRpcRequestV1({ authorizationToken: root.token, effectActionId: signed.effectActionId,
           target: signed.target, installationId: signed.installationId, event: socketSchemas.SOCKET_RPC_EVENTS.CALL,
           method: raw.method, requestId: raw.requestId, params: raw.params, requesterAccountContext: signed.authorization.requesterAccountContext,
           ...(seed ? { workspaceSyncSeedRouting: seed } : { workspaceSyncSourceWriterTargetRouting: b }),
-          publicKey: new Uint8Array(Buffer.from(installedAt(machineId).publicKey, 'base64url')),
+          publicKey: new Uint8Array(Buffer.from(readInstallationMlDsa65PublicKey(installedAt(machineId)), 'base64url')),
           signature: signed.machineSignature })).toBe(true);
       } else expect(raw).not.toHaveProperty('externalActionExecution');
       const destinationMachineId = raw.method.slice(0, raw.method.indexOf(':'));

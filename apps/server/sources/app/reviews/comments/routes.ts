@@ -10,8 +10,8 @@ import { ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV
 import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentMutationBatchRequestV1Schema, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readReviewCommentPreparationReceipt } from "./mutations";
-import tweetnacl from "tweetnacl";
 
 import {
     createReviewCommentOperations,
@@ -232,25 +232,14 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
         || machine.revokedAt
         || machine.replacedByMachineId
         || machine.installationId !== proof.installationId
-        || !machine.installationPublicKey
+        || !machine.installationMlDsa65PublicKey
     ) {
         throw new ReviewCommentOperationError(
             "review_comment_permission_denied",
             "Review-comment plugin principal proof machine is not trusted",
         );
     }
-    const publicKey = new Uint8Array(machine.installationPublicKey);
-    const signature = Buffer.from(proof.signatureBase64Url, "base64url");
-    if (
-        publicKey.length !== tweetnacl.sign.publicKeyLength
-        || signature.length !== tweetnacl.sign.signatureLength
-    ) {
-        throw new ReviewCommentOperationError(
-            "review_comment_permission_denied",
-            "Review-comment plugin principal proof signature is invalid",
-        );
-    }
-    const verified = tweetnacl.sign.detached.verify(
+    const verified = verifyMachineInstallationStatement(
         createReviewCommentPrincipalSigningInputV1({
             actor: params.headerPrincipal.actor,
             ...(currentIntent ? { currentIntent } : {}),
@@ -267,8 +256,8 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
                 bodySha256Base64Url: proof.bodySha256Base64Url,
             },
         }),
-        new Uint8Array(signature),
-        publicKey,
+        proof.signatureBase64Url,
+        machine.installationMlDsa65PublicKey,
     );
     if (!verified) {
         throw new ReviewCommentOperationError(

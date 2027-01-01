@@ -613,7 +613,7 @@ describe('Team credential Provider broker HTTP routes', () => {
                     authoringCommitment: Buffer.alloc(32, 11).toString('base64url'),
                     launchManifestCommitment: Buffer.alloc(32, 13).toString('base64url'),
                     endpointFactsProof: {
-                        installationSignature: Buffer.alloc(64, 15).toString('base64url'),
+                        installationSignature: Buffer.alloc(3_309, 15).toString('base64url'),
                     },
                     agentTargetKey: application.agentTargetKey,
                     machineContentKeyBinding: null,

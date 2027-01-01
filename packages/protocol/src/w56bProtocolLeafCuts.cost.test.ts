@@ -1,3 +1,4 @@
+import { verifyRunnerClaimV1 } from './ephemeralRunner/runnerStatements.js';
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -6,8 +7,8 @@ import tweetnacl from "tweetnacl";
 import { describe, expect, it } from "vitest";
 import { encodeBase64 } from "./crypto/base64.js";
 import { createCanonicalJsonSigningInput } from "./crypto/canonicalJson.js";
-import { signMachineInstallationProof } from "./machines/identity/installationIdentity.js";
-import { verifyRunnerClaimV1 } from "./ephemeralRunner/endpoint.js";
+import { installationKeyPairFixture } from "./machines/identity/installationRecipientV1.testkit.js";
+import { signMachineInstallationProof } from "./machines/identity/installationProof.js";
 import { completeActionResult, completeExecutionRunServiceActionResult, settleActionOutput } from "./actions/executor/resultProjection.js";
 import { PluginDomainChangeEntrySchema, buildPluginDomainAccountChangeEntityId } from "./changes/pluginDomain.js";
 import { resolveSessionPersonalAttentionV1 } from "./sessions/personal/attention.js";
@@ -121,7 +122,7 @@ describe("W56-B protocol leaf-cut module-graph cost contracts", () => {
 
     // Runtime parity: verifyRunnerClaimV1 accepts valid proof and rejects forged machineId
     const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
-    const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installationKey = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const binding = {
       activationId: "00000000-0000-4000-8000-000000000002",
       homeServerIdentityId: "srv_w56b_test",
@@ -142,7 +143,7 @@ describe("W56-B protocol leaf-cut module-graph cost contracts", () => {
       binding,
       installation: {
         installationId: "inst_w56b",
-        publicKey: encodeBase64(installationKey.publicKey, "base64url"),
+        publicKey: encodeBase64(installationKey.ed25519PublicKey, "base64url"), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, "base64url"),
         installationXWingPublicKey: runnerXWingPublicKey,
         proof: signMachineInstallationProof({
           payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: "inst_w56b", machineId: binding.machineId, accountId: binding.creatorAccountId },

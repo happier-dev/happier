@@ -1,9 +1,8 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
-import nacl from 'tweetnacl';
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { db } from '@/storage/db';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -19,10 +18,10 @@ export async function exerciseManagedSessionBirth(options: Readonly<{
     const outsider = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
         installationId: randomUUID(), metadata: '{}' } });
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const guestInstallationId = randomUUID();
     const guest = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}',
-        installationId: guestInstallationId, installationPublicKey: Buffer.from(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+        installationId: guestInstallationId, installationMlDsa65PublicKey: Buffer.from(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
     const homeId = await getOrCreateServerIdentityId();
     const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id,
         name: 'Managed Session fixture', setup: { scripts: [{ body: 'echo setup' }] } } });

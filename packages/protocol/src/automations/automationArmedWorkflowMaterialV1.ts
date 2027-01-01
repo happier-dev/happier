@@ -17,12 +17,12 @@ import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
 import { BrokerRunCredentialGrantV1Schema, type BrokerRunCredentialGrantV1, type BrokerRunCredentialRefreshV1 } from '../broker/brokerMachineCredentialV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1, deriveKey } from '../crypto/keyDerivation.js';
+import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1, deriveKey, deriveMachineInstallationMlDsa65Seed } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import type { RequesterAccountKeyProofV1 } from '../crypto/accountKeyProofCreationV1.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
-import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
+import { ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { AutomationArmingResourceV1Schema, RestrictedArmingDelegationV1Schema,
@@ -671,7 +671,7 @@ export async function verifyArmedWorkflowProjectFilesCopySourceV1(input: Readonl
   const sourceRecipient = input.arm.launchFacts.projectFilesCopySourceRecipient;
   if (!sourceRecipient || sourceRecipient.machineId !== expected.sourceRecipient.machineId
     || sourceRecipient.installationId !== expected.sourceRecipient.installationId
-    || sourceRecipient.installationPublicKey !== expected.sourceRecipient.installationPublicKey
+    || sourceRecipient.installationMlDsa65PublicKey !== expected.sourceRecipient.installationMlDsa65PublicKey
     || sourceRecipient.installationXWingPublicKey !== expected.sourceRecipient.installationXWingPublicKey
     || operand.input.serverId !== expected.homeId || operand.input.machineId !== expected.sourceRecipient.machineId
     || operand.input.source.kind !== 'folder' || operand.input.materialization.kind !== 'attach' || operand.input.cloneSource !== undefined
@@ -689,7 +689,7 @@ export async function verifyArmedWorkflowProjectFilesCopySourceV1(input: Readonl
     binding: input.binding,
     expected: { v: 1, homeId: delegated.scope.homeId, accountId: delegated.scope.accountId,
       machineId: delegated.scope.machineId, installationId: delegated.scope.installationId,
-      installationEd25519Pk: delegated.scope.installationEd25519Pk, installationXWingPk: delegated.scope.installationXWingPk },
+      installationMlDsa65Pk: delegated.scope.installationMlDsa65Pk, installationXWingPk: delegated.scope.installationXWingPk },
     accountMlDsa65Pk: input.accountMlDsa65Pk, delegated,
   });
   if (!verified || verified.v !== 2) return { kind: 'refused', reason: 'receiver_binding_invalid' };
@@ -830,7 +830,8 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
   grant: AccountArmedWorkflowGrantV1;
   presetId: string;
   installation: MachineInstallationBindingPayloadV1;
-  installationEd25519SecretKey: Uint8Array;
+  /** The whole secret the computer stores. */
+  installationSecretKey: Uint8Array;
   installationXWingSeed: Uint8Array;
   /** Verified current requester proof from the private enrollment fence. */
   requesterBinding: AccountPqCurrentBindingProof;
@@ -841,14 +842,17 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
     delegateSigningSeed: Uint8Array;
     trigger: Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>> }>) => Promise<T>;
 }>): Promise<T | null> {
-  const { grant, installation, requesterBinding, installationEd25519SecretKey } = input;
+  const { grant, installation, requesterBinding, installationSecretKey } = input;
   if (grant.issuerMode !== undefined || installation.homeId !== grant.homeId || requesterBinding.binding.accountId !== grant.accountId
     || requesterBinding.binding.homeId !== grant.homeId
     || computeAccountPqBindingDigestV1(requesterBinding) !== grant.recipientBindingDigest
-    || installationEd25519SecretKey.length !== ED25519_SECRET_KEY_BYTES) return null;
-  const localSigner = deriveEd25519KeyPair(installationEd25519SecretKey.subarray(0, ED25519_SECRET_KEY_BYTES / 2));
-  localSigner.secretKey.fill(0);
-  if (encodeBase64(localSigner.publicKey, 'base64url') !== installation.installationEd25519Pk) return null;
+    || installationSecretKey.length !== ED25519_SECRET_KEY_BYTES) return null;
+  const signingSeed = deriveMachineInstallationMlDsa65Seed(installationSecretKey);
+  try {
+    if (encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') !== installation.installationMlDsa65Pk) return null;
+  } finally {
+    signingSeed.fill(0);
+  }
   const delegation = await readTeamControllerArmingDelegationV1({ grant, presetId: input.presetId,
     machineId: installation.machineId, installationId: installation.installationId,
     accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk });
@@ -870,7 +874,7 @@ export async function openTeamControllerArmedWorkflowGrantV1<T>(input: Readonly<
   }
   if (!material || material.scopedPreset !== undefined) return null;
   const delegateSigningSeed = await readTeamControllerArmingSigningSeedV1({ delegation,
-    installationId: installation.installationId, installationSecretKey: installationEd25519SecretKey });
+    installationId: installation.installationId, installationSecretKey });
   if (!delegateSigningSeed) return null;
   try {
     return await input.use({ material, delegation, delegateSigningSeed, trigger });
@@ -1086,7 +1090,7 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
 export async function sealRestrictedWorkflowRunDeliveryV1(input: Omit<Parameters<typeof signHostedRestrictedRunGrantOriginV2>[0],
   'sealedContent'> & Readonly<{ claim: Omit<RestrictedWorkflowFirstStart, 'brokerRefresh'>; brokerRefresh?: BrokerRunCredentialGrantV1 }>): Promise<HostedRestrictedRunDeliveryV2 | null> {
   const { claim, brokerRefresh, ...signer } = input;
-  const { installationEd25519Pk: _ed25519, installationXWingPk, ...scope } = signer.scope;
+  const { installationMlDsa65Pk: _signingKey, installationXWingPk, ...scope } = signer.scope;
   const plaintext = new TextEncoder().encode(JSON.stringify(scopedClaimPlaintextSchema.parse({
     ...claim, brokerRefresh, runDataKey: encodeBase64(claim.runDataKey),
   })));

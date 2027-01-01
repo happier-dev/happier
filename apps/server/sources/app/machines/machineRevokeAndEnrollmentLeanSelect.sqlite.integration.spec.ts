@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     encodePlainMachineStoredContent,
@@ -124,7 +124,7 @@ describe('revokeMachineInTx and linkManagedEnrollmentInTx lean selects (SQLite i
         accountId: string,
         options: Readonly<{ plainDataKey?: boolean; active?: boolean }> = {},
     ) {
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const metadata = encodePlainMachineStoredContent(
             MachinePublishedMetadataV1Schema.parse({
                 host: 'LeanRevokeEnrollHost',
@@ -150,7 +150,7 @@ describe('revokeMachineInTx and linkManagedEnrollmentInTx lean selects (SQLite i
                     : privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
                 active: options.active ?? true,
                 installationId: randomUUID(),
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 pluginMaterializationRevision: 1n,
             },
         });

@@ -1,6 +1,8 @@
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import {
@@ -9,13 +11,12 @@ import {
   bindExternalActionExecutionAuthorizationHttpPathV1,
   bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   ACTION_OPERATION_RPC_METHODS_V2,
   ActionOperationSnapshotV1Schema,
 } from '@happier-dev/protocol/actions/operations/v1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
@@ -95,7 +96,7 @@ it('dispatches installed Session action.operations.get across Team Machines via 
   reloadConfiguration();
 
   const address = { serverId, machineId: 'remote-controller', operationId: 'pending-operation' };
-  const destination = { installationId: 'remote-installation', key: nacl.sign.keyPair() };
+  const destination = { installationId: 'remote-installation', key: installationKeyPairFixture() };
   const operationSnapshot = ActionOperationSnapshotV1Schema.parse({
     version: 1,
     operationId: address.operationId,
@@ -172,7 +173,7 @@ it('dispatches installed Session action.operations.get across Team Machines via 
     expect(request.sessionActionOrigin.caller).toMatchObject({ kind: 'session', sessionId: h.sessionId });
     expect(request.sessionActionSource).toEqual({ machineId: 'machine', installationId: h.f.installation.installationId });
     expect(verifyMachineInstallationProof({
-      publicKey: h.f.installation.publicKey,
+      publicKey: readInstallationMlDsa65PublicKey(h.f.installation),
       proof: request.installationProof,
       payload: {
         version: 1,
@@ -304,7 +305,7 @@ it('dispatches installed Session action.operations.get across Team Machines via 
     requestId: agentPacket.requestId!,
     method: agentPacket.method,
     params: agentPacket.params,
-    publicKey: h.f.installation.publicKey,
+    publicKey: readInstallationMlDsa65PublicKey(h.f.installation),
     signature: agentPacket.externalActionExecution!.machineSignature,
   })).toBe(true);
   const decodedAgent = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, agentPacket.params, agentPacket.method);

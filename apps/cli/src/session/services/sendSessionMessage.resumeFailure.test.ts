@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AxiosError } from 'axios';
 import '../../../../ui/sources/dev/vitestSetup';
@@ -240,7 +240,7 @@ describe('a message send after Stop', () => {
     const tokenBody = Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url');
     const credentials = { token: `header.${tokenBody}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(22));
     const { machineId, installationId, serverId, serverIdentityId, serverHttpBaseUrl } = {
       machineId: 'machine-1', installationId: 'installation-1', serverId: 'profile',
       serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
@@ -381,7 +381,7 @@ describe('a message send after Stop', () => {
       })).toString('base64url');
       const credentials = { token: `header.${account}.signature`, credentialProvenance: 'stored_session' as const, encryption: null };
       const serverIdentityId = 'srv_member_home';
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const readSession = http.get.getMockImplementation();
       http.get.mockImplementation(async (url: string) => {
         if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
@@ -396,7 +396,7 @@ describe('a message send after Stop', () => {
           metadata: null, metadataVersion: 0,
           daemonState: null, daemonStateVersion: 0, seq: 1, active: reachable, activeAt: Date.now(), createdAt: 1, updatedAt: 1,
           revokedAt: null, replacedByMachineId: null, installationId: 'installation-1',
-          installationPublicKey: Buffer.from(key.publicKey).toString('base64'),
+          installationPublicKey: Buffer.from(key.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(key.publicKey).toString('base64url'),
           storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
           access: { custodian: { accountId: custodianAccountId, displayName: 'Custodian' }, role,
             resourceMode: 'plain', accessState: 'ready' },

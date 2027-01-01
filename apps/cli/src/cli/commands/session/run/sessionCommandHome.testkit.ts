@@ -2,7 +2,6 @@ import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Mock } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import { deriveBoxPublicKeyFromSeed, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -10,7 +9,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyPairFixture, installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -127,7 +126,7 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       : { machineId: SESSION_MACHINE_ID, share: null }),
   });
   const installation = options.admitPlainMachineAction
-    ? installationRecipientAnswerFixture(tweetnacl.sign.keyPair(), MACHINE_INSTALLATION_ID)
+    ? installationRecipientAnswerFixture(installationKeyPairFixture(), MACHINE_INSTALLATION_ID)
     : undefined;
   const machine = ExternalActionMachineBootstrapV1Schema.parse({
     id: SESSION_MACHINE_ID, kind: 'persistent',
@@ -150,8 +149,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       case 'GET /v1/machines': return options.recipientAccess ? [] : [machine];
       case `GET /v1/machines/${SESSION_MACHINE_ID}`: return options.recipientAccess ? undefined : { machine: { ...machine, ...machineName,
         // A request to someone else's Machine is sealed for its installation.
-        ...(installation ? { ...installation, installationPublicKey: Buffer.from(installation.installationPublicKey, 'base64url').toString('base64') }
-          : options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
+        ...(installation ?? (options.machineOwner
+          ? { installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture().publicKey, 'base64url') } : {})) } };
       case `POST /v2/sessions/${options.sessionId}/unarchive`:
         home.archived = false;
         return { success: true, archivedAt: null };

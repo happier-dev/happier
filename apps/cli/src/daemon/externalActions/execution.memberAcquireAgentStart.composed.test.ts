@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
@@ -687,7 +688,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1)
       return { status: 200, data: acquire.routingRefused ? { kind: 'refused', code: 'permission_denied' }
         : { kind: 'resolved', controller, controllerAccess: { custodian: { accountId: 'owner' },
-          installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
+          installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(h.f.installation) } } };
     // The requester's own Account read of the guest row it enrolls.
     if (acquire.automaticSignIn && managed && account === 'requester' && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
       const read = ManagedGetInputV1Schema.parse(args[1]);

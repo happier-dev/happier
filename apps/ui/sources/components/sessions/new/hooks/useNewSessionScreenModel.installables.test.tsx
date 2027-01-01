@@ -263,7 +263,7 @@ async function renderNewSessionScreenModel(options: Readonly<{
             return createMachineFixture({
                 storageMode: 'plain', ...machine,
                 ...(published ? { access: published.access, installationId: published.installationId,
-                    installationPublicKey: published.installationPublicKey, dataEncryptionKey: published.dataEncryptionKey } : {}),
+                    installationMlDsa65PublicKey: published.installationMlDsa65PublicKey, dataEncryptionKey: published.dataEncryptionKey } : {}),
                 activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
             });
         });

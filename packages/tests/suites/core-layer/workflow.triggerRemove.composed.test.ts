@@ -1,3 +1,4 @@
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SignKeyPair } from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -7,7 +8,6 @@ import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/c
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { createCliActionDeps } from '../../../../apps/cli/src/session/actions/createCliActionDeps';
@@ -184,7 +184,7 @@ it('lets the owning Account pause and remove triggers after Environment deletion
         const machine = home.machines[0]!;
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
-            installationId: machine.installationId, publicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
+            installationId: machine.installationId, publicKey: Buffer.from(machine.keys.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(machine.keys.secretKey).toString('base64url') });
         const target = { kind: 'machine' as const, machineId: machine.id };
         const requestId = randomUUID();

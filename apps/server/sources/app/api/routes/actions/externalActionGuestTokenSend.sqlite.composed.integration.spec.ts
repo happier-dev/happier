@@ -131,7 +131,7 @@ it.each([
         await withConfiguredDaemonTestHome({ prefix: 'guest-token-send-', machineId: shared.id }, async ({ homeDir }) => {
             const install = (machine: typeof shared) => writeFile(configuration.installationIdentityFile, JSON.stringify({
                 version: 1, installationId: machine.installationId, createdAt: Date.now(),
-                publicKey: encodeBase64(machine.keys.publicKey, 'base64url'), privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
+                publicKey: encodeBase64(machine.keys.secretKey.slice(32), 'base64url'), privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
             }), { mode: 0o600 });
             await install(shared);
             const accountKey = tweetnacl.box.keyPair();
@@ -525,7 +525,7 @@ it.each([
                             authorization: recipient.authorization, invocationSecret,
                             ...installation,
                             executorKeyPin: transportCodec.readExecutorKeyPinFromMachineContentV1({
-                                machineId: shared.id, contentMode: 'e2ee', installationPublicKey: metadata.installationPublicKey,
+                                machineId: shared.id, contentMode: 'e2ee', installationKeyFingerprint: metadata.installationKeyFingerprint,
                                 installationXWingKeyFingerprint: metadata.installationXWingKeyFingerprint,
                             }) ?? null,
                             ...(sessionDataKey ? { sessionDataKey } : {}), randomBytes: tweetnacl.randomBytes,

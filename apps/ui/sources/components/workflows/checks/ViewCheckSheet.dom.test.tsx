@@ -166,7 +166,7 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
     await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
         execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }, ...moreChannels] }) });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
-        installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
+        installationId: boundary.machine.installationId, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey })]);
     return { invoked, answers,
         saveChart: (id: string, title: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query'],
             collectorMachineId?: string) =>

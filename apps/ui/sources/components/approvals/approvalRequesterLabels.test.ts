@@ -102,7 +102,7 @@ describe('how a built-in request says who asked', () => {
         const outcome = await executor.execute(actionId, input, {
             surface: 'mcp', authority: 'account_automation', serverId: 'profile-1', runtimeAccountId: 'account-1',
             actionRequestId: 'settings-request', externalActionExecutionAuthorization: authorization, externalActionTarget: target,
-            signExternalActionApprovalInput: () => 'a'.repeat(86),
+            signExternalActionApprovalInput: () => 'a'.repeat(4_412),
             actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
         });
         expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'settings-approval' } });

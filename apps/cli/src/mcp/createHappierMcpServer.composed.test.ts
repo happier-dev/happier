@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -9,7 +10,6 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import Ajv from 'ajv';
 import { z } from 'zod/mini';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -335,7 +335,7 @@ async function withTitleHost(
   const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId,
     mode: 'plain', ctx: null, serverId: getTestServerBinding().serverId, serverHttpBaseUrl: getTestServerBinding().serverUrl,
     serverIdentityId: 'srv_test-home', externalActionMachineInstallationId: 'fixture-installation',
-    externalActionMachineRequestPrivateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29)).secretKey,
+    externalActionMachineRequestPrivateKey: installationKeyPairFixture(new Uint8Array(32).fill(29)).secretKey,
     actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(getAccountSettings().actionsSettingsV1) },
   }, clientActionExecute ? { clientActionExecute } : undefined);
   const control = installActionCatalogDaemonControlTransport(executor);

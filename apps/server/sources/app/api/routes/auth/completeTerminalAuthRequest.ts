@@ -112,7 +112,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
     if (!restricted && candidate.success && await installationRequiresRestrictedHomeComputerEnrollmentInTx(tx, {
         accountId: input.accountId, accountMode: account.encryptionMode, installationId: candidate.data.installationId,
-        installationPublicKey: Buffer.from(candidate.data.installationEd25519Pk, 'base64url'),
+        installationMlDsa65PublicKey: Buffer.from(candidate.data.installationMlDsa65Pk, 'base64url'),
     })) return { status: "enrollment_unavailable" } as const;
     if (restricted) {
         if (authRequest.deploymentAppEnrollment !== null

@@ -7,7 +7,7 @@ import { createMachineDataEncryptionKeyV1, encodePlainMachineStoredContent, MACH
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { sealSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -52,12 +52,12 @@ describe('prepared first input through Session Pending', () => {
         const signInId = action === 'sign out computer' ? await inTx(tx => createAccountSignInInTx(tx, {
             accountId: owner.id, kind: 'terminal',
         })) : null;
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationId = randomUUID();
         const creationKey = randomUUID();
         const homeId = await getOrCreateServerIdentityId();
         const machine = await db.machine.create({ data: {
-            id: randomUUID(), accountId: owner.id, signInId, installationId, installationPublicKey: new Uint8Array(installation.publicKey),
+            id: randomUUID(), accountId: owner.id, signInId, installationId, installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
             active: false,
             metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux',

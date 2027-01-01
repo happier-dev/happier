@@ -1,6 +1,9 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRpcRequestV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { createManagedPolicyProofV1, createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { callSocketRpc, raceSocketIoAckTimeout, type SocketRpcContent } from '@happier-dev/sync-client';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_PENDING_NATIVE_ANSWER_READ_EVENT_V1, SESSION_PENDING_NATIVE_ANSWER_SETTLE_EVENT_V1,
@@ -39,15 +42,27 @@ import { createConnectedAccountRequestAuthSubjectRegistry } from '../../../../..
 import { fixture as createProviderStandIn } from '../../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
-    MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent,
-    sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1,
-    API_TOKEN_FULL_GRANT_V1, AutomationTriggerIdSchema,
-    PluginManifestV2Schema, ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema,
-    ManagedResourceV1Schema, createManagedPolicyProofV1, createManagedPolicyCensusProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
-    ExternalActionExecutionAuthorizationV1Schema,
-    ActionIdSchema, createActionExecutor, getActionSpec, normalizeActionsSettingsV1,
-    type ActionExecutorDeps,
-    type ExternalActionExecutionAuthorizationV1,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  decodeBase64,
+  encodeBase64,
+  encodePlainMachineStoredContent,
+  sealSessionDataKeyBundleV0,
+  sealEncryptedDataKeyEnvelopeV1,
+  API_TOKEN_FULL_GRANT_V1,
+  AutomationTriggerIdSchema,
+  PluginManifestV2Schema,
+  ManagedPolicyAdmissionInputV1Schema,
+  ManagedPolicyAdmissionOutputV1Schema,
+  ManagedResourceV1Schema,
+  encodeManagedPolicyProofV1,
+  MANAGED_POLICY_PROOF_HEADER,
+  ExternalActionExecutionAuthorizationV1Schema,
+  ActionIdSchema,
+  createActionExecutor,
+  getActionSpec,
+  normalizeActionsSettingsV1,
+  type ActionExecutorDeps,
+  type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol';
 import { auth } from '@/app/auth/auth';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
@@ -69,12 +84,10 @@ import tweetnacl from 'tweetnacl';
 import { createExternalActionDaemonDispatchResponseV1, prepareExternalActionResponseEnvelopeV1,
     computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MANAGED_FINITE_WAKE_RPC_METHOD, ManagedFiniteWakeRequestV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { SOCKET_RPC_EVENTS, SessionActionRpcOriginV1Schema, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
 import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
@@ -100,9 +113,13 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import type { Fastify as ServerFastify } from '@/app/api/types';
 import { projectExternalActionBoundPrincipal, verifyCurrentExternalActionPrincipal, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
-    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+import {
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions';
 import { enqueuePendingMessage, listPendingMessages, resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
@@ -205,13 +222,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const account = await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
             : { encryptionMode: mode, ...createSignedAccountContentBinding(contentKeys.publicKey) } });
         const machineKey = tweetnacl.randomBytes(32);
-        const controllerKeys = tweetnacl.sign.keyPair();
-        const guestKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
+        const guestKeys = installationKeyPairFixture();
         const metadata = { host: 'finite-wake', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' };
         const machine = async (active: boolean) => db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: randomUUID(), active,
-            installationPublicKey: new Uint8Array(active ? controllerKeys.publicKey : guestKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(active ? controllerKeys.publicKey : guestKeys.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture((active ? controllerKeys : guestKeys).publicKey),
             metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
                 : encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, machineKey)), 'base64'),
@@ -986,10 +1003,10 @@ describe('finite managed wake original Action authority (real storage)', () => {
     it('offers queued input for a sealed allocation to a Full installation without a provider declaration', async () => {
         const test = await setup('e2ee');
         const native = createProviderStandIn({ nativeTransport: false, supportedIntents: ['start', 'resume'] });
-        const runnerKeys = tweetnacl.sign.keyPair();
+        const runnerKeys = installationKeyPairFixture();
         const runner = await db.machine.create({ data: {
             id: randomUUID(), accountId: test.account.id, installationId: randomUUID(), active: true,
-            lastActiveAt: new Date(), accessClass: 'full', installationPublicKey: new Uint8Array(runnerKeys.publicKey),
+            lastActiveAt: new Date(), accessClass: 'full', installationMlDsa65PublicKey: new Uint8Array(runnerKeys.publicKey),
             metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
         } });
         const provider = { pluginId: native.manifest.id, localId: 'vm' };
@@ -1042,10 +1059,10 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it('keeps idle signed wake discovery flat with 1 or 20 sleeping computers under another online manager', async () => {
         const test = await setup();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const candidate = await db.machine.create({ data: {
             id: randomUUID(), accountId: test.account.id, installationId: randomUUID(), active: true,
-            lastActiveAt: new Date(), accessClass: 'full', installationPublicKey: new Uint8Array(keys.publicKey),
+            lastActiveAt: new Date(), accessClass: 'full', installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
         } });
         const controller = { machineId: candidate.id, installationId: candidate.installationId! };
@@ -1799,10 +1816,10 @@ describe('finite managed wake original Action authority (real storage)', () => {
             if (!sealed) await db.managedMachine.update({ where: { id: test.row.id }, data: { launch, resource } });
             const requester = scenario === 'other Account' ? await db.account.create({ data: { encryptionMode: 'plain' } }) : test.account;
             const installation = async () => {
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const machine = await db.machine.create({ data: {
                     id: randomUUID(), accountId: requester.id, installationId: randomUUID(), active: true, lastActiveAt: new Date(),
-                    accessClass: scenario === 'restricted' ? 'restricted' : 'full', installationPublicKey: new Uint8Array(keys.publicKey),
+                    accessClass: scenario === 'restricted' ? 'restricted' : 'full', installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                     metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
                 } });
                 if (scenario !== 'missing declaration') await publishWakeDeclaration({ ...test, account: requester, controller: machine }, native.manifest);
@@ -2984,7 +3001,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             const source = situation === 'Agent of the member' ? await db.machine.create({ data: {
                 id: randomUUID(), accountId: actor.id, installationId: randomUUID(), active: true,
                 metadata: test.controller.metadata, dataEncryptionKey: test.controller.dataEncryptionKey,
-                installationPublicKey: test.controller.installationPublicKey, installationXWingPublicKey: test.controller.installationXWingPublicKey,
+                installationMlDsa65PublicKey: test.controller.installationMlDsa65PublicKey, installationXWingPublicKey: test.controller.installationXWingPublicKey,
             } }) : undefined;
             const session = source && await db.session.create({ data: { accountId: actor.id, tag: randomUUID(), metadata: '{}',
                 encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
@@ -3457,7 +3474,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(issued.statusCode, issued.body).toBe(200);
             expect(issued.json()).toMatchObject({ managedFiniteWake: {
                 target: test.target,
-                installationPublicKey: encodeBase64(test.controller.installationPublicKey!, 'base64url'),
+                installationMlDsa65PublicKey: encodeBase64(test.controller.installationMlDsa65PublicKey!, 'base64url'),
             } });
             expect(issued.json().managedFiniteWake.requesterCredentialDisclosure).toEqual(guestOwnership === 'owned'
                 ? { accountId: test.account.id, displayName: '' } : undefined);

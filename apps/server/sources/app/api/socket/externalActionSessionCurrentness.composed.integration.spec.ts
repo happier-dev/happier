@@ -1,4 +1,6 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomUUID } from 'node:crypto';
@@ -20,10 +22,15 @@ import {
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
-    EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, ExternalActionDaemonDispatchRequestSchema,
-    createExternalActionDaemonDispatchResponse, sealExternalActionRequestV2, openExternalActionResponseV2,
-    ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema,
-    signExternalActionMachineRpcRequestV1, type ExternalActionExecutionAuthorizationV1,
+  EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  ExternalActionDaemonDispatchRequestSchema,
+  createExternalActionDaemonDispatchResponse,
+  sealExternalActionRequestV2,
+  openExternalActionResponseV2,
+  ExternalActionRequestEnvelopeV1Schema,
+  ExternalActionResponseEnvelopeV1Schema,
+  type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1,
@@ -66,7 +73,6 @@ import { createCliApprovalsArtifactStore } from '../../../../../cli/src/session/
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
 import { createMemoryDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
@@ -111,11 +117,11 @@ describe('original external Session Action currentness composition', () => {
             return { tokenId, label: enrolled ? await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, label)
                 : await preparePlainAccountApiTokenLabel(account.id, label) };
         };
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
         const installationId = randomUUID();
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-            installationPublicKey: installation.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
+            installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
             metadata: accountMode === 'plain' ? encodePlainMachineStoredContent({ host: 'qa8', platform: 'linux', happyCliVersion: 'test' }) : 'opaque',
             ...(accountMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : {}), active: true,
             lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,

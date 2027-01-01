@@ -1,3 +1,4 @@
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { Session } from 'node:inspector/promises';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -5,8 +6,11 @@ import { DeploymentChildRpcV1Schema, getActionSpec } from '@happier-dev/protocol
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { createDeploymentChildExecutionProofV1, decodeDeploymentChildExecutionV1, encodeExternalActionResolvedTargetV1,
-    verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  createDeploymentChildExecutionProofV1,
+  decodeDeploymentChildExecutionV1,
+  encodeExternalActionResolvedTargetV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { RpcHandler } from '@/api/rpc/types';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';

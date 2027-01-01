@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +31,7 @@ describe('openInstallationSealedDataKey', () => {
             const expected: MachineInstallationBindingPayloadV1 = {
                 v: 1, homeId: 'srv_cliFixture', accountId: 'account-a', machineId: 'machine-a',
                 installationId: installation.installationId,
-                installationEd25519Pk: installation.publicKey,
+                installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
                 installationXWingPk: encodeCanonicalBase64Url(xWing.publicKey),
             };
             const binding = await signMachineInstallationBindingV1({ payload: expected, recoverySecret, accountMlDsa65Pk, randomBytes });

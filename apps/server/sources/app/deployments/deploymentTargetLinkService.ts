@@ -96,7 +96,7 @@ export async function readDeploymentEnvironmentMachinesInTx(tx: Tx, input: Reado
             replacedByMachineId: string | null;
         }>>(sql`
             SELECT m.id, m.${identifier('installationId')}, a.status AS ${identifier('accountStatus')},
-                CASE WHEN m.${identifier('installationPublicKey')} IS NULL THEN 0 ELSE 1 END AS ${identifier('sealingKey')},
+                CASE WHEN m.${identifier('installationMlDsa65PublicKey')} IS NULL THEN 0 ELSE 1 END AS ${identifier('sealingKey')},
                 m.${identifier('active')}, m.${identifier('lastActiveAt')}, m.${identifier('revokedAt')}, m.${identifier('replacedByMachineId')}
             FROM ${identifier('Machine')} m JOIN ${identifier('Account')} a ON a.id = m.${identifier('accountId')}
             WHERE m.id IN (${join([...chunk])})

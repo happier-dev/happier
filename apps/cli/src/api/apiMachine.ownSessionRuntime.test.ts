@@ -1,13 +1,13 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createNativeSoftwareInstallFixture, osStore } from '@/testkit/machines/nativeSoftwareInstall';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { exercisePublicPackagePlanApply, withNativeConfirmation } from '@/testkit/machines/nativeSoftwareInstallFlow';
 import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
 import axios, { AxiosHeaders } from 'axios';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionMachineRpcExecutionV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { configuration } from '@/configuration';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -101,9 +101,9 @@ describe('ApiMachine own Session Account read custody', () => {
     const personalCopy = scenario === 'foreign-owned-personal-copy' || scenario === 'foreign-unowned-personal-copy';
     const accountCopy = scenario === 'account-copy' || personalCopy;
     const actor = personalCopy ? 'bob' : 'alice';
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(19));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     osStore.credentials = { token, encryption: null, credentialProvenance: 'stored_session' };
     const ref = { pluginId: 'com.example.initial-presence', recipeId: 'software', revision: '1' };
@@ -208,9 +208,9 @@ describe('ApiMachine own Session Account read custody', () => {
     }
   });
   it('signs a Workflow Role RPC with the actual installed executor and exact Session target', async () => {
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(39));
     osStore.identity = { version: 1, installationId: 'workflow-installation', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     const client = new ApiMachineClient('owner-token', { id: 'run-executor', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-workflow-proof', binding: {
@@ -253,9 +253,9 @@ describe('ApiMachine own Session Account read custody', () => {
   });
   it('consumes Bob admitted original Account ports for his Session on Alice installation without reading Alice credentials', async () => {
     const installationReads = vi.spyOn(await import('@/daemon/identity/store'), 'readInstallationIdentityIfExistsSync');
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(17));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     osStore.credentials = { token: 'alice-token', encryption: null };
     osStore.reads.length = 0;
     const machine: Machine = { id: 'alice-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
@@ -304,9 +304,9 @@ describe('ApiMachine own Session Account read custody', () => {
     } finally { get.mockRestore(); post.mockRestore(); osStore.identity = null; osStore.credentials = null; }
   });
   it('supplies installed Account provenance for local observation without granting missing-admission effects or foreign Session reads', async () => {
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(17));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     osStore.credentials = { token: 'alice-token', encryption: null, credentialProvenance: 'stored_session' };
     const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'alice' } });
     const machine: Machine = { id: 'alice-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
@@ -372,9 +372,9 @@ describe('ApiMachine own Session Account read custody', () => {
       serverId: 'srv_home', environmentId: 'environment', expectedRevision: 1, targetLinkId: 'runtime', expectedTargetLinkRevision: 1,
       requestKey: 'reviewed-app', contentArtifactId: 'receipt', contentHeaderVersion: 1, contentBodyVersion: 1,
     } };
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(17));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     osStore.credentials = { token, encryption: null, credentialProvenance: 'stored_session' };
     nativeTerminal.launches.length = 0;
@@ -1051,9 +1051,9 @@ describe('ApiMachine own Session Account read custody', () => {
     expect(await fixture.readInstalled()).toEqual({ installed: true, version: '1.0', effects: ['apt-get'], updatesChecks: 1 });
   });
   it('uses installed custodian material for a foreign admitted machine setup actor without exposing Session reads', async () => {
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(17));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     osStore.credentials = { token: 'alice-token', encryption: null, credentialProvenance: 'stored_session' };
     const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { id: 'alice' } });
     const machine: Machine = { id: 'alice-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
@@ -1078,9 +1078,9 @@ describe('ApiMachine own Session Account read custody', () => {
   });
   it('admits verified owner material once and keeps local retirement plus fresh next-operation admission', async () => {
     const installationReads = vi.spyOn(await import('@/daemon/identity/store'), 'readInstallationIdentityIfExistsSync');
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(17));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     osStore.credentials = { token: 'alice-token', encryption: null, credentialProvenance: 'stored_session' };
     osStore.reads.length = 0;
     // Authenticated Home profile is the network boundary; Account resolution stays real.
@@ -1134,9 +1134,9 @@ describe('ApiMachine own Session Account read custody', () => {
 
   it('gates hot source-settlement emits on in-memory installation lifetime with zero sync disk reads', async () => {
     const installationReads = vi.spyOn(await import('@/daemon/identity/store'), 'readInstallationIdentityIfExistsSync');
-    const pair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+    const pair = installationKeyPairFixture(new Uint8Array(32).fill(19));
     osStore.identity = { version: 1, installationId: '11111111-1111-4111-8111-111111111111', createdAt: 1,
-      publicKey: Buffer.from(pair.publicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
+      publicKey: Buffer.from(pair.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(pair.secretKey).toString('base64url') };
     const machine: Machine = { id: 'alice-machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
       metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
     const client = new ApiMachineClient('alice-token', machine);

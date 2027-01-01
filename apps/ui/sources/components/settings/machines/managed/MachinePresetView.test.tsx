@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import {
   createManagedCpuOptionsFixture,
   createMachineProvisionerEditorManifestFixture,
@@ -8,9 +9,8 @@ import {
   createManagedPresetRecipientCensusFixture,
   sealManagedPresetForFixtureAccount,
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
-import tweetnacl from 'tweetnacl';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -450,8 +450,8 @@ async function seed(machinePoolsEnabled?: boolean, teamsEnabled?: boolean) {
   });
   harness.answer(serverId, '/v1/machines/presets/recipient-census', { body: { kind: 'ready', contentEncryptionMode: 'plain', recipients: [] } });
   const sealed = createDelegatedManagedPresetFixture({ preset, descriptor: provisioner.descriptor,
-    custodianAccountId: 'owner', installationPublicKey: encodeBase64(
-      tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey, 'base64url') });
+    custodianAccountId: 'owner', installationMlDsa65PublicKey: encodeBase64(
+      installationKeyPairFixture(new Uint8Array(32).fill(3)).publicKey, 'base64url') });
   harness.answer(serverId, '/v1/machines/presets/get', {
     body: { kind: 'found', preset: { ...sealed, teamAcquireDelegated: false } },
   });
@@ -1811,7 +1811,7 @@ describe('reachable preset detail', () => {
         preset: { ...preset, owner: { kind: 'team', teamId: 'team-1' }, controllerDisplayName: undefined,
           launch: { ...preset.launch, provider: lima.contribution, choices } },
         descriptor: lima.descriptor, custodianAccountId: 'other-account',
-        installationPublicKey: encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url'),
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(),
       });
       await publishMachineInventoryForTest({ serverId: scopeId, accountId: 'owner' }, []);
       harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: saved } });
@@ -1898,10 +1898,7 @@ describe('reachable preset detail', () => {
           actions: { ...provisioner.descriptor.actions, power: 'power' },
         },
         custodianAccountId: 'company',
-        installationPublicKey: encodeBase64(
-          decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'),
-          'base64url',
-        ),
+        installationMlDsa65PublicKey: await servedMachineActionRelayInstallationPublicKey(),
       });
       const delegated = target === 'pool'
         ? ManagedMachinePresetV1Schema.parse({ ...delegatedReady, controller: undefined, controllerPoolId: '6be84651-2df7-4125-aac4-0d093217b198' })
@@ -2416,7 +2413,7 @@ describe('reachable preset detail', () => {
       preset: { ...preset, owner: { kind: 'team', teamId: 'team-1' }, controllerDisplayName: undefined },
       descriptor: { ...provisioner.descriptor, enrollmentRole: 'sandbox' },
       custodianAccountId: 'custodian',
-      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
+      installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(9)).publicKey, 'base64url'),
     });
     const unavailable = delegated;
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: unavailable } });

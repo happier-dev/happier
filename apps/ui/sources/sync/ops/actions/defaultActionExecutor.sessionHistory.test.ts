@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -36,14 +35,14 @@ describe('Session history through the UI Action front door', () => {
         } }, version: 1 } });
         const machineId = 'history-reader';
         const installationId = 'history-installation';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const machine = createAnsweredMachineFixture({ id: machineId, activeAt: Date.now(),
             access: createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }).access });
         getStorage().setState({ machines: { [machineId]: machine }, machineListByServerId: { [serverId]: [machine] },
             machineListStatusByServerId: { [serverId]: 'idle' } });
         // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
         homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: 'alice' }),
-            installationId, installationPublicKey: encodeBase64(installation.publicKey) } } });
+            installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') } } });
         const input = { sessionId: 'diagnostic-session', limit: 25, format, includeMeta: true, includeStructuredPayload: true };
         const invocation = { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
             callerPermissionMode: 'read-only' as const, callerInputConstraints: { models: null, permissionModes: ['read-only' as const] },

@@ -296,7 +296,7 @@ describe('SessionFollowEdge service', () => {
                 credential: { attachedAt: manager.attachedAt.getTime(), relation: 'manager' } });
             const dataKey = await openGuestFollowFixtureGrant({
                 grant: carrier!, ...guestRuntime, sessionId: destinationSessionId,
-                installationPublicKey: keys.publicKey, destinationDataKey,
+                installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
             });
             expect(dataKey).toEqual(sourceDataKey);
             return { projection, dataKey: dataKey! };
@@ -409,7 +409,7 @@ describe('SessionFollowEdge service', () => {
         const carrier = cold!.guestSourceKey!;
         const open = (destinationId: string) => openGuestFollowFixtureGrant({
             grant: carrier, ...target, sessionId: destinationId,
-            installationPublicKey: keys.publicKey, destinationDataKey,
+            installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
         });
         expect(await open(destinationSessionId)).toEqual(sourceDataKey);
         expect(await open(randomUUID())).toBeNull();

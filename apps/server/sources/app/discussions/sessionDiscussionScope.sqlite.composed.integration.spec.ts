@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { z } from 'zod';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { io as connectSocket } from 'socket.io-client';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
+    encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -16,7 +17,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -148,12 +149,12 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
     afterAll(async () => { await harness?.close(); });
 
     async function createMachine(accountId: string) {
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machineId = randomUUID();
         const installationId = randomUUID();
         const signIn = await db.accountSignIn.create({ data: { accountId, kind: 'terminal' } });
         await db.machine.create({ data: { id: machineId, accountId, signInId: signIn.id, accessClass: 'full', active: true,
-            installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+            installationId, installationPublicKey: new Uint8Array(keys.ed25519PublicKey), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -487,7 +488,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
             const onOwnComputer = <T>(own: OwnComputer, use: (send: NonNullable<Parameters<typeof enqueueWorkflowSessionInput>[0]['machineAdmissionTransport']>,
                 emit: (event: string, payload: unknown) => Promise<unknown>) => Promise<T>) => withConfiguredDaemonTestHome({
                 prefix: 'session-discussion-scope-own-', env: { HAPPIER_SERVER_URL: origin, HAPPIER_ACTIVE_SERVER_ID: homeId } }, async () => {
-                const publicKey = Buffer.from(own.keys.publicKey).toString('base64url');
+                const publicKey = Buffer.from(own.keys.ed25519PublicKey).toString('base64url');
                 const { socket, transport } = createMachineSocketTransport({ serverUrl: origin, token: own.token, machineId: own.machineId, installationId: own.installationId,
                     installationPublicKey: publicKey, env: {}, installationProof: signMachineInstallationProof({ privateKey: own.keys.secretKey,
                         payload: { version: 1, installationId: own.installationId, machineId: own.machineId, accountId: person.id } }) });
@@ -676,7 +677,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 env: { HAPPIER_SERVER_URL: origin, HAPPIER_ACTIVE_SERVER_ID: homeId } }, async () => {
                 await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
                 await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId, createdAt: 1,
-                    publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+                    publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
                     xWingSeed: xWingSeed.toString('base64url') }), { mode: 0o600 });
                 await ensureLocalMachineId({ accountId: colleague.id, initialMachineId: machineId });
                 await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
@@ -687,7 +688,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
                 await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(12_372), pid: 12_372, processStartTimeMs: 1, happySessionId: sessionId,
                     respawn: { version: 1, directory: '/workspace' }, scopedSessionRequester: requester });
                 const { socket, transport } = createMachineSocketTransport({ serverUrl: origin, token: bearer, machineId, installationId,
-                    installationPublicKey: Buffer.from(keys.publicKey).toString('base64url'), env: {},
+                    installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), env: {},
                     installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, installationId, machineId, accountId: colleague.id } }) });
                 await transport.connect();
                 try {

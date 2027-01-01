@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import nacl from 'tweetnacl';
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
@@ -119,7 +120,7 @@ async function createHeldChange() {
     }),
     isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
       accountId, machineId, serverId, resolveCurrentMachineExecutionOriginContext, resolveTarget,
-      externalActionMachinePublicKey: decodeBase64(installation.publicKey, 'base64url'),
+      externalActionMachinePublicKey: readInstallationMlDsa65PublicKey(installation),
       verifyExternalExecutionAuthorization: verifyExecutionAuthorization,
       isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
     }),

@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import type { z } from 'zod/mini';
 
 import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1,
@@ -55,7 +55,7 @@ it('renews ordinary watchers and opens finite preview reads under the original r
         const materializationId = 'watcher-materialization';
         const initiatorEndpointId = 'a'.repeat(64);
         const brokerEndpointId = 'b'.repeat(64);
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: requester.id, machineId: initiatorMachineId, installationId, keyPair });
         await db.machine.update({ where: { id: initiatorMachineId }, data: {
             pluginMaterializationRevision: 1n,
@@ -308,7 +308,7 @@ it('renews ordinary watchers and opens finite preview reads under the original r
                 homeDir: '/home/agent', happyHomeDir: '/home/agent/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         } });
         const sourceMaterializationId = 'actor-watcher-materialization';
         await db.accountPluginIntent.create({ data: { accountId: actor.id, pluginId: manifest.id,

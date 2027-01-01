@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,11 +20,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderBatchJobV1Schema } from '@happier-dev/protocol/providers/contributions/v1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionAutomationIndexV1Schema, createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -319,7 +319,7 @@ describe('Provider Account source visibility Action', () => {
         const sessionId = 'guest-provider-session';
         const resourceId = 'guest-provider-key';
         const ref = formatSharedSavedSecretRefV1(resourceId);
-        const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
         const installation = installationRecipientAnswerFixture(keys, installationId);
         const machine = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId,
             machine: createMachineFixture({ id: machineId, installationId, accessClass: 'full', access: {
@@ -397,9 +397,9 @@ describe('Provider Account source visibility Action', () => {
     it.each(['providers.connections.describe', 'providers.models.list', 'providers.connections.enabled.set', 'providers.probe',
         'providers.binding.status'] as const)('uses the requester Account Provider catalog on a shared worker (%s)', async actionId => {
         const enabling = actionId === 'providers.connections.enabled.set';
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const machine = createMachineFixture({ id: 'foreign-worker', activeAt: Date.now(),
-            installationId: 'foreign-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'foreign-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             access: { custodian: { accountId: 'worker-custodian', displayName: 'Worker owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' },
         });
@@ -511,9 +511,9 @@ describe('Provider Account source visibility Action', () => {
         expect(providerHarness.state.requests.filter(request => request.method === rpcMethod)).toHaveLength(0);
     });
     it.each(['success', 'refused'] as const)('carries requester Account custody and settles a forwarded refresh approval with %s without raw catalog reads', async outcome => {
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
         const machine = createMachineFixture({ id: 'foreign-worker', activeAt: Date.now(),
-            installationId: 'foreign-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            installationId: 'foreign-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             access: { custodian: { accountId: 'worker-custodian', displayName: 'Worker owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' },
         });

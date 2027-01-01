@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
@@ -37,7 +36,7 @@ describe('confirmed session.spawn_new presentUserConfirmation.inputDigest', () =
         // Local profile id must differ from serverIdentityId to exercise Home projection.
         expect(target.id).not.toBe(homeId);
 
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machineId = 'machine-spawn-confirm';
         const accountId = 'spawn-owner';
         const custodian = { accountId, displayName: 'Spawn Owner' };
@@ -47,7 +46,7 @@ describe('confirmed session.spawn_new presentUserConfirmation.inputDigest', () =
         const machineRow = {
             ...createPlainMachineRowFixture({ id: machineId, accountId }),
             installationId: 'inst-spawn-confirm',
-            installationPublicKey: encodeBase64(installation.publicKey),
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             access: { custodian, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const },
         };
 

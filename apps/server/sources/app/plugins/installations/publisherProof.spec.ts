@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash } from "node:crypto";
 import { setImmediate as turn } from "node:timers/promises";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,7 +43,7 @@ function createSignedPublisherHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: "ed25519-machine-installation-v1" as const,
+        alg: "ml-dsa-65-machine-installation-v1" as const,
         machineId: MACHINE_ID,
         installationId: INSTALLATION_ID,
         issuedAt: Date.now(),
@@ -53,7 +55,7 @@ function createSignedPublisherHeader(params: Readonly<{
             .digest("base64url"),
         signatureBase64Url: "",
     };
-    const signature = tweetnacl.sign.detached(
+    const signature = signMachineInstallationMessage(
         createPluginInstallationManifestPublisherSigningInputV1({
             proof: {
                 v: proof.v,
@@ -80,7 +82,7 @@ function createSignedPublisherHeader(params: Readonly<{
 function trustPublisher(keyPair: tweetnacl.SignKeyPair): void {
     machineFindFirst.mockResolvedValue({
         installationId: INSTALLATION_ID,
-        installationPublicKey: new Uint8Array(keyPair.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
         replacedByMachineId: null,
         revokedAt: null,
     });
@@ -93,7 +95,7 @@ describe("plugin installation publisher proof", () => {
 
     it("establishes current publisher authority before parsing, then rejects a different canonical body", async () => {
         const body = { caller: "publisher", value: 1 };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         trustPublisher(keyPair);
 
         const preBodyProof = await verifyPluginInstallationPublisherHeaderBeforeBody({
@@ -140,7 +142,7 @@ describe("plugin installation publisher proof", () => {
 
     it("yields while binding a batch and preserves the exact signed body", async () => {
         const original = { claims: [{ version: 1, manifest: { z: true, a: "🌱" } }, { nested: [null, 1, false] }] };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         trustPublisher(keyPair);
         const headers = {
             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ keyPair, body: original }),
@@ -165,7 +167,7 @@ describe("plugin installation publisher proof", () => {
     });
 
     it("only reuses the signed exact claim digest when it matches the admitted manifest", async () => {
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         trustPublisher(keyPair);
         const path = "/v1/plugins/availability/collection-writers/claim";
         const manifest = { contributes: { actions: [{ id: "first" }, { id: "second" }] }, id: "com.acme.tools" };
@@ -188,7 +190,7 @@ describe("plugin installation publisher proof", () => {
     });
 
     it("rejects a signature from a different publisher during the pre-body phase", async () => {
-        const trustedKeyPair = tweetnacl.sign.keyPair();
+        const trustedKeyPair = installationKeyPairFixture();
         trustPublisher(trustedKeyPair);
 
         await expect(verifyPluginInstallationPublisherHeaderBeforeBody({
@@ -197,7 +199,7 @@ describe("plugin installation publisher proof", () => {
                 method: "POST",
                 headers: {
                     [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({
-                        keyPair: tweetnacl.sign.keyPair(),
+                        keyPair: installationKeyPairFixture(),
                         body: { value: "does-not-matter-before-body-binding" },
                     }),
                 },
@@ -207,9 +209,25 @@ describe("plugin installation publisher proof", () => {
         })).rejects.toMatchObject({ code: "invalid" });
     });
 
+    it("refuses the publisher whose Machine holds no ML-DSA-65 key", async () => {
+        const keyPair = installationKeyPairFixture();
+        machineFindFirst.mockResolvedValue({
+            installationId: INSTALLATION_ID, installationMlDsa65PublicKey: null, replacedByMachineId: null, revokedAt: null,
+        });
+
+        await expect(verifyPluginInstallationPublisherHeaderBeforeBody({
+            accountId: ACCOUNT_ID,
+            request: { method: "POST", headers: {
+                [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ keyPair, body: {} }),
+            } },
+            path: PATH,
+            required: true,
+        })).rejects.toBeInstanceOf(PluginInstallationPublisherProofError);
+    });
+
     it("preserves the one-call verifier for existing consumers by composing the two proof phases", async () => {
         const body = { value: "signed" };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         trustPublisher(keyPair);
         const headers = {
             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({
@@ -237,7 +255,7 @@ describe("plugin installation publisher proof", () => {
 
     it("verifies an exact bodyless GET publisher proof", async () => {
         const path = "/v3/automations/worker/assignments";
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         trustPublisher(keyPair);
         const headers = {
             [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({
@@ -261,7 +279,7 @@ describe("plugin installation publisher proof", () => {
 
     it("reuses the signed body hash as the stored manifest digest for both modelPacks spellings", async () => {
         const path = "/v1/plugins/availability/collection-writers/claim-batch";
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         trustPublisher(keyPair);
         // A daemon sends its admitted manifest, which spells every contribution family.
         const wireManifest = JSON.parse(JSON.stringify(PluginManifestV2Schema.parse({

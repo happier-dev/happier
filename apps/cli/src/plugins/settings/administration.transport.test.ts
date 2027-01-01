@@ -1196,7 +1196,7 @@ describe('Plugin Settings Account administration explicit binding', () => {
           serverIdentityId: 'srv_home', machineId: 'machine-1', custodianAccountId: 'account-1', installationId: 'installation-1',
           actionId: 'plugins.settings.set' as const, requestId: 'ordinary-write', requestEnvelopeDigest: 'a'.repeat(43),
           target: { kind: 'machine' as const, machineId: 'machine-1' },
-        } }, signExternalActionApprovalInput: () => 'a'.repeat(86) } : {}),
+        } }, signExternalActionApprovalInput: () => 'a'.repeat(4_412) } : {}),
     });
     expect(proposal, JSON.stringify(proposal)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(request).toMatchObject({ actionArgs: operand, approval: { flow: 'deferred' } });

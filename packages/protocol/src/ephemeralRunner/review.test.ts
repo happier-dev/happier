@@ -16,7 +16,7 @@ function reviewFixture() {
     authoringCommitment: encodeBase64(new Uint8Array(32).fill(6), 'base64url'),
     launchManifestCommitment: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
     endpointFactsProof: {
-      installationSignature: encodeBase64(new Uint8Array(64).fill(9), 'base64url'),
+      installationSignature: encodeBase64(new Uint8Array(3_309).fill(9), 'base64url'),
     },
     agentTargetKey: reviewedAgentTargetKey,
     machineContentKeyBinding: null,

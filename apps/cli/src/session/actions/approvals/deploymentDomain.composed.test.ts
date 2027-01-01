@@ -1,10 +1,12 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import fastify from 'fastify';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ApprovalRequestV2Schema, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentDomainMachineTopologyV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -118,6 +120,7 @@ it.each([true, false])('replays Domain add with controller operation available=%
                 encodePlainArtifactStoredContent({ body: JSON.stringify(request) }));
             const machine = { id: machineId, kind: 'persistent', active: true, installationId: installation.installationId,
                 installationPublicKey: Buffer.from(decodeBase64(installation.publicKey, 'base64url')).toString('base64'),
+                installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
                 revokedAt: null, replacedByMachineId: null,
                 access: { custodian: { accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
             app.get('/v1/machines', async () => [machine]);

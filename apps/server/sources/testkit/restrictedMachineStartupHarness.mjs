@@ -52,7 +52,7 @@ async function startRestrictedMachineHome(homeId) {
                     await db.machine.create({ data: {
                         id: binding.machineId, accountId: binding.accountId, signInId, accessClass: 'restricted',
                         installationId: binding.installationId,
-                        installationPublicKey: Uint8Array.from(decodeBase64(binding.installationEd25519Pk, 'base64url')),
+                        installationMlDsa65PublicKey: Uint8Array.from(decodeBase64(binding.installationMlDsa65Pk, 'base64url')),
                         installationXWingPublicKey: Uint8Array.from(decodeBase64(binding.installationXWingPk, 'base64url')),
                         installationBinding: binding, installationDataEncryptionKey: Uint8Array.from(envelope),
                         metadata, metadataVersion: 1, daemonState, daemonStateVersion: 1,

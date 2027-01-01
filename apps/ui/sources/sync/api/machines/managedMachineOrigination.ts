@@ -21,7 +21,6 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import { isManagedHomeOwnedControlV1, type ManagedControllerAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createManagedMachineActionClient, ManagedMachineActionError } from './managedMachineActions';
 import { readManagedMachineActionOutputV1 } from './managedMachineResponse';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, readOriginalAccountActionAuthentication,
@@ -380,7 +379,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
     if (accountMode === 'e2ee' || actionId === 'machines.managed.acquire' || foreignManagedCustody || confirmation || provisionerRead) {
         if (scopedControllerAccess) {
             machineCustody = { accountMode, installationId: controller.installationId,
-                installationPublicKey: decodeBase64(scopedControllerAccess.installationPublicKey, 'base64url'),
+                installationMlDsa65PublicKey: scopedControllerAccess.installationMlDsa65PublicKey,
                 custodian: scopedControllerAccess.custodian };
         } else {
             // Read-only provisioner discovery/check on an owned controller reuses the settled
@@ -391,7 +390,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             const reusableOwnRow = settledOwnRow
                 && settledOwnRow.kind === 'persistent'
                 && settledOwnRow.installationId === controller.installationId
-                && settledOwnRow.installationPublicKey !== null
+                && settledOwnRow.installationMlDsa65PublicKey !== null
                 && settledOwnRow.revokedAt === null
                 && settledOwnRow.replacedByMachineId === null
                 && settledOwnRow.access?.accessState === 'ready'
@@ -401,9 +400,9 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
             const access = row?.access;
             const foreignController = access !== undefined && access.custodian.accountId !== account.accountId;
             if ((foreignController || confirmation || provisionerRead) && row && access) {
-                if (!row.installationId || !row.installationPublicKey) return failure('content_unavailable');
+                if (!row.installationId || !row.installationMlDsa65PublicKey) return failure('content_unavailable');
                 machineCustody = { accountMode, installationId: row.installationId,
-                    installationPublicKey: row.installationPublicKey, custodian: access.custodian };
+                    installationMlDsa65PublicKey: row.installationMlDsa65PublicKey, custodian: access.custodian };
             }
             // Own acquisition still proves controller custody; foreign custody has its own exact private carrier.
             if (actionId === 'machines.managed.acquire' && !foreignController

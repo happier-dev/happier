@@ -6,7 +6,7 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnv
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SIGNATURE_BYTES, isValidEd25519PublicKey, verifyEd25519Signature } from '../../crypto/ed25519.js';
-import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65WireSizes.js';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65WireSizes.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/u;
@@ -23,7 +23,7 @@ export const MachineInstallationIdentifierSchema = lazyZodSchema(() =>
 
 export const MachineInstallationPublicFactsV1Schema = lazyZodSchema(() => z.strictObject({
     installationId: MachineInstallationIdentifierSchema,
-    installationEd25519Pk: canonicalMachineInstallationKeySchema(ED25519_PUBLIC_KEY_BYTES, isValidEd25519PublicKey),
+    installationMlDsa65Pk: canonicalMachineInstallationKeySchema(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
     installationXWingPk: canonicalMachineInstallationKeySchema(XWING_DRAFT11_PUBLIC_KEY_BYTES),
 }));
 export type MachineInstallationPublicFactsV1 = z.infer<typeof MachineInstallationPublicFactsV1Schema>;
@@ -51,7 +51,7 @@ export const MachineInstallationBindingV3Schema = lazyZodSchema(() => z.strictOb
     ...MachineInstallationBindingPayloadV1Schema.shape,
     v: z.literal(3),
     approver: MachineInstallationBindingV1Schema,
-    approverSignature: canonicalMachineInstallationKeySchema(ED25519_SIGNATURE_BYTES),
+    approverSignature: MachineInstallationStatementSignatureSchema,
 }));
 export type MachineInstallationBindingV3 = z.infer<typeof MachineInstallationBindingV3Schema>;
 
@@ -63,8 +63,8 @@ export type MachineInstallationStoredBinding = z.infer<typeof MachineInstallatio
 
 /** The installation facts a kept binding signs. */
 export function readMachineInstallationBindingPayloadV1(binding: MachineInstallationStoredBinding): MachineInstallationBindingPayloadV1 {
-    const { homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk } = binding;
-    return { v: 1, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+    const { homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk } = binding;
+    return { v: 1, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk };
 }
 
 export function validateBase64UrlEncodedBytes(
@@ -88,6 +88,7 @@ export function validateBase64UrlEncodedBytes(
     }
 }
 
+/** The computer's Ed25519 key. It names a computer from 0.2 and signs only that computer's one-time steps. */
 export const MachineInstallationPublicKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.superRefine((value, ctx) => {
         validateBase64UrlEncodedBytes(value, 'installationPublicKey', ED25519_PUBLIC_KEY_BYTES, ctx);
         try {
@@ -99,12 +100,16 @@ export const MachineInstallationPublicKeySchema = lazyZodSchema(() => z.string()
         }
     })));
 
+/** The key that every proof of a computer is checked with. It never travels in an HTTP header. */
+export const MachineInstallationMlDsa65PublicKeySchema = lazyZodSchema(() =>
+    canonicalMachineInstallationKeySchema(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES));
+
 export const MachineInstallationXWingPublicKeySchema = lazyZodSchema(() => z.string().check(z.refine(
     value => decodeCanonicalBase64UrlFixedLength(value, XWING_DRAFT11_PUBLIC_KEY_BYTES) !== null,
     { message: 'Expected the canonical installation X-Wing public key' },
 )));
 
-/** What a Home hands out beside a computer's Ed25519 key, for whoever seals to that computer. */
+/** What a Home hands out beside a computer's signing key, for whoever seals to that computer. */
 export const MachineInstallationRecipientPublicationV1Schema = lazyZodSchema(() => z.strictObject({
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     installationBinding: z.optional(MachineInstallationStoredBindingSchema),
@@ -113,7 +118,7 @@ export const MachineInstallationRecipientPublicationV1Schema = lazyZodSchema(() 
 export const MachineInstallationPublicIdentityV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1)),
     installationId: z.string().check(z.trim(), z.minLength(1)),
-    installationPublicKey: MachineInstallationPublicKeySchema,
+    installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
 }));
 export type MachineInstallationPublicIdentityV1 = Readonly<z.infer<typeof MachineInstallationPublicIdentityV1Schema>>;
 
@@ -133,25 +138,45 @@ export const MachineInstallationPrivateKeySchema = lazyZodSchema(() => z.string(
         validateBase64UrlEncodedBytes(value, 'privateKey', ED25519_SECRET_KEY_BYTES, ctx);
     })));
 
+/** An Ed25519 signature, as in the proof below that registers a computer from 0.2. */
 export const MachineInstallationProofSignatureSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.superRefine((value, ctx) => {
         validateBase64UrlEncodedBytes(value, 'signature', ED25519_SIGNATURE_BYTES, ctx);
     })));
 
+/** The signature on any statement of a computer. */
+export const MachineInstallationStatementSignatureSchema = lazyZodSchema(() =>
+    canonicalMachineInstallationKeySchema(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES));
+
 export const MachineInstallationProofV1Schema = lazyZodSchema(() => z.object({
-    version: z.literal(1), algorithm: z.literal('ed25519'), signature: MachineInstallationProofSignatureSchema,
+    version: z.literal(1), algorithm: z.literal('ml-dsa-65'), signature: MachineInstallationStatementSignatureSchema,
 }));
 export type MachineInstallationProofV1 = z.infer<typeof MachineInstallationProofV1Schema>;
 
+/** Registers the ML-DSA-65 key of a computer whose row has none yet, with the Ed25519 key that row names. */
+export const MachineInstallationPredecessorProofV1Schema = lazyZodSchema(() => z.object({
+    version: z.literal(1), algorithm: z.literal('ed25519'), signature: MachineInstallationProofSignatureSchema,
+}));
+export type MachineInstallationPredecessorProofV1 = z.infer<typeof MachineInstallationPredecessorProofV1Schema>;
+
+/** What a registration may carry. The Home's row for the computer decides which of the two it checks. */
+export const MachineRegistrationProofV1Schema = lazyZodSchema(() => z.discriminatedUnion('algorithm', [
+    MachineInstallationProofV1Schema, MachineInstallationPredecessorProofV1Schema,
+]));
+export type MachineRegistrationProofV1 = z.infer<typeof MachineRegistrationProofV1Schema>;
+
+/** Signs one message with the key derived from a computer's stored 64-byte secret. */
+export type SignMachineInstallationMessage = (message: Uint8Array, installationSecretKey: Uint8Array) => Uint8Array;
+
 /** Content-safe identity of one installation key, as bound in private content that pins it. */
-export function computeMachineInstallationKeyFingerprintV1(installationPublicKey: Uint8Array): string {
-    return computeCanonicalDomainSeparatedDigest('happier-machine-installation-key-fingerprint-v1', [installationPublicKey]);
+export function computeMachineInstallationKeyFingerprintV1(publicKey: Uint8Array): string {
+    return computeCanonicalDomainSeparatedDigest('happier-machine-installation-key-fingerprint-v1', [publicKey]);
 }
 
 /** Both keys of one installation, as every pin names them: the key it signs with and the one that opens what is sealed to it. */
 export function computeMachineInstallationKeyFingerprintsV1(keys: Readonly<{
-    installationPublicKey: Uint8Array; installationXWingPublicKey: Uint8Array;
+    installationMlDsa65PublicKey: Uint8Array; installationXWingPublicKey: Uint8Array;
 }>): Readonly<{ installationKeyFingerprint: string; installationXWingKeyFingerprint: string }> {
-    return { installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.installationPublicKey),
+    return { installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.installationMlDsa65PublicKey),
         installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(keys.installationXWingPublicKey) };
 }
 
@@ -166,35 +191,13 @@ export const MachineInstallationBasicProofPayloadV1Schema = lazyZodSchema(() => 
 }));
 export type MachineInstallationBasicProofPayloadV1 = z.infer<typeof MachineInstallationBasicProofPayloadV1Schema>;
 
-/** Single canonical installation-proof Ed25519 verification boundary shared by base and extended proof payloads. */
-export function verifyMachineInstallationProofBytes(params: Readonly<{
-    buildPayloadBytes: () => Uint8Array;
-    proof: MachineInstallationProofV1;
-    publicKey: string | Uint8Array;
-}>): boolean {
-    const proof = MachineInstallationProofV1Schema.safeParse(params.proof);
-    if (!proof.success) return false;
-
-    let publicKeyBytes: Uint8Array;
-    let signatureBytes: Uint8Array;
+/** Checks an Ed25519 signature of a computer: only for its registration from 0.2. */
+export function verifyEd25519InstallationSignature(message: Uint8Array, signature: string, publicKey: string | Uint8Array): boolean {
     try {
-        publicKeyBytes = typeof params.publicKey === 'string'
-            ? decodeBase64(MachineInstallationPublicKeySchema.parse(params.publicKey), 'base64url')
-            : params.publicKey;
-        signatureBytes = decodeBase64(proof.data.signature, 'base64url');
-    } catch {
-        return false;
-    }
-
-    if (publicKeyBytes.length !== ED25519_PUBLIC_KEY_BYTES) return false;
-    if (signatureBytes.length !== ED25519_SIGNATURE_BYTES) return false;
-
-    try {
-        return verifyEd25519Signature(
-            params.buildPayloadBytes(),
-            signatureBytes,
-            publicKeyBytes,
-        );
+        const key = typeof publicKey === 'string'
+            ? decodeBase64(MachineInstallationPublicKeySchema.parse(publicKey), 'base64url') : publicKey;
+        const signatureBytes = decodeCanonicalBase64UrlFixedLength(signature, ED25519_SIGNATURE_BYTES);
+        return key.length === ED25519_PUBLIC_KEY_BYTES && signatureBytes !== null && verifyEd25519Signature(message, signatureBytes, key);
     } catch {
         return false;
     }
@@ -211,16 +214,4 @@ export function buildBasicMachineInstallationProofPayloadBytes(
         ...(normalized.installationXWingPublicKey ? { installationXWingPublicKey: normalized.installationXWingPublicKey } : {}),
         ...(normalized.accountId ? { accountId: normalized.accountId } : null),
     }));
-}
-
-export function verifyBasicMachineInstallationProof(params: Readonly<{
-    payload: MachineInstallationBasicProofPayloadV1;
-    proof: MachineInstallationProofV1;
-    publicKey: string | Uint8Array;
-}>): boolean {
-    return verifyMachineInstallationProofBytes({
-        buildPayloadBytes: () => buildBasicMachineInstallationProofPayloadBytes(params.payload),
-        proof: params.proof,
-        publicKey: params.publicKey,
-    });
 }

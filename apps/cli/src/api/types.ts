@@ -65,7 +65,7 @@ import type {
   SessionOrganizationPlacementV1,
 } from '@happier-dev/protocol'
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationMlDsa65PublicKeySchema, MachineInstallationPublicKeySchema, MachineRegistrationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineReplacementReasonSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type {
@@ -428,8 +428,9 @@ export type MachineMetadata = z.infer<typeof StoredMachinePublishedMetadataV1Sch
 export const MachineRegistrationIdentitySchema = lazyZodSchema(() => z.object({
   installationId: z.string().check(z.trim(), z.minLength(1)),
   installationPublicKey: MachineInstallationPublicKeySchema,
+  installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
   installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
-  installationProof: MachineInstallationProofV1Schema,
+  installationProof: MachineRegistrationProofV1Schema,
   replacesMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   replacementReason: mini.optional(MachineReplacementReasonSchema),
   contentPublicKeyFingerprint: mini.optional(ContentPublicKeyFingerprintSchema),
@@ -467,8 +468,8 @@ export type DaemonState = z.infer<typeof MachinePublishedDaemonStateV1Schema>
 type MachineCommon = {
   id: string,
   installationId?: string | null,
-  /** Home-published installation key (standard base64); a private content pin decides whether to trust it. */
-  installationPublicKey?: string | null,
+  /** Home-published ML-DSA-65 key (base64url); a private content pin decides whether to trust it. */
+  installationMlDsa65PublicKey?: string,
   /** Home-published recipient key (base64url), named by the same pin. */
   installationXWingPublicKey?: string,
   active?: boolean,

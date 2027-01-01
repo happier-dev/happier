@@ -1,9 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { FastifyRequest } from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, computeExternalActionRequestEnvelopeDigestV1,
     ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
@@ -49,7 +49,7 @@ describe('retained Machine Apply requester at Home issuance', () => {
         { kind: 'account', fromSession: false }, { kind: 'terminal', fromSession: false },
         { kind: 'account', fromSession: true }, { kind: 'terminal', fromSession: true },
     ] as const)('issues an admitted Apply leaf with original $kind evidence (Session root: $fromSession)', async ({ kind, fromSession }) => {
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(31));
         storage.state.publicKey = installation.publicKey;
         // Direct terminal roots need a bound sign-in. Session roots supply their own signed origin.
         const directTerminal = kind === 'terminal' && !fromSession;

@@ -150,10 +150,10 @@ export function createSecretRecipientProof(input: Readonly<{
                 // Not knowing the Home says nothing about the computer, so it must not read as "update that computer".
                 if (!homeId) throw createActionExecuteFailureError({ ok: false, errorCode: 'home_identity_unavailable',
                     error: 'home_identity_unavailable', effectAttempted: false });
-                if (!accountId || !contentRoot || !machine.installationPublicKey || machine.installationId !== installationId
+                if (!accountId || !contentRoot || !machine.installationMlDsa65PublicKey || machine.installationId !== installationId
                     || !verifyMachineInstallationKeySelfBindingV1({ binding: machine.installationKeySelfBindingV1, contentRoot, acceptRestricted: true,
                         expected: { homeId, accountId, machineId, installationId, installationXWingPublicKey,
-                            installationPublicKey: decodeBase64(machine.installationPublicKey, 'base64') } }))
+                            installationMlDsa65PublicKey: decodeBase64(machine.installationMlDsa65PublicKey, 'base64url') } }))
                     return refuseUnbound(machineId, facts.credentials);
                 sealed.set(machineId, { machineId, owner: 'you' });
                 return;

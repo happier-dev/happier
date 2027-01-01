@@ -1,11 +1,12 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { ExternalActionExecutionAuthorizationV1Schema, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -26,8 +27,8 @@ beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSee
 
 it('opens the sealed requester custody for a Backup receiver Setup child only on the receiver its review named', async () => {
   const homeId = 'home';
-  const source = tweetnacl.sign.keyPair();
-  const receiver = tweetnacl.sign.keyPair();
+  const source = installationKeyPairFixture();
+  const receiver = installationKeyPairFixture();
   const admission = { actorAccountId: 'requester', custodianAccountId: 'receiver-owner', machineId: 'receiver',
     installationId: 'receiver-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
   const target = { kind: 'machine' as const, machineId: 'source' };
@@ -65,7 +66,7 @@ it('opens the sealed requester custody for a Backup receiver Setup child only on
         method, requestId, params, reviewedChild: proof, privateKey: source.secretKey }) } });
   const channel = await createRequesterCurrentnessSocketHarness();
   const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-    installationId: admission.installationId, createdAt: 1, publicKey: Buffer.from(receiver.publicKey).toString('base64url'),
+    installationId: admission.installationId, createdAt: 1, publicKey: Buffer.from(receiver.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(receiver.secretKey).toString('base64url') });
   // Home is the genuine network boundary; custody opening, packet matching and dispatch stay real.
   const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true } });

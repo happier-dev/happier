@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as publicationActions from './actions.js';
+import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../../crypto/accountMlDsa65WireSizes.js';
 
 import {
   buildReviewPublicationSummaryV1,
@@ -269,7 +270,7 @@ Reviewed with Happier`);
       workflowScope: { actionRequestId: '11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/0',
         invocationId: '22222222-2222-4222-8222-222222222222', sessions: [{ serverId: 'home', sessionId: 'review-target' }] } };
     expect(ReviewCommentPrincipalHeaderV1Schema.safeParse(principal).success).toBe(true);
-    const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const, machineId: 'machine-1',
+    const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const, machineId: 'machine-1',
       installationId: 'installation-1', issuedAt: 1, nonce: 'nonce', method: 'GET' as const,
       path: '/v1/reviews/comments', bodySha256Base64Url: 'body-hash' };
     const signed = createReviewCommentPrincipalSigningInputV1({ ...principal, proof });
@@ -280,13 +281,12 @@ Reviewed with Happier`);
       actor: { kind: 'agent', agentId: 'codex', sessionId: 'origin' } }).success).toBe(false);
   });
 
-  it('rejects obsolete client-claimed grants from machine-signed principal headers', () => {
-    expect(() => ReviewCommentPrincipalHeaderV1Schema.parse({
+  it('admits only the current computer signature and no client-claimed grants', () => {
+    const header = {
       actor: { kind: 'plugin', pluginId: 'review-coderabbit' },
-      grants: ['reviews.comments.write.direct'],
       proof: {
         v: 1,
-        alg: 'ed25519-machine-installation-v1',
+        alg: 'ml-dsa-65-machine-installation-v1',
         machineId: 'machine-1',
         installationId: 'installation-1',
         issuedAt: 1710000000000,
@@ -294,9 +294,14 @@ Reviewed with Happier`);
         method: 'POST',
         path: '/v1/reviews/comments',
         bodySha256Base64Url: 'body-hash-1',
-        signatureBase64Url: 'sig-1',
+        signatureBase64Url: Buffer.alloc(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 1).toString('base64url'),
       },
-    })).toThrow();
+    };
+    const accepts = (value: unknown) => ReviewCommentPrincipalHeaderV1Schema.safeParse(value).success;
+    expect(accepts(header)).toBe(true);
+    expect(accepts({ ...header, grants: ['reviews.comments.write.direct'] })).toBe(false);
+    expect(accepts({ ...header, proof: { ...header.proof, alg: 'ed25519-machine-installation-v1' } })).toBe(false);
+    expect(accepts({ ...header, proof: { ...header.proof, signatureBase64Url: Buffer.alloc(64, 1).toString('base64url') } })).toBe(false);
   });
 
   it('builds stable plugin principal signing input from actor and request-bound proof metadata only', () => {
@@ -304,7 +309,7 @@ Reviewed with Happier`);
       actor: { kind: 'plugin', pluginId: 'review-coderabbit' },
       proof: {
         v: 1,
-        alg: 'ed25519-machine-installation-v1',
+        alg: 'ml-dsa-65-machine-installation-v1',
         machineId: 'machine-1',
         installationId: 'installation-1',
         issuedAt: 1710000000000,
@@ -316,7 +321,7 @@ Reviewed with Happier`);
     }));
 
     expect(input).toBe(
-      'happier.reviewCommentPrincipal.v1\u0000{"actor":{"kind":"plugin","pluginId":"review-coderabbit"},"proof":{"alg":"ed25519-machine-installation-v1","bodySha256Base64Url":"body-hash-1","installationId":"installation-1","issuedAt":1710000000000,"machineId":"machine-1","method":"POST","nonce":"nonce-1","path":"/v1/reviews/comments","v":1}}',
+      'happier.reviewCommentPrincipal.v1\u0000{"actor":{"kind":"plugin","pluginId":"review-coderabbit"},"proof":{"alg":"ml-dsa-65-machine-installation-v1","bodySha256Base64Url":"body-hash-1","installationId":"installation-1","issuedAt":1710000000000,"machineId":"machine-1","method":"POST","nonce":"nonce-1","path":"/v1/reviews/comments","v":1}}',
     );
   });
 
@@ -343,7 +348,7 @@ Reviewed with Happier`);
       currentIntent: parsed.currentIntent,
       proof: {
         v: 1,
-        alg: 'ed25519-machine-installation-v1',
+        alg: 'ml-dsa-65-machine-installation-v1',
         machineId: 'machine-1',
         installationId: 'installation-1',
         issuedAt: 1710000000000,

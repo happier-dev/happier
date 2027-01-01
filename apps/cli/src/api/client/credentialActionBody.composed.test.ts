@@ -1,14 +1,19 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { createServer, maxHeaderSize } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeExternalActionHttpBodyV1, verifyExternalActionMachineRequestV1, EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1,
-  EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  decodeExternalActionHttpBodyV1,
+  EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1,
+  EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { readEnvironmentSecretBindingPreparationForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
@@ -69,7 +74,7 @@ it.each([
 });
 
 it('sends a large signed mutation through the default HTTP parser without oversized proof headers', async () => {
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(41));
   const target = { kind: 'machine' as const, machineId: 'controller' };
   // The opaque Home token is a synthetic external boundary; its size exceeds the real parser limit.
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
@@ -152,7 +157,7 @@ it('sends a large signed mutation through the default HTTP parser without oversi
 });
 
 it('reads a receipt with first-Store-deploy proof sizes through the default parser and refuses proof-body redirects', async () => {
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
   const target = { kind: 'machine' as const, machineId: 'controller' };
   // Opaque network-boundary proofs use the observed #89 value sizes, never captured credentials.
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'a'.repeat(2335), binding: {
@@ -225,7 +230,7 @@ it.each([
   { filters: { turnIds: ['older+one', 'older two'] }, expected: ['older+one', 'older two'] },
   { filters: { recentCommittedTurns: 1 }, expected: ['latest'] },
 ] as const)('verifies a signed Turns read with filters $filters', async ({ filters, expected }) => {
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
   const sessionId = 'c123456789012345678901234';
   const target = { kind: 'session' as const, sessionId };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-turn-read', binding: {
@@ -398,7 +403,7 @@ it('keeps a redirected 401 unsigned after the redirect drops the Action proof', 
   } });
   const headers = createExternalActionAuthorizedRequestHeaders({
     authorization, effectActionId: authorization.binding.actionId, target, installationId: authorization.binding.installationId,
-    privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).secretKey, method: 'GET', path: '/resource',
+    privateKey: installationKeyPairFixture(new Uint8Array(32).fill(11)).secretKey, method: 'GET', path: '/resource',
   });
   const hops: { method?: string; carriedProof: boolean }[] = [];
   const server = createServer(async (request, response) => {
@@ -430,7 +435,7 @@ it('keeps a redirected 401 unsigned after the redirect drops the Action proof', 
 
 it('frames a signed read and a pre-serialized signed mutation when the caller opts out of Axios body transforms', async () => {
   // Account Data sends bytes its own serializer already produced (`transformRequest: []`).
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(43));
   const target = { kind: 'machine' as const, machineId: 'controller' };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-invoke-root', binding: {
     accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: target.machineId,

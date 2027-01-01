@@ -230,7 +230,7 @@ describe('core layer: simulator live-stream relay server routing', () => {
         token: terminal.token,
         machineId: sourceMachineId,
         installationId: installation.installationId,
-        installationPublicKey: installation.publicKeyBase64,
+        installationPublicKey: installation.ed25519PublicKeyBase64,
         installationProof: buildMachineInstallationProof({
           installationId: installation.installationId,
           machineId: sourceMachineId,

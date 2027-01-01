@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, beforeEach, vi } from "vitest";
 import type { FastifyRequest } from "fastify";
 import tweetnacl from "tweetnacl";
@@ -115,11 +115,11 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const [, plainMember, encryptedMember] = await Promise.all([author, plain, encrypted].map((account, index) =>
             db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: index === 0 ? 'owner' : 'member' } })));
         const token = await auth.createToken(author.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
-        const signingKey = tweetnacl.sign.keyPair();
+        const signingKey = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: author.id, metadata: 'encrypted-test-metadata', active: true,
-            installationId, installationPublicKey: new Uint8Array(signingKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signingKey.publicKey),
+            installationId, installationMlDsa65PublicKey: new Uint8Array(signingKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(signingKey.publicKey),
         } });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         const requests: string[] = [];
@@ -373,7 +373,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             canApprovePermissions: false, effectiveAt: new Date() } });
         const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: "{}", active: true, accessClass: "full", installationId: crypto.randomUUID(),
-            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
         } });
         await db.machineGrant.create({ data: { principalKind: "account", machineId: worker.id, accountId: recipient.id,
             accessLevel: "view", accessClass: "full", createdByAccountId: custodian.id } });

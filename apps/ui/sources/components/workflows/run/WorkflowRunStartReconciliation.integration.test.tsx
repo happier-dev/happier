@@ -139,7 +139,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
                 && path === '/v1/machines/read-batch') {
                 return createMachineReadBatchResponseFixture(JSON.parse(String(init?.body)), id => id === external.machine.id ? {
                     ...external.projectMachineRow(init), active: currentOutcome === 'online-missing-key',
-                    presenceProtocolVersion: 1, installationPublicKey: null,
+                    presenceProtocolVersion: 1, installationMlDsa65PublicKey: undefined,
                 } : null);
             }
             if (currentOutcome === 'offline-home-refusal'

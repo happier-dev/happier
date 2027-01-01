@@ -96,7 +96,7 @@ function prepareInstallationApproval(params: Readonly<{
                     contentRoot: restricted.contentRoot, randomBytes: getRandomBytes, restricted: true,
                     target: { homeId: payload.homeId, accountId: payload.accountId, machineId: payload.machineId,
                         installationId: payload.installationId,
-                        installationPublicKey: decodeBase64(payload.installationEd25519Pk, 'base64url'),
+                        installationMlDsa65PublicKey: decodeBase64(payload.installationMlDsa65Pk, 'base64url'),
                         installationXWingPublicKey: decodeBase64(payload.installationXWingPk, 'base64url') } }) };
             }
             const advertisesPin = MachineInstallationPairingCandidateV1Schema.parse(candidate).supportsAccountSigningKeyPin === true;

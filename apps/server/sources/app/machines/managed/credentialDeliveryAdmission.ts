@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -13,7 +14,6 @@ import { readSessionTeamCredentialNativeSelectionInTx,
     readSessionTeamCredentialNativeSelectionsForManagedMachineInTx } from '@/app/teams/credentials/nativeDeliveryRead';
 import { computeTeamCredentialNativeBindingReadDigestV1, type TeamCredentialNativeBindingReadRequestV1,
     type TeamCredentialNativeBindingReadResponseV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { stampSessionTeamCredentialNativeDeliveryInTx } from '@/app/teams/credentials/sessionBinding';
@@ -26,7 +26,7 @@ import { hasBoundManagedLifecycle, ManagedMachineError, readManagedController, r
     type ManagedControllerFacts, type ManagedProjectionFacts, type StoredManagedMachine } from './managedRows';
 
 const MANAGED_NATIVE_TARGET_CONTROLLER_SELECT = {
-    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true,
+    id: true, accountId: true, kind: true, installationId: true, installationMlDsa65PublicKey: true, active: true,
     revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
 } as const;
 
@@ -422,14 +422,14 @@ export async function readManagedNativeCredentialBindingForGuestInTx(tx: Tx, inp
     if (request.homeId !== input.homeId) return unavailable;
     const guest = await tx.machine.findUnique({
         where: { id: request.machineId },
-        select: { accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true },
+        select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true },
     });
     if (!guest || guest.accountId !== input.actorAccountId || guest.installationId !== request.installationId
-        || !guest.installationPublicKey || classifyMachineAvailabilityState(guest) !== 'available'
+        || !guest.installationMlDsa65PublicKey || classifyMachineAvailabilityState(guest) !== 'available'
         || !verifyMachineInstallationProof({ payload: { version: 1, accountId: input.actorAccountId,
             machineId: request.machineId, installationId: request.installationId,
             nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(request) } },
-            proof, publicKey: guest.installationPublicKey })) return unavailable;
+            proof, publicKey: guest.installationMlDsa65PublicKey })) return unavailable;
     const stored = await readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: request.sessionId });
     // The confirmed removal deletes the binding. The same end of a Session, sent again, then has nothing left to do.
     if (!stored.ok && await tx.session.findFirst({ where: { id: request.sessionId, accountId: input.actorAccountId,

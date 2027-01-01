@@ -1,3 +1,6 @@
+import { machineRegistrationKeys } from "../../../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Prisma } from '@prisma/client';
@@ -6,7 +9,6 @@ import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
@@ -247,11 +249,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('M
     ] as const)('returns new and unchanged Machine registrations %s from their admitting transaction', async (_name, installed, expected) => {
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const machineId = randomUUID();
-        const installationKey = tweetnacl.sign.keyPair();
+        const installationKey = installationKeyPairFixture();
         const installationId = randomUUID();
         const installation = installed ? {
-            installationId, installationPublicKey: Buffer.from(installationKey.publicKey).toString('base64url'),
-            installationProof: signMachineInstallationProof({ payload: { version: 1, accountId: account.id, machineId, installationId },
+            installationId, ...machineRegistrationKeys(installationKey),
+            installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installationKey), accountId: account.id, machineId, installationId },
                 privateKey: installationKey.secretKey }),
         } : {};
         const originalTransaction = db.$transaction;

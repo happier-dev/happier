@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { createAuthenticatedFakeSocket } from '@/app/api/testkit/socketHarness';
@@ -56,9 +56,9 @@ export async function exerciseManagedAcquireRootResource() {
 
 export async function exerciseManagedEnrollmentInstallationContext() {
     const { homeId, custodian, creator, stranger, controller, row } = await createCreatorFixture();
-    const publicKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey;
+    const publicKey = installationKeyPairFixture(new Uint8Array(32).fill(11)).publicKey;
     const guest = await db.machine.create({ data: { id: randomUUID(), accountId: creator.id,
-        metadata: '{}', installationId: randomUUID(), installationPublicKey: new Uint8Array(publicKey),
+        metadata: '{}', installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(publicKey),
         installationXWingPublicKey: installationXWingPublicKeyFixture(publicKey) } });
     await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: guest.id } });
     const app = createAuthenticatedTestApp();
@@ -310,10 +310,10 @@ export async function exerciseManagedCreatorDelete() {
 
 export async function exerciseManagedCreatorControllerProjection() {
     const { homeId, creator, custodian, controller, launch, row } = await createCreatorFixture();
-    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
-    const { installationPublicKey, installationXWingPublicKey } = installationRecipientAnswerFixture(keys, controller.installationId);
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(3));
+    const { installationMlDsa65PublicKey, installationXWingPublicKey } = installationRecipientAnswerFixture(keys, controller.installationId);
     await db.machine.update({ where: { id: controller.id }, data: {
-        installationPublicKey: Buffer.from(installationPublicKey, 'base64url'),
+        installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey, 'base64url'),
         installationXWingPublicKey: Buffer.from(installationXWingPublicKey, 'base64url'),
     } });
     const credentials = [{ purpose: { consumer: launch.provider, purpose: 'native' },
@@ -322,7 +322,7 @@ export async function exerciseManagedCreatorControllerProjection() {
         bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-bootstrap' } } });
     const input = { homeId, managedId: row.id };
     const visible = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: creator.id, input }));
-    expect(visible.controllerAccess).toEqual({ installationPublicKey, custodian: { accountId: custodian.id },
+    expect(visible.controllerAccess).toEqual({ installationMlDsa65PublicKey, custodian: { accountId: custodian.id },
         recipient: { installationXWingPublicKey } });
     expect(visible).not.toHaveProperty('launch.credentials');
     expect(visible).not.toHaveProperty('bootstrapCredentialRef');

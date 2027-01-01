@@ -1,7 +1,7 @@
 import { readAgentAccountStartSettingsV1, retainAgentAccountStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MODEL_CHOICE_BY_OWNER_V1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -169,7 +169,7 @@ it.each([
     const forkMode = 'forkMode' in scenario ? scenario.forkMode : undefined;
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-send-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', localId = 'guest-input', turnId = 'accepted-turn', answerId = 'answer-message';
       const secret = new Uint8Array(32).fill(1);
@@ -622,7 +622,7 @@ it.each(['account', 'terminal'] as const)(
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-start-' }, async () => {
       const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
       const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5', ownSessionId = 'cmwiqxdcs00r2mcnz01awx7f6';
-      const key = tweetnacl.sign.keyPair();
+      const key = installationKeyPairFixture();
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 0, provenance: { v: 1, kind: signIn,
         authority: signIn === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
       const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
@@ -644,7 +644,7 @@ it.each(['account', 'terminal'] as const)(
         if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: !computerOff, presenceProtocolVersion: 1, kind: 'persistent',
           metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
           storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
-          installationId, installationPublicKey: Buffer.from(key.publicKey).toString('base64'), accessClass: 'full',
+          installationId, installationPublicKey: Buffer.from(key.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(key.publicKey).toString('base64url'), accessClass: 'full',
           access: { custodian: { accountId: custodian, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
         throw Object.assign(new AxiosError(`GET ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
       });

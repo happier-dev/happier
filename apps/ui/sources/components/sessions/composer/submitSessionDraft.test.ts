@@ -1,10 +1,9 @@
-import { installationRecipientAnswerFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -78,9 +77,9 @@ beforeEach(async () => {
     await storage.getState().activateSettingsScope({ serverId, accountId: 'alice' });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
     installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId } });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }),
-        installationId: 'capture-installation', installationPublicKey: encodeBase64(installation.publicKey),
+        installationId: 'capture-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
         operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
     homes.answer(serverId, '/v1/machines/machine_1', { body: { machine } });
@@ -812,7 +811,7 @@ describe('submitSessionDraft', () => {
         const row = (active: boolean) => ({ ...createPlainMachineRowFixture({ id: 'machine_1', accountId: 'alice' }), active, activeAt: active ? Date.now() : 1,
             presenceProtocolVersion: 1 as const, managedMachineRef: ref, managedInputRuntime: { nativeReady: true, wakeState: null, state: null,
                 newSessionWake: { kind: 'unavailable' as const, reason: 'no_controller' as const } },
-            installationId: 'capture-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey),
+            installationId: 'capture-installation', installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(7)).publicKey, 'base64url'),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 });
         const publish = (active: boolean) => {
             homes.answer(serverId, '/v1/machines', { body: [row(active)] });

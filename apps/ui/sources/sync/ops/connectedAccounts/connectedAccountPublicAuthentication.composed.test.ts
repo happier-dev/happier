@@ -312,7 +312,7 @@ it.each([
         execute: (value) => { received = value; return relayFailure ? relayRefusal : result; },
         failure: value => value === relayRefusal ? relayRefusal : null });
     const machine = createAnsweredMachineFixture({ id: 'browser-action-machine', activeAt: Date.now(),
-        installationId: relay.machineProjection.installationId, installationPublicKey: relay.machineProjection.installationPublicKey,
+        installationId: relay.machineProjection.installationId, installationMlDsa65PublicKey: relay.machineProjection.installationMlDsa65PublicKey,
         access: { custodian: { accountId, displayName: 'Test Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing browser Account lifetime');

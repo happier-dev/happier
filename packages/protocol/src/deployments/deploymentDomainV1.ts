@@ -98,7 +98,7 @@ export const DeploymentDomainCapturedPlacementsV1Schema = lazyZodSchema(() => z.
 
 export const DeploymentDomainProviderCaptureV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('provider'), placement: DeploymentDomainProviderPlacementV1Schema,
-    installationPublicKey: id, content: DeploymentArtifactContentReferenceV1Schema,
+    installationPublicKey: z.string().check(z.minLength(1)), content: DeploymentArtifactContentReferenceV1Schema,
     environmentContent: DeploymentArtifactContentReferenceV1Schema, targetLinkContent: DeploymentArtifactContentReferenceV1Schema,
     requestEnvelopeDigest: z.optional(id),
     analyticsOrigin: deploymentDomainAnalyticsOriginV1Schema(),

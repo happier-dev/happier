@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { injectJson } from "@/testkit/injectJson";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createPlannedSessionTeamCredentialFixture as fixture, createNativeSessionTeamCredentialFixture, TEST_AUTHENTICATION, TEST_TEAM_AUTHENTICATION } from "./sessionBinding.testkit";
@@ -50,14 +53,11 @@ import { registerSessionAccessGrantRoutes } from "@/app/api/routes/session/regis
 import { prepareManagedCredentialDeliveryForAction, readManagedCredentialDeliveryAuthorityInTx, readManagedNativeCredentialBindingForGuestInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { suspendTeamMemberForActorInTx, reactivateTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { computeTeamCredentialNativeBindingReadDigestV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import tweetnacl from 'tweetnacl';
 import type { FastifyRequest } from 'fastify';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { deleteSessionTree } from '@/app/session/delete/deleteSessionTree';
 
 async function submitAndCompleteNativeDelivery(input: Parameters<typeof completeSessionTeamCredentialNativeDeliveryInTx>[1]) {
@@ -158,8 +158,8 @@ describe("planned Session Team credential selection (SQLite)", () => {
             expectedSourceRevision: f.nativeSource.sourceRevision, expectedProviderTicket: f.nativeSource.providerTicket,
             requestId: crypto.randomUUID(), operation: 'install', outcome: 'confirmed', authentication: TEST_AUTHENTICATION }))
             .resolves.toEqual({ ok: true });
-        const keys = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.controller.id }, data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+        const keys = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.controller.id }, data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const controller = { machineId: f.controller.id, installationId: f.controller.installationId! };
         const body = { homeId: f.homeId, controller, managedId: f.row.id, includeNativeCredentialBindings: true,
             proof: createManagedPolicyCensusProofV1({ homeId: f.homeId, controller,
@@ -929,8 +929,8 @@ describe("planned Session Team credential selection (SQLite)", () => {
         }
         const [target, sibling] = installed;
         if (!target || !sibling) throw new Error('Expected both installed bindings');
-        const keys = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.guest.id }, data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+        const keys = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.guest.id }, data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.creator.id, machineId: f.guest.id,
             sessionId: peer.id, data: 'opaque-native-peer-access' }))).resolves.toMatchObject({ ok: true });
         const read = () => {
@@ -997,8 +997,8 @@ describe("planned Session Team credential selection (SQLite)", () => {
         const selected = await inTx(tx => readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: f.session.id }));
         if (!selected.ok) throw new Error(selected.code);
         const facet = selected.binding.safeFacet;
-        const keys = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: f.guest.id }, data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+        const keys = installationKeyPairFixture();
+        await db.machine.update({ where: { id: f.guest.id }, data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         await expect(inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: f.creator.id,
             machineId: f.guest.id, sessionId: f.session.id, data: 'prepared-diagnostic-session-access' })))
             .resolves.toMatchObject({ ok: true });

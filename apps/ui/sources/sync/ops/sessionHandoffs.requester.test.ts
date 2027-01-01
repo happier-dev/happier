@@ -1,7 +1,6 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -42,8 +41,8 @@ describe('human requester handoff transport', () => {
         expect(await setServerProfileIdentityForUrl(serverUrl, homeId)).not.toBeNull();
         expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: profile.id }, { token,
             ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : {}) })).toBe(true);
-        const installation = nacl.sign.keyPair();
-        const installationPublicKey = encodeBase64(installation.publicKey, 'base64');
+        const installation = installationKeyPairFixture();
+        const installationMlDsa65PublicKey = encodeBase64(installation.publicKey, 'base64url');
         const asks = computer.startsWith('asks');
         const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const confirmed: HandoffTargetReplacementApprovalV1 = { v: 1, consequences: ['replace_nonempty_workspace_target'], serverId: homeId,
@@ -71,15 +70,15 @@ describe('human requester handoff transport', () => {
                 ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7), homeId, accountId: 'bob' }) : createPlainAccountEncryptionCurrentnessFixture());
             // The Action Machine is read by id through the Machine rows reader (a532f4a1e0).
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, id => (
-                id === 'source' && ownSource ? { ...createPlainMachineRowFixture({ id, accountId: 'bob' }), accessClass: 'full' as const, installationId: 'source-install', installationPublicKey }
-                    : id === 'source' || id === 'target' && ownSource ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }), accessClass: 'full' as const, installationId: `${id}-install`, installationPublicKey,
+                id === 'source' && ownSource ? { ...createPlainMachineRowFixture({ id, accountId: 'bob' }), accessClass: 'full' as const, installationId: 'source-install', installationMlDsa65PublicKey }
+                    : id === 'source' || id === 'target' && ownSource ? { ...createPlainMachineRowFixture({ id, accountId: 'alice' }), accessClass: 'full' as const, installationId: `${id}-install`, installationMlDsa65PublicKey,
                         access: { custodian: alice, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } : null));
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
             if (path.includes('/execution-authorization')) {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 admissions.push(request.envelope);
                 return Response.json(ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed',
-                    installationRecipient: installationRecipientAnswerFixture({ publicKey: decodeBase64(installationPublicKey, 'base64') }, 'source-install'), binding: {
+                    installationRecipient: installationRecipientAnswerFixture({ publicKey: decodeBase64(installationMlDsa65PublicKey, 'base64url') }, 'source-install'), binding: {
                     serverIdentityId: homeId, accountId: 'bob', accountEncryptionMode: mode,
                     authentication: { kind: 'account', tokenEpoch: 1 }, machineId: 'source', custodianAccountId: ownSource ? 'bob' : 'alice',
                     installationId: 'source-install', actionId: 'session.handoff', requestId: request.envelope.requestId,

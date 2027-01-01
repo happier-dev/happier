@@ -263,7 +263,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const installationBinding = body.installationBinding === undefined ? undefined : await verifyMachineInstallationBindingV1({
       binding: body.installationBinding, accountMlDsa65Pk: currentness().signedXWingRecipient?.binding.mlDsa65Pk ?? '',
       expected: { v: 1, homeId, accountId, machineId: body.id, installationId: String(body.installationId),
-        installationEd25519Pk: String(body.installationPublicKey), installationXWingPk: String(body.installationXWingPublicKey) },
+        installationMlDsa65Pk: String(body.installationMlDsa65PublicKey), installationXWingPk: String(body.installationXWingPublicKey) },
     });
     if (!incumbent && body.installationBinding !== undefined && (!installationBinding || state.rejectNewInstallationBinding)) {
       return reply.code(400).send({ error: 'invalid-params', reason: 'machine_installation_binding_invalid' });
@@ -277,7 +277,7 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     const row = { ...(incumbent ?? { id: body.id, managedMachineRef: null, metadata: body.metadata ?? null, metadataVersion: 1,
       daemonState: body.daemonState ?? null, daemonStateVersion: body.daemonState ? 1 : 0,
       dataEncryptionKey: body.dataEncryptionKey ?? null, installationId: body.installationId ?? null,
-      installationPublicKey: body.installationPublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
+      installationPublicKey: body.installationPublicKey ?? null, installationMlDsa65PublicKey: body.installationMlDsa65PublicKey ?? null, active: true, activeAt: 1, createdAt: 1, updatedAt: 1, seq: 1 }),
       contentPublicKeyFingerprint: state.machineFingerprints.get(body.id) ?? null,
       ...(installationBinding ? { installationBinding } : {}) };
     state.machines.set(body.id, row);

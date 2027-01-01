@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createRpcCallError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
@@ -12,7 +12,6 @@ import { ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -685,9 +684,9 @@ describe('UI machine Agent inventory Action transport', () => {
         const homeId = 'srv_install_status';
         const serverId = await harness.addHome({ name: 'Setup Home', serverUrl, serverIdentityId: homeId, accountId: 'alice', currentAccount: true });
         await network.addHome(serverUrl, 'alice', { serverIdentityId: homeId });
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'machine-1', accountId: 'custodian' }),
-            kind: 'persistent', active: true, installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey),
+            kind: 'persistent', active: true, installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null } as const;
         harness.answer(serverId, '/v1/machines', { body: [machine] });
         harness.answer(serverId, '/v1/machines/machine-1', { body: { machine } });

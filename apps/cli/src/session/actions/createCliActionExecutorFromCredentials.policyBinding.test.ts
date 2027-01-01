@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema, normalizeActionsSettingsV1, RoleActionOutputSchemasV1, readSessionRoleIdV1, createRoleSourceReaderV1, SessionRolesV1Schema } from '@happier-dev/protocol';
-import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -230,7 +230,7 @@ describe('credentialed Action policy binding before settings bootstrap', () => {
     const child = 'c123456789012345678901235';
     const homeId = 'workflow-home';
     const base = 'https://workflow-role.example.invalid';
-    const signing = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(38));
+    const signing = installationKeyPairFixture(new Uint8Array(32).fill(38));
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'workflow-role-owner', tokenEpoch: 0 })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
     const pluginId = 'happier.sender-only';

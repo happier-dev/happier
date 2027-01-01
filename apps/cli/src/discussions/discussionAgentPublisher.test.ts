@@ -28,7 +28,8 @@ import { openSessionStoredContent } from '@/session/transport/encryption/session
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { createDiscussionActionDeps } from './discussionActionDeps';
-import { verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { discussionAttachmentAgentSigningPayloadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { deriveMachineInstallationMlDsa65PublicKey, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { readBinaryUploadFrameV1, decodeDiscussionUploadMetadataV1 } from '@happier-dev/transfers';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
@@ -117,8 +118,15 @@ describe('trusted Discussion reply publisher', () => {
         onMetadata: async metadata => {
           if (metadata.operation !== 'create' || !metadata.agent) throw new Error('Missing admitted agent');
           expect(metadata.agent.publication).toMatchObject({ sourceSession: { sourceSessionId: 'receiver', sourceInputId: 'input', sourceTurnId: 'turn' } });
-          expect(verifyDiscussionAttachmentAgentUploadV1({ homeId, accountId, metadata,
-            signature: metadata.agent.signature, publicKey: decodeBase64(installation.publicKey, 'base64url') })).toBe(true);
+          const { signature } = metadata.agent;
+          const publicKey = deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'));
+          const signed = discussionAttachmentAgentSigningPayloadV1({ homeId, accountId, metadata });
+          expect(verifyMachineInstallationStatement(signed, signature, publicKey)).toBe(true);
+          expect(verifyMachineInstallationStatement(signed, signature, decodeBase64(installation.publicKey, 'base64url'))).toBe(false);
+          expect(verifyMachineInstallationStatement(signed, signature,
+            deriveMachineInstallationMlDsa65PublicKey(new Uint8Array(64).fill(9)))).toBe(false);
+          expect(verifyMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId, metadata: { ...metadata,
+            agent: { ...metadata.agent, publication: { ...metadata.agent.publication, sessionId: 'another-session' } } } }), signature, publicKey)).toBe(false);
           expect(JSON.stringify(metadata)).not.toContain(sourcePath);
           return metadata.attachments;
         },

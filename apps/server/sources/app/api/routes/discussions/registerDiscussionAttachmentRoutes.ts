@@ -4,8 +4,9 @@ import { z } from 'zod/mini';
 import { DISCUSSION_HTTP_PATHS_V1, DiscussionPostSlotNoticeQueryV1Schema, projectDiscussionPostResponseV1, DiscussionErrorResponseV1Schema, type DiscussionAgentPublisherPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttachmentReadRequestV1Schema, DiscussionAttachmentReadResponseV1Schema,
     DiscussionAttachmentRemovedV1Schema } from '@happier-dev/protocol/discussions/attachments';
-import { readDiscussionAttachmentAgentPublicationV1, verifyDiscussionAttachmentAgentUploadV1,
+import { discussionAttachmentAgentSigningPayloadV1, readDiscussionAttachmentAgentPublicationV1,
     type DiscussionAttachmentUploadRequestV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1, decodeDiscussionUploadMetadataV1, readBinaryUploadFrameV1 } from '@happier-dev/transfers';
 import { TransferSessionStore, createTransferSessionLifecycle, readFiniteTransferConfig } from '@happier-dev/transfers/node';
@@ -64,11 +65,11 @@ async function isCurrentAgentUploadInTx(tx: Tx, input: Readonly<{
         source: { sessionId: publication.sessionId, sourceSession: publication.sourceSession } });
     if (!admitted.ok) return false;
     const machine = await tx.machine.findUnique({ where: { id: agent.machineId }, select: {
-        installationId: true, installationPublicKey: true,
+        installationId: true, installationMlDsa65PublicKey: true,
     } });
-    if (!machine || machine.installationId !== agent.installationId || !machine.installationPublicKey
-        || !verifyDiscussionAttachmentAgentUploadV1({ homeId: input.homeId, accountId: input.accountId,
-            metadata, publicKey: machine.installationPublicKey, signature: agent.signature })) return false;
+    if (!machine || machine.installationId !== agent.installationId || !machine.installationMlDsa65PublicKey
+        || !verifyMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId: input.homeId,
+            accountId: input.accountId, metadata }), agent.signature, machine.installationMlDsa65PublicKey)) return false;
     return true;
 }
 

@@ -1,6 +1,6 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
@@ -26,7 +26,7 @@ import { clearTrackedRunnerAgentDaemonServiceAdmission } from '@/daemon/agentRun
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { prepareExternalActionRequesterAccountAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { ExternalActionRequestEnvelopeV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -76,10 +76,10 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     credentialProvenance: 'stored_session' as const, encryption: null };
   const decidingCredentials = { ...credentials, token: `e30.${Buffer.from(JSON.stringify({ sub: 'alert-account', tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.different-signature` };
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
   // Installation-file custody is an OS boundary; signing and verification stay real.
   vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
-    installationId: 'alert-installation', publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+    installationId: 'alert-installation', publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
     privateKey: Buffer.from(keys.secretKey).toString('base64url') });
   const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_alert' } } });
   const nativeFetch = globalThis.fetch;
@@ -130,7 +130,7 @@ it.each([false, true])('routes delayed Agent approval through its Account owner;
     if (url === `${serverUrl}/v1/machines/${machineId}`) return { status: 200, data: { machine: {
       id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null,
       kind: 'persistent', active: false, installationId: currentInstallationId,
-      installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+      installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
     } } };
     const artifact = artifacts.get(url.split('/').at(-1)!);
     if (artifact) return { status: 200, data: artifact };

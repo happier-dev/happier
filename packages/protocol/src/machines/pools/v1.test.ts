@@ -90,7 +90,7 @@ describe('Machine Pool V1 schemas', () => {
         preset: { id: 'preset-id', revision: 3, contentEncryptionMode: 'e2ee' as const },
         controller: { machineId: 'controller-machine', installationId: 'controller-installation' },
         controllerAccess: {
-          installationPublicKey: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
+          installationMlDsa65PublicKey: 'A'.repeat(2_603),
           custodian: { accountId: 'owner-account' },
         },
         retention: { kind: 'until-delete' as const },

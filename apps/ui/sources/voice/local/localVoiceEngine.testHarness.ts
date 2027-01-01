@@ -930,7 +930,7 @@ async function createLocalVoiceAccountHarness() {
                             daemonStateVersion: machine.daemonStateVersion,
                             revokedAt: machine.revokedAt ?? null, replacedByMachineId: machine.replacedByMachineId ?? null,
                             ...(machine.installationId ? { installationId: machine.installationId } : {}),
-                            installationPublicKey: primaryActions[0].machine.installationPublicKey,
+                            installationMlDsa65PublicKey: primaryActions[0].machine.installationMlDsa65PublicKey,
                             ...(machine.operationProtocolCapabilities ? { operationProtocolCapabilities: machine.operationProtocolCapabilities,
                                 operationProtocolCapabilitiesRevision: machine.operationProtocolCapabilitiesRevision } : {}),
                             metadata: machine.metadata ? encodePlainMachineStoredContent(machine.metadata) : null,

@@ -1,23 +1,23 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { resolveDeploymentEnvironmentAdmissionInTx } from './deploymentAdmission';
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import {
-    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
-    DeploymentReceiptGetResultV1Schema,
-    DeploymentTargetLinkResultV1Schema,
-    computeContentPublicKeyFingerprint,
-    computeExternalActionRequestEnvelopeDigestV1,
-    encodeExternalActionResolvedTargetV1,
-    encodePlainMachineStoredContent,
-    MACHINE_PLAIN_DATA_KEY_MARKER,
-    openEncryptedDataKeyEnvelopeV1,
-    openSessionDataKeyBundleV0,
-    sealEncryptedDataKeyEnvelopeV1,
-    sealPublicShareDataKeyV1,
-    sealSessionDataKeyBundleV0,
-    signExternalActionMachineRequestV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+  DeploymentReceiptGetResultV1Schema,
+  DeploymentTargetLinkResultV1Schema,
+  computeContentPublicKeyFingerprint,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  openEncryptedDataKeyEnvelopeV1,
+  openSessionDataKeyBundleV0,
+  sealEncryptedDataKeyEnvelopeV1,
+  sealPublicShareDataKeyV1,
+  sealSessionDataKeyBundleV0,
 } from '@happier-dev/protocol';
 import {
     bindExternalActionExecutionAuthorizationHttpPathV1,
@@ -186,14 +186,14 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
 
     async function createMachine(ownerId: string, installationId: string, shareWithTeamId?: string) {
         const machineId = `machine-${crypto.randomUUID()}`;
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.create({
             data: {
                 id: machineId,
                 accountId: ownerId,
                 metadata: 'meta',
                 installationId,
-                installationPublicKey: privacyKit.encodeBase64(keyPair.publicKey),
+                installationMlDsa65PublicKey: privacyKit.encodeBase64(keyPair.publicKey),
                 installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
                 active: true,
                 lastActiveAt: new Date(),
@@ -293,7 +293,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             const viewerAdmission = await mint(viewer, viewerToken, controller.id);
             expect(viewerAdmission.statusCode, viewerAdmission.statusCode === 200 ? undefined : viewerAdmission.body).toBe(200);
             expect(ExternalActionExecutionAuthorizationV1Schema.parse(viewerAdmission.json())).toMatchObject({
-                installationRecipient: { installationPublicKey: expect.any(String), installationXWingPublicKey: expect.any(String) },
+                installationRecipient: { installationMlDsa65PublicKey: expect.any(String), installationXWingPublicKey: expect.any(String) },
                 binding: {
                     accountId: viewer.id, custodianAccountId: owner.id, machineId: controller.id,
                     installationId: controller.installationId,
@@ -2354,7 +2354,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                     homeDir: '/home/stranger', happyHomeDir: '/home/stranger/.happier' }),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
                 installationId: strangerMachine.installationId,
-                installationPublicKey: privacyKit.encodeBase64(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65PublicKey: privacyKit.encodeBase64(installationKeyPairFixture().publicKey),
                 active: true, lastActiveAt: new Date() } });
             await db.machineGrant.create({ data: { machineId: strangerMachine.id, principalKind: 'team', teamId: ownerTeam.id,
                 accessLevel: 'admin', createdByAccountId: machineOwner.id } });

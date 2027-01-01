@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -98,10 +98,10 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     const profileId = options.profileId ?? 'home-profile';
     const homeIdentityId = options.receivingIdentity?.homeIdentityId ?? 'srv_archive_home';
     const machineId = options.receivingIdentity?.machineId ?? 'receiver';
-    const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
-    const controller = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(72));
+    const receiver = installationKeyPairFixture(new Uint8Array(32).fill(71));
+    const controller = installationKeyPairFixture(new Uint8Array(32).fill(72));
     const installed = { version: 1 as const, installationId: options.receivingIdentity?.installationId ?? 'receiver-installation', createdAt: 1,
-        publicKey: Buffer.from(receiver.publicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') };
+        publicKey: Buffer.from(receiver.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(receiver.secretKey).toString('base64url') };
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
     const secret = new Uint8Array(32).fill(73);

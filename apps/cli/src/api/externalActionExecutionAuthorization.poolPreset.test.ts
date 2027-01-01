@@ -1,6 +1,5 @@
-import { installationRecipientAnswerFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -27,9 +26,9 @@ it.each(['ready', 'account-ready', 'mcp-ready', 'unavailable', 'bound', 'denied'
     const homeId = fixed ? 'srv_niq7wbpMyJviL4EtO5YlTEd0Us0Ou0nN' : 'srv_pool_preset';
     const poolId = '4d783830-8626-4da8-8fde-a6da516025e1';
     const controller = { machineId: 'company-controller', installationId: 'company-installation' };
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
     const custodianAccountId = own ? 'requester' : 'company';
-    const controllerAccess = { installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: custodianAccountId } };
+    const controllerAccess = { installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), custodian: { accountId: custodianAccountId } };
     const retention = { kind: 'until-delete' as const };
     const launch = { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Team VM', choices: {} };
     const preset = ManagedMachinePresetV1Schema.parse({ id: fixed ? 'qa-m-catalog-docker-1111' : 'team-preset', homeId, revision: fixed ? 0 : 4,
@@ -56,7 +55,7 @@ it.each(['ready', 'account-ready', 'mcp-ready', 'unavailable', 'bound', 'denied'
         if (path.startsWith('/v1/artifacts/')) return { status: 404, data: { error: 'not_found' } };
         if (fixed && own && path === `/v1/machines/${controller.machineId}`) return { status: 200, data: { machine: {
             id: controller.machineId, installationId: controller.installationId,
-            installationPublicKey: encodeBase64(installation.publicKey, 'base64'), managedMachineRef: null, kind: 'persistent', active: true,
+            installationPublicKey: encodeBase64(installation.ed25519PublicKey, 'base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'), managedMachineRef: null, kind: 'persistent', active: true,
             revokedAt: null, replacedByMachineId: null, metadata: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             storageMode: 'plain', access: { custodian: { accountId: custodianAccountId, displayName: 'Requester' },
                 role: 'manage', resourceMode: 'plain', accessState: 'ready' },

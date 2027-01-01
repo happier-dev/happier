@@ -1,12 +1,12 @@
-import nacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { describe, expect, it } from 'vitest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from './externalActionExecutionAuthorization';
 
-const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(21));
 const target = { kind: 'machine' as const, machineId: 'token-machine' };
 const currentnessPath = '/v1/account/encryption/currentness';
 const root = ExternalActionExecutionAuthorizationV1Schema.parse({

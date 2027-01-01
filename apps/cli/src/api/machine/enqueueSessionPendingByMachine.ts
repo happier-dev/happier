@@ -1,6 +1,7 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { rejectUnavailableSessionInputV1, SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2, SessionPendingExecutionRunEnqueueByMachineRequestV2Schema, SessionPendingExecutionRunEnqueueByMachineResponseV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingMachineAdmissionRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema, type SessionPendingMachineAdmissionRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -86,7 +87,7 @@ export async function enqueueSessionPendingByMachineOnSocket(input: Readonly<{
       target, installationId: installation.installationId, event, method: event,
       requestId: authorization.binding.requestId, params: unsignedPayload,
       privateKey: installation.privateKey,
-    }),
+    }, signCliMachineInstallationMessage),
   } : undefined;
   const payload = { ...unsignedPayload, ...(externalAction ? { externalAction } : {}) };
   const timeoutMs = options?.timeoutMs ?? resolveSessionMessageAdmissionTimeoutMs();

@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -13,7 +15,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-import { computeExternalActionRequestEnvelopeDigestV1, decodeDeploymentChildExecutionV1, decodeReviewedActionChildHttpProofV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1, decodeDeploymentChildExecutionV1, decodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentTemplateInstantiateInputV1Schema, DeploymentReceiptResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -156,7 +158,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
           target: { kind: 'machine', machineId: controllerMachineId }, installationId: h.installation.installationId,
           requestId: rootRequestId!, method: 'GET', path, ...(child ? { deploymentChildExecution: child } : {}),
           signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
-          publicKey: Buffer.from(h.installation.publicKey, 'base64url') })).toBe(true);
+          publicKey: Buffer.from(readInstallationMlDsa65PublicKey(h.installation), 'base64url') })).toBe(true);
         admittedRuntimeReads.push({ path, effect: childHeader === undefined ? 'template-root' : 'deployment-child' });
         return await get(url, config);
       }
@@ -229,7 +231,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         expect(verifyExternalActionMachineRequestV1({ authorizationToken: 'template-home-root', effectActionId: 'deployments.deploy',
           target: { kind: 'machine', machineId: 'machine' }, installationId: h.installation.installationId,
           requestId: rootRequestId!, method: 'POST', path, body: input.data, reviewedChild: reviewedChild!,
-          signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: Buffer.from(h.installation.publicKey, 'base64url') })).toBe(true);
+          signature: String(headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]), publicKey: Buffer.from(readInstallationMlDsa65PublicKey(h.installation), 'base64url') })).toBe(true);
         // Home's accepted-execution boundary requires the signed executor to be
         // the persisted controller; runtime/build placement does not grant it.
         if (rootMachineId !== environment.environment.controllerMachineId)
@@ -276,7 +278,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         }
         return { status: 200, data: { ok: true, grants: persistedGrants } };
       }
-      if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: { runtimeInstallations: [{ machineId: runtimeMachineId, installationId: runtimeInstallation.installationId, publicKey: runtimeInstallation.publicKey, xWingPublicKey: runtimeXWingPublicKey }], buildInstallation: { machineId: 'machine', installationId: h.installation.installationId, publicKey: h.installation.publicKey, xWingPublicKey: installedXWingPublicKey } } } };
+      if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [], bindingPreparation: { runtimeInstallations: [{ machineId: runtimeMachineId, installationId: runtimeInstallation.installationId, mlDsa65PublicKey: readInstallationMlDsa65PublicKey(runtimeInstallation), xWingPublicKey: runtimeXWingPublicKey }], buildInstallation: { machineId: 'machine', installationId: h.installation.installationId, mlDsa65PublicKey: readInstallationMlDsa65PublicKey(h.installation), xWingPublicKey: installedXWingPublicKey } } } };
       if (input.method === 'POST' && path === '/v1/account/saved-secrets/resources') { generated = SharedSavedSecretCreateInputV1Schema.parse(input.data); return { status: 200, data: { resourceId: generated.resourceId, revision: 1 } }; }
       if (input.method === 'POST' && (path === '/v1/deployments/environments' || path.endsWith('/bindings'))) {
         const body = readCarrierMutation(input.data);

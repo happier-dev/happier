@@ -1,6 +1,10 @@
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signExternalActionMachineRequestV1, signExternalActionMachineRpcRequestV1, verifyExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
@@ -56,6 +60,7 @@ import { prepareSignedWorkspaceSyncSeed } from '../../../../../../cli/src/worksp
 import type { FastifyRequest, InjectOptions } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import tweetnacl from "tweetnacl";
+import { signMachineInstallationMessage, signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { encodeBase64 as encodeProtocolBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { Server, Socket } from "socket.io";
@@ -89,8 +94,6 @@ import {
     getActionSpec,
     SignedRootActionIdSchema,
     encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1,
-    signExternalActionMachineRpcRequestV1,
     createExternalActionDaemonDispatchResponseV1,
     createExternalActionDaemonDispatchResponse,
     prepareExternalActionResponseEnvelopeV1,
@@ -112,7 +115,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignIn';
 import { readMachineSetupPlanChildInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { MachineInstallationProofPayloadV1Schema, signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerMachineAdmissionRoutes } from '@/app/api/routes/machines/registerMachineAdmissionRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -334,7 +337,7 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from '../../../../../../cli/src/daemon/startup/createDaemonSessionAccountActionAuthorizationPreparer';
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, prepareExternalActionRequesterAccountAuthorizationResult, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -358,7 +361,7 @@ import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFact
 import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
-import { encrypt as encryptRpc, decrypt as decryptRpc, encodeBase64 as encodeRpcBase64 } from '../../../../../../cli/src/api/encryption';
+import { encrypt as encryptRpc, decrypt as decryptRpc } from '../../../../../../cli/src/api/encryption';
 import { RpcHandlerManager } from '../../../../../../cli/src/api/rpc/RpcHandlerManager';
 import { createWorkspaceSyncTargetContent, openWorkspaceSyncTargetContent } from '../../../../../../cli/src/api/rpc/workspaceSyncTargetContent';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '../../../../../../cli/src/api/machine/machineRpcAuthorization';
@@ -410,8 +413,8 @@ import { testAccountActionCustody } from '../../../../../../cli/src/rpc/handlers
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
 
 /** The X-Wing key the Home names beside an admitted destination. */
-const destinationRecipient = (installationPublicKey: Uint8Array) => ({
-    installationXWingPublicKey: Buffer.from(installationXWingPublicKeyFixture(installationPublicKey)).toString('base64url') });
+const destinationRecipient = (installationMlDsa65PublicKey: Uint8Array) => ({
+    installationXWingPublicKey: Buffer.from(installationXWingPublicKeyFixture(installationMlDsa65PublicKey)).toString('base64url') });
 
 const ACTION_ID = "teams.policy.set" as const;
 function createTeamPolicyInput(teamId: string) {
@@ -637,18 +640,18 @@ describe("external Action execution authorization", () => {
             const fixture = await createFixture({ qualifiedPat: false });
             const account = await createEnrolledE2eeFixtureAccount();
             const { homeId, content, cliEncryption } = account;
-            const key = tweetnacl.sign.keyPair();
+            const key = installationKeyPairFixture();
             const createMachine = async (ownerId: string, signer: typeof key) => {
                 const encryptedKey = await sealResourceRecipientEnvelopeFixture(ownerId, 'machine', randomBytes(32));
                 return db.machine.create({ data: {
                     id: crypto.randomUUID(), accountId: ownerId, metadata: 'encrypted-machine-metadata',
                     dataEncryptionKey: decodeBase64(encryptedKey.encryptedDataKey, 'base64'),
-                    installationId: crypto.randomUUID(), installationPublicKey: signer.publicKey,
+                    installationId: crypto.randomUUID(), installationMlDsa65PublicKey: signer.publicKey,
                     installationXWingPublicKey: installationXWingPublicKeyFixture(signer.publicKey),
                     active: true, ...machineOperationSupportForTest(),
                 } });
             };
-            const source = await createMachine(account.id, tweetnacl.sign.keyPair());
+            const source = await createMachine(account.id, installationKeyPairFixture());
             const receiver = await createMachine(account.id, key);
             const installationId = receiver.installationId;
             if (!installationId) throw new Error('Missing receiving installation');
@@ -739,7 +742,7 @@ describe("external Action execution authorization", () => {
                 const person = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
                 const installed = { token: person, encryption: cliEncryption, credentialProvenance: 'stored_session' as const };
                 vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,
-                    publicKey: encodeProtocolBase64(key.publicKey, 'base64url'), privateKey: encodeProtocolBase64(key.secretKey, 'base64url'), createdAt: 1 });
+                    publicKey: encodeProtocolBase64(key.secretKey.slice(32), 'base64url'), privateKey: encodeProtocolBase64(key.secretKey, 'base64url'), createdAt: 1 });
                 const target = { kind: 'machine' as const, machineId: receiver.id };
                 const features = FeaturesResponseSchema.parse({ features: { artifacts: { queryHints: { enabled: true } } },
                     capabilities: { serverIdentity: { serverIdentityId: homeId } } });
@@ -876,13 +879,13 @@ describe("external Action execution authorization", () => {
         const account = await createEnrolledE2eeFixtureAccount();
         const { homeId, content, cliEncryption } = account;
         const serverId = homeId;
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const machineKey = await sealResourceRecipientEnvelopeFixture(account.id, 'machine', randomBytes(32));
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: account.id, metadata: 'encrypted-machine-metadata',
             dataEncryptionKey: decodeBase64(machineKey.encryptedDataKey, 'base64'), installationId,
-            installationPublicKey: key.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationMlDsa65PublicKey: key.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
             active: true, ...machineOperationSupportForTest(),
         } });
         const sessionKey = randomBytes(32);
@@ -939,7 +942,7 @@ describe("external Action execution authorization", () => {
             const person = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const installed = { token: person, encryption: cliEncryption, credentialProvenance: 'stored_session' as const };
             const identity = { version: 1 as const, installationId, createdAt: 1,
-                publicKey: encodeProtocolBase64(key.publicKey, 'base64url'), privateKey: encodeProtocolBase64(key.secretKey, 'base64url') };
+                publicKey: encodeProtocolBase64(key.secretKey.slice(32), 'base64url'), privateKey: encodeProtocolBase64(key.secretKey, 'base64url') };
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
             const target = { kind: 'machine' as const, machineId: machine.id };
             const features = FeaturesResponseSchema.parse({ features: { artifacts: { queryHints: { enabled: true } } },
@@ -3271,7 +3274,7 @@ describe("external Action execution authorization", () => {
             await expectRefused();
             await db.account.update({ where: { id: fixture.account.id }, data: { machineDriveReach: { kind: 'any' } } });
             await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, accessClass: 'restricted',
-                installationId: crypto.randomUUID(), installationPublicKey: fixture.machine.installationPublicKey,
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey,
                 metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey } });
             await expectRefused();
 
@@ -3294,7 +3297,7 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId } });
         const target = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         let { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
@@ -3349,7 +3352,7 @@ describe("external Action execution authorization", () => {
         } });
         const target = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
@@ -3433,7 +3436,7 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId, driveReach: { kind: 'own_machine' } as never } });
         const other = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const sessionOn = async (machineId: string) => {
@@ -3476,7 +3479,7 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId, driveReach: { kind: 'own_machine' } as never } });
         const other = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const { app } = await createApp(fixture.team.id, false);
@@ -3548,7 +3551,7 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId, driveReach: { kind: 'own_machine' } as never } });
         const other = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const sessionOn = async (machineId: string) => {
@@ -3605,7 +3608,7 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId, driveReach: { kind: 'own_machine' } as never } });
         const other = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const save = async (machineId: string) => (await createAutomation({ accountId: fixture.account.id, input: {
@@ -3657,7 +3660,7 @@ describe("external Action execution authorization", () => {
             expect(root.binding).toMatchObject({ authentication: { kind: 'terminal' } });
             expect(root.installationRecipient).toEqual({
                 installationId: fixture.machine.installationId,
-                installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                 installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url'),
                 accessClass: 'full',
             });
@@ -3986,10 +3989,10 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const createTarget = async (accountId = fixture.account.id) => {
-            const key = tweetnacl.sign.keyPair();
+            const key = installationKeyPairFixture();
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
                 metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey) } });
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey) } });
             return { key, machine };
         };
         // Root H admits Plans on A (another person's Machine, Manage by grant; selected Source)
@@ -4172,7 +4175,7 @@ describe("external Action execution authorization", () => {
             if (!foreignSource.ok) throw new Error(foreignSource.error);
             const foreignMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: foreignAccount.id,
                 metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(fixture.keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(fixture.keyPair.publicKey) } });
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(fixture.keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(fixture.keyPair.publicKey) } });
             const foreignArtifact = await createArtifact({ actorUserId: foreignAccount.id, artifactId: crypto.randomUUID(),
                 header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Other private Environment' })),
                 body: decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) })),
@@ -4286,10 +4289,10 @@ describe("external Action execution authorization", () => {
             machineId: fixture.machine.id, principal: { kind: 'account', accountId: actor.id },
             ...(kind === 'credential-free recap' ? { level: 'admin', accessClass: 'full' } : { level: 'view' }) })))
             .toMatchObject({ kind: 'saved' });
-        const sourceKeys = tweetnacl.sign.keyPair();
+        const sourceKeys = installationKeyPairFixture();
         const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: actor.id,
             installationId: 'pq-source', metadata: 'encrypted', daemonState: 'encrypted', active: true,
-            installationPublicKey: new Uint8Array(sourceKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(sourceKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKeys.publicKey),
             dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
                 dataKey: randomBytes(32), recipientPublicKey: contentKeys.publicKey, randomBytes })) } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: {
@@ -4566,7 +4569,7 @@ describe("external Action execution authorization", () => {
         await db.accountPasswordCredential.create({
             data: { accountId: account.id, credential: passwordCredential },
         });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const machine = await db.machine.create({
             data: {
                 id: crypto.randomUUID(),
@@ -4578,7 +4581,7 @@ describe("external Action execution authorization", () => {
                 daemonState: null,
                 daemonStateVersion: 0,
                 installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
             },
         });
         expect(await resolveMachineAccess({ actorAccountId: account.id, machineId: machine.id }),
@@ -5217,7 +5220,7 @@ describe("external Action execution authorization", () => {
             const recoverySecret = new Uint8Array(32).fill(custodianSeed + 12);
             const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
             const installationFacts = { v: 1 as const, homeId, accountId: custodian.accountId, machineId, installationId: installationId!,
-                installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationMlDsa65Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                 installationXWingPk: Buffer.from(installation.publicKey).toString('base64url') };
             const installationBinding = await signMachineInstallationBindingV1({
                 recoverySecret, randomBytes, accountMlDsa65Pk, payload: installationFacts,
@@ -5325,7 +5328,6 @@ describe("external Action execution authorization", () => {
                 { signIn: 'new', kind: 'account', authority: 'present_user' });
             const requesterHeaders = { authorization: `Bearer ${issuer}` };
             const { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
-            const { signMachineInstallationProof } = await import('@happier-dev/protocol');
             const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
             // The one connected account this person picked, sealed by their own device for this Session.
             const mail = { service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'work' };
@@ -5612,7 +5614,7 @@ describe("external Action execution authorization", () => {
                 return config;
             });
             const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1, installationId,
-                publicKey: Buffer.from(input.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(input.keyPair.secretKey).toString('base64url') });
+                publicKey: Buffer.from(input.keyPair.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(input.keyPair.secretKey).toString('base64url') });
             try {
                 const scopedRequester = { attribution: { accountId: recipient.id, serverId: homeId, machineId, installationId },
                     homeServerIdentityId: homeId, start: input.start };
@@ -5969,7 +5971,7 @@ describe("external Action execution authorization", () => {
                 const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
                     accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
                     payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId,
-                        installationEd25519Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                        installationMlDsa65Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
                         installationXWingPk: encodeProtocolBase64(installation.publicKey, 'base64url') } });
                 if (!installationBinding) throw new Error('Expected the owner-signed installation binding');
                 await db.machine.update({ where: { id: machineId }, data: { installationBinding } });
@@ -6011,7 +6013,7 @@ describe("external Action execution authorization", () => {
                 expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
                     accountEncryptionMode: 'e2ee', restrictedTarget: true, machineId, installationId });
 
-                const installationKeys = { installationPublicKey: fixture.keyPair.publicKey,
+                const installationKeys = { installationMlDsa65PublicKey: fixture.keyPair.publicKey,
                     installationXWing: { publicKey: installation.publicKey, kem: await loadXWingDraft11() } };
                 expect(() => sealExternalActionRequesterAccountContextV1({ authorization, ...installationKeys, randomBytes,
                     credentials: { token: bearer }, purpose: { kind: 'external_action' }, transportMaterial: material }))
@@ -6212,7 +6214,7 @@ describe("external Action execution authorization", () => {
                 const privateKey = new Uint8Array(Buffer.from(installation.privateKey, 'base64url'));
                 const signIn = await db.accountSignIn.create({ data: { accountId: fixture.account.id, kind: 'terminal' } });
                 await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
-                    installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+                    installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url')),
                     installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
                     signInId: signIn.id, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 2,
                     operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
@@ -6925,7 +6927,7 @@ describe("external Action execution authorization", () => {
                     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
                         accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
                         payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId,
-                            installationEd25519Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                            installationMlDsa65Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
                             installationXWingPk: encodeProtocolBase64(shared.installation.publicKey, 'base64url') } });
                     if (!installationBinding) throw new Error('Expected the custodian-signed installation');
                     await db.machine.update({ where: { id: machineId }, data: { accessClass: installationClass, installationBinding } });
@@ -6956,7 +6958,7 @@ describe("external Action execution authorization", () => {
                 expect(readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'))
                     .toMatchObject({ errorCode: 'requester_account_material_unavailable' });
                 expect(authorization.installationRecipient).toEqual({ installationId, accessClass: 'full',
-                    installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                    installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                     installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
 
                 authorizationRequests.set(authorization.token, { target: authorization.binding.target, installationId,
@@ -7747,7 +7749,7 @@ describe("external Action execution authorization", () => {
                     fullRequesterStart: true, accountEncryptionMode: 'e2ee' });
                 expect(authorization.binding).not.toHaveProperty('restrictedTarget');
                 expect(authorization.installationRecipient).toEqual({ installationId, accessClass: 'full',
-                    installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                    installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                     installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
             } finally { await app.close(); }
         });
@@ -8208,7 +8210,7 @@ describe("external Action execution authorization", () => {
                 const installation = await readOrCreateInstallationIdentity();
                 const installationPrivateKey = new Uint8Array(Buffer.from(installation.privateKey, 'base64url'));
                 await db.machine.update({ where: { id: machineId }, data: { installationId: installation.installationId,
-                    installationPublicKey: new Uint8Array(Buffer.from(installation.publicKey, 'base64url')),
+                    installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(installation.privateKey, 'base64url'))),
                     installationXWingPublicKey: Buffer.from(await readInstallationXWingPublicKey(installation), 'base64url'),
                     lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 2, operationProtocolCapabilities: {
                         requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
@@ -8456,7 +8458,7 @@ describe("external Action execution authorization", () => {
                         accountMlDsa65Pk: Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url'),
                         payload: { v: 1, homeId: shared.homeId, accountId: shared.fixture.account.id, machineId: shared.machineId,
                             installationId: shared.installationId,
-                            installationEd25519Pk: Buffer.from(shared.fixture.keyPair.publicKey).toString('base64url'),
+                            installationMlDsa65Pk: Buffer.from(shared.fixture.keyPair.publicKey).toString('base64url'),
                             installationXWingPk: Buffer.from(shared.installation.publicKey).toString('base64url') } });
                     if (!installationBinding) throw new Error('Expected a signed installation');
                     await db.machine.update({ where: { id: shared.machineId }, data: { installationBinding } });
@@ -8902,13 +8904,13 @@ describe("external Action execution authorization", () => {
                             const currentIntent = { v: 1 as const, kind: 'review_findings_materialization' as const,
                                 actionId: 'reviews.comments.create' as const, workspace, runId, callId: 'finding-call',
                                 ...(signer.kind === 'agent' ? { sessionId: signer.sessionId } : {}), agentId: signer.agentId, effectBodySha256Base64Url: item.contentCommitment! };
-                            const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                            const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
                                 machineId: shared.machineId, installationId: shared.installationId, issuedAt: Date.now(),
                                 nonce: crypto.randomUUID(), method: 'POST' as const, path: item.path,
                                 bodySha256Base64Url: createHash('sha256').update(stringifyReviewCommentPrincipalCanonicalJsonV1(item.body)).digest('base64url') };
-                            const signatureBase64Url = Buffer.from(tweetnacl.sign.detached(
+                            const signatureBase64Url = signMachineInstallationStatement(
                                 createReviewCommentPrincipalSigningInputV1({ actor: signer, currentIntent, proof }), shared.fixture.keyPair.secretKey,
-                            )).toString('base64url');
+                                signMachineInstallationMessage);
                             const principalHeader = Buffer.from(JSON.stringify({ actor: signer, currentIntent, proof: { ...proof, signatureBase64Url } })).toString('base64url');
                             return { input: item.body, principalHeader };
                         });
@@ -9428,7 +9430,6 @@ describe("external Action execution authorization", () => {
         const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
         const { sealMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
-        const { signMachineInstallationProof } = await import('@happier-dev/protocol');
         const { app, dispatchedPrincipals } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
             startSocket(routes);
             registerSessionCreateOrLoadRoute(routes);
@@ -9488,7 +9489,7 @@ describe("external Action execution authorization", () => {
             const otherMachine = await db.machine.create({ data: {
                 id: crypto.randomUUID(), accountId: fixture.account.id, accessClass: 'restricted', signInId: otherSignIn.id,
                 metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-                installationId: crypto.randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             } });
             const otherBearer = await auth.createToken(fixture.account.id, {
                 restrictedMachine: { v: 1, homeId, machineId: otherMachine.id, installationId: otherMachine.installationId },
@@ -9559,7 +9560,7 @@ describe("external Action execution authorization", () => {
             const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
                 .toString('base64url');
             const installation = { v: 1 as const, homeId, accountId: fixture.account.id, machineId, installationId,
-                installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationMlDsa65Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString('base64url') };
             const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret, accountMlDsa65Pk, randomBytes });
             await db.machine.update({ where: { id: machineId }, data: {
@@ -10291,10 +10292,10 @@ describe("external Action execution authorization", () => {
                 HAPPIER_SERVER_URL: origin });
             reloadConfiguration();
             const installation = await readOrCreateInstallationIdentity();
-            const keyPair = { publicKey: decodeBase64(installation.publicKey, 'base64url'),
+            const keyPair = { publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url')),
                 secretKey: decodeBase64(installation.privateKey, 'base64url') };
             const machine = await db.machine.update({ where: { id: ownerFixture.machine.id }, data: {
-                installationId: installation.installationId, installationPublicKey: keyPair.publicKey,
+                installationId: installation.installationId, installationMlDsa65PublicKey: keyPair.publicKey,
                 installationXWingPublicKey: decodeBase64(await readInstallationXWingPublicKey(installation), 'base64url'),
             } });
             await updateMachineRegistration(() => ({ machineId: machine.id, accountId: ownerFixture.account.id, confirmedByServer: true }));
@@ -10819,7 +10820,7 @@ describe("external Action execution authorization", () => {
                     homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1,
                 installationId: h.installation.installationId,
-                installationPublicKey: new Uint8Array(Buffer.from(h.installation.publicKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(h.installation.publicKey, 'base64url')) } });
+                installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(h.installation.privateKey, 'base64url'))), installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(Buffer.from(h.installation.privateKey, 'base64url'))) } });
             const key = { kind: 'workspace-ref', serverId: homeId, id: h.ref.id } as const;
             const graphKey = { kind: 'relationship-graph' } as const;
             const seeded = await app.inject({ method: 'POST', url: '/v1/account/project-rows/mutate',
@@ -10873,10 +10874,10 @@ describe("external Action execution authorization", () => {
     it('admits only the reviewed Move destination status under its unchanged SOURCE root and current access', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const workerKey = tweetnacl.sign.keyPair();
+        const workerKey = installationKeyPairFixture();
         const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(workerKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKey.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(workerKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKey.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: worker.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -10930,10 +10931,10 @@ describe("external Action execution authorization", () => {
         const credentials = { token, encryption: null } as const;
         const capabilities = { operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
             requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 };
-        const peerKey = tweetnacl.sign.keyPair();
+        const peerKey = installationKeyPairFixture();
         const peer = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, active: true,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(peerKey.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(peerKey.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture(peerKey.publicKey), ...capabilities } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true, ...capabilities } });
         const { ExternalActionDaemonDispatchRequestSchema } = await import('@happier-dev/protocol/actions/externalActionApi');
@@ -11001,7 +11002,7 @@ describe("external Action execution authorization", () => {
             const sockets = members.map(({ machine, keys, revision }) => {
                 const installationId = machine.installationId!;
                 const identity = { version: 1 as const, installationId, createdAt: 1,
-                    publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+                    publicKey: Buffer.from(keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
                 const plan = createMachineSetupPlanAction({ machineId: machine.id, homeId, installation: { installationId, privateKey: keys.secretKey },
                     // Each native Machine has its own captured metadata and installed credential lifetime.
                     apiMachine: { getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1({
@@ -11091,10 +11092,10 @@ describe("external Action execution authorization", () => {
         'admits exact setup Plan target reads under %s only with current Manage and the original source signature', async actionId => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const workerKey = tweetnacl.sign.keyPair();
+        const workerKey = installationKeyPairFixture();
         const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(workerKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKey.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(workerKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKey.publicKey) } });
         const principal = { kind: 'account' as const, accountId: fixture.account.id };
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: worker.id,
             principal, level: 'admin' }));
@@ -11406,7 +11407,7 @@ describe("external Action execution authorization", () => {
                     requestId: envelope.requestId, params: workerParams })).toBeNull();
             }
             expect((await signed('/v1/account/encryption', 'GET', undefined, 'projects.service.relocate',
-                tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(401);
+                installationKeyPairFixture().secretKey)).statusCode).toBe(401);
             const unrelatedMutation = await signed('/v1/account/project-rows/mutate', 'POST', {
                 mutations: [{ key, expectedRevision: 1, content: { t: 'plain', v: { key, value: workspace } } }],
                 expectedRefs: [], topologyChange: false,
@@ -11431,10 +11432,10 @@ describe("external Action execution authorization", () => {
             : await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
         const credentials = { token, encryption: null } as const;
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const workerKeys = tweetnacl.sign.keyPair();
+        const workerKeys = installationKeyPairFixture();
         const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            active: true, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(workerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKeys.publicKey),
+            active: true, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(workerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKeys.publicKey),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true,
@@ -11513,7 +11514,7 @@ describe("external Action execution authorization", () => {
             for (const member of machines) {
                 const { machine, keys, daemonToken, ref } = member;
                 const identity = { version: 1 as const, installationId: machine.installationId!, createdAt: 1,
-                    publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+                    publicKey: Buffer.from(keys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
                 const owner = createManagedServicesOwner({ processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
                     dependencies: Object.freeze({}) as never, resolveScope: scope => scope });
                 owners.push(owner);
@@ -11856,12 +11857,12 @@ describe("external Action execution authorization", () => {
         const credentials = { token, encryption: null } as const;
         // The original computer keeps the Project; the Session's managed copy is run by this other computer.
         const original = fixture.machine;
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const capabilities = { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 };
         const controller = await db.machine.create({ data: { id: crypto.randomUUID(), accountId, metadata: original.metadata,
             dataEncryptionKey: original.dataEncryptionKey, active: true, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey), ...capabilities } });
+            installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey), ...capabilities } });
         await db.machine.update({ where: { id: original.id }, data: { active: true, ...capabilities } });
 
         const directory = await mkdtemp(join(tmpdir(), 'happier-return-capture-'));
@@ -11894,7 +11895,7 @@ describe("external Action execution authorization", () => {
         const otherSession = await createCopiedSession();
 
         const identityOf = (machine: typeof original, keys: tweetnacl.SignKeyPair) => ({ version: 1 as const, createdAt: 1,
-            installationId: machine.installationId!, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: machine.installationId!, publicKey: Buffer.from(keys.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const localInstallation = new AsyncLocalStorage<ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync>>();
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => localInstallation.getStore() ?? null);
@@ -12388,7 +12389,7 @@ describe("external Action execution authorization", () => {
             const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
                 accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
                 payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId: fixture.machine.installationId!,
-                    installationEd25519Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                    installationMlDsa65Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
                     installationXWingPk: encodeProtocolBase64(installation.publicKey, 'base64url') },
             });
             if (!installationBinding) throw new Error('Expected the custodian-signed installation binding');
@@ -12490,7 +12491,7 @@ describe("external Action execution authorization", () => {
             await import('@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1');
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
@@ -12499,7 +12500,7 @@ describe("external Action execution authorization", () => {
             metadataVersion: 1, installationId: crypto.randomUUID(),
             active: true, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
-            installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
         } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const otherToken = await auth.createToken(other.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -12633,7 +12634,7 @@ describe("external Action execution authorization", () => {
                 ['Trust list', `${PROJECT_TRUST_ROUTE_V1}/list`, body, sign(`${PROJECT_TRUST_ROUTE_V1}/list`, body)],
                 ['wrong role', readPath, body, sign(readPath, body, { reviewedChild: { ...child, role: 'other' } })],
                 ['missing scope', readPath, body, sign(readPath, body, { reviewedChild: undefined })],
-                ['wrong key', readPath, body, sign(readPath, body, { privateKey: tweetnacl.sign.keyPair().secretKey })],
+                ['wrong key', readPath, body, sign(readPath, body, { privateKey: installationKeyPairFixture().secretKey })],
                 ['wrong installation', readPath, body, sign(readPath, body, { installationId: crypto.randomUUID() })],
             ] as const) expect.soft((await send(url, payload, headers)).statusCode, label).toBe(401);
 
@@ -12656,14 +12657,14 @@ describe("external Action execution authorization", () => {
     it('reads the requester’s accepted Project Setup under a terminal open root, and only under a shell-opening root', async () => {
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent({ host: 'primary', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/requester', happyHomeDir: '/home/requester/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             metadataVersion: 1, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey),
         } });
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const serverId = await getOrCreateServerIdentityId();
@@ -12713,14 +12714,14 @@ describe("external Action execution authorization", () => {
         const requester = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const createMachine = async (accountId: string) => {
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const machine = await db.machine.create({ data: {
                 id: crypto.randomUUID(), accountId,
                 metadata: encodePlainMachineStoredContent({ host: 'worker', platform: 'linux', happyCliVersion: 'test',
                     homeDir: '/home/worker', happyHomeDir: '/home/worker/.happier' }),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
                 metadataVersion: 1, installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey), operationProtocolCapabilitiesRevision: 1,
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey), operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             } });
             return { machine, keyPair };
@@ -12781,10 +12782,10 @@ describe("external Action execution authorization", () => {
         const homeId = await getOrCreateServerIdentityId();
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials = { token, encryption: null } as const;
-        const workerKeys = tweetnacl.sign.keyPair();
+        const workerKeys = installationKeyPairFixture();
         const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey, active: true,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(workerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(workerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(workerKeys.publicKey) } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true } });
         const metadata = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
             storedContentMode: 'plain', metadata: createTestMetadata({ machineId: worker.id }), agentState: null });
@@ -12827,9 +12828,9 @@ describe("external Action execution authorization", () => {
         let prepared: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> = null;
         try {
             const sourceIdentity = { version: 1 as const, installationId: fixture.machine.installationId!, createdAt: 1,
-                publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'), privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url') };
+                publicKey: Buffer.from(fixture.keyPair.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url') };
             const workerIdentity = { version: 1 as const, installationId: worker.installationId!, createdAt: 1,
-                publicKey: Buffer.from(workerKeys.publicKey).toString('base64url'), privateKey: Buffer.from(workerKeys.secretKey).toString('base64url') };
+                publicKey: Buffer.from(workerKeys.secretKey.slice(32)).toString('base64url'), privateKey: Buffer.from(workerKeys.secretKey).toString('base64url') };
             const nativeStop = createMachineSessionStopLifecycleActionExecutor({ stopSession: async sessionId => {
                 nativeStops.push(sessionId);
                 // Only physical process delivery is substituted. Home's captured publisher lifecycle finalizes Stop.
@@ -13424,13 +13425,13 @@ describe("external Action execution authorization", () => {
         const invocationId = crypto.randomUUID();
         const target = { kind: 'machine' as const, machineId: fixture.machine.id };
         const path = '/v3/automations/runs/workflow-storage';
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controllerId = crypto.randomUUID();
         const controllerInstallationId = crypto.randomUUID();
         const controllerContent = await db.machine.findUniqueOrThrow({ where: { id: fixture.machine.id },
             select: { metadata: true, dataEncryptionKey: true } });
         await db.machine.create({ data: { ...controllerContent, id: controllerId, accountId: fixture.account.id,
-            installationId: controllerInstallationId, installationPublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey) } });
+            installationId: controllerInstallationId, installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey) } });
         let controller = false;
         const publisher = () => controller
             ? { machineId: controllerId, installationId: controllerInstallationId, keyPair: controllerKeys }
@@ -13537,7 +13538,7 @@ describe("external Action execution authorization", () => {
                     runId, expectedRevision: 0 })).statusCode).toBe(401);
                 expect((await post(authorization, { ...read, publisherMachineId: crypto.randomUUID() })).statusCode).toBe(401);
                 expect((await post(authorization, read, { target: { kind: 'machine', machineId: crypto.randomUUID() } })).statusCode).toBe(401);
-                expect((await post(authorization, read, { privateKey: tweetnacl.sign.keyPair().secretKey })).statusCode).toBe(401);
+                expect((await post(authorization, read, { privateKey: installationKeyPairFixture().secretKey })).statusCode).toBe(401);
                 const denied = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${foreignToken}` }, payload });
                 expect(denied.statusCode).toBe(409);
@@ -13754,7 +13755,7 @@ describe("external Action execution authorization", () => {
                 if (!(socket instanceof SocketServer)) throw new Error('Expected the production Socket.IO server');
                 const installation = vi.spyOn(currentMachineInstallation, 'readCurrentMachineInstallation').mockResolvedValue({
                     machineId: fixture.machine.id, identity: { version: 1, installationId: fixture.machine.installationId!, createdAt: 1,
-                        publicKey: encodeBase64(fixture.keyPair.publicKey, 'base64url'),
+                        publicKey: encodeBase64(fixture.keyPair.secretKey.slice(32), 'base64url'),
                         privateKey: encodeBase64(fixture.keyPair.secretKey, 'base64url') },
                 });
                 const controller = new AbortController();
@@ -14204,8 +14205,8 @@ describe("external Action execution authorization", () => {
                     });
                     expect(openKey(fixture.keyPair.secretKey)).toEqual(includeKey && recipient
                         ? { type: 'dataKey', machineKey: new Uint8Array(recipient.material.machineKey) } : null);
-                    expect(openKey(tweetnacl.sign.keyPair().secretKey)).toBeNull();
-                    expect(open(tweetnacl.sign.keyPair().secretKey)).toBeNull();
+                    expect(openKey(installationKeyPairFixture().secretKey)).toBeNull();
+                    expect(open(installationKeyPairFixture().secretKey)).toBeNull();
                 }
                 if (id === binding.requestId && newerAsk) {
                     await db.account.update({ where: { id: actor.id }, data: {
@@ -15621,7 +15622,7 @@ describe("external Action execution authorization", () => {
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const machineFor = (ownerId: string) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: ownerId, installationId: crypto.randomUUID(),
-            installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+            installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey,
         } });
         const [shared, otherShared] = [await machineFor(custodian.id), await machineFor(custodian.id)];
@@ -17539,7 +17540,7 @@ describe("external Action execution authorization", () => {
                 sessionRpcTarget: { sessionId: session.id, machineId: fixture.machine.id } } });
             expect((await verify(`${session.id}:${SESSION_RPC_METHODS.EXECUTION_RUN_STOP}`)).result).toBeNull();
             expect((await verify(SESSION_RPC_METHODS.EXECUTION_RUN_START)).result).not.toHaveProperty('sessionRpcTarget');
-            expect((await verify(method, tweetnacl.sign.keyPair().secretKey)).result).toBeNull();
+            expect((await verify(method, installationKeyPairFixture().secretKey)).result).toBeNull();
         } finally { await app.close(); }
     });
 
@@ -17744,9 +17745,9 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: fixture.machine.id }, data: { accountId: custodian.id, active: true, lastActiveAt: new Date() } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: fixture.machine.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
-        const sourceKeys = tweetnacl.sign.keyPair();
+        const sourceKeys = installationKeyPairFixture();
         const sourceMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, active: true,
-            lastActiveAt: new Date(), installationId: crypto.randomUUID(), installationPublicKey: Uint8Array.from(sourceKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKeys.publicKey),
+            lastActiveAt: new Date(), installationId: crypto.randomUUID(), installationMlDsa65PublicKey: Uint8Array.from(sourceKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKeys.publicKey),
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
             encryptionMode: 'plain', metadata: '{}', active: true, lastActiveAt: new Date() } });
@@ -18548,10 +18549,10 @@ describe("external Action execution authorization", () => {
     it('refuses native Account deletion after a captured secondary Machine loses current access', async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const secondary = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: secondary.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const session = await db.session.create({ data: { accountId: fixture.account.id,
@@ -18582,10 +18583,10 @@ describe("external Action execution authorization", () => {
     it('rechecks a signed catalog PAT captured secondary Machine grant while its execution Machine stays current', async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const secondary = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: secondary.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const session = await db.session.create({ data: { accountId: fixture.account.id,
@@ -19043,7 +19044,7 @@ describe("external Action execution authorization", () => {
             expect(await verify('GET', `/v2/sessions/${session.id}/system-records/record?owner=host&namespace=surface&kind=item.v1&localId=visual`)).not.toBeNull();
             expect(await verify('PUT', `/v2/sessions/${otherSession.id}/board`, body)).toBeNull();
             expect(await verify('PUT', path, { ...body, operation: 'remove_item' })).toBeNull();
-            expect(await verify('PUT', path, body, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+            expect(await verify('PUT', path, body, installationKeyPairFixture().secretKey)).toBeNull();
             expect(await verify('GET', `/v2/sessions/${session.id}/system-records/record?owner=host&namespace=permissions&kind=item.v1&localId=visual`)).toBeNull();
             const missingProof = await mint({ ...payload, installationProof: undefined });
             expect(missingProof.statusCode).toBe(400);
@@ -19078,10 +19079,10 @@ describe("external Action execution authorization", () => {
         const requester = fixture.account.id;
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const createMachine = async (accountId: string) => {
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
                 metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey) } });
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keyPair.publicKey) } });
             return { id: machine.id, installationId: machine.installationId!, privateKey: keyPair.secretKey };
         };
         const m1 = { id: fixture.machine.id, installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey };
@@ -19312,7 +19313,6 @@ describe("external Action execution authorization", () => {
             } });
         const machine = connectSocket(serverHttpBaseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
             reconnection: false, auth: { token, clientType: 'machine-scoped', machineId, installationId,
-                installationPublicKey: encodeRpcBase64(fixture.keyPair.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, machineId,
                     installationId, accountId: fixture.account.id }, privateKey: fixture.keyPair.secretKey }),
                 ...currentAccountStoredContentCompatibilitySocketAuth } });
@@ -19589,10 +19589,10 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });
         const homeId = await getOrCreateServerIdentityId();
-        const targetKeys = tweetnacl.sign.keyPair();
+        const targetKeys = installationKeyPairFixture();
         const targetMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey) } });
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const unrelated = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: targetMachine.id, sessionId: session.id, data: 'target-custody' } });
@@ -19949,7 +19949,7 @@ describe("external Action execution authorization", () => {
         try {
             for (const [machineId, installation] of [[h.workerRef.machineId, h.installation], [h.ref.machineId, h.sourceInstallation]] as const) {
                 await db.machine.create({ data: { id: machineId, accountId: 'account', active: true, installationId: installation.installationId,
-                    installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), installationXWingPublicKey: installationXWingPublicKeyFixture(decodeBase64(installation.publicKey, 'base64url')),
+                    installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url')), installationXWingPublicKey: installationXWingPublicKeyFixture(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
                     metadata: encodePlainMachineStoredContent({ host: machineId, platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
                     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -20007,7 +20007,7 @@ describe("external Action execution authorization", () => {
                     invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', presentUserConfirmation: {
                         actionId: 'projects.script.run', accountId: 'account', serverId: homeId, requestId: envelope.requestId!,
                         inputDigest: computeActionInputApprovalDigestV1('projects.script.run', envelope.input), reviewDigest, target } },
-                    ...installationRecipientFixture({ publicKey: decodeBase64(h.installation.publicKey, 'base64url') }), randomBytes: tweetnacl.randomBytes });
+                    ...installationRecipientFixture({ publicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(h.installation.privateKey, 'base64url')) }), randomBytes: tweetnacl.randomBytes });
                 const issued = await app.inject({ method: 'POST', url: '/v1/actions/projects.script.run',
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1,
                         machineId: h.workerRef.machineId, envelope, executionAuthorization } });
@@ -20071,17 +20071,17 @@ describe("external Action execution authorization", () => {
                 dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey) } });
         }
         const sourceCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const sourceKey = tweetnacl.sign.keyPair();
+        const sourceKey = installationKeyPairFixture();
         const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: sourceCustodian.id,
             active: true, ...machineOperationSupportForTest(), metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(sourceKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKey.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(sourceKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(sourceKey.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: sourceCustodian.id, machineId: source.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const controllerCustodian = controllerKind === 'hub' ? await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } }) : sourceCustodian;
-        const controllerKey = controllerKind === 'hub' ? tweetnacl.sign.keyPair() : sourceKey;
+        const controllerKey = controllerKind === 'hub' ? installationKeyPairFixture() : sourceKey;
         const controller = controllerKind === 'hub' ? await db.machine.create({ data: { id: crypto.randomUUID(),
             accountId: controllerCustodian.id, active: true, ...machineOperationSupportForTest(), metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(controllerKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKey.publicKey) } }) : source;
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(controllerKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKey.publicKey) } }) : source;
         if (controllerKind === 'hub') await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: controllerCustodian.id,
             machineId: controller.id, principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const admitted = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: source.id, requiredRole: 'use' });
@@ -20358,17 +20358,17 @@ describe("external Action execution authorization", () => {
         const targetMachineKey = targetContentKeys && createMachineDataEncryptionKeyV1({
             material: { type: 'dataKey', machineKey: targetContentKeys.secretKey },
             dataKeyPublicKey: targetContentKeys.publicKey, randomBytes: tweetnacl.randomBytes });
-        const targetKey = tweetnacl.sign.keyPair();
+        const targetKey = installationKeyPairFixture();
         const capabilities = (key: Uint8Array) => ({ requesterExecutionIsolation: { protocolVersions: [1] },
             ownerShareAdmission: { protocolVersions: [1] },
             irohMachineEndpoint: { protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
                 directAddresses: ['127.0.0.1:7777'] } });
-        await db.machine.update({ where: { id: source.id }, data: { operationProtocolCapabilities: capabilities(fixture.keyPair.publicKey),
+        await db.machine.update({ where: { id: source.id }, data: { operationProtocolCapabilities: capabilities(fixture.keyPair.ed25519PublicKey),
             operationProtocolCapabilitiesRevision: 1 } });
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: targetCustodian.id, active: true,
             ...(targetMachineKey ? { metadata: 'opaque', dataEncryptionKey: new Uint8Array(targetMachineKey.dataEncryptionKey) }
                 : { metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey }), installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(targetKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey), operationProtocolCapabilities: capabilities(targetKey.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(targetKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey), operationProtocolCapabilities: capabilities(targetKey.ed25519PublicKey),
             operationProtocolCapabilitiesRevision: 1 } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }));
@@ -20488,7 +20488,7 @@ describe("external Action execution authorization", () => {
                 // A source Machine the requester cannot use is never admitted as SOURCE.
                 const foreign = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: targetCustodian.id, active: true,
                     metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey, installationId: crypto.randomUUID(),
-                    installationPublicKey: new Uint8Array(targetKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey), operationProtocolCapabilities: capabilities(targetKey.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(targetKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey), operationProtocolCapabilities: capabilities(targetKey.ed25519PublicKey),
                     operationProtocolCapabilitiesRevision: 1 } });
                 const foreignOpen = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('projects.open'),
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: target.id, envelope:
@@ -20562,8 +20562,8 @@ describe("external Action execution authorization", () => {
             expectForwardedSeedRoot(forwarded, root);
             expect(Reflect.has(forwarded, 'workspaceSyncSourceExecution')).toBe(false);
             if (actionId === 'workspace.sync.relationship.create' && credentialKind === 'account' && version === 1) {
-                const sourceEndpointId = Buffer.from(fixture.keyPair.publicKey).toString('hex');
-                const targetEndpointId = Buffer.from(targetKey.publicKey).toString('hex');
+                const sourceEndpointId = Buffer.from(fixture.keyPair.ed25519PublicKey).toString('hex');
+                const targetEndpointId = Buffer.from(targetKey.ed25519PublicKey).toString('hex');
                 const unexpected = async (): Promise<never> => { throw new Error('Unexpected native Iroh operation'); };
                 const endpointStatus = { endpointHandle: 'seed-target', endpointId: targetEndpointId,
                     relayMode: 'disabled', relayPolicy: 'disabled', relayUrls: [], directAddresses: [], capProfile: 'machineBulk', active: true };
@@ -20629,7 +20629,7 @@ describe("external Action execution authorization", () => {
                 const admitted = await verify(receiver);
                 expect(admitted.statusCode, admitted.body).toBe(200);
                 expect(admitted.json()).toMatchObject({ v: 1, ok: true, destinationInstallation: { machineId: source.id,
-                    installationId: source.installationId, installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(fixture.keyPair.publicKey) });
+                    installationId: source.installationId, installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(fixture.keyPair.publicKey) });
             }
             const wrongTarget = { ...routing,
                 sourceWriterTarget: { ...sourceWriterTarget, target: { ...sourceWriterTarget.target, targetMachineId: source.id } },
@@ -20671,11 +20671,11 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const source = fixture.machine;
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const targetKey = tweetnacl.sign.keyPair();
+        const targetKey = installationKeyPairFixture();
         const installationId = crypto.randomUUID();
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id, active: true,
             metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey, ...machineOperationSupportForTest(),
-            installationId, installationPublicKey: targetKey.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey) } });
+            installationId, installationMlDsa65PublicKey: targetKey.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey) } });
         if (!source.installationId) throw new Error('Expected the guest SOURCE installation');
         const requester = { kind: 'account' as const, accountId: fixture.account.id };
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: target.id,
@@ -20736,10 +20736,10 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const source = fixture.machine;
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const targetKey = tweetnacl.sign.keyPair();
+        const targetKey = installationKeyPairFixture();
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id, active: true,
             metadata: source.metadata, dataEncryptionKey: source.dataEncryptionKey, ...machineOperationSupportForTest(),
-            installationId: crypto.randomUUID(), installationPublicKey: targetKey.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: targetKey.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(targetKey.publicKey) } });
         const requester = { kind: 'account' as const, accountId: fixture.account.id };
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: target.id,
             principal: requester, level: 'view' }));
@@ -20795,7 +20795,7 @@ describe("external Action execution authorization", () => {
                 const result = await verifyKey();
                 expect(result.statusCode, result.body).toBe(200);
                 expect(result.json()).toEqual({ v: 1, ok: true, destinationInstallation: { machineId: source.id,
-                    installationId: source.installationId, installationPublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(fixture.keyPair.publicKey) });
+                    installationId: source.installationId, installationMlDsa65PublicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(fixture.keyPair.publicKey) });
             }
             expect((await verifyKey(fixture.keyPair.secretKey)).statusCode).toBe(403);
         } finally { await app.close(); }
@@ -20806,7 +20806,7 @@ describe("external Action execution authorization", () => {
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const createMachine = () => db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
         const source = await createMachine();
@@ -20869,15 +20869,15 @@ describe("external Action execution authorization", () => {
         }
         const sourceCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const targetCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const childKey = tweetnacl.sign.keyPair();
-        const writerKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
+        const childKey = installationKeyPairFixture();
+        const writerKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
         const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, active: true, metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createMachine(sourceCustodian.id, childKey);
         const writer = await createMachine(sourceCustodian.id, writerKey);
@@ -21155,12 +21155,12 @@ describe("external Action execution authorization", () => {
                         const targetAdmitted = await verifySeed(false);
                         expect(targetAdmitted.statusCode, targetAdmitted.body).toBe(200);
                         expect(targetAdmitted.json()).toEqual({ v: 1, ok: true, destinationInstallation: { machineId: child.id,
-                            installationId: child.installationId, installationPublicKey: Buffer.from(childKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(childKey.publicKey) });
+                            installationId: child.installationId, installationMlDsa65PublicKey: Buffer.from(childKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(childKey.publicKey) });
                         const receiverAdmitted = await verifySeed(true);
                         expect(receiverAdmitted.statusCode, receiverAdmitted.body).toBe(200);
                         expect(receiverAdmitted.json()).toEqual({ v: 1, ok: true, receivingMachineAdmission: context,
                             destinationInstallation: { machineId: child.id, installationId: child.installationId,
-                                installationPublicKey: Buffer.from(childKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(childKey.publicKey) });
+                                installationMlDsa65PublicKey: Buffer.from(childKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(childKey.publicKey) });
                         // Ungranted host-bind controllers on either SOURCE or TARGET are refused.
                         expect((await verifySeed(true, writerSeedRouting, writerSourceExecution, root, writerKey.secretKey, writer, writerSeedMethod)).statusCode).toBe(403);
                         expect((await verifySeed(false, workspaceSyncSeedRouting, sourceExecution, root, parentKey.secretKey, parent, seedMethod)).statusCode).toBe(403);
@@ -21330,7 +21330,7 @@ describe("external Action execution authorization", () => {
                     const admitted = await verifyTarget(false);
                     expect(admitted.statusCode, admitted.body).toBe(200);
                     expect(admitted.json()).toEqual({ v: 1, ok: true, destinationInstallation: { machineId: target.id,
-                        installationId: target.installationId, installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(targetKey.publicKey) });
+                        installationId: target.installationId, installationMlDsa65PublicKey: Buffer.from(targetKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(targetKey.publicKey) });
                     // Host-bind forwarding to ungranted controllers on TARGET or SOURCE is refused.
                     expect((await verifyTarget(true)).statusCode).toBe(403);
                     expect((await verifyTarget(false, writerHubRouting, writerSourceExecution, root, writerKey.secretKey, writer)).statusCode).toBe(403);
@@ -21561,7 +21561,7 @@ describe("external Action execution authorization", () => {
                     payload: { v: 1, ...rpcAdmission, proof: signMachineInstallationProof({ payload, privateKey }) } });
             };
             const sourceDestination = { machineId: child.id, installationId: child.installationId,
-                installationPublicKey: Buffer.from(childKey.publicKey).toString('base64url') };
+                installationMlDsa65PublicKey: Buffer.from(childKey.publicKey).toString('base64url') };
             const discovered = await discoverSource();
             expect(discovered.statusCode, discovered.body).toBe(200);
             expect(discovered.json()).toEqual({ v: 1, ok: true, receivingMachineAdmission: context, destinationInstallation: sourceDestination, destinationRecipient: destinationRecipient(childKey.publicKey) });
@@ -21730,7 +21730,7 @@ describe("external Action execution authorization", () => {
         const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: receiver.account.id,
             metadata: receiver.machine.metadata, metadataVersion: 1,
             dataEncryptionKey: receiver.machine.dataEncryptionKey, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
         const homeId = await getOrCreateServerIdentityId();
         const refs = [
             { id: 'sync-source', serverId: homeId, machineId: source.id, rootPath: '/source', createdAtMs: 1 },
@@ -21809,7 +21809,7 @@ describe("external Action execution authorization", () => {
                 bindingInstallationId: root.binding.installationId,
                 sourceMachineId: source.id, sourceInstallationId: source.installationId, relationshipId,
                 signerInstallationMatches: root.binding.installationId === receiver.machine.installationId
-                    && Buffer.from(receiver.keyPair.publicKey).equals(Buffer.from(receiver.machine.installationPublicKey!)),
+                    && Buffer.from(receiver.keyPair.publicKey).equals(Buffer.from(receiver.machine.installationMlDsa65PublicKey!)),
                 relationshipMode: relationship.mode, originalCarrierRetained: authorization.token === root.token,
                 sameAccountEndpoints: source.accountId === receiver.machine.accountId,
                 ownerSourceStatus: ownerSourceRead.statusCode, purpose: 'admitted_mapping', outcomes, result }));
@@ -21848,7 +21848,7 @@ describe("external Action execution authorization", () => {
             const controller = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: controllerOwner.id,
                 metadata: receiver.machine.metadata, metadataVersion: 1, dataEncryptionKey: receiver.machine.dataEncryptionKey,
                 installationId: crypto.randomUUID(),
-                installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
                 operationProtocolCapabilitiesRevision: 1 } });
             expect(await readCurrentWorkspaceSyncProjectSourceAuthorization(root, sourceRouting, controller.id)).toBeNull();
@@ -21868,7 +21868,7 @@ describe("external Action execution authorization", () => {
         const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: receiver.account.id,
             metadata: receiver.machine.metadata, metadataVersion: 1,
             dataEncryptionKey: receiver.machine.dataEncryptionKey, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
         const homeId = await getOrCreateServerIdentityId();
         const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
         const gets: Array<{ machineId: string; status: number }> = [];
@@ -21932,7 +21932,7 @@ describe("external Action execution authorization", () => {
         const source = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: receiver.account.id,
             metadata: receiver.machine.metadata, metadataVersion: 1, dataEncryptionKey: receiver.machine.dataEncryptionKey,
             installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+            installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
         const homeId = await getOrCreateServerIdentityId();
         const workspace = { serverId: homeId, workspaceId: 'sync-source', machineId: source.id, rootPath: '/source' };
         const input = actionId === 'projects.script.run' ? PROJECT_ACTION_INPUT_SCHEMAS_V1[actionId].parse({ workspace, selection: { kind: 'named', name: 'test' } })
@@ -21982,8 +21982,8 @@ describe("external Action execution authorization", () => {
         const source = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: receiver.account.id, metadata: receiver.machine.metadata,
             metadataVersion: 1, dataEncryptionKey: receiver.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
-            installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
+            installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
         } });
         const serverId = await getOrCreateServerIdentityId();
         const target = { kind: 'machine' as const, machineId: receiver.machine.id };
@@ -22059,10 +22059,10 @@ describe("external Action execution authorization", () => {
     it.each(['grant', 'installation', 'epoch', 'Session'] as const)('refuses fresh Project admission or mutation after %s loss before the next request', async loss => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const destinationKey = tweetnacl.sign.keyPair();
+        const destinationKey = installationKeyPairFixture();
         const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(destinationKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKey.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(destinationKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKey.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: destination.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const fence = new Date();
@@ -22142,12 +22142,12 @@ describe("external Action execution authorization", () => {
                 ...(scope === 'scoped' ? { actions: { families: [], ids: ['session.handoff'] } } : {}), ...callerInputConstraints } });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const anotherActor = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const childKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
+        const childKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
         const createMachine = (key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, active: true, metadata: fixture.machine.metadata,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createMachine(childKey);
         const parent = await createMachine(parentKey);
@@ -22259,12 +22259,12 @@ describe("external Action execution authorization", () => {
             operationProtocolCapabilitiesRevision: 1,
         } });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const childKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
+        const childKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
         const createMachine = (key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, active: true, metadata: fixture.machine.metadata,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createMachine(childKey);
         const parent = await createMachine(parentKey);
@@ -22378,15 +22378,15 @@ describe("external Action execution authorization", () => {
             grant: { ...API_TOKEN_FULL_GRANT_V1, ...callerInputConstraints } });
         const sourceCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const targetCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const childKey = tweetnacl.sign.keyPair();
-        const writerKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
-        const strangerKey = tweetnacl.sign.keyPair();
+        const childKey = installationKeyPairFixture();
+        const writerKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
+        const strangerKey = installationKeyPairFixture();
         const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, active: true, metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createMachine(sourceCustodian.id, childKey);
         const writer = await createMachine(sourceCustodian.id, writerKey);
@@ -22542,13 +22542,13 @@ describe("external Action execution authorization", () => {
         const sourceCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const targetCustodian = purpose === 'own Git seed' ? fixture.account
             : await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const sourceKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
+        const sourceKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
         const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, active: true, metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const source = await createMachine(sourceCustodian.id, sourceKey);
         const target = await createMachine(targetCustodian.id, targetKey);
@@ -22623,7 +22623,7 @@ describe("external Action execution authorization", () => {
             const verified = await verify();
             expect(verified.statusCode, verified.body).toBe(200);
             expect(verified.json()).toEqual({ v: 1, ok: true, destinationInstallation: { machineId: target.id,
-                installationId: target.installationId, installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(targetKey.publicKey) });
+                installationId: target.installationId, installationMlDsa65PublicKey: Buffer.from(targetKey.publicKey).toString('base64url') }, destinationRecipient: destinationRecipient(targetKey.publicKey) });
             expect((await verify({ ...routing, sourceWriter: { machineId: fixture.machine.id, installationId: fixture.machine.installationId! } })).statusCode).toBe(403);
             expect((await verify({ ...routing, target: { ...routing.target, phase: 'prepare' } })).statusCode).toBe(403);
             expect((await verify(routing, { ...root, token: 'forged-root' })).statusCode).toBe(403);
@@ -22740,12 +22740,12 @@ describe("external Action execution authorization", () => {
         const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const sourceCustodian = sourceKind === 'own SOURCE' ? fixture.account : await createAccount();
         const targetCustodian = await createAccount();
-        const sourceKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
+        const sourceKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
         const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, active: true, metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const source = await createMachine(sourceCustodian.id, sourceKey);
         const target = await createMachine(targetCustodian.id, targetKey);
@@ -22830,14 +22830,14 @@ describe("external Action execution authorization", () => {
                 ...(scope === 'scoped' ? { actions: { families: [], ids: ['session.handoff'] } } : {}), ...callerInputConstraints } });
         const sourceCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const targetCustodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const childKey = tweetnacl.sign.keyPair();
-        const writerKey = tweetnacl.sign.keyPair();
-        const targetKey = tweetnacl.sign.keyPair();
-        const targetParentKey = tweetnacl.sign.keyPair();
+        const childKey = installationKeyPairFixture();
+        const writerKey = installationKeyPairFixture();
+        const targetKey = installationKeyPairFixture();
+        const targetParentKey = installationKeyPairFixture();
         const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, active: true, metadata: fixture.machine.metadata,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createMachine(sourceCustodian.id, childKey);
         const writer = await createMachine(sourceCustodian.id, writerKey);
@@ -23051,13 +23051,13 @@ describe("external Action execution authorization", () => {
             grant: { ...API_TOKEN_FULL_GRANT_V1,
                 ...(scope === 'scoped' ? { actions: { families: [], ids: ['session.handoff'] } } : {}), ...callerInputConstraints } });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const targetKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
+        const targetKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
         const createCustodianMachine = (key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, active: true,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createCustodianMachine(targetKey);
         const parent = await createCustodianMachine(parentKey);
@@ -23171,8 +23171,8 @@ describe("external Action execution authorization", () => {
             if (scope === 'scoped') {
                 const endpoint = (key: Uint8Array) => ({ protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
                     directAddresses: ['127.0.0.1:7777'] });
-                const exporterEndpoint = endpoint(fixture.keyPair.publicKey);
-                const receiverEndpoint = endpoint(targetKey.publicKey);
+                const exporterEndpoint = endpoint(fixture.keyPair.ed25519PublicKey);
+                const receiverEndpoint = endpoint(targetKey.ed25519PublicKey);
                 await Promise.all([[fixture.machine.id, exporterEndpoint], [child.id, receiverEndpoint]].map(([machineId, irohMachineEndpoint]) =>
                     db.machine.update({ where: { id: String(machineId) }, data: { operationProtocolCapabilitiesRevision: 2,
                         operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, irohMachineEndpoint } } })));
@@ -23274,18 +23274,18 @@ describe("external Action execution authorization", () => {
 
     it('keeps ordinary same-Account Handoff on the finite carrier when generic Machine relay is enabled', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
-        const receiverKeys = tweetnacl.sign.keyPair();
+        const receiverKeys = installationKeyPairFixture();
         const endpoint = (key: Uint8Array) => ({ protocolVersions: [1], endpointId: Buffer.from(key).toString('hex'),
             directAddresses: ['127.0.0.1:7777'] });
         const receiver = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, active: true,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(receiverKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(receiverKeys.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(receiverKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(receiverKeys.publicKey),
             operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { irohMachineEndpoint: endpoint(receiverKeys.publicKey) },
+            operationProtocolCapabilities: { irohMachineEndpoint: endpoint(receiverKeys.ed25519PublicKey) },
         } });
         await db.machine.update({ where: { id: fixture.machine.id }, data: { active: true,
             operationProtocolCapabilitiesRevision: 1,
-            operationProtocolCapabilities: { irohMachineEndpoint: endpoint(fixture.keyPair.publicKey) },
+            operationProtocolCapabilities: { irohMachineEndpoint: endpoint(fixture.keyPair.ed25519PublicKey) },
         } });
         const { app } = await createApp(fixture.team.id);
         vi.stubEnv('HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__ENABLED', 'true');
@@ -23397,13 +23397,13 @@ describe("external Action execution authorization", () => {
                 ...(scope === 'scoped' ? { actions: { families: [], ids: ['session.handoff'] } } : {}), ...callerInputConstraints } });
         const custodian = fixture.account;
         const otherActor = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const childKey = tweetnacl.sign.keyPair();
-        const parentKey = tweetnacl.sign.keyPair();
+        const childKey = installationKeyPairFixture();
+        const parentKey = installationKeyPairFixture();
         const createMachine = (key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, active: true,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(key.publicKey),
         } });
         const child = await createMachine(childKey);
         const parent = await createMachine(parentKey);
@@ -23680,10 +23680,10 @@ describe("external Action execution authorization", () => {
     it('admits an original Account catalog Machine Action only under its current named Manage policy', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'admin' }));
         const actionId = 'machines.work.summary.get';
@@ -23817,7 +23817,7 @@ describe("external Action execution authorization", () => {
             readInstalledAccountKeys: async () => installed,
         };
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId,
-            publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+            publicKey: Buffer.from(fixture.keyPair.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'), createdAt: 1 });
         const target = { kind: 'machine' as const, machineId };
         const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
@@ -24447,18 +24447,18 @@ describe("external Action execution authorization", () => {
     it('delivers an Agent Session spawn on a Can-use Machine under the Session Action admission, not the raw custodian-only method', async () => {
         // W14-CONSENT-SPAWN on #136: the source-signed root reached Home machine admission and was refused custodian_only.
         const guest = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const guestKeys = tweetnacl.sign.keyPair();
+        const guestKeys = installationKeyPairFixture();
         const guestMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: guest.id, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(guestKeys.publicKey) } });
         const fixture = { account: guest, machine: guestMachine, keyPair: guestKeys };
         const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
         const target = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id, active: true,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey),
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: target.id,
@@ -24549,11 +24549,11 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = access === 'owned' ? fixture.account
             : await db.account.create({ data: { encryptionMode: 'plain' } });
-        const targetKeys = access === 'owned' ? fixture.keyPair : tweetnacl.sign.keyPair();
+        const targetKeys = access === 'owned' ? fixture.keyPair : installationKeyPairFixture();
         const targetMachine = access === 'owned' ? fixture.machine : await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey),
         } });
         if (access === 'shared-use') await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId: targetMachine.id, principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
@@ -24832,11 +24832,11 @@ describe("external Action execution authorization", () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = access === 'owned' ? fixture.account
             : await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const targetKeys = access === 'owned' ? fixture.keyPair : tweetnacl.sign.keyPair();
+        const targetKeys = access === 'owned' ? fixture.keyPair : installationKeyPairFixture();
         const targetMachine = access === 'owned' ? fixture.machine : await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, metadata: fixture.machine.metadata,
             dataEncryptionKey: fixture.machine.dataEncryptionKey, installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(targetKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(targetKeys.publicKey),
         } });
         if (access === 'shared-use') await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
             machineId: targetMachine.id, principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
@@ -25125,11 +25125,11 @@ describe("external Action execution authorization", () => {
     it('rechecks signed requester Session custody without enabling foreign raw Session creation', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
@@ -25216,11 +25216,11 @@ describe("external Action execution authorization", () => {
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
         } });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const destinationKeys = tweetnacl.sign.keyPair();
+        const destinationKeys = installationKeyPairFixture();
         const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
             operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(destinationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(destinationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKeys.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: destination.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
@@ -25311,7 +25311,7 @@ describe("external Action execution authorization", () => {
                 machineAdmission: { actorAccountId: fixture.account.id, custodianAccountId: custodian.id,
                     machineId: destination.id, installationId: destination.installationId, role: 'use', effectiveAccessClass: 'restricted' },
                 destinationInstallation: { machineId: destination.id, installationId: destination.installationId,
-                    installationPublicKey: Buffer.from(destinationKeys.publicKey).toString('base64url') },
+                    installationMlDsa65PublicKey: Buffer.from(destinationKeys.publicKey).toString('base64url') },
                 installationRecipient: { installationXWingPublicKey: Buffer.from(destinationXWing).toString('base64url') },
             } });
             // Each TARGET preflight carries the class Home admitted when it issued that preflight.
@@ -25429,7 +25429,7 @@ describe("external Action execution authorization", () => {
                 resolveCurrentSessionMachine: resolvePublisher });
             expect(await continuationHttp('GET', `/v1/machines/${destination.id}`)).not.toBeNull();
             expect(await continuationHttp('GET', `/v1/machines/${fixture.machine.id}`)).toBeNull();
-            expect(await continuationHttp('GET', `/v1/machines/${destination.id}`, undefined, tweetnacl.sign.keyPair().secretKey)).toBeNull();
+            expect(await continuationHttp('GET', `/v1/machines/${destination.id}`, undefined, installationKeyPairFixture().secretKey)).toBeNull();
             expect(await continuationHttp('POST', `/v1/machines/${destination.id}`, {})).toBeNull();
             expect(await continuationHttp('GET', `/v1/machines/${destination.id}/content-key/transition`)).toBeNull();
             // The root itself discovers its TARGET before any phase exists, and reads host facts only.
@@ -25632,10 +25632,10 @@ describe("external Action execution authorization", () => {
         for (const fixture of [alice, bob]) await db.machine.update({ where: { id: fixture.machine.id }, data: capabilities });
         // The TARGET's installed Account differs from every requester.
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const destinationKeys = tweetnacl.sign.keyPair();
+        const destinationKeys = installationKeyPairFixture();
         const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: alice.machine.metadata, dataEncryptionKey: alice.machine.dataEncryptionKey, ...capabilities,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(destinationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(destinationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKeys.publicKey) } });
         expect(destination.accessClass).toBe('full');
         const presence = createSessionPublisherPresence();
         const publishers = new Map<string, unknown>();
@@ -25790,7 +25790,7 @@ describe("external Action execution authorization", () => {
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey, active: true,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
         if (foreign) {
             await db.team.update({ where: { id: fixture.team.id }, data: { authenticationPolicy: { v: 1, mode: 'inherit' } } });
             await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: custodian.id, role: 'owner' } });
@@ -25865,11 +25865,11 @@ describe("external Action execution authorization", () => {
         const definitionAction = actionId === 'projects.inspect' || actionId === 'projects.manifest.update';
         const custodian = definitionAction ? fixture.account
             : await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
-        const destinationKeys = tweetnacl.sign.keyPair();
+        const destinationKeys = installationKeyPairFixture();
         const destination = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: custodian.id,
             metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey, active: true,
             ...machineOperationSupportForTest(),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(destinationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKeys.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(destinationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(destinationKeys.publicKey) } });
         if (custodian.id !== fixture.account.id) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: destination.id,
             principal: { kind: 'account', accountId: fixture.account.id }, level: actionId === 'machines.managed.acquire' ? 'admin' : 'view' }));
         const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
@@ -25938,7 +25938,7 @@ describe("external Action execution authorization", () => {
             const sourceSignedHttp = await verifyHttp(fixture.keyPair.secretKey);
             expect(sourceSignedHttp.statusCode, sourceSignedHttp.body).toBe(200);
             expect(sourceSignedHttp.json()).toEqual({ ok: true });
-            expect((await verifyHttp(tweetnacl.sign.keyPair().secretKey)).statusCode).toBe(401);
+            expect((await verifyHttp(installationKeyPairFixture().secretKey)).statusCode).toBe(401);
             await db.machine.update({ where: { id: fixture.machine.id }, data: { installationId: 'replaced-original-source' } });
             expect((await verifyHttp(destinationKeys.secretKey)).statusCode).toBe(401);
             await db.machine.update({ where: { id: fixture.machine.id }, data: { installationId: fixture.machine.installationId } });
@@ -28268,7 +28268,7 @@ describe("external Action execution authorization", () => {
             for (const packet of [
                 { ...request, localId: 'forged-input', externalAction: proof },
                 { ...request, externalAction: { ...proof, authorization: undefined } },
-                { ...request, externalAction: { ...proof, machineSignature: 'A'.repeat(86) } },
+                { ...request, externalAction: { ...proof, machineSignature: 'A'.repeat(4412) } },
                 { ...request, externalAction: sign(request, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, { kind: 'session', sessionId: 'wrong-session' }) },
                 { ...request, requestedAction: { v: 1, kind: 'reset_start' }, externalAction: proof },
             ]) {
@@ -28530,7 +28530,7 @@ describe("external Action execution authorization", () => {
             delivered = undefined;
             const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id,
                 metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey ? new Uint8Array(fixture.machine.dataEncryptionKey) : null,
-                installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(tweetnacl.sign.keyPair().publicKey) } });
+                installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeyPairFixture().publicKey) } });
             await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: otherMachine.id, sessionId: session.id, data: 'other-key' } });
             expect((await presence.registerPublisher({ socket: publisher,
                 binding: { accountId: fixture.account.id, machineId: otherMachine.id, sessionId: session.id },
@@ -28561,11 +28561,11 @@ describe("external Action execution authorization", () => {
         await db.machine.update({ where: { id: machineId }, data: {
             active: true, lastActiveAt: new Date(), ...machineOperationSupportForTest(),
         } });
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controllerMachine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, metadata: fixture.machine.metadata,
             installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(controllerKeys.publicKey),
         } });
         await db.managedMachine.create({ data: {
             homeId, custodianAccountId: accountId, controllerMachineId: controllerMachine.id,
@@ -28738,7 +28738,7 @@ describe("external Action execution authorization", () => {
         // The test substitutes the on-disk installation and the origin process's private Session custody.
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId, createdAt: 1,
-            publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+            publicKey: Buffer.from(fixture.keyPair.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'),
         });
         const { consumeResetCredit } = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1;
@@ -28929,7 +28929,7 @@ describe("external Action execution authorization", () => {
         // Home verifies the proof from the installation identity read at the daemon boundary.
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: fixture.machine.installationId!, createdAt: 1,
-            publicKey: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+            publicKey: Buffer.from(fixture.keyPair.secretKey.slice(32)).toString('base64url'),
             privateKey: Buffer.from(fixture.keyPair.secretKey).toString('base64url'),
         });
         const { checkNow, waitResumeCancel } = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1;
@@ -29578,7 +29578,7 @@ describe("external Action execution authorization", () => {
             });
             expect(wrongRoute.statusCode).toBe(401);
 
-            const otherKey = tweetnacl.sign.keyPair();
+            const otherKey = installationKeyPairFixture();
             await db.machine.create({
                 data: {
                     id: crypto.randomUUID(),
@@ -29588,7 +29588,7 @@ describe("external Action execution authorization", () => {
                     daemonState: null,
                     daemonStateVersion: 0,
                     installationId: crypto.randomUUID(),
-                    installationPublicKey: new Uint8Array(otherKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(otherKey.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(otherKey.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(otherKey.publicKey),
                 },
             });
             const wrongMachine = await app.inject({
@@ -29737,7 +29737,7 @@ describe("external Action execution authorization", () => {
                 if (actionId === 'scm.diffSummary.refine') {
                     const { SessionPendingExecutionRunEnqueueByMachineRequestV2Schema,
                         SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2: event } = await import('@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2');
-                    const { verifyExternalActionMachineRpcRequestV1, isScmRefineInputRpcPurposeV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
+                    const { isScmRefineInputRpcPurposeV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
                     const target = { kind: 'session' as const, sessionId: session.id };
                     const messageInput = { sessionId: session.id, message: 'Clarify', localId: authorization.binding.requestId,
                         recipient: { kind: 'execution_run' as const, runId: 'retained-generator' } };
@@ -30998,7 +30998,6 @@ describe("external Action execution authorization", () => {
         });
         const machine = connectSocket(origin, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
             auth: { token, clientType: 'machine-scoped', machineId: fixture.machine.id, installationId: fixture.machine.installationId,
-                installationPublicKey: encodeRpcBase64(fixture.keyPair.publicKey, 'base64url'),
                 installationProof: signMachineInstallationProof({ payload: { version: 1, machineId: fixture.machine.id,
                     installationId: fixture.machine.installationId!, accountId: fixture.account.id }, privateKey: fixture.keyPair.secretKey }),
                 ...currentAccountStoredContentCompatibilitySocketAuth } });
@@ -31790,7 +31789,7 @@ describe("external Action execution authorization", () => {
             const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)))
                 .toString('base64url');
             const installation = { v: 1 as const, homeId, accountId: fixture.account.id, machineId, installationId,
-                installationEd25519Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
+                installationMlDsa65Pk: Buffer.from(fixture.keyPair.publicKey).toString('base64url'),
                 installationXWingPk: Buffer.from(installationXWingPublicKey).toString('base64url') };
             const installationBinding = await signMachineInstallationBindingV1({ payload: installation, recoverySecret, accountMlDsa65Pk, randomBytes });
             await db.machine.update({ where: { id: machineId }, data: {
@@ -32150,7 +32149,7 @@ describe("external Action execution authorization", () => {
                 }
                 // Without the Session's own signed start this same computer learns nothing about it, and neither does another one.
                 const second = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
-                    installationPublicKey: fixture.machine.installationPublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
+                    installationMlDsa65PublicKey: fixture.machine.installationMlDsa65PublicKey, installationXWingPublicKey: fixture.machine.installationXWingPublicKey, metadata: fixture.machine.metadata,
                     dataEncryptionKey: fixture.machine.dataEncryptionKey, accessClass: 'restricted', active: true } });
                 const secondBearer = await auth.createToken(fixture.account.id, { restrictedMachine: { v: 1, homeId: await getOrCreateServerIdentityId(),
                     machineId: second.id, installationId: second.installationId! } }, { kind: 'restricted_machine', authority: 'account_automation',

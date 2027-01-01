@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from 'fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, type ActionId } from '@happier-dev/protocol/actions';
@@ -40,13 +40,13 @@ async function fixture(accessLevel: 'view' | 'admin', actionId: ActionId = 'mach
   confirmation?: Readonly<{ runId: string }>) {
   const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
   const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
-  const installation = nacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const installationId = crypto.randomUUID();
   const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
     metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/shared',
       happyHomeDir: '/home/shared/.happier' }),
     dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId,
-    installationPublicKey: new Uint8Array(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
+    installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
     operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } } } });
   const grant = (level: 'view' | 'admin') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id,
     machineId: machine.id, principal: { kind: 'account', accountId: guest.id }, level }));

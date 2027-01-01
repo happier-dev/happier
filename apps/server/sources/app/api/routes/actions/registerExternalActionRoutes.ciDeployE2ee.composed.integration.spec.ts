@@ -1,4 +1,5 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { execFileSync } from 'node:child_process';
@@ -75,7 +76,6 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeDeploymentChildExecutionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { wrapApiTokenEncryptionAccessV1 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { featuresRoutes } from '../features/featuresRoutes';
 import { admitDeploymentStoredContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
@@ -178,14 +178,14 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       },
     });
     const machineKey = nacl.randomBytes(32);
-    const installationKeys = nacl.sign.keyPair();
+    const installationKeys = installationKeyPairFixture();
     const metadata = { host: 'ci-controller', platform: 'linux' };
     const controller = await db.machine.create({
       data: {
         id: crypto.randomUUID(),
         accountId: account.id,
         installationId: crypto.randomUUID(),
-        installationPublicKey: new Uint8Array(installationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeys.publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(installationKeys.publicKey),
         active: true,
         metadata:
           mode === 'plain'
@@ -341,7 +341,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
       accountKey: machineKey,
       contentKeys,
       source: source.source,
-      installationPublicKey: installationKeys.publicKey,
+      installationMlDsa65PublicKey: installationKeys.publicKey,
       installationPrivateKey: installationKeys.secretKey,
       artifactId,
       apiTokenContentAccess: { contentPublicKey, wrappingSecret: Buffer.from(wrappingSecret).toString('base64url') },
@@ -443,7 +443,7 @@ describe('Deploy from CI with an Environment-scoped API token (integration)', ()
           descriptor: { v: 1, homeServerIdentityId: f.serverId, canonicalServerUrl: origin, revision: 1,
             endpoints: [{ kind: 'https', url: origin }] } });
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
-          installationId, publicKey: Buffer.from(f.installationPublicKey).toString('base64url'),
+          installationId, publicKey: Buffer.from(f.installationMlDsa65PublicKey).toString('base64url'),
           privateKey: Buffer.from(f.installationPrivateKey).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const key = { kind: 'workspace-ref', serverId: f.serverId, id: 'ci-checkout' } as const;

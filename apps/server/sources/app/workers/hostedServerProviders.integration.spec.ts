@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitWorkflowRun, cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
@@ -17,7 +18,6 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { request as httpsRequest } from 'node:https';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { parseHomeTargetInput, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
@@ -99,7 +99,7 @@ function signedInServer(name: HostedServerProviderName, web: ReturnType<typeof c
         await reportManagedAcquire({ ...correlation, presetContent: prepared!.content, result: projectManagedOpaquePresetAcquireResultV1(nativeResult),
             observation: { observedAt: Date.now(), availability: 'present', power: 'running' } },
             { expectedPresetContentDigest: digestManagedControllerPresetContentV1(content) });
-        return { nativeResource, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+        return { nativeResource, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey };
     };
 }
 

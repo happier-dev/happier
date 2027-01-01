@@ -1,8 +1,7 @@
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -14,10 +13,10 @@ beforeEach(() => {
 });
 
 it('opens later continuation requests only for the original reply recipient and route', async () => {
-  const keys = tweetnacl.sign.keyPair();
-  const destination = { machineId: 'target', installationId: 'installation', installationPublicKey: encodeBase64(keys.publicKey, 'base64url') };
+  const keys = installationKeyPairFixture();
+  const destination = { machineId: 'target', installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(keys.publicKey, 'base64url') };
   const installation = { version: 1 as const, installationId: 'installation', createdAt: 1,
-    publicKey: destination.installationPublicKey, privateKey: encodeBase64(keys.secretKey, 'base64url') };
+    publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
   const routing = WorkspaceSyncTargetRoutingV1Schema.parse({ v: 1, phase: 'remove', operationId: 'sync', accountServerId: 'home',
     targetMachineId: 'target', targetRootPath: '/checkout', targetContext: { machineAdmission: {
       actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'target', installationId: 'installation', role: 'manage',

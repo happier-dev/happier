@@ -6,12 +6,12 @@ import { createDiscussionActionDeps } from './discussionActionDeps';
 import { bindDiscussionDraftReply } from './bindDiscussionDraftReply';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
-import nacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signMachineInstallationProof, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 const http = vi.hoisted(() => ({ defaults: {}, interceptors: { request: { use: () => 0 } },
@@ -67,7 +67,7 @@ it.each(['draft', 'informational'] as const)('normalizes the verified daemon Ses
   const localId = informational ? 'tool-request'
     : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: participantSessionId, localId: 'input', acceptedTurnId: 'turn' });
   const expectedInput = informational ? actionInput : { ...input, localId, replyTarget: { kind: 'message', messageId: 'question' } };
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(47));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(47));
   const target = { kind: 'machine' as const, machineId: 'machine' };
   http.post.mockImplementation(async (url: string, raw: unknown) => {
     expect(new URL(url).pathname).toBe(bindExternalActionExecutionAuthorizationHttpPathV1('discussion.reply'));
@@ -206,7 +206,7 @@ it('holds an addressed publication when its persisted policy read is unavailable
 it.each(['drafts_for_approval', 'watches_and_speaks_up'] as const)('preserves already admitted signed operands without another policy read (%s)', async answerPolicy => {
   http.request.mockResolvedValue({ status: 200, data: { discussionId: 'discussion', ownerAccountId: 'owner', access: 'owner', grants: [],
     participants: [{ participant: { kind: 'session', sessionId: participantSessionId }, answerPolicy, createdAt: 1 }] } });
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(53));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(53));
   const signedRoster = createDiscussionActionDeps({ credentials: { token: 'token', encryption: null }, serverId: 'home',
     serverIdentityId: homeIdentityId, serverHttpBaseUrl: 'https://draft-reply.test', resolveServerFeaturesSnapshot: () => features,
     externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation' }).discussionAction!;

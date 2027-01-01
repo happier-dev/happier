@@ -13,7 +13,7 @@ import {
   RunnerMachineContentKeyBindingV1Schema,
   verifyRunnerMachineContentKeyBindingV1,
 } from '../ephemeralRunner/machineContentKeyBinding.js';
-import { RunnerClaimV1Schema, verifyRunnerClaimV1 } from '../ephemeralRunner/endpoint.js';
+import { RunnerClaimV1Schema, verifyRunnerClaimActivationSignatureV1 } from '../ephemeralRunner/endpoint.js';
 import { MachineKindFromLegacyProjectionSchema } from './machineKind.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { MachineFinitePolicyV1StoredSchema } from './machineFinitePolicyV1.js';
@@ -312,7 +312,9 @@ export type ExpectedRunnerMachineContentKeyBindingV1 = Readonly<{
  * independently of the Home (creator custody or the Account-sealed verifier
  * fact), carries no credential, and binds activation, Session, Machine and the
  * winning installation together. Everything it names must equal the verified
- * Machine-key binding and the caller's own scope; the Home only relays it.
+ * Machine-key binding and the caller's own scope; the Home only relays it. The
+ * same activation key signed the binding, so the named computer's own proof adds
+ * nothing here: the Home and the creator check it when they accept the claim.
  */
 function runnerClaimCorrespondsV1(params: Readonly<{
   claim: unknown;
@@ -334,7 +336,7 @@ function runnerClaimCorrespondsV1(params: Readonly<{
     || claimed.activationSigningPublicKey !== params.activationSigningPublicKey
     || parsed.data.payload.installation.installationId !== params.installationId
   ) return false;
-  return verifyRunnerClaimV1({ claim: parsed.data, expectedBinding: claimed }) !== null;
+  return verifyRunnerClaimActivationSignatureV1({ claim: parsed.data, expectedBinding: claimed }) !== null;
 }
 
 /**

@@ -185,7 +185,7 @@ export async function admitPrivateBrokerMachinePermission(
     const binding = forRun ? rental?.binding
         : subject.kind === 'machine' && permission.entries[0]?.entryDigest === delivery.entryDigest ? subject.binding : null;
     if (!binding || proof.machineId !== binding.machineId || proof.installationId !== binding.installationId
-        || !verifyPluginInstallationPublisherSignature(proof, Buffer.from(binding.installationEd25519Pk, 'base64url'))) return null;
+        || !verifyPluginInstallationPublisherSignature(proof, Buffer.from(binding.installationMlDsa65Pk, 'base64url'))) return null;
     if (rental) {
         if (!rental.active || (schedule && now >= schedule.endsAt)) return brokerFailure('run_not_found');
         if (row.withdrawn) return withdrawn();

@@ -24,6 +24,7 @@ import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deploym
 
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readInstallationIdentityIfExists, readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 
@@ -63,7 +64,7 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
         candidate: {
             v: 1,
             installationId: installation.installationId,
-            installationEd25519Pk: installation.publicKey,
+            installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
             installationXWingPk: await readInstallationXWingPublicKey(installation),
             machineId,
             supportsAccountSigningKeyPin: true,
@@ -78,10 +79,10 @@ export async function buildTerminalInstallationBindingCandidate(params: Readonly
     });
 }
 
-function namesThisInstallation(binding: Pick<MachineInstallationBindingV1, 'installationId' | 'installationEd25519Pk' | 'installationXWingPk'>,
+function namesThisInstallation(binding: Pick<MachineInstallationBindingV1, 'installationId' | 'installationMlDsa65Pk' | 'installationXWingPk'>,
     installation: MachineInstallationIdentityV1, xWingPk: string): boolean {
     return binding.installationId === installation.installationId
-        && binding.installationEd25519Pk === installation.publicKey
+        && binding.installationMlDsa65Pk === readInstallationMlDsa65PublicKey(installation)
         && binding.installationXWingPk === xWingPk;
 }
 
@@ -180,7 +181,7 @@ export async function signOwnInstallationBinding(params: Readonly<{
         const binding = await signMachineInstallationBindingV1({
             payload: {
                 v: 1, homeId: homeServerIdentityId, accountId, machineId, installationId: installation.installationId,
-                installationEd25519Pk: installation.publicKey, installationXWingPk: await readInstallationXWingPublicKey(installation),
+                installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation), installationXWingPk: await readInstallationXWingPublicKey(installation),
             },
             recoverySecret, accountMlDsa65Pk, randomBytes,
         });
@@ -258,7 +259,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
 }> & (
     | Readonly<{ hostedDelegation: RestrictedArmingDelegationV1;
         hostedInstallationBinding: MachineInstallationBindingV2;
-        installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationEd25519Pk' | 'installationXWingPk'> }>
+        installationPublicFacts: Pick<MachineInstallationPublicFactsV1, 'installationMlDsa65Pk' | 'installationXWingPk'> }>
     | Readonly<{ hostedDelegation?: never; hostedInstallationBinding?: never }>
 ) | null> {
     const { scope } = params;
@@ -277,7 +278,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
         const facts = hosted.data;
         // A Session's signed start names no enrollment. This computer's own sign-in does.
         const managedEnrollment = scope.managedEnrollment ?? ownScope?.managedEnrollment;
-        const installationPublicFacts = { installationEd25519Pk: installation.publicKey, installationXWingPk };
+        const installationPublicFacts = { installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation), installationXWingPk };
         if (facts.delegation.delegate.kind === 'teamController') {
             const run = ManagedRestrictedRunDeliveryV1Schema.safeParse(registration.restrictedRunGrant).data;
             const { mlDsa65Pk: _delegateKey, ...delegate } = facts.delegation.delegate;
@@ -305,7 +306,7 @@ export async function readConfirmedRestrictedMachineInstallation(params: Restric
         expected: {
             v: 1, homeId: scope.homeId, machineId: scope.machineId, installationId: scope.installationId,
             accountId,
-            installationEd25519Pk: installation.publicKey,
+            installationMlDsa65Pk: readInstallationMlDsa65PublicKey(installation),
             installationXWingPk,
         },
     });

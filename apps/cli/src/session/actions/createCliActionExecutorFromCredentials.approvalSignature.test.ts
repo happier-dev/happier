@@ -1,12 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import Fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionAutomationHttpPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { accountSettingsParse } from '@happier-dev/protocol';
@@ -31,8 +31,8 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
     const accountId = 'signature-owner';
     const homeId = 'srv_signature-home';
     const serverId = configuration.activeServerId;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(8));
-    const currentKeys = scenario === 'same key' ? keys : nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(8));
+    const currentKeys = scenario === 'same key' ? keys : installationKeyPairFixture(new Uint8Array(32).fill(9));
     const target = { kind: 'session', sessionId: 'source-session' } as const;
     const actionInput = { v: 1, teamId: 'team-1', membershipId: 'membership-1' };
     const effectRequest = bindHomeDomainActionHttpRequestV1('teams.members.remove', actionInput);
@@ -52,7 +52,7 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
     app.get('/v1/machines/source-machine', async () => {
       machineReads++;
       return { machine: { id: 'source-machine', kind: 'persistent', active: true, managedMachineRef: null, installationId: 'source-installation',
-        installationPublicKey: Buffer.from(currentKeys.publicKey).toString('base64'), revokedAt: null, replacedByMachineId: null } };
+        installationPublicKey: Buffer.from(currentKeys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(currentKeys.publicKey).toString('base64url'), revokedAt: null, replacedByMachineId: null } };
     });
     let effects = 0;
     let effectHeaders: Readonly<Record<string, string | string[] | undefined>> | undefined;
@@ -173,7 +173,7 @@ it.each([
     const foreignAccountId = 'foreign-account';
     const homeId = 'srv_machine-grant-home';
     const serverId = configuration.activeServerId;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(11));
     const target = { kind: 'machine', machineId: 'source-machine' } as const;
     const actionInput = createInput(serverId, foreignAccountId);
     const tokenFor = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub, tokenEpoch: 1,
@@ -190,7 +190,7 @@ it.each([
     });
     app.get('/v1/machines/source-machine', async () => ({
       machine: { id: 'source-machine', kind: 'persistent', active: false, managedMachineRef: null,
-        installationId: 'source-installation', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+        installationId: 'source-installation', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
         revokedAt: null, replacedByMachineId: null },
     }));
     const restore = installAxiosFastifyAdapter({ app, origin: home });
@@ -285,7 +285,7 @@ it('limits PAT approval_stale incumbent-store fallback to pre-claim credential_c
     const accountId = 'stale-carrier-owner';
     const homeId = 'srv_stale-carrier-home';
     const serverId = configuration.activeServerId;
-    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const keys = installationKeyPairFixture(new Uint8Array(32).fill(13));
     const target = { kind: 'machine', machineId: 'source-machine' } as const;
     const ownerCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,

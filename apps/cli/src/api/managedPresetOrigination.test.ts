@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetV1Schema, ManagedMachinePresetAcquireRoutingInputV1Schema,
@@ -14,7 +14,7 @@ it('binds an authored saved preset address to its current revision before root s
     const homeId = 'srv_saved_preset';
     const controller = { machineId: 'saved-controller', installationId: 'saved-installation' };
     const controllerAccess = { custodian: { accountId: 'owner' },
-        installationPublicKey: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(19)).publicKey, 'base64url') };
+        installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(19)).publicKey, 'base64url') };
     const preset = ManagedMachinePresetV1Schema.parse({ id: 'saved-preset', homeId, revision: 9,
         owner: { kind: 'account', accountId: 'owner' }, controller,
         contentEncryptionMode: 'plain', content: { t: 'plain', v: {} }, recipients: [] });
@@ -45,7 +45,7 @@ it.each(['bound', 'unbound', 'withdrawn'] as const)('resolves exact preset custo
     const homeId = 'srv_exact_preset';
     const controller = { machineId: 'company-controller', installationId: 'company-installation' };
     const controllerAccess = { custodian: { accountId: 'company' },
-        installationPublicKey: encodeBase64(deriveEd25519KeyPair(new Uint8Array(32).fill(17)).publicKey, 'base64url') };
+        installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(17)).publicKey, 'base64url') };
     const preset = ManagedMachinePresetV1Schema.parse({ id: 'exact-preset', homeId, revision: 3,
         owner: { kind: 'team', teamId: 'company-team' }, controller, teamAcquireDelegated: true,
         contentEncryptionMode: 'e2ee', content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(1), 'base64') }, recipients: [] });

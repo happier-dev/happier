@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import axios, { AxiosError } from 'axios';
@@ -5,7 +7,7 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions';
 import { SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -72,10 +74,10 @@ describe('original CLI Session Action delivery', () => {
             const session = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', share: null,
                 machineId, metadata: JSON.stringify({ machineId, host: 'repair-host', path: '/repo', flavor: 'claude' }) });
             const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
-            const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
             const machine = { id: machineId, active: true, activeAt: Date.now(), kind: 'persistent', storageMode: 'plain',
                 revokedAt: null, replacedByMachineId: null, managedMachineRef: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-                installationId: 'repair-installation', installationPublicKey: Buffer.from(installation.publicKey).toString('base64'),
+                installationId: 'repair-installation', installationPublicKey: Buffer.from(installation.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(installation.publicKey).toString('base64url'),
                 access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(url).pathname;
@@ -610,7 +612,7 @@ describe('original CLI Session Action delivery', () => {
             const serverIdentityId = 'srv_home';
             const machineId = 'session-machine';
             const installationId = 'session-installation';
-            const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(48));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(48));
             const key = new Uint8Array(32).fill(35);
             const ctx = { encryptionKey: key, encryptionVariant: 'dataKey' as const };
             const ownerKey = new Uint8Array(32).fill(22);
@@ -645,7 +647,7 @@ describe('original CLI Session Action delivery', () => {
             const authorization = authorize();
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                 version: 1, installationId, createdAt: 1,
-                publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+                publicKey: Buffer.from(installation.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(installation.secretKey).toString('base64url'),
             });
             vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {

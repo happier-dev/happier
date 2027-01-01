@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import axios, { AxiosHeaders, type AxiosAdapter } from 'axios';
 import tweetnacl from 'tweetnacl';
+import { signMachineInstallationMessage, signMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import * as privacyKit from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -12,6 +13,7 @@ import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/prot
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
+import { decodeExternalActionHttpBodyV1, encodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentCreateResponseV1Schema, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
@@ -137,9 +139,9 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                             principal.currentIntent.agentId = 'another-engine';
                         }
                         const { signatureBase64Url: _signature, ...unsignedProof } = principal.proof;
-                        principal.proof.signatureBase64Url = Buffer.from(tweetnacl.sign.detached(
+                        principal.proof.signatureBase64Url = signMachineInstallationStatement(
                             createReviewCommentPrincipalSigningInputV1({ ...principal, proof: unsignedProof }),
-                            keyPair.secretKey)).toString('base64url');
+                            keyPair.secretKey, signMachineInstallationMessage);
                         return { ...item, principalHeader: Buffer.from(JSON.stringify(principal)).toString('base64url') };
                     }) };
                 }
@@ -459,18 +461,21 @@ describe('credentialed Workflow ReviewComment authority at Home', () => {
                     await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: targetId, accountId: account.id } });
                 }
                 const headers = AxiosHeaders.from(config.headers);
+                let data: unknown = typeof config.data === 'string' ? JSON.parse(config.data) : config.data;
                 if (tamperSignedScope) {
-                    const encoded = headers.get(REVIEW_COMMENT_PRINCIPAL_HEADER_V1);
-                    if (typeof encoded !== 'string') throw new Error('signed_principal_missing');
+                    const frame = decodeExternalActionHttpBodyV1(data);
+                    const encoded = frame?.headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1];
+                    if (!frame || encoded === undefined) throw new Error('signed_principal_missing');
                     const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')));
                     if (!principal.workflowScope) throw new Error('signed_workflow_scope_missing');
                     principal.workflowScope.sessions = [{ serverId: 'home', sessionId: unrelatedId }];
-                    headers.set(REVIEW_COMMENT_PRINCIPAL_HEADER_V1, Buffer.from(JSON.stringify(principal)).toString('base64url'));
+                    data = encodeExternalActionHttpBodyV1({ ...frame.headers,
+                        [REVIEW_COMMENT_PRINCIPAL_HEADER_V1]: Buffer.from(JSON.stringify(principal)).toString('base64url') }, frame.body);
                 }
                 const response = await app.inject({ method: config.method?.toUpperCase() as 'GET' | 'POST' | 'PATCH',
                     url: url.pathname, headers: headers.toJSON() as Record<string, string>,
                     ...(config.params ? { query: config.params } : {}),
-                    ...(config.data ? { payload: typeof config.data === 'string' ? JSON.parse(config.data) : config.data } : {}) });
+                    ...(data ? { payload: data } : {}) });
                 const payload: unknown = response.json();
                 const error = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string' ? payload.error : undefined;
                 requests.push({ path: url.pathname, status: response.statusCode, ...(error ? { error } : {}) });

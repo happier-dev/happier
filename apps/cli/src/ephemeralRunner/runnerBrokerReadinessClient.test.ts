@@ -19,7 +19,7 @@ const request = RunnerBrokerReadinessRequestV1Schema.parse({
   modelId: 'gpt-5',
   initiator: { installationId: 'installation-1', endpointId: 'a'.repeat(64) },
   target: { machineId: 'broker-machine', endpointId: 'b'.repeat(64) },
-  installationSignature: 'A'.repeat(86),
+  installationSignature: 'A'.repeat(4_412),
 });
 
 const binding = {

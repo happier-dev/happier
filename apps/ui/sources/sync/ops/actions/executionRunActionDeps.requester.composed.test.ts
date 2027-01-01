@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
@@ -488,9 +488,9 @@ it.each(['accepted', 'refused', 'foreign-root', 'uncertain'] as const)('FIX81 ca
         serverIdentityId: homeId, accountId: 'requester', currentAccount: true });
     const machineId = 'machine';
     const onTransportIssued = vi.fn();
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'requester' }),
-        installationId: 'installation', installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationId: 'installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     homes.answer(serverId, '/v1/machines', { body: [machine] });
@@ -895,9 +895,9 @@ it.each(['review.new_round', 'review.follow_up'] as const)('asks for %s of an en
 it('refuses non-JSON detached input before issuing an Action and reports no Run created', async () => {
     const serverId = await homes.addHome({ name: 'Invalid detached input', serverUrl: 'https://invalid-detached.test',
         serverIdentityId: 'srv_invalid_detached', accountId: 'requester', currentAccount: true });
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(12));
     const machine = { ...createPlainMachineRowFixture({ id: 'machine', accountId: 'requester' }), installationId: 'installation',
-        installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+        installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     homes.answer(serverId, '/v1/machines', { body: [machine] });

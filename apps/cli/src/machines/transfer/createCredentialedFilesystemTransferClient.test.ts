@@ -1,4 +1,6 @@
-import { machineRowKeysFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { machineRowKeysFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import * as installationStore from '@/daemon/identity/store';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
@@ -12,7 +14,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { DIRECT_ROUTE_GRANT_AUDIENCE_V1, IrohMachineHandshakeV1Schema, createDirectRouteGrantSigningInputV2, type DirectRouteGrantPayloadV2 } from '@happier-dev/protocol';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { decodeDeploymentChildExecutionV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeDeploymentChildExecutionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -78,15 +80,15 @@ describe('credentialed deployment archive byte transport', () => {
         const publishedKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: new Uint8Array(32).fill(82),
             recipientPublicKey: nacl.box.keyPair.fromSecretKey(fixture.machineKey).publicKey,
             randomBytes: nacl.randomBytes })).toString('base64');
-        const holder = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+        const holder = installationKeyPairFixture(new Uint8Array(32).fill(83));
         const holderInstallation = { version: 1 as const, createdAt: 1, installationId: 'holder-installation',
-            publicKey: Buffer.from(holder.publicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
+            publicKey: Buffer.from(holder.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(holder.secretKey).toString('base64url') };
         // Ann's own computer as her own read shows it.
         if (fixture.receiverEncryption.encryptionMode === 'plain' || fixture.ann.encryption?.type !== 'legacy') throw new Error('Expected encrypted custody');
         const annRow = { id: fixture.job.machineId, installationId: fixture.installed.installationId,
             ...machineRowKeysFixture(fixture.receiver), storageMode: 'e2ee',
             metadata: createMachineContentCodec(fixture.receiverEncryption).encodeStored({ host: 'receiver', platform: 'linux', happyCliVersion: '0.3.0',
-                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', ...machineMetadataKeysFixture(fixture.installed.publicKey) }), metadataVersion: 1,
+                homeDir: '/home/ann', happyHomeDir: '/home/ann/.happier', ...machineMetadataKeysFixture(readInstallationMlDsa65PublicKey(fixture.installed)) }), metadataVersion: 1,
             daemonState: null, daemonStateVersion: 0,
             dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: fixture.receiverEncryption.encryptionKey,
                 recipientPublicKey: nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(fixture.ann.encryption.secret)).publicKey,

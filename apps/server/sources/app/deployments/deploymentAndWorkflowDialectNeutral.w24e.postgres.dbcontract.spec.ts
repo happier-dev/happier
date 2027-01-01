@@ -1,6 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -12,7 +13,6 @@ import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 
@@ -112,7 +112,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
 
         async function seedDeploymentFixture(options?: Readonly<{ storedPersonalOwner?: boolean; deployerAccountId?: string }>) {
             const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const installationId = randomUUID();
             const machine = await db.machine.create({
                 data: {
@@ -121,7 +121,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                     ...plainMachineContent,
                     active: true,
                     installationId,
-                    installationPublicKey: new Uint8Array(keys.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 },
             });
             let sourceId: string;
@@ -348,13 +348,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
             const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const machineId = `mach-w24e-pg-${randomUUID()}`;
             const installationId = `inst-w24e-pg-${randomUUID()}`;
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             await db.machine.create({
                 data: {
                     id: machineId,
                     accountId: account.id,
                     installationId,
-                    installationPublicKey: new Uint8Array(keyPair.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                     metadata: encodePlainMachineStoredContent(
                         MachinePublishedMetadataV1Schema.parse({
                             host: 'w24e-pg-auto',

@@ -46,7 +46,7 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
         if (!homeUrl || Date.now() >= deadlineAt) return reply.code(409).send(brokerUnavailable());
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: rental.account_id, managedId, installationId: installation.installationId });
         if (target.machineId !== machineId || target.installationId !== installation.installationId
-            || target.installationEd25519Pk !== installation.installationEd25519Pk
+            || target.installationMlDsa65Pk !== installation.installationMlDsa65Pk
             || target.installationXWingPk !== installation.installationXWingPk) {
             return reply.code(409).send(brokerFailure('machine_identity_mismatch'));
         }

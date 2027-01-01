@@ -379,9 +379,9 @@ describe('managed native UI Action frontdoor', () => {
         // is a reviewed invocation sealed to the installation, so it reaches the receiving daemon through the Home's
         // canonical served relay (mint plus execute), which opens the invocation and answers as the daemon.
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
-        const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
         const machineRow = createPlainMachineRowFixture({ id: input.machineId, accountId: 'account-a', machine: createMachineFixture({
-            id: input.machineId, activeAt: Date.now(), installationPublicKey }) });
+            id: input.machineId, activeAt: Date.now(), installationMlDsa65PublicKey }) });
         const relay = await createServedMachineActionRelay({
             homes: [{ serverId: target.id, serverUrl: target.serverUrl, serverIdentityId: 'srv_native_service_logs', accountId: 'account-a' }],
             machineIds: [input.machineId], actionIds: [actionId],
@@ -855,7 +855,7 @@ describe('managed native UI Action frontdoor', () => {
                 revokedAt: null, replacedByMachineId: null, installationId: 'installation-a', dataEncryptionKey: null,
                 storageMode: 'e2ee', metadata: 'opaque Account ciphertext', metadataVersion: 1, daemonState: null,
                 daemonStateVersion: 0, keyBasis: { dataEncryptionKey: null, metadataVersion: 1, daemonStateVersion: 0 },
-                runnerContentKeyBinding: null, installationPublicKey: null, contentPublicKeyFingerprint: null,
+                runnerContentKeyBinding: null, contentPublicKeyFingerprint: null,
                 operationProtocolCapabilities: null, operationProtocolCapabilitiesRevision: null,
                 replacedAt: null, replacementReason: null, replacementSource: null, replacementActorUserId: null,
                 seq: 1, activeAt: 1, createdAt: 1, updatedAt: 1,

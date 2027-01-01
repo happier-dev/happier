@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { applyTeamGroupContributionInTx, type TeamGroupContribution } from '@/app/teams/groups/groupContributions';
 import { archiveTeamGroupForActorInTx } from '@/app/teams/groups/groupService';
 import { inTx } from '@/storage/inTx';
@@ -17,7 +19,6 @@ import {
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
     stringifyPluginInstallationManifestCanonicalJsonV1,
@@ -240,14 +241,14 @@ async function exercisePermissions(machine: boolean) {
                 };
 
                 if (machine) {
-                    const installation = deriveEd25519KeyPair(randomBytes(32));
-                    const installationEd25519Pk = encode(installation.publicKey);
+                    const installation = installationKeyPairFixture(randomBytes(32));
+                    const installationMlDsa65Pk = encode(installation.publicKey);
                     const recipient = await createXWingDraft11Recipient(randomBytes(32));
                     const installationXWingPk = encode(recipient.publicKey);
                     async function certifyInstallation(account: typeof sharer, accountId: string) {
                         const binding = await signMachineInstallationBindingV1({
                             payload: { v: 1, homeId, accountId, machineId: randomUUID(), installationId: randomUUID(),
-                                installationEd25519Pk, installationXWingPk },
+                                installationMlDsa65Pk, installationXWingPk },
                             accountMlDsa65Pk: account.publicKey, recoverySecret: account.secret, randomBytes,
                         });
                         if (!binding) throw new Error('Expected the Account to certify the machine');
@@ -332,13 +333,13 @@ async function exercisePermissions(machine: boolean) {
                     };
                     const job = (body: typeof delivery, secretKey = installation.secretKey, issuedAt = Date.now()) => {
                         const proof = {
-                            v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                            v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
                             machineId: binding.machineId, installationId: binding.installationId,
                             issuedAt, nonce: randomUUID(), method: 'POST' as const, path: HOME_BROKER_JOBS_PATH_V1,
                             bodySha256Base64Url: createHash('sha256')
                                 .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url'),
                         };
-                        const signatureBase64Url = encode(signEd25519Message(
+                        const signatureBase64Url = encode(signMachineInstallationMessage(
                             createPluginInstallationManifestPublisherSigningInputV1({ proof }), secretKey,
                         ));
                         const publisher = encode(Buffer.from(JSON.stringify({ proof: { ...proof, signatureBase64Url } })));
@@ -358,7 +359,7 @@ async function exercisePermissions(machine: boolean) {
                     expect(Object.hasOwn(grant.values, 'refreshToken')).toBe(false);
                     expect((await post(HOME_BROKER_JOBS_PATH_V1, signedJob)).json()).toEqual(delivered.json());
                     const refused = await post(HOME_BROKER_JOBS_PATH_V1,
-                        job({ ...delivery, operationId: randomUUID() }, deriveEd25519KeyPair(randomBytes(32)).secretKey));
+                        job({ ...delivery, operationId: randomUUID() }, installationKeyPairFixture(randomBytes(32)).secretKey));
                     expect(refused.statusCode, refused.body).toBe(403);
                     expect(refused.json()).toMatchObject({ errorCode: 'broker_machine_credential_permission_denied' });
                     const wrongEntry = await post(HOME_BROKER_JOBS_PATH_V1,

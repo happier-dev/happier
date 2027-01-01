@@ -28,7 +28,8 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
+import { buildInstallationProofForMachine, buildMachineRegistrationProof } from '@/daemon/identity/proof';
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { readMachineRegistration, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -65,8 +66,8 @@ export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
 }>) {
   const { registration, enrollment } = input;
   const identity = await readOrCreateInstallationIdentity();
-  const { token, machineId, installationId, installationEd25519Pk } = registration;
-  if (identity.installationId !== installationId || identity.publicKey !== installationEd25519Pk
+  const { token, machineId, installationId, installationMlDsa65Pk } = registration;
+  if (identity.installationId !== installationId || readInstallationMlDsa65PublicKey(identity) !== installationMlDsa65Pk
     || enrollment.managedId !== registration.managedId) mismatch();
   const { homeId } = enrollment;
   const accountId = readAccountIdFromToken(token);
@@ -75,7 +76,7 @@ export async function verifyHostedPlainBootstrapEnrollment(input: Readonly<{
       homeId, accountId, managedId: enrollment.managedId, installationId,
     })) mismatch();
     return { kind: 'restricted-plain' as const, registration, enrollment, identity, expected: { v: 1 as const, homeId, accountId, machineId,
-      installationId, installationEd25519Pk, installationXWingPk: await readInstallationXWingPublicKey(identity) } };
+      installationId, installationMlDsa65Pk, installationXWingPk: await readInstallationXWingPublicKey(identity) } };
   }
   if (input.brokerSealed || enrollment.controller || 'resource' in enrollment
     || readAuthTokenProvenance(decodeJwtPayload(registration.token), { allowLegacyHome: false })?.provenance.kind !== 'terminal') mismatch();
@@ -89,11 +90,11 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
 }>) {
   const { registration, enrollment } = input;
   const { token, installationBinding } = registration;
-  const { accountId, homeId, machineId, installationId, installationEd25519Pk, installationXWingPk } = installationBinding;
-  const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationEd25519Pk, installationXWingPk };
+  const { accountId, homeId, machineId, installationId, installationMlDsa65Pk, installationXWingPk } = installationBinding;
+  const expected = { v: 1 as const, homeId, accountId, machineId, installationId, installationMlDsa65Pk, installationXWingPk };
   const identity = await readOrCreateInstallationIdentity();
   if (identity.installationId !== installationId
-    || identity.publicKey !== installationEd25519Pk || await readInstallationXWingPublicKey(identity) !== installationXWingPk
+    || readInstallationMlDsa65PublicKey(identity) !== installationMlDsa65Pk || await readInstallationXWingPublicKey(identity) !== installationXWingPk
     || enrollment.homeId !== homeId) mismatch();
 
   if (readAccountIdFromToken(token) !== accountId
@@ -118,7 +119,7 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
       || delegate.accountId !== accountId || delegate.machineId !== controller.machineId
       || delegate.installationId !== controller.installationId) mismatch();
     const { v: _version, originProof: _proof, sealedContent: _content, ...runScope } = restrictedRunGrant;
-    delegated = { scope: { ...runScope, installationEd25519Pk, installationXWingPk },
+    delegated = { scope: { ...runScope, installationMlDsa65Pk, installationXWingPk },
       currentArm: { ...delegation, armingDelegation: delegation }, presetId: delegation.presetId, delegate };
   }
   const accountRecipient = decodeCanonicalBase64UrlFixedLength(accountXWingPk, XWING_DRAFT11_PUBLIC_KEY_BYTES);
@@ -128,7 +129,7 @@ export async function verifyRestrictedBootstrapEnrollment(input: Readonly<{
     if (runScope.managedId !== enrollment.managedId || runScope.homeId !== homeId || runScope.accountId !== accountId
       || runScope.machineId !== machineId || runScope.installationId !== installationId
       || runScope.runId !== enrollment.requestId || runScope.automationRunId !== enrollment.requestId
-      || !await verifyHostedRestrictedRunGrantOriginV1({ scope: { ...runScope, installationEd25519Pk, installationXWingPk },
+      || !await verifyHostedRestrictedRunGrantOriginV1({ scope: { ...runScope, installationMlDsa65Pk, installationXWingPk },
         sealedContent, proof: originProof, accountMlDsa65Pk, delegated })) mismatch();
   }
   return { kind: 'direct' as const, registration, enrollment, expected, identity, accountRecipient, restrictedRunGrant, delegated };
@@ -236,10 +237,10 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
   const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
     ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
   if (verified.kind === 'restricted-plain') {
-    const { installationPublicKey, installationProof } = buildInstallationProofForMachine({ identity, machineId, token,
+    const { installationPublicKey, installationMlDsa65PublicKey, installationProof } = buildMachineRegistrationProof({ row: null, identity, machineId, token,
       installationXWingPublicKey: installationXWingPk });
     await axios.post(url, { id: machineId, metadata: encodePlainMachineStoredContent(metadata), dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      installationId, installationPublicKey, installationXWingPublicKey: installationXWingPk,
+      installationId, installationPublicKey, installationMlDsa65PublicKey, installationXWingPublicKey: installationXWingPk,
       installationProof, managedEnrollment: enrollment },
     { headers, timeout: input.timeoutMs(), signal });
   } else if (verified.kind === 'hosted') {
@@ -259,13 +260,14 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
       if (!installationKey) mismatch();
       const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ suite: 'other', purpose: 'machine', dataKey,
         recipientPublicKey: accountRecipient, kem: await loadXWingDraft11(), randomBytes });
-      const proof = buildInstallationProofForMachine({ identity, machineId, token,
+      const proof = buildMachineRegistrationProof({ row: null, identity, machineId, token,
         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountRecipient), installationXWingPublicKey: installationXWingPk });
       await recordInstalledMachineKey({ activeServerDir: join(configuration.serversDir, serverId), accountId, machineId, key: dataKey });
       await axios.post(url, {
         id: machineId, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
         dataEncryptionKey: encodeBase64(dataEncryptionKey), installationDataEncryptionKey: encodeBase64(installationKey),
-        installationId, installationPublicKey: proof.installationPublicKey, installationXWingPublicKey: installationXWingPk,
+        installationId, installationPublicKey: proof.installationPublicKey,
+        installationMlDsa65PublicKey: proof.installationMlDsa65PublicKey, installationXWingPublicKey: installationXWingPk,
         installationProof: proof.installationProof, contentPublicKeyFingerprint: proof.contentPublicKeyFingerprint,
         installationBinding, managedEnrollment: enrollment,
       }, { headers, timeout: input.timeoutMs(), signal });
@@ -278,7 +280,7 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
   const registered = MachinePublishedRowV1Schema.parse(data.machine);
   if (registered.accessClass !== 'restricted' || registered.storageMode !== (verified.kind === 'restricted-plain' ? 'plain' : 'e2ee') || registered.id !== machineId
     || registered.installationId !== installationId
-    || registered.installationPublicKey !== Buffer.from(identity.publicKey, 'base64url').toString('base64')) mismatch();
+    || registered.installationMlDsa65PublicKey !== expected.installationMlDsa65Pk) mismatch();
   signal?.throwIfAborted();
   if (verified.kind === 'direct' && !verified.delegated && !await recordPairedInstallationBinding({
     binding: verified.registration.installationBinding, token, homeServerIdentityId: homeId,

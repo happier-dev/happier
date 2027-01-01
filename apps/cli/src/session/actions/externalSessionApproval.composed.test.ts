@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import fastify from 'fastify';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -243,7 +244,7 @@ it.each((['bob', 'alice'] as const).flatMap(accountId => (['account', 'terminal'
     });
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
-    const machine = { id: machineId, kind: 'persistent', active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'),
+    const machine = { id: machineId, kind: 'persistent', active: true, installationId, installationPublicKey: Buffer.from(installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installation),
         revokedAt: null, replacedByMachineId: null,
         access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } };
     app.get('/v1/machines', async () => [machine]);

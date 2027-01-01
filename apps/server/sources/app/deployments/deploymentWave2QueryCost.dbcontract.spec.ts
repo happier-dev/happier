@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER,
-    computeDeploymentTransitionRequestDigestV1,
-    encodePlainArtifactStoredContent,
-    signMachineInstallationProof,
+  ARTIFACT_PLAIN_DATA_KEY_MARKER,
+  computeDeploymentTransitionRequestDigestV1,
+  encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import { REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
@@ -89,14 +89,14 @@ async function createArtifact(accountId: string, kind: string, body: unknown = {
 const installationXWingPublicKey = () => new Uint8Array(1216).fill(53);
 
 async function createMachine(accountId: string) {
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machine = await db.machine.create({
         data: {
             id: randomUUID(),
             accountId,
             metadata: '{}',
             installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             installationXWingPublicKey: installationXWingPublicKey(),
         },
     });

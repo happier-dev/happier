@@ -1,3 +1,4 @@
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { enrollManagedBrokerRental, ManagedBrokerRentalRefusal } from './managedBrokerRental';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { randomBytes } from 'node:crypto';
@@ -40,7 +41,6 @@ import { refuseExternalActionExecutionRequest } from '@/app/auth/externalActionE
 import { readManagedGuestLookupMachineId } from '@/app/auth/externalActionManagedSessionPurpose';
 import { ManagedAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedEnrollmentCorrelationV1Schema, ManagedControllerContextInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedBootstrapCredentialCreateV1Schema, ManagedControllerSubmitInputV1Schema, ManagedControllerMachineOutputV1Schema, resolveManagedAcquireReviewV1, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, MachineSetupResolveInputV1Schema, MachineSetupResolveResultV1Schema, MachineSetupReportInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedWakeTargetsReadRequestV1Schema, ManagedWakeTargetsReadResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, MANAGED_PENDING_ACQUISITIONS_HEADER_V1, MANAGED_POLICY_PROOF_HEADER, decodeManagedPolicyProofV1, isManagedCreationCleanupV1, managedPolicyDigestV1, managedPolicyPurposeDigestV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema, ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationV1Schema, ManagedControllerStoppedObservationOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { ManagedPendingActivationFailureRequestV1Schema, PendingActivationFailureResponseV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
@@ -373,7 +373,7 @@ export async function requireManagedPolicyRequest(request: FastifyRequest, path:
             || binding.purpose !== carrier.purpose.kind || binding.purposeDigest !== managedPolicyPurposeDigestV1(carrier.purpose, carrier.actionOrigin)
             || binding.method !== 'POST' || binding.path !== path || binding.bodyDigest !== managedPolicyDigestV1('body', request.body)
             || binding.resourceDigest !== expectedResourceDigest
-            || !controller?.installationPublicKey || !verifyMachineInstallationProof({ payload: carrier.payload, proof: carrier.proof, publicKey: controller.installationPublicKey })) throw new ManagedMachineError('permission_denied');
+            || !controller?.installationMlDsa65PublicKey || !verifyMachineInstallationProof({ payload: carrier.payload, proof: carrier.proof, publicKey: controller.installationMlDsa65PublicKey })) throw new ManagedMachineError('permission_denied');
         // Admission and reads qualify the controller's lifecycle. A follow-up of
         // the admitted request (its steps and native facts, or an accepted
         // activation failure) finishes on the proof above.
@@ -404,10 +404,10 @@ async function requireSignedManagedPolicyControllerInTx(tx: Tx, input: Pick<
 >, custodianAccountId: string) {
     const { homeId, controller, proof } = input;
     const current = await requireManagedControllerInTx(tx, { homeId, controller, custodianAccountId });
-    if (!current?.installationPublicKey || !verifyMachineInstallationProof({
+    if (!current?.installationMlDsa65PublicKey || !verifyMachineInstallationProof({
         payload: { version: 1, machineId: controller.machineId, installationId: controller.installationId,
             accountId: custodianAccountId, managedPolicyCensus: { homeId } },
-        proof, publicKey: current.installationPublicKey,
+        proof, publicKey: current.installationMlDsa65PublicKey,
     })) throw new ManagedMachineError('permission_denied');
     return current;
 }
@@ -1041,7 +1041,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             const enrollment = request.body.includeEnrollmentInstallation ? await (async () => {
                 if (!current.enrolledMachineId) throw new ManagedMachineError('permission_denied');
                 const guest = await tx.machine.findUnique({ where: { id: current.enrolledMachineId }, select: {
-                    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
+                    id: true, accountId: true, kind: true, installationId: true, installationMlDsa65PublicKey: true,
                     installationXWingPublicKey: true,
                     revokedAt: true, replacedByMachineId: true,
                 } });
@@ -1050,7 +1050,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 const recipient = projectMachineInstallationRecipient(guest);
                 if (!access || !recipient) throw new ManagedMachineError('permission_denied');
                 return {
-                    machineId: guest.id, installationId: guest.installationId, installationPublicKey: access.installationPublicKey,
+                    machineId: guest.id, installationId: guest.installationId, installationMlDsa65PublicKey: access.installationMlDsa65PublicKey,
                     installationXWingPublicKey: recipient.installationXWingPublicKey,
                 };
             })() : undefined;

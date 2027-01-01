@@ -1,4 +1,4 @@
-import { machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineMetadataKeysFixture, machineRowKeysFixture, installationXWingFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -12,7 +12,6 @@ import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@
 import { MachineAccessGrantsListResponseV1Schema, MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
-import tweetnacl from 'tweetnacl';
 import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { act } from 'react-test-renderer';
@@ -452,7 +451,7 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
 }
 
 const claudeAgent: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-const otherComputer = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+const otherComputer = installationKeyPairFixture(new Uint8Array(32).fill(9));
 const otherComputerXWingSeed = installationXWingSeedFixture(otherComputer.publicKey);
 
 async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; replacedSecret?: Uint8Array; withoutOriginalKey?: boolean; pairedContent?: boolean; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; scopedStart?: boolean; namesAnotherXWingKey?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
@@ -584,7 +583,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             ...(options.scopedStart ? { access: { ...createPlainMachineRowFixture({ id, accountId: 'custodian' }).access, sessionStart: 'scoped' as const } } : {}),
             // Only the prepared read carries the key a sealed start needs.
             ...(options.scopedStart && new Headers(init?.headers).get('accept') === MACHINE_PREPARED_BIRTH_PROJECTION_V1
-                ? { installationXWingPublicKey: options.namesAnotherXWingKey ? machineRowKeysFixture(tweetnacl.sign.keyPair(), 'test-installation').installationXWingPublicKey
+                ? { installationXWingPublicKey: options.namesAnotherXWingKey ? machineRowKeysFixture(installationKeyPairFixture(), 'test-installation').installationXWingPublicKey
                     : encodeBase64(otherComputerXWing.publicKey, 'base64url') } : {}),
         }));
         const accessMachineId = /^\/v1\/machines\/([^/]+)\/access$/.exec(target.pathname)?.[1];
@@ -3552,9 +3551,7 @@ describe('UI Workflow Action front door', () => {
         try {
             await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
             await publishMachineInventoryForTest(h.account, [createMachineFixture({
-                id: 'machine-a', storageMode: 'e2ee', metadata: createMachineMetadataFixture({
-                    installationPublicKey: encodeBase64(otherComputer.publicKey, 'base64url'),
-                }),
+                id: 'machine-a', storageMode: 'e2ee', metadata: createMachineMetadataFixture(machineMetadataKeysFixture(otherComputer.publicKey)),
             })]);
             await expect(h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
                 project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context))
@@ -4360,7 +4357,7 @@ describe('UI Workflow Action front door', () => {
             const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse(
                 (added as { result: unknown }).result);
             if (sharedMachine) {
-                const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+                const receiver = installationKeyPairFixture(new Uint8Array(32).fill(9));
                 const retained = machineRpc.mock.calls[0]?.[0];
                 expect(retained).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
                     requireEncryptedPayload: true });

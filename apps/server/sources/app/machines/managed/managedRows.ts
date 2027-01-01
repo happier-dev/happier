@@ -94,20 +94,20 @@ export function readManagedReviewedDeclaration(facts: unknown): ManagedDeclarati
 }
 /** Every read that offers a managing computer takes both of its keys. */
 export const MANAGED_CONTROLLER_ACCESS_SELECT = {
-    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+    kind: true, accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
     installationXWingPublicKey: true,
 } as const;
 /** Public installation carrier only; its containing preset/resource owns caller admission. */
 export function projectManagedControllerAccess(controller: Pick<Parameters<typeof projectMachineInstallationRecipient>[0],
     'installationXWingPublicKey'> & Readonly<{
-    kind: string; accountId: string; installationId: string | null; installationPublicKey: Uint8Array | null;
+    kind: string; accountId: string; installationId: string | null; installationMlDsa65PublicKey: Uint8Array | null;
     revokedAt: Date | null; replacedByMachineId: string | null;
 }> | null | undefined, expected: Readonly<{ installationId: string }>) {
     if (!controller || controller.kind !== 'persistent' || classifyMachineAvailabilityState(controller) !== 'available'
-        || controller.installationId !== expected.installationId || !controller.installationPublicKey) return null;
+        || controller.installationId !== expected.installationId || !controller.installationMlDsa65PublicKey) return null;
     const recipient = projectMachineInstallationRecipient({ installationXWingPublicKey: controller.installationXWingPublicKey });
     const parsed = ManagedControllerAccessV1Schema.safeParse({ custodian: { accountId: controller.accountId },
-        installationPublicKey: encodeBase64(new Uint8Array(controller.installationPublicKey), 'base64url').replace(/=+$/u, ''),
+        installationMlDsa65PublicKey: encodeBase64(new Uint8Array(controller.installationMlDsa65PublicKey), 'base64url').replace(/=+$/u, ''),
         ...(recipient ? { recipient } : {}) });
     return parsed.success ? parsed.data : null;
 }
@@ -540,7 +540,7 @@ type ManagedProjectionInput = Readonly<{
     provider: ValidatedLaunchSnapshotV1['provider'];
 }>;
 const MANAGED_PROJECTION_CONTROLLER_SELECT = {
-    id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true, active: true, accessClass: true,
+    id: true, accountId: true, kind: true, installationId: true, installationMlDsa65PublicKey: true, active: true, accessClass: true,
     revokedAt: true, replacedByMachineId: true, account: { select: { status: true } },
 } as const;
 export type ManagedProjectionController = Prisma.MachineGetPayload<{ select: typeof MANAGED_PROJECTION_CONTROLLER_SELECT }>;

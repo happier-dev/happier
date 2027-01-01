@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -159,8 +159,8 @@ const { ProjectScriptsBody, ProjectScriptsContent } = await import('./ProjectScr
 const { DetectedRow } = await import('./ProjectDetectedScriptRow');
 const { Modal } = await import('@/modal');
 const showModal = vi.mocked(Modal.show);
-const installationKeys = nacl.sign.keyPair();
-const installationPublicKey = encodeBase64(installationKeys.publicKey);
+const installationKeys = installationKeyPairFixture();
+const installationMlDsa65PublicKey = encodeBase64(installationKeys.publicKey, 'base64url');
 // The host renderer exposes the memo's render function as its instance type.
 const detectedRowElementType: unknown = DetectedRow;
 const detectedRowRenderType = detectedRowElementType && typeof detectedRowElementType === 'object' && 'type' in detectedRowElementType
@@ -450,7 +450,7 @@ async function render(
       // Confirmed Setup carries its private requester invocation to the enrolled Machine.
       if (path === '/v1/machines/read-batch' && init?.method === 'POST') {
         return createMachineReadBatchResponseFixture(init.body, id => host.worker?.machine.id === id ? host.worker.machine : ({
-          ...createPlainMachineRowFixture({ id, accountId: 'account-1' }), installationPublicKey,
+          ...createPlainMachineRowFixture({ id, accountId: 'account-1' }), installationMlDsa65PublicKey,
         }));
       }
       if (path === '/v1/machines') return Response.json([

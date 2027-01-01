@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -17,7 +19,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { beforeEach, afterAll, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
@@ -1379,7 +1381,7 @@ it.each(['ordinary owner', 'retained requester', 'incomplete retained source'] a
     expect(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)).toBe(minted.token);
     expect(verifyExternalActionMachineRequestV1({ authorizationToken: minted.token, effectActionId: 'projects.list',
       target: minted.binding.target, installationId: h.f.installation.installationId, requestId: minted.binding.requestId,
-      method, path, ...(body === undefined ? {} : { body }), publicKey: h.f.installation.publicKey,
+      method, path, ...(body === undefined ? {} : { body }), publicKey: readInstallationMlDsa65PublicKey(h.f.installation),
       signature: String(headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) ?? ''),
     })).toBe(true);
   };

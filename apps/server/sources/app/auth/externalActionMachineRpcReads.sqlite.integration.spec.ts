@@ -1,7 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD, CONNECTED_ACCOUNT_AUTHENTICATION_READ_RPC_METHOD, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -25,11 +26,11 @@ describe('Session-source Machine RPC identity reads', () => {
     it.each([false, true])('reads each signing installation once and overlaps distinct source/target reads (distinct=%s)', async distinct => {
         const f = await createSignedDiscussionHttpFixture();
         try {
-            const targetKeys = nacl.sign.keyPair();
+            const targetKeys = installationKeyPairFixture();
             const target = distinct ? await db.machine.create({ data: {
                 id: randomUUID(), accountId: f.account.id, metadata: f.machine.metadata,
                 dataEncryptionKey: f.machine.dataEncryptionKey, metadataVersion: 1,
-                installationId: randomUUID(), installationPublicKey: new Uint8Array(targetKeys.publicKey),
+                installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(targetKeys.publicKey),
             } }) : f.machine;
             await db.machine.update({ where: { id: target.id }, data: { active: true, lastActiveAt: new Date(),
                 operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({
@@ -65,7 +66,7 @@ describe('Session-source Machine RPC identity reads', () => {
             let targetStartedBeforeSourceSettled = false;
             db.machine.findUnique = new Proxy(readSource, { apply(target, thisArg, args) {
                 const result = Reflect.apply(target, thisArg, args);
-                if (!args[0]?.select?.installationPublicKey) return result;
+                if (!args[0]?.select?.installationMlDsa65PublicKey) return result;
                 signingReads += 1;
                 return Promise.resolve(result).then(value => {
                     targetStartedBeforeSourceSettled = targetStarted;
@@ -73,7 +74,7 @@ describe('Session-source Machine RPC identity reads', () => {
                 });
             } });
             db.machine.findFirst = new Proxy(readTarget, { apply(target, thisArg, args) {
-                if (args[0]?.select?.installationPublicKey) { signingReads += 1; targetStarted = true; }
+                if (args[0]?.select?.installationMlDsa65PublicKey) { signingReads += 1; targetStarted = true; }
                 return Reflect.apply(target, thisArg, args);
             } });
             try {

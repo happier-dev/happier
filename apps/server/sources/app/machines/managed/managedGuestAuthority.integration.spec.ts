@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { randomUUID } from 'node:crypto';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -18,7 +20,6 @@ import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/sock
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { resolveEffectiveMachineRoleInTx, resolveMachineAdmissionInTx, resolveMachineTargetAdmissionsInTx, removeMachineAccessGrantInTx, resolveCurrentMachineRecipientAccountIdsInTx,
     resolveMachinePrincipalAccessForMachinesInTx, listMachineAccessGrantsInTx } from '@/app/machines/machineAccess';
-import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { registerManagedMachineRoutes } from './managedRoutes';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { validateManagedCreationBirthInTx } from './managedCreationBirth';
@@ -91,8 +92,8 @@ describe('managed guest grants and controller Manage', () => {
 
     it('uses the claimed requester for signed Run Sandbox acquisition and preserves the Home refusal', async () => {
         const { homeId, creator, custodian, stranger, controller } = await createCreatorFixture();
-        const keys = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: Buffer.from(keys.publicKey) } });
+        const keys = installationKeyPairFixture();
+        await db.machine.update({ where: { id: controller.id }, data: { installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const identity = { version: 1 as const, createdAt: Date.now(), installationId: controller.installationId!, privateKey: Buffer.from(keys.secretKey).toString('base64url'),
             publicKey: Buffer.from(keys.publicKey).toString('base64url') };
         const run = await db.automationRun.create({ data: {
@@ -131,10 +132,10 @@ describe('managed guest grants and controller Manage', () => {
             onTestFinished(() => { vi.unstubAllGlobals(); });
         }
         const { homeId, creator, custodian, controller } = await createCreatorFixture();
-        const keys = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: Buffer.from(keys.publicKey) } });
+        const keys = installationKeyPairFixture();
+        await db.machine.update({ where: { id: controller.id }, data: { installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const identity = { version: 1 as const, createdAt: Date.now(), installationId: controller.installationId!,
-            privateKey: Buffer.from(keys.secretKey).toString('base64url'), publicKey: Buffer.from(keys.publicKey).toString('base64url') };
+            privateKey: Buffer.from(keys.secretKey).toString('base64url'), publicKey: Buffer.from(keys.secretKey.slice(32)).toString('base64url') };
         const target = { machineId: controller.id, installationId: identity.installationId };
         const run = await db.automationRun.create({ data: {
             accountId: creator.id, originKind: 'direct', causeKind: null, state: 'running',
@@ -298,8 +299,8 @@ describe('managed guest grants and controller Manage', () => {
         await db.managedMachine.update({ where: { id: row.id }, data: {
             allocation: 'bound', presetId: preset.id, presetRevision: 1, launch: stored,
         } });
-        const keys = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: Buffer.from(keys.publicKey) } });
+        const keys = installationKeyPairFixture();
+        await db.machine.update({ where: { id: controller.id }, data: { installationMlDsa65PublicKey: Buffer.from(keys.publicKey) } });
         const placement = { machineId: controller.id, installationId: controller.installationId! };
         const app = createAuthenticatedTestApp();
         registerManagedMachineRoutes(app);

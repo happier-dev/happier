@@ -639,7 +639,7 @@ describe('API-token requester Account custody for settings reads', () => {
             const tokenCall = async (actionId: string): Promise<ActionExecutorContext> => ({ ...facts,
                 // The projection travels beside the signed root, never inside what an approval stores.
                 ...await contextFor(Object.defineProperty(tokenRoot(actionId), 'requesterHttpProjection', { enumerable: false })),
-                actionRequestId: `${actionId}-request`, externalActionTarget: target, signExternalActionApprovalInput: () => 'A'.repeat(86) });
+                actionRequestId: `${actionId}-request`, externalActionTarget: target, signExternalActionApprovalInput: () => 'A'.repeat(4_412) });
             expect(await executor.execute('settings.set', price, await tokenCall('settings.set'))).toMatchObject(refused);
             expect(await executor.execute('settings.reset', { anchor: price.anchor }, await tokenCall('settings.reset'))).toMatchObject(refused);
             expect(await executor.execute('approval.request.create', { actionId: 'settings.set', actionArgs: price,

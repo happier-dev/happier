@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { sealEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { openMachineSessionSecretGrantV1, SessionLentAccountsResponseV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -12,7 +11,7 @@ import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedId
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { computeSessionKeyDigestV1, createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { installationRecipientAnswerFixture, installationXWingSeedFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingSeedFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -37,7 +36,7 @@ async function setUp(change: Readonly<{
     const homeId = `srv_session_discussion_key_${++homes}`;
     const accountSecret = new Uint8Array(32).fill(17), contentRoot = deriveAccountContentRootV2(accountSecret);
     const sessionKey = new Uint8Array(32).fill(23), discussionKey = new Uint8Array(32).fill(41);
-    const { publicKey } = deriveEd25519KeyPair(new Uint8Array(32).fill(7));
+    const { publicKey } = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const keys = installationRecipientAnswerFixture({ publicKey });
     const placement = { machineId: 'shared-machine', installationId: keys.installationId };
     const recoverySecret = new Uint8Array(32).fill(31);
@@ -46,9 +45,9 @@ async function setUp(change: Readonly<{
     const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes: getRandomBytes,
         accountMlDsa65Pk: custodianRecipient.signedXWingRecipient.binding.mlDsa65Pk,
         payload: { v: 1, homeId, accountId: custodianAccountId, ...placement,
-            installationEd25519Pk: keys.installationPublicKey, installationXWingPk: keys.installationXWingPublicKey } });
+            installationMlDsa65Pk: keys.installationMlDsa65PublicKey, installationXWingPk: keys.installationXWingPublicKey } });
     // The Home names another computer's keys than the colleague signed.
-    const served = change.otherKeys ? installationRecipientAnswerFixture({ publicKey: deriveEd25519KeyPair(new Uint8Array(32).fill(8)).publicKey }) : keys;
+    const served = change.otherKeys ? installationRecipientAnswerFixture({ publicKey: installationKeyPairFixture(new Uint8Array(32).fill(8)).publicKey }) : keys;
     const installation = { ...served, installationId: keys.installationId, accessClass: 'full' as const, custodianRecipient,
         ...(change.unsigned ? {} : { installationBinding }) };
     const metadata = { path: '/work', host: 'fixture', machineId: placement.machineId };

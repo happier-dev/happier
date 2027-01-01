@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,7 +17,6 @@ import {
     deploymentDomainFailureFactsV1, type DeploymentDomainFailureStepV1, type DeploymentDomainFailureDetailsV1,
     type DeploymentDomainObservationBodyV1,
 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { ActionExecutorContext, DeploymentDomainChildRpcV1, DeploymentDomainDiscoverChildRpcV1 } from '@happier-dev/protocol';
 import type { DeploymentDomainDnsChildRpcV1, DeploymentDomainReviewChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -542,7 +543,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             const domain = { ...content, hostname: content.hostname };
             const signObservation = (observation: DeploymentDomainObservationBodyV1) => ({ ...observation,
                 proof: signMachineInstallationProof({ payload: deploymentDomainObservationProofPayloadV1({
-                    expectedDomainRevision: job.expectedDomainRevision, observation }), privateKey: identity.privateKey }) });
+                    expectedDomainRevision: job.expectedDomainRevision, observation }), privateKey: identity.privateKey }, signCliMachineInstallationMessage) });
             if (acquired.privatePlacementRefusal) return signObservation({
                 capture: job.capture, state: 'warning', networkExposure: acquired.privatePlacementRefusal,
             });

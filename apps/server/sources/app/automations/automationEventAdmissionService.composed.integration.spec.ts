@@ -1,3 +1,5 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodeHex } from "privacy-kit";
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema, buildAccountStoredContentCompatibilityHttpHeadersV1,
     SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1, type AccountEncryptionMigrateUnsignedRequest } from "@happier-dev/protocol";
@@ -501,7 +503,7 @@ function createSignedPublisherHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: "ed25519-machine-installation-v1" as const,
+        alg: "ml-dsa-65-machine-installation-v1" as const,
         machineId: MACHINE_ID,
         installationId: MACHINE_INSTALLATION_ID,
         issuedAt: Date.now(),
@@ -513,7 +515,7 @@ function createSignedPublisherHeader(params: Readonly<{
             .digest("base64url"),
         signatureBase64Url: "",
     };
-    const signature = tweetnacl.sign.detached(
+    const signature = signMachineInstallationMessage(
         createPluginInstallationManifestPublisherSigningInputV1({
             proof: {
                 v: proof.v,
@@ -1401,7 +1403,7 @@ describe("Automation Event admission", () => {
         });
         await db.machine.update({
             where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(params.keyPair.publicKey) },
+            data: { installationMlDsa65PublicKey: new Uint8Array(params.keyPair.publicKey) },
         });
         await db.pluginMachineMaterialization.update({
             where: {
@@ -2488,9 +2490,9 @@ describe("Automation Event admission", () => {
 
     it("refuses an unadopted definition at the signed plain Event route without publishing a Run", async () => {
         await seed();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
         const event = input({ occurrenceId: "unadopted-plain-definition" });
         const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse({
@@ -3437,7 +3439,7 @@ describe("Automation Event admission", () => {
             id: `event-pool-controller-${randomUUID()}`, accountId: ACCOUNT_ID,
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             pluginMaterializationRevision: BigInt(1),
         } });
         const poolId = randomUUID();
@@ -3681,9 +3683,9 @@ describe("Automation Event admission", () => {
             },
         });
 
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         const app = createAuthenticatedTestApp();
         registerAutomationEventRoutes(app as never);
         const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
@@ -4280,7 +4282,7 @@ describe("Automation Event admission", () => {
         await db.machine.update({ where: activeMachine, data: {
             active: true, metadata: encryptedMetadata, dataEncryptionKey: decodeBase64(machineKey.encryptedDataKey),
             contentPublicKeyFingerprint: machineKey.recipientContentPublicKeyFingerprint,
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             operationProtocolCapabilities: { pluginWebhookClaim: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1,
         } });
@@ -6196,9 +6198,9 @@ describe("Automation Event admission", () => {
             where: { accountId_pluginId_version: { accountId: ACCOUNT_ID, pluginId: eventRef.pluginId, version: PLUGIN_VERSION } },
             data: { normalizedManifest: release.normalizedManifest },
         });
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
 
         const selectedProject = "private-selected-project";
         const otherProject = "private-other-project";
@@ -6499,7 +6501,7 @@ describe("Automation Event admission", () => {
 
     it("admits one complete >15-definition composed request without a successor witness", async () => {
         const sources = await loadCurrentAutomationAdmissionSources();
-        const publisherKeyPair = tweetnacl.sign.keyPair();
+        const publisherKeyPair = installationKeyPairFixture();
         const definitions = await seedGithubBoundedAdmissionDefinitions({
             github: sources.github,
             keyPair: publisherKeyPair,
@@ -6546,7 +6548,7 @@ describe("Automation Event admission", () => {
 
     it("preserves all-rejoin results and a ready continuation after unrelated Account publication", async () => {
         const sources = await loadCurrentAutomationAdmissionSources();
-        const publisherKeyPair = tweetnacl.sign.keyPair();
+        const publisherKeyPair = installationKeyPairFixture();
         const definitions = await seedGithubBoundedAdmissionDefinitions({
             github: sources.github,
             keyPair: publisherKeyPair,
@@ -6611,10 +6613,10 @@ describe("Automation Event admission", () => {
         if (!event) throw new Error("Missing eligible MCP Event");
         const eventRef = { pluginId: manifest.id, localId: event.id };
         const selector = { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: 1, sourceSelectorId: SOURCE_SELECTOR_ID };
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await seed();
         await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         await db.pluginMachineMaterialization.update({
             where: { machineId_materializationId: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
             data: { pluginId: eventRef.pluginId, sourceClass: "bundledFirstParty", portableRelease: false, archiveDigestSha256: null },
@@ -6690,7 +6692,7 @@ describe("Automation Event admission", () => {
         // Only OS identity and HTTP transport are substituted; both source and Home owners stay real.
         vi.spyOn(installation, "readCurrentMachineInstallation").mockResolvedValue({ machineId: MACHINE_ID,
             identity: { version: 1, installationId: MACHINE_INSTALLATION_ID, createdAt: 1,
-                publicKey: Buffer.from(keyPair.publicKey).toString("base64url"), privateKey: Buffer.from(keyPair.secretKey).toString("base64url") } });
+                publicKey: Buffer.from(keyPair.secretKey.slice(32)).toString("base64url"), privateKey: Buffer.from(keyPair.secretKey).toString("base64url") } });
         const routeErrors: string[] = [];
         const routePaths: string[] = [];
         vi.spyOn(axios, "get").mockImplementation(async (url, config) => {
@@ -6829,12 +6831,12 @@ describe("Automation Event admission", () => {
         const eventRef = { pluginId: manifest.id, localId: event.id };
         const selector = { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID,
             triggerRevision: 1, sourceSelectorId: SOURCE_SELECTOR_ID } as const;
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await seed();
         const e2ee = mode === "e2ee" ? (await configureE2eeEventAutomation()).e2ee : undefined;
         const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(source);
         await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
-            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+            data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) } });
         await db.pluginMachineMaterialization.update({
             where: { machineId_materializationId: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
             data: { pluginId: eventRef.pluginId, sourceClass: "bundledFirstParty",
@@ -7044,7 +7046,7 @@ describe("Automation Event admission", () => {
     it("keeps a GitHub checkpoint behind a response-lost commit, then replays the same adopted Event through E2 and rejoins before advancing", async () => {
         const sources = await loadCurrentAutomationAdmissionSources();
         const { github } = sources;
-        const publisherKeyPair = tweetnacl.sign.keyPair();
+        const publisherKeyPair = installationKeyPairFixture();
         await seedGithubCheckpointedPull({ github, keyPair: publisherKeyPair });
         const githubMaterialization = {
             pluginId: github.pluginId,

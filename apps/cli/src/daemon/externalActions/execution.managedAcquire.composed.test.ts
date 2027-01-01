@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import nacl from 'tweetnacl';
@@ -112,9 +112,9 @@ it.each([false, true])('continues normal UI Create confirmation without a review
   } } }));
   const owner = h.daemon.externalActionIngressOwner;
   if (!owner) throw new Error('The installed daemon must expose its actual native ingress');
-  const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+  const guestKeys = installationKeyPairFixture(new Uint8Array(32).fill(73));
   const guestInstallation = { version: 1 as const, installationId: 'guest-installation', createdAt: 1,
-    publicKey: Buffer.from(guestKeys.publicKey).toString('base64url'), privateKey: Buffer.from(guestKeys.secretKey).toString('base64url') };
+    publicKey: Buffer.from(guestKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(guestKeys.secretKey).toString('base64url') };
   const installation = new AsyncLocalStorage<typeof guestInstallation>();
   const readInstalledIdentity = installationStore.readInstallationIdentityIfExistsSync;
   // Installation files are the OS boundary for two physical daemon fixtures.

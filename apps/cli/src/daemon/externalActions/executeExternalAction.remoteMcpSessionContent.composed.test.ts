@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -435,11 +435,11 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     });
     const machineId = randomUUID();
     const installationId = randomUUID();
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const installationRecord = { version: 1 as const, installationId, createdAt: 1,
-      publicKey: encodeBase64(installation.publicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
+      publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(installation.secretKey, 'base64url') };
     await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-      installationPublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)), metadata: 'opaque', active: true,
+      installationPublicKey: Buffer.from(installation.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(installation.publicKey), installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(installation.publicKey)), metadata: 'opaque', active: true,
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
         sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
@@ -818,12 +818,12 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     const mountAdditionalComputer = async (person?: ReaderAccount) => {
       const machineId = randomUUID();
       const installationId = randomUUID();
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const record = { version: 1 as const, installationId, createdAt: 1,
-        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
+        publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
       const plain = person?.encryption === null;
       await db.machine.create({ data: { id: machineId, accountId: person?.id ?? account.id, installationId,
-        installationPublicKey: Buffer.from(keys.publicKey),
+        installationPublicKey: Buffer.from(keys.ed25519PublicKey), installationMlDsa65PublicKey: Buffer.from(keys.publicKey),
         installationXWingPublicKey: installationXWingPublicKeyFixture(Buffer.from(keys.publicKey)),
         metadata: plain ? encodePlainMachineStoredContent({ host: 'recipient', platform: 'linux', happyCliVersion: 'test' }) : 'opaque',
         ...(plain ? { dataEncryptionKey: Buffer.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)) } : {}),
@@ -1214,7 +1214,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         const installationXWingPublicKey = Uint8Array.from(Buffer.from(await readInstallationXWingPublicKey(installationRecord), 'base64url'));
         await db.machine.update({ where: { id: machineId }, data: { installationXWingPublicKey,
           installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({ contentRoot: account.encryption.contentRoot, randomBytes,
-            target: { homeId: serverIdentityId, accountId: account.id, machineId, installationId, installationPublicKey: installation.publicKey,
+            target: { homeId: serverIdentityId, accountId: account.id, machineId, installationId, installationMlDsa65PublicKey: installation.publicKey,
               installationXWingPublicKey } }), 'base64')) } });
       },
       changeProfile: change => runWithServerHttpBaseUrl(address, async () => {

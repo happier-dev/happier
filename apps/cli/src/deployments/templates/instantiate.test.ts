@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
@@ -1046,8 +1047,8 @@ it('applies admitted Project defaults and preserves Team content audience throug
             const path = new URL(request.url!).pathname;
             if (path.endsWith('/secret-launch-admission')) return { status: 200, data: { ok: true, grants: [],
                 bindingPreparation: { runtimeInstallations: [{ machineId: 'target', installationId: identity.installationId,
-                    publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
-                    publicKey: identity.publicKey, xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
+                    mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), xWingPublicKey: await readInstallationXWingPublicKey(identity) }], buildInstallation: { machineId: 'target', installationId: identity.installationId,
+                    mlDsa65PublicKey: readInstallationMlDsa65PublicKey(identity), xWingPublicKey: await readInstallationXWingPublicKey(identity) } } } };
             if (request.method === 'GET' && path.includes('/v1/deployments/environments/')) return { status: 200,
                 data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
             if (request.method === 'GET') return originalRequest(request);

@@ -5,8 +5,7 @@ import { MachineOperationProtocolCapabilitiesV1StoredReadSchema } from '@happier
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
-import { encodeBase64 } from '@/encryption/base64';
+import { MachineInstallationMlDsa65PublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { haveSameMachineContentAuthority } from './machineContentAuthority';
 
 type MachineIdentityFields = Pick<
@@ -21,7 +20,7 @@ type MachineIdentityFields = Pick<
     | 'replacementActorUserId'
     | 'accessClass'
     | 'installationId'
-    | 'installationPublicKey'
+    | 'installationMlDsa65PublicKey'
     | 'contentPublicKeyFingerprint'
     | 'operationProtocolCapabilities'
     | 'operationProtocolCapabilitiesRevision'
@@ -68,7 +67,7 @@ export type FetchedMachineRow = Readonly<{
     /** Untrusted census field; `readMachineIdentityFields` admits only a known class. */
     accessClass?: unknown;
     installationId?: string | null;
-    installationPublicKey?: string | null;
+    installationMlDsa65PublicKey?: string | null;
     contentPublicKeyFingerprint?: string | null;
     operationProtocolCapabilities?: unknown;
     operationProtocolCapabilitiesRevision?: number | null;
@@ -77,7 +76,7 @@ export type FetchedMachineRow = Readonly<{
 }>;
 
 export function readMachineIdentityFields(source: MachineIdentityFieldSource): MachineIdentityFields {
-    const installationPublicKey = readMachineInstallationPublicKey(source.installationPublicKey);
+    const installationMlDsa65PublicKey = MachineInstallationMlDsa65PublicKeySchema.safeParse(source.installationMlDsa65PublicKey);
     const capabilities = MachineOperationProtocolCapabilitiesV1StoredReadSchema.safeParse(source.operationProtocolCapabilities);
     const revision = source.operationProtocolCapabilitiesRevision;
     const accepted = capabilities.success && typeof revision === 'number' && Number.isInteger(revision) && revision > 0;
@@ -94,7 +93,7 @@ export function readMachineIdentityFields(source: MachineIdentityFieldSource): M
         // Identity overlays must withdraw a previously Full class on malformed reads.
         accessClass: accessClass.success ? accessClass.data : undefined,
         installationId: source.installationId ?? null,
-        installationPublicKey: installationPublicKey ? encodeBase64(installationPublicKey, 'base64') : null,
+        installationMlDsa65PublicKey: installationMlDsa65PublicKey.success ? installationMlDsa65PublicKey.data : null,
         contentPublicKeyFingerprint: source.contentPublicKeyFingerprint ?? null,
         operationProtocolCapabilities: accepted ? capabilities.data : null,
         operationProtocolCapabilitiesRevision: accepted ? revision : null,

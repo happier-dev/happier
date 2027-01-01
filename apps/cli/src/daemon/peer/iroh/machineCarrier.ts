@@ -6,10 +6,10 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { createRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
-import { ED25519_SECRET_KEY_BYTES, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { signMachineInstallationStatement, verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { machineEndpointStatementV1, machineInstallationEndpointSigningInputV1, verifyMachineEndpointProofV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import type { SessionRuntimeCarrierFailureV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { PeerTcpTunnelStreamConnection } from '@happier-dev/peer-transport';
 import { MACHINE_ALPN, type IrohNodeMachineHttpHandshakeRefusal, type IrohNodeStartMachineHttpTunnelRequest } from '@happier-dev/iroh-native/node';
@@ -43,14 +43,9 @@ export function createMachineEndpointProof(
 ) {
     const accountProof = credentials && createRequesterAccountKeyProofV1(machineEndpointStatementV1(facts), resolveAccountProofKeys(credentials));
     if (accountProof) return accountProof;
-    const encodedKey = readInstallationPrivateKey();
-    const secretKey = encodedKey && decodeCanonicalBase64UrlFixedLength(encodedKey, ED25519_SECRET_KEY_BYTES);
-    if (!secretKey) return undefined;
-    try {
-        return { installationSignature: encodeCanonicalBase64Url(signEd25519Message(machineInstallationEndpointSigningInputV1(facts), secretKey)) };
-    } finally {
-        secretKey.fill(0);
-    }
+    const privateKey = readInstallationPrivateKey();
+    return privateKey ? { installationSignature: signMachineInstallationStatement(
+        machineInstallationEndpointSigningInputV1(facts), privateKey, signCliMachineInstallationMessage) } : undefined;
 }
 
 type MachineEndpointReader = Readonly<{ credentials: StoredCredentials; homeId?: string | null }>;
@@ -97,12 +92,13 @@ export function readExpectedMachineEndpoint(
     const facts = { accountId: actingAccountId, machineId: publication.id, endpointId };
     if (activeKeys && verifyMachineEndpointProofV1({
         facts, proof: endpointProof, accountKeys: resolveAccountProofKeys(activeKeys),
-        readInstallationPublicKey: () => {
+        verifyStatement: verifyMachineInstallationStatement,
+        readInstallationMlDsa65PublicKey: () => {
             const contentRoot = resolveCliAccountScopedCryptoMaterial(activeKeys, 'exclude')?.contentRoot;
             return contentRoot && homeId ? readOwnMachineRecipientV1({
                 homeId, accountId: actingAccountId, contentRoot,
                 machine: { id: publication.id, ...publication.installation },
-            })?.installationPublicKey : undefined;
+            })?.installationMlDsa65PublicKey : undefined;
         },
     })) return endpointId;
     throw new MachineCarrierError(MACHINE_ENDPOINT_PROOF_REQUIRED, MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE);

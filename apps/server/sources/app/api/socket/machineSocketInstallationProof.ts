@@ -1,15 +1,14 @@
 import { readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 
-import {
-    machineInstallationPublicKeysEqual,
-    validateMachineInstallationProof,
-} from "@/app/machines/installationProof";
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 
 export const VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY = "verifiedMachineInstallationId";
 
 export type MachineSocketInstallationRow = Readonly<{
     installationId: string | null;
     installationPublicKey: Uint8Array | null;
+    installationMlDsa65PublicKey?: Uint8Array | null;
 }>;
 
 export type MachineSocketInstallationIdentity =
@@ -17,35 +16,25 @@ export type MachineSocketInstallationIdentity =
     | Readonly<{ kind: 'unverified' }>
     | Readonly<{ kind: 'displaced' }>;
 
-/** Valid proofs identify the current or displaced installation; legacy proofs remain unverified. */
+/**
+ * The names say which installation connects: one that the row no longer holds is displaced. Only the proof under the
+ * row's ML-DSA-65 key verifies it, so a computer that hasn't registered that key stays unverified.
+ */
 export function resolveMachineSocketInstallationIdentity(params: Readonly<{
     accountId: string;
     machineId: string;
     machine: MachineSocketInstallationRow;
     socketAuth: unknown;
 }>): MachineSocketInstallationIdentity {
-    const ownership = readMachineDaemonOwnershipMetadataFromSocketAuth(params.socketAuth);
-    const verification = validateMachineInstallationProof({
-        accountId: params.accountId,
-        machineId: params.machineId,
-        installationId: ownership.installationId,
-        installationPublicKey: ownership.installationPublicKey,
-        installationProof: ownership.installationProof,
-        replacesMachineId: null,
-        replacementReason: null,
-        // The connection proof is freshly signed for this Socket and does not
-        // carry machine-registration-only replacement/content-key fields.
-        contentPublicKeyFingerprint: null,
-    });
-    if (!verification.ok || !verification.identity) return { kind: 'unverified' };
-    if (params.machine.installationId !== verification.identity.installationId) return { kind: 'displaced' };
-    if (!machineInstallationPublicKeysEqual(
-        params.machine.installationPublicKey,
-        verification.identity.installationPublicKey,
-    )) {
-        return { kind: 'displaced' };
-    }
-    return { kind: 'verified', installationId: verification.identity.installationId };
+    const { accountId, machineId, machine } = params;
+    const { installationId, installationPublicKey, installationProof } = readMachineDaemonOwnershipMetadataFromSocketAuth(params.socketAuth);
+    if (!installationId || !installationProof) return { kind: 'unverified' };
+    if (machine.installationId !== installationId || (machine.installationPublicKey && installationPublicKey
+        && encodeBase64(machine.installationPublicKey, 'base64url') !== installationPublicKey)) return { kind: 'displaced' };
+    return machine.installationMlDsa65PublicKey && verifyMachineInstallationProof({
+        payload: { version: 1, installationId, machineId, accountId },
+        proof: installationProof, publicKey: machine.installationMlDsa65PublicKey,
+    }) ? { kind: 'verified', installationId } : { kind: 'unverified' };
 }
 
 /** Existing attestation consumers need only the verified installation, not the refusal classification. */

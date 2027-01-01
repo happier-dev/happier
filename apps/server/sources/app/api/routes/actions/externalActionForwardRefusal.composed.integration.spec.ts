@@ -1,10 +1,10 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ExternalActionHttpErrorSchema, sealExternalActionRequestV2, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions';
@@ -38,7 +38,7 @@ it.each([
         metadata: mode === 'e2ee' ? 'opaque' : encodePlainMachineStoredContent({ host: 'refusal', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/refusal', happyHomeDir: '/home/refusal/.happier' }),
         dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : null,
-        installationId: 'refusal-installation', installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        installationId: 'refusal-installation', installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

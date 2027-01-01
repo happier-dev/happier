@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../identity/installationRecipientV1.testkit.js';
 import { describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 
 import {
     MACHINE_OWNER_CONFLICT_ERROR,
@@ -10,9 +10,9 @@ import {
 } from './daemonOwnership.js';
 
 const validInstallationPublicKey = Buffer.from(
-    tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32)).publicKey,
+    installationKeyPairFixture(new Uint8Array(32)).ed25519PublicKey,
 ).toString('base64url');
-const validInstallationProofSignature = Buffer.from(new Uint8Array(64)).toString('base64url');
+const validInstallationProofSignature = Buffer.from(new Uint8Array(3_309)).toString('base64url');
 
 describe('machine daemon ownership protocol', () => {
     it('builds machine-scoped socket auth with ownership metadata', () => {
@@ -29,7 +29,7 @@ describe('machine daemon ownership protocol', () => {
             installationPublicKey: validInstallationPublicKey,
             installationProof: {
                 version: 1,
-                algorithm: 'ed25519',
+                algorithm: 'ml-dsa-65',
                 signature: validInstallationProofSignature,
             },
             takeover: true,
@@ -47,7 +47,7 @@ describe('machine daemon ownership protocol', () => {
             installationPublicKey: validInstallationPublicKey,
             installationProof: {
                 version: 1,
-                algorithm: 'ed25519',
+                algorithm: 'ml-dsa-65',
                 signature: validInstallationProofSignature,
             },
             takeover: true,
@@ -66,7 +66,7 @@ describe('machine daemon ownership protocol', () => {
             installationPublicKey: '',
             installationProof: {
                 version: 1,
-                algorithm: 'ed25519',
+                algorithm: 'ml-dsa-65',
                 signature: validInstallationProofSignature,
             },
             ignoredFutureField: 'future-value',
@@ -76,7 +76,7 @@ describe('machine daemon ownership protocol', () => {
             installationId: 'installation-1',
             installationProof: {
                 version: 1,
-                algorithm: 'ed25519',
+                algorithm: 'ml-dsa-65',
                 signature: validInstallationProofSignature,
             },
         });
@@ -88,7 +88,7 @@ describe('machine daemon ownership protocol', () => {
             installationPublicKey: 'public-key',
             installationProof: {
                 version: 1,
-                algorithm: 'ed25519',
+                algorithm: 'ml-dsa-65',
                 signature: 'signature',
             },
         })).toEqual({

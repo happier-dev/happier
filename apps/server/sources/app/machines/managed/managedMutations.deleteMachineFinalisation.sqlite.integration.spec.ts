@@ -1,8 +1,9 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
-import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, PluginManifestV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
+import { encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, PluginManifestV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol';
 import {
     projectAutomationSessionLifecycleStructuralTrigger,
     type AutomationSessionLifecycleTrigger,
@@ -120,7 +121,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
     async function seedInstalledMachine(accountId: string, prefix: string) {
         const machineId = `${prefix}-${randomUUID()}`;
         const installationId = randomUUID();
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         await db.machine.create({
             data: {
                 id: machineId,
@@ -135,7 +136,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
                 }),
                 dataEncryptionKey: PLAIN_DATA_KEY_BYTES,
                 installationId,
-                installationPublicKey: new Uint8Array(keys.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
             },
         });
         return { machineId, installationId, keys };

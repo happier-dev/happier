@@ -1,9 +1,15 @@
+import { signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import Fastify from "fastify";
 import { decodeBase64 } from "privacy-kit";
 import type { Socket } from "socket.io";
-import tweetnacl from "tweetnacl";
-import { computeExternalActionRequestEnvelopeDigestV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
-    SessionPendingEnqueueByMachineRequestV1Schema, signExternalActionMachineRpcRequestV1 } from "@happier-dev/protocol";
+import {
+    computeExternalActionRequestEnvelopeDigestV1,
+    encodePlainMachineStoredContent,
+    MACHINE_PLAIN_DATA_KEY_MARKER,
+    SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+    SessionPendingEnqueueByMachineRequestV1Schema,
+} from "@happier-dev/protocol";
 import { randomUUID } from "node:crypto";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -485,9 +491,9 @@ describe("whose request a message is, by the sign-in it came with", () => {
         const visitor = await session.visitor();
         const principal = await auth.verifyPat(visitor);
         if (!principal.ok) throw new Error("The visitor's token is not current");
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: session.ownerId, installationId: randomUUID(),
-            installationPublicKey: new Uint8Array(keys.publicKey), active: true, metadata: encodePlainMachineStoredContent({ host: "host", platform: "linux",
+            installationMlDsa65PublicKey: new Uint8Array(keys.publicKey), active: true, metadata: encodePlainMachineStoredContent({ host: "host", platform: "linux",
                 happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });

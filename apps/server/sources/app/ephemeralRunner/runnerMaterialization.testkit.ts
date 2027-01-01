@@ -1,3 +1,6 @@
+import { signRunnerEndpointFactsV1, signRunnerConsentV1, signRunnerReadinessV1, signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -8,12 +11,9 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import tweetnacl from 'tweetnacl';
 import { expect } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
-import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
-import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
-import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
+import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { claimEphemeralRunnerActivation } from './activationClaim';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, encodeBase64, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodeBase64, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 import { mutateSessionDraft as mutateSessionDraftWithAuthentication } from '@/app/account/sessionDrafts/sessionDraftService';
@@ -227,12 +227,12 @@ export async function sealEndpointFactsFixture(binding: RunnerActivationBindingV
     }), 'base64url') };
 }
 
-export function runnerClaimPayload(binding: RunnerActivationBindingV1, installationKey = tweetnacl.sign.keyPair(), installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url')) {
+export function runnerClaimPayload(binding: RunnerActivationBindingV1, installationKey = installationKeyPairFixture(), installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url')) {
     const installationId = randomUUID();
     return {
         v: 1 as const, purpose: 'happier.ephemeral-session-runner.claim' as const, binding,
         protocolEpoch: 1 as const,
-        installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey,
+        installation: { installationId, publicKey: encodeBase64(installationKey.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey,
             proof: signMachineInstallationProof({ payload: { version: 1, installationId, installationXWingPublicKey, machineId: binding.machineId, accountId: binding.creatorAccountId }, privateKey: installationKey.secretKey }),
         },
     };
@@ -333,7 +333,7 @@ export async function materializationFixture(
         } } : {}),
     }, options);
     if (created.status !== 'created') throw new Error('Activation setup failed');
-    const installationKey = tweetnacl.sign.keyPair();
+    const installationKey = installationKeyPairFixture();
     const runnerXWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
     const claim = signRunnerClaimV1({
         payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey, encodeBase64(runnerXWing.publicKey, 'base64url')),

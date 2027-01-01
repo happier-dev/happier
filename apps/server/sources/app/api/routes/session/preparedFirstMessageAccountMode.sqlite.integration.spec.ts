@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import tweetnacl from 'tweetnacl';
 import {
     AccountEncryptionMigrateSuccessResponseSchema,
     type AccountEncryptionMigrateUnsignedRequest,
@@ -24,7 +23,7 @@ import {
     sealSessionOwnerMetadataEnvelopeV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_SHARED_METADATA_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encrypt } from '../../../../../../cli/src/api/encryption';
 
 import { registerAccountEncryptionMigrateRoutes } from '@/app/api/routes/account/registerAccountEncryptionMigrateRoutes';
@@ -67,7 +66,7 @@ describe('Account mode conversion with a waiting first message', () => {
         const owner = await createAccountPqMigrationRecipient(fromMode, marker);
         const homeId = await getOrCreateServerIdentityId();
         const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const contentRoot = deriveAccountContentRootV2(owner.recoverySecret);
         const machineKey = createMachineDataEncryptionKeyV1({ contentRoot, randomBytes });
         const machineMetadata = {
@@ -83,7 +82,7 @@ describe('Account mode conversion with a waiting first message', () => {
         };
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, installationId, active: false,
-            installationPublicKey: new Uint8Array(installation.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey),
             metadata: machineContent[fromMode].metadata,
             dataEncryptionKey: new Uint8Array(decodeBase64(machineContent[fromMode].dataEncryptionKey)),

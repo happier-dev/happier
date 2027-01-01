@@ -335,7 +335,7 @@ async function addPathHome(options: Readonly<{ serverUrl: string; name: string; 
         storage.getState().markMachineListSettled(id);
     };
     const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'target-account' }),
-        installationPublicKey: folderAction.machine.installationPublicKey,
+        installationMlDsa65PublicKey: folderAction.machine.installationMlDsa65PublicKey,
         metadata: encodePlainMachineStoredContent(machine.metadata) };
     for (const path of ['/v1/actions/daemon.filesystem.createDirectory/execution-authorization', '/v1/actions/daemon.filesystem.createDirectory']) {
         homes.answer(id, path, { select: async (_body, request) => {

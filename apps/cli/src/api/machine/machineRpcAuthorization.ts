@@ -1,3 +1,5 @@
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isManagedCreatorLifecycleInvocationV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -38,7 +40,6 @@ import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsola
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import axios from '@/api/client/credentialAxios';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import {
   RequesterSessionCurrentnessPurposeV1Schema,
   type RequesterSessionCurrentnessPurposeV1,
@@ -1221,7 +1222,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
         },
       },
       privateKey: input.privateKey,
-    });
+    }, signCliMachineInstallationMessage);
     stage = 'transport';
     const response = await axios.post<unknown>(
       `${input.serverHttpBaseUrl}/v1/machines/${encodeURIComponent(signer.machineId)}/admission/verify`,

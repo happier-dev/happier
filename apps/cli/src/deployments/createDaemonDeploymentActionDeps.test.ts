@@ -1,5 +1,6 @@
 import { readArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
-import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -122,7 +123,7 @@ import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE
     ExternalActionExecutionAuthorizationV1Schema, createDeploymentCandidatePublicationV1, projectExternalActionApprovalDecisionAdmissionV1,
     projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, projectDeploymentReadAdmissionV1,
     projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -412,10 +413,10 @@ describe('installed deployment storage and target composition', () => {
     it('signs adoption create preparation as the admitted adoption root through the real requester projection', async () => {
         const serverHttpBaseUrl = 'https://adopt-preparation.test';
         const credentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const destination = { projectSourceId: 'source', name: 'Adopted', protection: 'nonProduction' as const,
             purpose: 'standard' as const, deployerMode: 'managers' as const };
@@ -500,9 +501,9 @@ describe('installed deployment storage and target composition', () => {
         const receipt = createDeploymentReceiptDetailV1();
         const link = detail.targetLinks[0]!.targetLink;
         if (selection === 'retained') detail.environment.runtimeTargetLinkId = undefined;
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = { id: 'machine-a', kind: 'persistent', active: true, activeAt: Date.now(),
-            installationId: 'installation-a', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+            installationId: 'installation-a', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         receipt.deployment.environmentId = detail.environment.id;
@@ -644,11 +645,11 @@ describe('installed deployment storage and target composition', () => {
             source: { kind: 'plugin' as const, contribution: { pluginId: 'happier.deploy.vercel', localId: 'runtime' } } };
         const receipt = createDeploymentReceiptDetailV1();
         receipt.deployment = { ...receipt.deployment, environmentId: detail.environment.id, targetLinkId: link.id };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         });
         vi.spyOn(axios, 'request').mockImplementation(async config => ({ status: 200,
@@ -866,11 +867,11 @@ describe('installed deployment storage and target composition', () => {
             return { status: 200, data: { ok: true, environment: detail.environment, secretScope: detail.secretScope,
                 targetLinks: detail.targetLinks.map(row => row.targetLink) } };
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         });
         const artifacts = vi.spyOn(axios, 'get');
@@ -1138,7 +1139,7 @@ describe('installed deployment storage and target composition', () => {
                 : previousFetch(input, init));
         const runId = 'team-deploy-run';
         const memberToken = `header.${Buffer.from(JSON.stringify({ sub: 'member' })).toString('base64url')}.signature`;
-        const receiverKeys = tweetnacl.sign.keyPair();
+        const receiverKeys = installationKeyPairFixture();
         const { WORKFLOW_RUN_STORAGE_HTTP_PATH } = await import('@/daemon/workflows/workflowRunStorageClient');
         vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
             const path = new URL(url).pathname;
@@ -1476,7 +1477,7 @@ describe('installed deployment storage and target composition', () => {
         const recordsMember = visitorRelease || scenario === 'rollback with a recorded member result';
         const actionId = rollback ? 'deployments.rollback' : 'deployments.deploy';
         const remoteMember = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
-        const remoteKeys = tweetnacl.sign.keyPair();
+        const remoteKeys = installationKeyPairFixture();
         const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
         const installedCredentials: StoredCredentials = visitorRelease
             ? { token: `h.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.s`, encryption: null }
@@ -1679,7 +1680,7 @@ describe('installed deployment storage and target composition', () => {
                 if (rollback && machineId === remoteMember.machineId) {
                     return { status: 200, data: { machine: { id: machineId, installationId: remoteMember.installationId,
                         ...installationKeysAnswerFixture(remoteKeys, remoteMember.installationId),
-                        installationPublicKey: Buffer.from(remoteKeys.publicKey).toString('base64'),
+                        installationPublicKey: Buffer.from(remoteKeys.ed25519PublicKey).toString('base64'),
                         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                         access: { custodian: { accountId: 'owner', displayName: '' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
                 }
@@ -1699,10 +1700,10 @@ describe('installed deployment storage and target composition', () => {
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'home' } } }));
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const deps = createDaemonDeploymentActionDeps({
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
@@ -2482,7 +2483,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 if (rootApproval && new URL(url).pathname === '/v1/machines/machine-a') return { status: 200, data: { machine: {
                     id: 'machine-a', active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-                    installationId: 'installation-a', installationPublicKey: Buffer.from(identity.publicKey).toString('base64'),
+                    installationId: 'installation-a', installationPublicKey: Buffer.from(identity.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(identity.publicKey).toString('base64url'),
                     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
                 const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
                 if (settling && id === environment.environment.contentArtifactId) settlementReads.environmentBodies++;
@@ -2511,10 +2512,10 @@ describe('installed deployment storage and target composition', () => {
                     headerVersion: version, bodyVersion: version });
                 return { status: 200, data: { id, success: true, headerVersion: rootApproval || reviewedDomainDelete ? version : 1, bodyVersion: rootApproval || reviewedDomainDelete ? version : 1 } };
             });
-            const identity = tweetnacl.sign.keyPair();
+            const identity = installationKeyPairFixture();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(MachineInstallationIdentityV1Schema.parse({ version: 1,
-                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(identity.publicKey).toString('base64url'),
+                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(identity.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(identity.secretKey).toString('base64url') }));
             const retainedLease = scenario === 'leased target preparation' ? runtime.controller.tryAcquireRuntimeRegistry() : null;
             if (scenario === 'leased target preparation') {
@@ -4104,7 +4105,7 @@ describe('installed deployment storage and target composition', () => {
                         invokeContributedAction: invoke });
                     const machine = { id: 'machine-a', active: true, kind: 'persistent', revokedAt: null,
                         replacedByMachineId: null, installationId: 'installation-a',
-                        installationPublicKey: Buffer.from(identity.publicKey).toString('base64'),
+                        installationPublicKey: Buffer.from(identity.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(identity.publicKey).toString('base64url'),
                         access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage',
                             resourceMode: 'plain', accessState: 'ready' } };
                     const getHttp = vi.mocked(axios.get).getMockImplementation()!;
@@ -4574,8 +4575,8 @@ describe('installed deployment storage and target composition', () => {
         let onBuilder = false;
         const docker = await createOwnServerDockerBoundary(join(root, 'bin'));
         vi.stubEnv('PATH', `${join(root, 'bin')}${delimiter}${process.env.PATH ?? ''}`);
-        const keys = tweetnacl.sign.keyPair();
-        const builderKeys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
+        const builderKeys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockImplementation(() => {
             const localKeys = onBuilder ? builderKeys : keys;
@@ -4606,7 +4607,7 @@ describe('installed deployment storage and target composition', () => {
             if (url.endsWith('/v1/machines/machine-b')) return { status: 200, data: { machine: {
                 id: 'machine-b', active: true, kind: 'persistent', installationId: 'installation-b',
                 revokedAt: null, replacedByMachineId: null, ...installationKeysAnswerFixture(builderKeys, 'installation-b'),
-                installationPublicKey: Buffer.from(builderKeys.publicKey).toString('base64'),
+                installationPublicKey: Buffer.from(builderKeys.ed25519PublicKey).toString('base64'),
                 storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
                 access: { custodian: { accountId: 'owner', displayName: '' }, role: 'manage', resourceMode: 'plain',
                     accessState: 'ready' },
@@ -4705,7 +4706,7 @@ describe('installed deployment storage and target composition', () => {
                             deploymentChildExecution: { method: `${job.machineId}:${purpose.method}`, requestId: 'received-backup-preview',
                                 params: projectNativeJsonValueForTransport(job), originalActionEnvelope: envelope,
                                 externalActionExecution: { v: 1, authorization: childAuthorization, effectActionId: job.actionId,
-                                    target, installationId: 'installation-a', machineSignature: 'a'.repeat(86),
+                                    target, installationId: 'installation-a', machineSignature: 'a'.repeat(4412),
                                     deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },
                         });
                         if (!receiving) throw new Error('Expected requester custody on the builder');
@@ -5073,7 +5074,7 @@ describe('installed deployment storage and target composition', () => {
         const credentials: StoredCredentials = {
             token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null,
         };
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const target = { kind: 'machine' as const, machineId: 'machine-a' };
         const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
             serverId: 'home', ...(scenario === 'new Project' ? { newProject: { name: 'Project', requestKey: 'new-project',
@@ -5089,7 +5090,7 @@ describe('installed deployment storage and target composition', () => {
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, installationId: 'installation-a', createdAt: 1,
-            publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url'),
         });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
@@ -5357,10 +5358,10 @@ describe('installed deployment storage and target composition', () => {
             const id = decodeURIComponent(new URL(url).pathname.split('/').at(-1)!);
             return { status: documents.has(id) ? 200 : 404, data: documents.get(id) ?? {} };
         });
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+            installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -5738,10 +5739,10 @@ describe('installed deployment storage and target composition', () => {
             put('caller-candidate', DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: source.content.definition, images: [newerImage] });
             const promotionWorkspaceRows: ReturnType<typeof createPlainProjectAccountRefRow>[] = [];
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(url).pathname;
@@ -6317,10 +6318,10 @@ describe('installed deployment storage and target composition', () => {
                     randomBytes: length => new Uint8Array(randomBytes(length)) }) };
             const encode = (value: unknown) => seededKey.mode === 'plain' ? encodePlainArtifactStoredContent(value)
                 : Buffer.from(encryptWithDataKey(value, seededKey.dataKey)).toString('base64');
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
             const domainBindings = domain ? await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
                 environmentId: environment.environment.id, bindings: environment.content.bindings, previousBindings: [],
@@ -6391,7 +6392,7 @@ describe('installed deployment storage and target composition', () => {
                 if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
                 if (new URL(url).pathname === '/v1/machines/machine-a') return { status: 200, data: { machine: {
                     id: 'machine-a', active: true, kind: 'persistent', revokedAt: null, replacedByMachineId: null,
-                    installationId: 'installation-a', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
+                    installationId: 'installation-a', installationPublicKey: Buffer.from(keys.ed25519PublicKey).toString('base64'), installationMlDsa65PublicKey: Buffer.from(keys.publicKey).toString('base64url'),
                     dataEncryptionKey: seededKey.dataEncryptionKey,
                     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' },
                 } } };
@@ -6849,7 +6850,7 @@ describe('installed deployment storage and target composition', () => {
                         const prepared = await prepareRequesterAccountActionContext({ authorization, purpose,
                             deploymentChildExecution: { method: `${child.machineId}:${purpose.method}`, requestId: 'received-prepare', params: child,
                                 originalActionEnvelope: envelope, externalActionExecution: { v: 1, authorization, effectActionId: child.actionId,
-                                    target, installationId: root.binding.installationId, machineSignature: 'a'.repeat(86),
+                                    target, installationId: root.binding.installationId, machineSignature: 'a'.repeat(4412),
                                     deploymentChildRouting: projectDeploymentChildRoutingV1(child) } },
                             machineId: child.machineId, installationId: child.installationId, installationPrivateKey: keys.secretKey,
                             serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
@@ -8047,12 +8048,12 @@ describe('installed deployment storage and target composition', () => {
             const serverHttpBaseUrl = 'https://team-catalog-create.test';
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
             const credentials: StoredCredentials = { token, encryption: null };
-            const keys = tweetnacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const target = { kind: 'machine' as const, machineId: 'machine-a' };
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                 version: 1, installationId: 'installation-a', createdAt: 1,
-                publicKey: Buffer.from(keys.publicKey).toString('base64url'),
+                publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url'),
             });
             const source: RegistrySourceDescriptorV1 = { id: 'apps', title: 'Apps', format: 'happier-catalog', kinds: ['app'],

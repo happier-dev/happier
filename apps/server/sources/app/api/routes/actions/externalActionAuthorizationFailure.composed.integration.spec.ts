@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import Fastify from 'fastify';
 import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server } from 'socket.io';
@@ -5,7 +7,6 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createDaemonApprovalExecutionOriginCurrentness } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createExternalActionAuthorizedRequestHeaders, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
@@ -46,13 +47,13 @@ it.each(['plain', 'e2ee'] as const)('allows the recorded full replacement to ver
     const machineMetadata = { host: 'container', platform: 'linux', happyCliVersion: 'test',
         homeDir: '/root', happyHomeDir: '/root/.happier' };
     const createMachine = async (accountId: string, accessClass = 'full') => {
-        const key = tweetnacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId, accessClass, active: true,
             metadata: encryptionMode === 'e2ee' ? encodeBase64(encrypt(contentKey, 'legacy', machineMetadata))
                 : encodePlainMachineStoredContent(machineMetadata),
             ...(encryptionMode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}),
-            installationId: crypto.randomUUID(), installationPublicKey: key.publicKey,
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: key.publicKey,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
         } });
@@ -142,7 +143,7 @@ it.each([
         metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        installationId: 'daemon-refusal-installation', installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        installationId: 'daemon-refusal-installation', installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -180,7 +181,7 @@ it('distinguishes a typed execution authorization refusal from an unexpected exc
         metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-        installationId: 'authorization-exception-installation', installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        installationId: 'authorization-exception-installation', installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         active: true, operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -219,13 +220,13 @@ it('distinguishes a typed execution authorization refusal from an unexpected exc
 
 it('reports a withdrawn PAT through Home and the daemon when its stored Ask is allowed', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, active: true,
       metadata: encodePlainMachineStoredContent({ host: 'local', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/local',
         happyHomeDir: '/home/local/.happier' }),
       dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), installationId,
-      installationPublicKey: new Uint8Array(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
+      installationMlDsa65PublicKey: new Uint8Array(installation.publicKey), operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const app = Fastify({ logger: false }) as unknown as AppFastify;
     enableAuthentication(app);

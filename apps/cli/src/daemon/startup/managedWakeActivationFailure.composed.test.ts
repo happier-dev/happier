@@ -1,4 +1,5 @@
-import { installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
+import { installationXWingFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { beforeEach, afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
@@ -56,7 +57,6 @@ import { executeManagedMachinePolicyAction } from './managedMachinePolicyAction'
 import { activatePendingInactiveSession } from '../sessions/activatePendingInactiveSession';
 import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
-import { createManagedPolicyCensusProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app/plugins/availability/routes';
 import { registerSocketRpcHandlers } from '../../../../server/sources/app/api/socket/rpc/registerSocketRpcHandlers';
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -100,9 +100,9 @@ async function readPowerApprovals(accountId: string, read: (artifactId: string) 
 it('does not create an unused-power operation from the real Home census before guest enrollment', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-        installationId: randomUUID(), installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), metadata: 'fixture', active: true } });
+        installationId: randomUUID(), installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), metadata: 'fixture', active: true } });
     const managed = await db.managedMachine.create({ data: { homeId, custodianAccountId: owner.id,
         controllerMachineId: controller.id, controllerInstallationId: controller.installationId!,
         admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
@@ -181,9 +181,9 @@ it.each([
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const custodian = accountOwned || reconnected ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const machine = (active: boolean) => db.machine.create({ data: { id: randomUUID(), accountId: custodian.id,
-        installationId: randomUUID(), active, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
+        installationId: randomUUID(), active, installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'wake-fixture', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
         dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
@@ -411,9 +411,9 @@ it.each([
             expect(invalidProof.json()).not.toHaveProperty('machines');
             expect(invalidProof.json()).not.toHaveProperty('targets');
             const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const strangerKeys = nacl.sign.keyPair();
+            const strangerKeys = installationKeyPairFixture();
             const strangerDaemon = await db.machine.create({ data: { id: randomUUID(), accountId: stranger.id,
-                installationId: randomUUID(), installationPublicKey: strangerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(strangerKeys.publicKey), metadata: 'fixture', active: true } });
+                installationId: randomUUID(), installationPublicKey: strangerKeys.ed25519PublicKey, installationMlDsa65PublicKey: strangerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(strangerKeys.publicKey), metadata: 'fixture', active: true } });
             const strangerToken = await auth.createToken(stranger.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
             expect(await readManagedMachinePolicyCensus({ homeId, controller: {
                 machineId: strangerDaemon.id, installationId: strangerDaemon.installationId!,
@@ -562,9 +562,9 @@ it('delivers a stored-credential finite CLI entry through real Home admission wi
     await withConfiguredDaemonTestHome({ prefix: 'finite-controller-admission-' }, async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const homeId = await getOrCreateServerIdentityId();
-        const signing = nacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = (active: boolean) => db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-            installationId: randomUUID(), installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), active,
+            installationId: randomUUID(), installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), active,
             operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1, operationProtocolCapabilitiesRevision: 1,
             metadata: encodePlainMachineStoredContent({ host: 'wake', platform: 'linux', happyCliVersion: 'test', homeDir: '/tmp' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
@@ -628,11 +628,11 @@ it('settles Stop through the original Action receipt when the controller next ob
     await withConfiguredDaemonTestHome({ prefix: 'managed-stop-observation-' }, async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const homeId = await getOrCreateServerIdentityId();
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const installationId = randomUUID();
         const controller = { machineId: randomUUID(), installationId };
         await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, installationId,
-            installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), metadata: encodePlainMachineStoredContent({
+            installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey), metadata: encodePlainMachineStoredContent({
                 host: 'controller', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier',
             }), active: true } });
         let state: 'running' | 'archiving' | 'archived' = 'running';

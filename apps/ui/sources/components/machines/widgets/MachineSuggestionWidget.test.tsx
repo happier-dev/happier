@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import {
   renderWithSessionTranscriptSource,
   createTestSessionTranscriptSource,
@@ -22,7 +24,7 @@ import {
   buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import {
   computeExternalActionRequestEnvelopeDigestV1,
-  signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import {
   ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema} from '@happier-dev/protocol/actions/externalActionApi';
@@ -32,7 +34,6 @@ import type {
   PileApplyResultV1,
   PileReviewV1,
 } from '@happier-dev/protocol/storage/storageV1';
-import tweetnacl from 'tweetnacl';
 
 import {
   createHomeGovernanceHarness,
@@ -183,7 +184,7 @@ function signed(request: ApprovalRequestV2): ApprovalRequestV2 {
       }),
     },
   };
-  const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+  const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
   return ApprovalRequestV2Schema.parse({
     ...request,
     executionOriginV1: {

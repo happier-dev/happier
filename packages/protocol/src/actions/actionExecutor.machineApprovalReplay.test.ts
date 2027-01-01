@@ -1,9 +1,10 @@
+import { installationKeyPairFixture } from '../machines/identity/installationRecipientV1.testkit.js';
+import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionMachineSignature.js';
 import { prepareHostReviewedChildPolicyV1 } from './executor/deploymentRoleApproval.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewResultV1Schema } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
-import tweetnacl from 'tweetnacl';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { describe, expect, it } from 'vitest';
 
@@ -148,7 +149,7 @@ describe('Machine approval replay composition', () => {
     const input = { serverId: 'home', machineId: 'controller', entryId: 'closed-terminal' };
     const target = { kind: 'machine', machineId: input.machineId } as const;
     const envelope = { v: 1 as const, requestId: 'guard-undo', target, input };
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-home-admission', binding: {
       serverIdentityId: 'srv_home', accountId: 'owner', custodianAccountId: 'owner',
       authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
@@ -255,7 +256,7 @@ describe('Machine approval replay composition', () => {
   });
 
   it.each([false, true])('restores the signed Session requester policy for native children (required=%s)', async required => {
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'signed-spawn', executionTarget: { serverId: 'home', machineId: 'controller' },
       directory: { kind: 'path', path: '/workspace' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, memoryEnabled: false,
@@ -322,7 +323,7 @@ describe('Machine approval replay composition', () => {
     const input = { kind: 'path', path: '/workspace/plugin' };
     const target = { kind: 'machine', machineId: 'controller' } as const;
     const envelope = { v: 1 as const, requestId: 'signed-plugin-install', input, target };
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admission', binding: {
       serverIdentityId: 'srv_home', accountId: 'owner', custodianAccountId: 'owner',
       authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',

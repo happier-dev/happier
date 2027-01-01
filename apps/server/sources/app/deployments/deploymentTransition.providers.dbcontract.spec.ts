@@ -1,13 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
     computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1, readDeploymentAccountChangeV1, type DeploymentTransitionInputV1,
     type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1, type DeploymentPromoteAdmissionInputV1, type DeploymentTeardownAdmissionInputV1, type DeploymentEnvironmentCreateStorageInputV1 } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
 import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
@@ -89,9 +89,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(),
             name: 'Teardown publication', audience: [] }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}',
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-receipt.v1', title: 'Teardown receipt' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ steps: [] }) })),
@@ -406,9 +406,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: randomUUID(),
             name: 'Shared deployment Source', audience: [{ principal: { kind: 'account', accountId: reader.id }, level: 'view' }] }));
         if (!source.ok) throw new Error(source.error);
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}',
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
             header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-receipt.v1', title: 'Private receipt' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ steps: [] }) })),

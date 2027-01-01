@@ -1,3 +1,6 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
@@ -8,7 +11,6 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encod
     sealEncryptedDataKeyEnvelopeV1, DeploymentDomainMutationResultV1Schema, DeploymentDomainListResultV1Schema,
     deploymentDomainObservationProofPayloadV1, nativeCaddyDomainRouteIdsV1, type NativeCaddyRemoval,
     type DeploymentDomainObservationBodyV1, type DeploymentDomainPlacementV1 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -64,12 +66,12 @@ describe('public Domain storage and native custody', () => {
         const owner = await db.account.create({ data: mode === 'e2ee'
             ? createSignedAccountContentBinding(contentKeys.publicKey) : { encryptionMode: mode } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const key = nacl.sign.keyPair();
+        const key = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
             ...(mode === 'plain' ? { metadata: encodePlainMachineStoredContent({ host: 'collector-host', platform: 'linux',
                 happyCliVersion: 'test', homeDir: '/home/collector', happyHomeDir: '/home/collector/.happier' }),
                 dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } : { metadata: '{}' }),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(key.publicKey) } });
         const source = await db.projectSource.create({ data: { createdByAccountId: owner.id,
             owner: { kind: 'account', accountId: owner.id }, name: 'Domain owner', audience: [], attachments: [] } });
         const content = async (kind: string, domainTarget = { service: 'web', containerPort: 80 } as
@@ -169,11 +171,11 @@ describe('public Domain storage and native custody', () => {
 
             const readAssignments = async () => {
                 const path = `/v1/deployments/machines/${f.machine.id}/telemetry-assignments`;
-                const proof = { v: 1 as const, alg: 'ed25519-machine-installation-v1' as const,
+                const proof = { v: 1 as const, alg: 'ml-dsa-65-machine-installation-v1' as const,
                     machineId: f.machine.id, installationId: f.machine.installationId!, issuedAt: Date.now(), nonce: crypto.randomUUID(),
                     method: 'POST' as const, path, bodySha256Base64Url: createHash('sha256')
                         .update(stringifyPluginInstallationManifestCanonicalJsonV1({})).digest('base64url') };
-                const signature = nacl.sign.detached(createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.key.secretKey);
+                const signature = signMachineInstallationMessage(createPluginInstallationManifestPublisherSigningInputV1({ proof }), f.key.secretKey);
                 const publisher = encodeBase64(new TextEncoder().encode(JSON.stringify({ proof: { ...proof,
                     signatureBase64Url: encodeBase64(signature, 'base64url') } })), 'base64url');
                 const response = await app.inject({ method: 'POST', url: path, payload: {},
@@ -265,7 +267,7 @@ describe('public Domain storage and native custody', () => {
             metadata: encodePlainMachineStoredContent({ host: 'collector-host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/collector', happyHomeDir: '/home/collector/.happier' }),
             dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey) } });
+            installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey) } });
         let selected = collector;
         if (kind === 'deployed App') {
             const receipt = await db.deployment.create({ data: { environmentId: f.environment.id, targetLinkId: f.target.id,
@@ -273,7 +275,7 @@ describe('public Domain storage and native custody', () => {
                 actionOperationId: crypto.randomUUID(), acceptedControllerMachineId: collector.id,
                 acceptedControllerInstallationId: collector.installationId!, ...await f.content('deployment-receipt.v1') } });
             selected = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
-                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey),
+                metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey),
                 deploymentAppDeploymentId: receipt.id } });
         }
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { telemetryMachineId: selected.id } });
@@ -310,7 +312,7 @@ describe('public Domain storage and native custody', () => {
             expect(stale).toMatchObject({ ok: false, error: 'deployment_conflict' });
         }
         const other = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
-            metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey) } });
+            metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey) } });
         const rejected = await inTx(tx => createDeploymentDomainInTx(tx, f.owner.id, { ...input,
             domainId: crypto.randomUUID(), requestKey: crypto.randomUUID(), expectedRevision: 2,
             telemetryMachineId: other.id, placements: [{ ...input.placements[0]!, machineId: other.id, installationId: other.installationId! }] }));
@@ -321,7 +323,7 @@ describe('public Domain storage and native custody', () => {
         const f = await fixture();
         await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: {
             sourceKind: 'plugin', hostTargetId: null, pluginId: 'happier.deploy.vercel', contributionLocalId: 'runtime', targetKind: 'vercel' } });
-        await db.machine.update({ where: { id: f.machine.id }, data: { installationPublicKey: null } });
+        await db.machine.update({ where: { id: f.machine.id }, data: { installationMlDsa65PublicKey: null } });
         const content = await f.content('deployment-domain.v1');
         const result = await inTx(tx => createDeploymentDomainInTx(tx, f.owner.id, {
             serverId, domainId: crypto.randomUUID(), environmentId: f.environment.id, expectedRevision: 1,
@@ -337,7 +339,7 @@ describe('public Domain storage and native custody', () => {
     it('keeps an S4 topology read within its accepted deployment and exact Domain capture after G1', async () => {
         const f = await fixture();
         const collector = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
-            metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey) } });
+            metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey) } });
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: { telemetryMachineId: collector.id } });
         const input = { serverId, domainId: crypto.randomUUID(), environmentId: f.environment.id, expectedRevision: 1,
             targetLinkId: f.target.id, expectedTargetLinkRevision: 1, requestKey: crypto.randomUUID(),
@@ -410,7 +412,7 @@ describe('public Domain storage and native custody', () => {
                 actionOperationId: crypto.randomUUID(), requestId: crypto.randomUUID(), provider: true, placements: [],
                 ...await f.content('deployment-domain.v1') };
             const workload = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
-                metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey) } });
+                metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey) } });
             const member = { machineId: workload.id, installationId: workload.installationId! };
             await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: {
                 machines: { create: { ...member, state: 'active', position: 1 } },
@@ -773,7 +775,7 @@ describe('public Domain storage and native custody', () => {
     it.each(['plain', 'e2ee'] as const)('creates and lists a multi-Machine local-hostname Domain in %s through the public route, records native facts and tombstones only signed complete removal', async mode => {
         const f = await fixture(mode);
         const secondMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: f.owner.id,
-            metadata: '{}', installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(f.key.publicKey) } });
+            metadata: '{}', installationId: crypto.randomUUID(), installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey) } });
         await db.deploymentTargetLink.update({ where: { id: f.target.id }, data: { machines: { create: {
             machineId: secondMachine.id, installationId: secondMachine.installationId!, position: 1, state: 'active',
         } } } });
@@ -911,7 +913,7 @@ describe('public Domain storage and native custody', () => {
                 routedReplicas: [{ containerName: 'unsigned-web' }],
             })))).statusCode).toBe(403);
             expect((await transition(1, valid.map((value, index) => index ? value : { ...value,
-                proof: { ...value.proof, signature: encodeBase64(nacl.randomBytes(64), 'base64url') } }))).statusCode).toBe(403);
+                proof: { ...value.proof, signature: encodeBase64(nacl.randomBytes(3309), 'base64url') } }))).statusCode).toBe(403);
             const active = DeploymentDomainMutationResultV1Schema.parse((await transition(1, valid)).json());
             expect(active).toMatchObject({ ok: true, domain: { state: 'active', revision: 2, observedAtMs: expect.any(Number) } });
             if (!active.ok) throw new Error(active.error);
@@ -1007,7 +1009,7 @@ describe('public Domain storage and native custody', () => {
         const f = await fixture();
         const [incumbent, joining] = await Promise.all([0, 1].map(() => db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: f.owner.id, metadata: '{}', installationId: crypto.randomUUID(),
-            installationPublicKey: new Uint8Array(f.key.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(f.key.publicKey),
         } })));
         const placement = (machine: typeof f.machine) => ({ machineId: machine.id, installationId: machine.installationId!,
             nativeServer: 'private', listener: 'privateOrigin', dockerEngineId: 'domain-engine' });

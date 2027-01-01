@@ -1,3 +1,5 @@
+import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -7,7 +9,6 @@ import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWin
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RunnerActivationBindingV1Schema } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { verifyRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { RunnerClaimV1Schema, RunnerEndpointFactsV1Schema } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import type { RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
@@ -29,7 +30,7 @@ const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).f
 
 function fixture() {
   const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(19));
   const authoringCommitment = encodeBase64(new Uint8Array(32).fill(23), 'base64url');
   const artifactTarget = runnerArtifactTargetForPlatform({
     os: process.platform === 'win32' ? 'windows' : process.platform,
@@ -57,7 +58,7 @@ function fixture() {
       version: 1 as const,
       installationId: 'installation-13',
       createdAt: 1,
-      publicKey: encodeBase64(installation.publicKey, 'base64url'),
+      publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'),
       privateKey: encodeBase64(installation.secretKey, 'base64url'),
     },
   };

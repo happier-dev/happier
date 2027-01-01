@@ -291,7 +291,7 @@ describe('Scripts canonical operation subscriptions', () => {
         const inspection = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account',
             machineId: 'source-machine', installationId: 'test-installation', actionId: 'projects.inspect', tokenEpoch: 0,
             requesterInvocation: 'optional', execute: () => ProjectDefinitionInspectOutputSchema.parse(inspectionTransport.answer) });
-        const installed = { installationId: 'test-installation', installationPublicKey: workerStatus.machine.installationPublicKey };
+        const installed = { installationId: 'test-installation', installationMlDsa65PublicKey: workerStatus.machine.installationMlDsa65PublicKey };
         const connection = await restoreServerAccountForTest({
             serverUrl,
             serverIdentityId, accountId: 'account',

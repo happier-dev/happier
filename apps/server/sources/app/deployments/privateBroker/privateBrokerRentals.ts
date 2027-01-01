@@ -123,12 +123,12 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
         const admitted = await admitBrokerPress({ job, store, settings, authenticatedHome: settings.authenticatedHome(request),
             operation: { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, allowsSessionRequester: true } });
         if (!admitted.ok) return reply.code(403).send(admitted);
-        const { managedId, machineId, installationId, installationEd25519Pk, installationXWingPk } = input;
+        const { managedId, machineId, installationId, installationMlDsa65Pk, installationXWingPk } = input;
         const [rental] = await readBrokerRentals(store.pool, homeId, [managedId]);
         const installation = rental?.installation;
         if (!rental || !installation || rental.native_result?.kind !== 'bound'
             || rental.gone || rental.abandoned || rental.paused_at !== null || Number(rental.ends_at) <= Date.now()
-            || installation.installationId !== installationId || installation.installationEd25519Pk !== installationEd25519Pk
+            || installation.installationId !== installationId || installation.installationMlDsa65Pk !== installationMlDsa65Pk
             || installation.installationXWingPk !== installationXWingPk
             || deriveManagedRestrictedMachineIdV1({ homeId, accountId: rental.account_id, managedId, installationId }) !== machineId) {
             return reply.code(403).send(brokerFailure('machine_identity_mismatch'));

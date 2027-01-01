@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -1486,7 +1487,7 @@ describe('multi-Home Session creation composition', () => {
         let holdingPriorPreset = false;
         const presetReads: number[] = [];
         const controllerAccess = {
-            installationPublicKey: Buffer.from(acquireHttp.machine.installationPublicKey!, 'base64').toString('base64url'),
+            installationMlDsa65PublicKey: acquireHttp.machine.installationMlDsa65PublicKey!,
             custodian: { accountId: controllerCustodian.accountId },
         };
         const selection = createManagedMachineSelectionDraft({
@@ -4923,7 +4924,7 @@ describe('multi-Home Session creation composition', () => {
         const preparedId = 'retargeting-old-session';
         const replacementId = 'retargeting-new-session';
         const oldInstallation = { installationId: 'offline-installation',
-            ...machineRowKeysFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23)), 'offline-installation') };
+            ...machineRowKeysFixture(installationKeyPairFixture(new Uint8Array(32).fill(23)), 'offline-installation') };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
             content: { v: 1, identity: { name: 'Build helper', description: 'Read the build output' },

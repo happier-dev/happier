@@ -1,14 +1,15 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createProviderAccountUsageStore } from '@/daemon/connectedServices/accountUsage/store';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 import { join, relative, isAbsolute } from 'node:path';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { AccountSettingsSchema, applyAccountSettingsSavedSecretMutation, FeaturesResponseSchema, SavedSecretResourceMaterialsResponseV1Schema,
   sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
-import { verifyMachineInstallationProof, type RequesterSessionCurrentnessPurposeV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { type RequesterSessionCurrentnessPurposeV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { configuration } from '@/configuration';
@@ -110,7 +111,7 @@ describe('foreground requester Account admission through protected custody', () 
       const reference = 'happier:shared-secret:v1:bob-profile-secret';
       const linkedReference = 'happier:shared-secret:v1:bob-linked-secret';
       let granted = true;
-      const keyPair = tweetnacl.sign.keyPair();
+      const keyPair = installationKeyPairFixture();
       const reads: Array<{ path: string; bearer?: string }> = [];
       const settings = applyAccountSettingsSavedSecretMutation({
         connectedServicesAccountUsageReadsByServiceIdV1: {

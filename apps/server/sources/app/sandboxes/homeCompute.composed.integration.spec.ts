@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
@@ -299,9 +300,9 @@ it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the sam
         } });
         const installationId = randomUUID();
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId });
-        const installationPublicKey = tweetnacl.sign.keyPair().publicKey;
+        const installationMlDsa65PublicKey = installationKeyPairFixture().publicKey;
         const scope = { homeId, accountId, machineId, installationId };
-        const installation = { installationId, installationEd25519Pk: Buffer.from(installationPublicKey).toString('base64url'),
+        const installation = { installationId, installationMlDsa65Pk: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
             installationXWingPk: Buffer.from(guest.publicKey).toString('base64url') };
         const installationBinding = current ? await signMachineInstallationBindingV1({
             payload: { v: 1, ...scope, ...installation },
@@ -311,7 +312,7 @@ it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the sam
         const issuance = encryptedAccount ? {
             kind: 'issue', installationBinding,
             installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-                target: { ...scope, installationPublicKey, installationXWingPublicKey: guest.publicKey },
+                target: { ...scope, installationMlDsa65PublicKey, installationXWingPublicKey: guest.publicKey },
                 contentRoot: encryptedAccount.rotatedRoot, restricted: true, randomBytes,
             }),
         } : issuePlain;
@@ -352,7 +353,7 @@ it.each(['e2ee', 'plain'] as const)('reissues one restricted sign-in for the sam
         expect(secondAuth.credential).toMatchObject({ userId: accountId, restrictedMachine: {
             homeId, machineId, installationId, managedEnrollment: { managedId, requestId: operationId },
         } });
-        await db.machine.create({ data: { id: machineId, accountId, installationId, installationPublicKey: Buffer.from(installationPublicKey),
+        await db.machine.create({ data: { id: machineId, accountId, installationId, installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey),
             ...(installationBinding ? { installationBinding } : {}),
             installationXWingPublicKey: Buffer.from(guest.publicKey), accessClass: 'restricted', metadata: '', metadataVersion: 1 } });
         const link = (signInId: string) => inTx(tx => linkManagedEnrollmentInTx(tx, correlation, accountId, machineId, undefined, signInId));

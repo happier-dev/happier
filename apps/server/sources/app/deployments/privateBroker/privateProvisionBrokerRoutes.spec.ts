@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import fastify from 'fastify';
 import { Pool } from 'pg';
@@ -5,7 +6,6 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
@@ -382,11 +382,11 @@ describe('private provision broker arm route', () => {
         const brokerId = 'private-broker';
         const homeId = `srv_${'o'.repeat(32)}`;
         const recoverySecret = random(32);
-        const installationSigning = deriveEd25519KeyPair(random(32));
+        const installationSigning = installationKeyPairFixture(random(32));
         const installationRecipient = await createXWingDraft11Recipient(random(32));
         const installation = {
             installationId: randomUUID(),
-            installationEd25519Pk: encodeBase64(installationSigning.publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(installationSigning.publicKey, 'base64url'),
             installationXWingPk: encodeBase64(installationRecipient.publicKey, 'base64url'),
         };
         const native = {

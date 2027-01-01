@@ -1,6 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64 } from '@happier-dev/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -88,7 +88,7 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
     /** The provider created the requested computer and it signed in. */
     const enroll = async (managedId: string, power: 'running' | 'stopped' = 'running') => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner, installationId: randomUUID(),
-            active: power === 'running', installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            active: power === 'running', installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: 'cloud', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/cloud', happyHomeDir: '/home/cloud/.happier' }),
             dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } } } });
@@ -320,7 +320,7 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
 
     it('passes over a setup nothing can start now and takes the next one', async () => {
         const manager = async (accountId: string) => await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', active: true,
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey) } });
         const managedBy = (machine: Awaited<ReturnType<typeof manager>>) => ({ controller: { machineId: machine.id, installationId: machine.installationId! } });
         const ownManager = await manager(owner);
         const managed = await savePreset(owner, undefined, managedBy(ownManager));

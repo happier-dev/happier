@@ -1,13 +1,13 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema, formatSharedSavedSecretRefV1, SavedSecretResourceMaterialsResponseV1Schema,
   sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
@@ -129,7 +129,7 @@ describe('guest foreground Custom ACP Resume', () => {
       const homeServerIdentityId = 'srv_guest_home';
       const guest = { token: accountToken('guest'), encryption: null };
       const installed = { token: accountToken('installed'), encryption: null };
-      const installation = tweetnacl.sign.keyPair();
+      const installation = installationKeyPairFixture();
       const attribution = { accountId: 'guest', serverId, machineId, installationId: 'installation' };
       vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(installed);
       const shim = (fileName: string) => writeExecutableShim({ dir: fixture.directory, fileName, contents: '#!/bin/sh\nexit 0\n' });

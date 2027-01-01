@@ -1,3 +1,6 @@
+import { verifyRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import fastify from 'fastify';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -23,8 +26,7 @@ import {
 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { TeamCredentialResourceSummaryV1Schema, verifyRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams';
 import { admitTeamCredentialSourceModelRowsV1 } from '@happier-dev/protocol/rpc/providers';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
@@ -51,7 +53,7 @@ const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64
 
 function createReadinessFacts() {
     const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(73));
     const binding = {
       activationId: '00000000-0000-4000-8000-000000000071',
       homeServerIdentityId: 'srv_home',
@@ -73,7 +75,7 @@ function createReadinessFacts() {
         binding,
         installation: {
           installationId: 'installation-1',
-          publicKey: encodeBase64(installation.publicKey, 'base64url'),
+          publicKey: encodeBase64(installation.ed25519PublicKey, 'base64url'), mlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
           installationXWingPublicKey: runnerXWingPublicKey,
           proof: signMachineInstallationProof({
             payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation-1', machineId: 'runner-machine', accountId: 'creator' },

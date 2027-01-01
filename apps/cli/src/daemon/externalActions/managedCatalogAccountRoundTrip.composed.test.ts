@@ -1,3 +1,4 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { registerDaemonMachineVitalsRpcHandlers } from '@/rpc/handlers/daemonMachineVitals';
@@ -21,7 +22,7 @@ import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../server/s
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
-import { installationXWingFixture, installationXWingPublicKeyFixture, installationXWingSeedFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingFixture, installationXWingPublicKeyFixture, installationXWingSeedFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 // Register the native process boundary before the daemon imports its launcher.
@@ -268,7 +269,6 @@ import { verifyExternalActionMachineRpcExecution } from '../../../../server/sour
 import { registerManagedActivityRpcHandlers } from '@/api/machine/rpcHandlers.managedActivity';
 import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, ManagedIntentResultSchema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -312,14 +312,14 @@ const connectAppToHome = (runtimeOrigin: string) => expect(publishActiveServerRu
  */
 const part: unknown = Reflect.get(globalThis, 'managedCatalogPart');
 
-async function installResourceController(installationId: string, keys: tweetnacl.SignKeyPair) {
+async function installResourceController(installationId: string, keys: ReturnType<typeof installationKeyPairFixture>) {
   const identityPath = configuration.installationIdentityFile;
   assertTestHomePath(identityPath);
   await writeFile(identityPath, JSON.stringify({
     version: 1,
     installationId,
     createdAt: 1,
-    publicKey: encodeBase64(keys.publicKey, 'base64url'),
+    publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
     privateKey: encodeBase64(keys.secretKey, 'base64url'),
     xWingSeed: encodeBase64(installationXWingSeedFixture(keys.publicKey), 'base64url'),
   }), { mode: 0o600, flag: 'wx' });
@@ -672,15 +672,15 @@ describe('managed catalog original Account transport', () => {
       }),
     });
     const installationXWingPublicKey = Uint8Array.from(Buffer.from(
-      await readInstallationXWingPublicKey({ installationId, publicKey: encodeBase64(software.pair.publicKey, 'base64url') }), 'base64url'));
+      await readInstallationXWingPublicKey({ installationId, publicKey: encodeBase64(software.pair.ed25519PublicKey, 'base64url') }), 'base64url'));
     await db.machine.create({ data: { id: machineId, accountId: machineCustodian.id, installationId,
       ...(installedSignInId ? { signInId: installedSignInId } : {}),
       installationXWingPublicKey,
       // The Account confirmed this computer's key when it was added.
       ...(mode === 'e2ee' ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({
         contentRoot: machineCustodian.id === author.id ? authorContentRoot : recipientContentRoot, randomBytes: tweetnacl.randomBytes,
-        target: { homeId, accountId: machineCustodian.id, machineId, installationId, installationPublicKey: software.pair.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),
-      installationPublicKey: software.pair.publicKey, metadata: software.readHomeMachine().metadata,
+        target: { homeId, accountId: machineCustodian.id, machineId, installationId, installationMlDsa65PublicKey: software.pair.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),
+      installationPublicKey: software.pair.ed25519PublicKey, installationMlDsa65PublicKey: software.pair.publicKey, metadata: software.readHomeMachine().metadata,
       dataEncryptionKey: Buffer.from(software.readHomeMachine().dataEncryptionKey!, 'base64'),
       metadataVersion: 1, active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
@@ -695,7 +695,7 @@ describe('managed catalog original Account transport', () => {
         ]);
         const upgradeRequest = {
           v: 1 as const, homeId, accountId: machineCustodian.id, machineId, installationId,
-          installationEd25519Pk: Buffer.from(software.pair.publicKey).toString('base64url'),
+          installationEd25519Pk: Buffer.from(software.pair.ed25519PublicKey).toString('base64url'),
           signInId: installedSignInId, xwingPk: Buffer.from(installationXWingPublicKey).toString('base64url'),
         };
         const acknowledgement = {
@@ -3040,12 +3040,12 @@ describe('managed catalog original Account transport', () => {
   it('admits original Account Browser UI controls and keeps agent, MCP and own-UI confirmation custody', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(61));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(61));
     const machineId = 'browser-ui-machine';
     const installationId = 'browser-ui-installation';
     const serverUrl = 'https://browser-ui-home.example';
     await db.machine.create({ data: { id: machineId, accountId: account.id, installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), metadata: encodePlainMachineStoredContent({}),
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), metadata: encodePlainMachineStoredContent({}),
       dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), metadataVersion: 1, active: true,
       lastActiveAt: new Date(), operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       operationProtocolCapabilitiesRevision: 1 } });
@@ -3245,11 +3245,11 @@ describe('managed catalog original Account transport', () => {
       ...(signing && publicKey ? { publicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: publicKey,
         contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: publicKey }) } : {}) } });
     const homeId = await getOrCreateServerIdentityId();
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(31));
     const target = { serverId: configuration.activeServerId, machineId: `logs-account-machine-${scenario}` };
     const installationId = `logs-account-installation-${scenario}`;
     await db.machine.create({ data: { id: target.machineId, accountId: account.id, installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), metadata: mode === 'plain' ? encodePlainMachineStoredContent({}) : 'opaque',
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), metadata: mode === 'plain' ? encodePlainMachineStoredContent({}) : 'opaque',
       dataEncryptionKey: mode === 'plain' ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : null, metadataVersion: 1, active: true,
       lastActiveAt: new Date(), operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       operationProtocolCapabilitiesRevision: 1 } });
@@ -3613,11 +3613,11 @@ describe('managed catalog original Account transport', () => {
       ...(mode === 'e2ee' ? { publicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: publicKey,
         contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: publicKey }) } : {}) } });
     const homeId = await getOrCreateServerIdentityId();
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(83));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(83));
     const installationId = `database-resource-${mode}-installation`;
     const target = { serverId: configuration.activeServerId, machineId: `database-resource-${mode}` };
     await db.machine.create({ data: { id: target.machineId, accountId: account.id, installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), metadata: mode === 'plain' ? encodePlainMachineStoredContent({}) : 'opaque',
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), metadata: mode === 'plain' ? encodePlainMachineStoredContent({}) : 'opaque',
       dataEncryptionKey: mode === 'plain' ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') : null,
       metadataVersion: 1, active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
@@ -3791,11 +3791,11 @@ describe('managed catalog original Account transport', () => {
     const publish = async (owner: typeof guest, receiver = false) => {
       const id = crypto.randomUUID();
       const installationId = crypto.randomUUID();
-      const keys = tweetnacl.sign.keyPair();
+      const keys = installationKeyPairFixture();
       const dataKey = tweetnacl.randomBytes(32);
       const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
         recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes });
-      await db.machine.create({ data: { id, accountId: owner.id, installationId, installationPublicKey: keys.publicKey,
+      await db.machine.create({ data: { id, accountId: owner.id, installationId, installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey,
         installationXWingPublicKey: receiver ? await installResourceController(installationId, keys) : installationXWingPublicKeyFixture(keys.publicKey),
         metadata: encodeBase64(encrypt(dataKey, 'dataKey', { host: id, platform: 'linux' })),
         dataEncryptionKey: ownerEnvelope,
@@ -3965,14 +3965,14 @@ describe('managed catalog original Account transport', () => {
     await Promise.all([mkdir(directory), mkdir(reported)]);
     await Promise.all([writeFile(join(directory, 'result.txt'), 'guest file'), writeFile(join(reported, 'result.txt'), 'owner file')]);
     onTestFinished(() => rm(root, { force: true, recursive: true }));
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machineId = crypto.randomUUID();
     const installationId = crypto.randomUUID();
     const target = { kind: 'machine' as const, machineId };
     const source = { machineId, installationId };
     const sessionId = crypto.randomUUID();
     const ownerSessionId = crypto.randomUUID();
-    await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, installationPublicKey: keys.publicKey,
+    await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey,
       installationXWingPublicKey: await installResourceController(installationId, keys),
       active: true, lastActiveAt: new Date(), metadata: encodePlainMachineStoredContent({ host: 'Publication host', platform: 'linux',
         happyCliVersion: '0.3', homeDir: root, happyHomeDir: join(root, '.happier') }),
@@ -4129,7 +4129,7 @@ describe('managed catalog original Account transport', () => {
     const serverUrl = 'https://session-shell-home.example';
     const cwd = await mkdtemp(join(tmpdir(), 'session-shell-'));
     onTestFinished(() => rm(cwd, { force: true, recursive: true }));
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const machineId = crypto.randomUUID();
     const installationId = crypto.randomUUID();
     const machineKey = tweetnacl.randomBytes(32);
@@ -4138,7 +4138,7 @@ describe('managed catalog original Account transport', () => {
     const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
       recipientPublicKey: owner.content.publicKey, randomBytes: tweetnacl.randomBytes });
     const { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } = await import('@/api/apiMachine');
-    await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, installationPublicKey: keys.publicKey,
+    await db.machine.create({ data: { id: machineId, accountId: owner.id, installationId, installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey,
       installationXWingPublicKey: await installResourceController(installationId, keys), active: true, lastActiveAt: new Date(),
       metadata: encodeBase64(encrypt(machineKey, 'dataKey', { host: 'Session host', platform: 'linux', homeDir: cwd })),
       dataEncryptionKey: ownerEnvelope,
@@ -4400,7 +4400,7 @@ describe('managed catalog original Account transport', () => {
         contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: ownerSigning.secretKey, contentPublicKey: ownerPublicKey }) } : {}) } });
     await makeShareEligibleForTest(owner.id, requester.id);
     const homeId = await getOrCreateServerIdentityId();
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(73));
     const installationId = `shared-inventory-${mode}-installation`;
     const target = { serverId: configuration.activeServerId, machineId: `shared-inventory-${mode}` };
     const dataKey = tweetnacl.randomBytes(32);
@@ -4409,7 +4409,7 @@ describe('managed catalog original Account transport', () => {
     const publishedMetadata = { host: 'Shared inventory host', platform: 'linux', happyCliVersion: 'test',
       homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' };
     await db.machine.create({ data: { id: target.machineId, accountId: owner.id, installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), dataEncryptionKey: ownerEnvelope,
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(installationId, installation), dataEncryptionKey: ownerEnvelope,
       metadata: mode === 'plain' ? encodePlainMachineStoredContent(publishedMetadata) : encodeBase64(encrypt(dataKey, 'dataKey', publishedMetadata)),
       metadataVersion: 1, active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
@@ -4682,9 +4682,9 @@ describe('managed catalog original Account transport', () => {
       contentPublicKey: publicKey, contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: publicKey }) } });
     const homeId = await getOrCreateServerIdentityId();
     const controller = { machineId: `fx18-${kind}-controller`, installationId: `fx18-${kind}-installation` };
-    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(22));
     await db.machine.create({ data: { id: controller.machineId, accountId: account.id, installationId: controller.installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(controller.installationId, installation), metadata: encodeBase64(encrypt(secret, 'legacy', { platform: 'linux', arch: 'x64' })), metadataVersion: 1,
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(controller.installationId, installation), metadata: encodeBase64(encrypt(secret, 'legacy', { platform: 'linux', arch: 'x64' })), metadataVersion: 1,
       active: true, lastActiveAt: new Date(), operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
     const token = await createAccountTokenForTests(account.id, { kind,
       authority: kind === 'account' ? 'present_user' : 'account_automation' });
@@ -4956,8 +4956,8 @@ describe('managed catalog original Account transport', () => {
     const installedXWingPublicKey = Buffer.from(await readInstallationXWingPublicKey(identity, identityPath), 'base64url');
     const controller = { machineId: `deferred-controller-${mode}-${credentialKind}-${intent}`,
       installationId: identity.installationId };
-    const installation = tweetnacl.sign.keyPair.fromSecretKey(Buffer.from(identity.privateKey, 'base64url'));
-    const guestInstallation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture(Buffer.from(identity.privateKey, 'base64url').slice(0, 32));
+    const guestInstallation = installationKeyPairFixture();
     const guestId = `deferred-guest-${mode}-${credentialKind}-${intent}`;
     const guestInstallationId = `${guestId}-installation`;
     const nativeObservation: ProviderObservationV1 = { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' };
@@ -4989,16 +4989,16 @@ describe('managed catalog original Account transport', () => {
           dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes }) };
     };
     await db.machine.create({ data: { id: controller.machineId, accountId: account.id, installationId: controller.installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: installedXWingPublicKey, active: true, lastActiveAt: new Date(), ...machineContent(installation.publicKey),
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: installedXWingPublicKey, active: true, lastActiveAt: new Date(), ...machineContent(installation.publicKey),
       // The Account confirmed this computer's key when it was added.
       ...(mode === 'e2ee' ? { installationKeySelfBindingV1: Uint8Array.from(Buffer.from(sealMachineInstallationKeySelfBindingV1({
         contentRoot: accountContentRoot, randomBytes: tweetnacl.randomBytes, target: { homeId, accountId: account.id, machineId: controller.machineId,
-          installationId: controller.installationId, installationPublicKey: installation.publicKey,
+          installationId: controller.installationId, installationMlDsa65PublicKey: installation.publicKey,
           installationXWingPublicKey: installedXWingPublicKey } }), 'base64')) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1) } });
     await db.machine.create({ data: { id: guestId, accountId: account.id, installationId: guestInstallationId,
-      installationPublicKey: guestInstallation.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(guestInstallation.publicKey), active: true, lastActiveAt: new Date(),
+      installationPublicKey: guestInstallation.ed25519PublicKey, installationMlDsa65PublicKey: guestInstallation.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(guestInstallation.publicKey), active: true, lastActiveAt: new Date(),
       ...machineContent(guestInstallation.publicKey) } });
     await db.pluginMachineMaterialization.create({ data: { accountId: account.id, serverIdentityId: homeId,
       machineId: controller.machineId, materializationId: controller.installationId, pluginId: manifest.id,
@@ -5328,7 +5328,7 @@ describe('managed catalog original Account transport', () => {
     await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: owner.id, role: 'admin' },
       { teamId: team.id, accountId: member.id, role: 'member' }] });
     const homeId = await getOrCreateServerIdentityId();
-    const installation = tweetnacl.sign.keyPair();
+    const installation = installationKeyPairFixture();
     const fixtureId = `${credentialKind}-${memberMode}-${identityKind}-${requireChildReview ? 'require' : 'default'}-${teamManage ? 'delegated-manage' : 'delegated'}`;
     const controller = { machineId: `named-preset-controller-${fixtureId}`, installationId: `named-preset-installation-${fixtureId}` };
     const nativeLaunches: unknown[] = [];
@@ -5346,7 +5346,7 @@ describe('managed catalog original Account transport', () => {
     await db.accountPluginIntent.create({ data: { accountId: owner.id, pluginId: manifest.id,
       desiredVersion: manifest.version, enabled: true, writableCollections: [] } });
     await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, installationId: controller.installationId,
-      installationPublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(controller.installationId, installation), metadata: encodePlainMachineStoredContent({}),
+      installationPublicKey: installation.ed25519PublicKey, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey: await installResourceController(controller.installationId, installation), metadata: encodePlainMachineStoredContent({}),
       dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1) } });

@@ -182,7 +182,7 @@ export function prepareRuntimeLinkCollectorPinHeaderV1(input: Parameters<typeof 
   const recipient = sharedCollector ? null : readOwnMachineRecipientV1(input);
   const installationId = recipient?.installationId ?? machine.installationId;
   const fingerprints = sharedCollector ?? (recipient && computeMachineInstallationKeyFingerprintsV1({
-    installationPublicKey: decodeBase64(recipient.installationPublicKey, 'base64url'),
+    installationMlDsa65PublicKey: decodeBase64(recipient.installationMlDsa65PublicKey, 'base64url'),
     installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url') }));
   if (!installationId || !fingerprints) return undefined;
   const { installationKeyFingerprint, installationXWingKeyFingerprint } = fingerprints;

@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import axios, { AxiosHeaders } from 'axios';
@@ -13,7 +15,7 @@ import { logger } from '@/ui/logger';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { encodeStoredCredentials } from '@/persistence';
@@ -167,7 +169,7 @@ it.each(['explicit_stop', 'lifecycle_control'] as const)('settles one requester 
     for (const signature of nativeSignatures) expect(verifyExternalActionMachineRequestV1({
       authorizationToken: root.token, effectActionId: 'session.stop', target,
       installationId: h.f.installation.installationId, requestId, method: 'GET',
-      path: `/v2/sessions/${h.sessionId}`, signature, publicKey: h.f.installation.publicKey })).toBe(true);
+      path: `/v2/sessions/${h.sessionId}`, signature, publicKey: readInstallationMlDsa65PublicKey(h.f.installation) })).toBe(true);
     const hold = readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
       credentials, accountEncryptionMode: 'plain', rawSession: raw }));
     if (stopIntent === 'explicit_stop') expect(hold).toMatchObject({ requestId });

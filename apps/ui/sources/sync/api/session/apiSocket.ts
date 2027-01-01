@@ -400,7 +400,7 @@ export type BoundMachineRpcContent =
     | Readonly<{
         kind: 'ready';
         installationId: string | null;
-        installationPublicKey: string | null;
+        installationMlDsa65PublicKey: string | null;
         /** Read-admission sharing key parts: generation, mode and projected envelope identity. */
         bindingKey: readonly unknown[];
         readScope: readonly object[];
@@ -1056,7 +1056,7 @@ class ApiSocket {
         const shared = {
             kind: 'ready' as const,
             installationId: machine.installationId ?? null,
-            installationPublicKey: machine.installationPublicKey ?? null,
+            installationMlDsa65PublicKey: machine.installationMlDsa65PublicKey ?? null,
             bindingKey: [config.generation, projected.usePlaintextParams ? 'plain' : 'e2ee',
                 machine.dataEncryptionKey ?? null, machine.keyBasis?.dataEncryptionKey ?? null],
             readScope: [controller, projected.capturedEncryption?.getMachineEncryptionContext(machineId) ?? machine],

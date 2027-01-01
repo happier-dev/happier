@@ -1,3 +1,6 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import tweetnacl from 'tweetnacl';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns';
@@ -9,7 +12,6 @@ import type { LookupFunction } from 'node:net';
 import { Readable } from 'node:stream';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import Fastify, { type FastifyInstance } from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici/index.js';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { describe, expect, it, vi } from 'vitest';
@@ -25,7 +27,6 @@ import { BROKER_OAUTH_CALLBACK_PATH_V1 } from '@happier-dev/protocol/broker/brok
 import { CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1 } from '@happier-dev/protocol/connect/oauthAuthorizationResponse';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -373,7 +374,7 @@ describe('a Broker-made computer\'s first start', () => {
                     funding, maxLeaseSeconds, setupDigest: digestPrivateProvisionBrokerSetupV1(material.scopedPreset!), issuedAt: scheduledAt - 1000,
                     armingDelegation: delegation, envelope: { keyId: 'broker-wrap', ciphertext: 'AA' } };
                 let identity = await readOrCreateInstallationIdentity();
-                const guestInstallation = async () => ({ installationId: identity.installationId, installationEd25519Pk: identity.publicKey,
+                const guestInstallation = async () => ({ installationId: identity.installationId, installationMlDsa65Pk: encodeBase64(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(identity.privateKey, 'base64url')), 'base64url'),
                     installationXWingPk: await readInstallationXWingPublicKey(identity) });
                 let installation = await guestInstallation();
                 const guestMachineId = () => deriveManagedRestrictedMachineIdV1({ homeId, accountId, managedId, installationId: installation.installationId });
@@ -497,7 +498,7 @@ describe('a Broker-made computer\'s first start', () => {
                                     autoConnect: false, reconnection: false, timeout: 5_000,
                                     auth: {
                                         ...buildMachineScopedSocketAuth({ token: credentials.token, machineId: enrolled,
-                                            installationId: identity.installationId, installationPublicKey: identity.publicKey, installationProof }),
+                                            installationId: identity.installationId, installationProof }),
                                         ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
                                     },
                                 });
@@ -2164,7 +2165,7 @@ describe('a Broker-made computer\'s first start', () => {
                     } else {
                         vi.unstubAllGlobals();
                         const enrollment = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId, nativeResource,
-                            installationPublicKey: decodeBase64(identity.publicKey, 'base64url'), privateProvision: { arm, scheduledFor: scheduledAt, receipt } }));
+                            installationMlDsa65PublicKey: deriveMachineInstallationMlDsa65PublicKey(decodeBase64(identity.privateKey, 'base64url')), privateProvision: { arm, scheduledFor: scheduledAt, receipt } }));
                         if (!enrollment.nativeRegistration || enrollment.nativeRegistrationIntentRevision === undefined) {
                             throw new Error('Expected Home enrollment from the due worker');
                         }

@@ -1,3 +1,6 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { createDeferred } from '@/testkit/createDeferred';
 import { createActionExecuteFailureError, isActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
@@ -25,7 +28,7 @@ import { PluginWebhookDeliveryWakeReadResultV1Schema } from "@happier-dev/protoc
 import type { ManagedControllerIntentReportV1 } from "@happier-dev/protocol/machines/managed/actionsV1";
 import { ProviderObservationV1Schema } from "@happier-dev/protocol/machines/managed/providerFactsV1";
 import {
-    createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
+    encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
 } from "@happier-dev/protocol/machines/managed/managedPolicyV1";
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
@@ -213,7 +216,7 @@ function createSignedPublisherHeader(params: Readonly<{
 }>): string {
     const proof = {
         v: 1 as const,
-        alg: "ed25519-machine-installation-v1" as const,
+        alg: "ml-dsa-65-machine-installation-v1" as const,
         machineId: MACHINE_ID,
         installationId: MACHINE_INSTALLATION_ID,
         issuedAt: Date.now(),
@@ -224,7 +227,7 @@ function createSignedPublisherHeader(params: Readonly<{
             .update(stringifyPluginInstallationManifestCanonicalJsonV1(params.body))
             .digest("base64url"),
     };
-    const signature = tweetnacl.sign.detached(
+    const signature = signMachineInstallationMessage(
         createPluginInstallationManifestPublisherSigningInputV1({ proof }),
         params.keyPair.secretKey,
     );
@@ -785,7 +788,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         it(`persists one ${provider} observation through Channels custody and rejoins a lost signed response`, async () => {
             const scenario = await loadScenario(provider);
             const release = pluginReleaseFacts(scenario);
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             await db.account.create({ data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" } });
             await db.session.create({
                 data: { id: COMPOSED_SESSION_ID, accountId: ACCOUNT_ID, tag: "channels-provider-composed", metadata: "{}" },
@@ -799,7 +802,7 @@ describe("Channels first-party provider Automation Event composition", () => {
                     accountId: ACCOUNT_ID,
                     metadata: "{}",
                     installationId: MACHINE_INSTALLATION_ID,
-                    installationPublicKey: new Uint8Array(keyPair.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                     pluginMaterializationRevision: 1n,
                 },
             });
@@ -1323,7 +1326,7 @@ describe("Channels first-party provider Automation Event composition", () => {
         scenario: Pick<ProviderScenario, "manifest" | "pluginId">,
     ): Promise<tweetnacl.SignKeyPair> {
         const release = pluginReleaseFacts(scenario);
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await db.account.create({ data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" } });
         await db.session.create({
             data: { id: COMPOSED_SESSION_ID, accountId: ACCOUNT_ID, tag: "channels-provider-composed", metadata: "{}" },
@@ -1337,7 +1340,7 @@ describe("Channels first-party provider Automation Event composition", () => {
                 accountId: ACCOUNT_ID,
                 metadata: "{}",
                 installationId: MACHINE_INSTALLATION_ID,
-                installationPublicKey: new Uint8Array(keyPair.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
                 pluginMaterializationRevision: 1n,
             },
         });
@@ -2197,10 +2200,10 @@ describe("Channels first-party provider Automation Event composition", () => {
             operationProtocolCapabilitiesRevision: 1,
         } });
         const controller = { machineId: "wake-controller", installationId: "wake-controller-installation" };
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         await db.machine.create({ data: {
             id: controller.machineId, installationId: controller.installationId, accountId: ACCOUNT_ID, metadata: "{}",
-            installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
         } });
         const stopped = { observedAt: Date.now(), availability: "present", power: "stopped", storage: "retained" };
         const cloudResource = { serverId: 41, owned: { volumeIds: [], primaryIpIds: [] } };

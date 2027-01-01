@@ -2,7 +2,8 @@ import { visitorExperimentRoundsV1 } from '@happier-dev/protocol/workflows/built
 import { literal } from '@happier-dev/protocol/workflows/builtins/definitionParts';
 import { buildWorkflowActionContext } from '../../../../cli/src/daemon/workflows/workflowActionContext';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
-import { installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPageEditorRecordTransport } from '../../../../ui/sources/sync/domains/browser/pageEdits/recordTransport';
 import { deploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { randomUUID } from 'node:crypto';
@@ -20,7 +21,6 @@ import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1, projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions';
-import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -258,13 +258,13 @@ describe('Prepare deployment wording', () => {
         const encryption = mode === 'e2ee'
             ? { type: 'dataKey' as const, machineKey, publicKey, contentRoot: deriveAccountContentRootV2(secret) } : null;
         const installed = guest ? await db.account.create({ data: { encryptionMode: 'plain' } }) : account;
-        const signing = tweetnacl.sign.keyPair();
+        const signing = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { accountId: installed.id, id: randomUUID(),
             metadata: guest || mode === 'plain' ? encodePlainMachineStoredContent({ host: 'Session host', platform: 'linux', happyCliVersion: 'test',
                 homeDir: '/home/host', happyHomeDir: '/home/host/.happier' }) : 'opaque',
             ...(guest || mode === 'plain' ? { dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') } : {}),
             active: true, lastActiveAt: new Date(), installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
-            installationId: randomUUID(), installationPublicKey: new Uint8Array(signing.publicKey),
+            installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(signing.publicKey),
         } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
             metadata: '{}', encryptionMode: mode } });
@@ -480,7 +480,7 @@ describe('Prepare deployment wording', () => {
                             })?.input).toEqual({ requestEnvelopeDigest: minted.binding.requestEnvelopeDigest, environmentId: selected.id, content: revision });
                         }
                         installationBoundary.current = { version: 1, installationId, createdAt: 1,
-                            publicKey: Buffer.from(signing.publicKey).toString('base64url'),
+                            publicKey: Buffer.from(signing.secretKey.slice(32)).toString('base64url'),
                             privateKey: Buffer.from(signing.secretKey).toString('base64url') };
                         const verify = (proof: Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0]) =>
                             verifyExternalActionExecutionAuthorizationCurrent({ ...proof, installationId,

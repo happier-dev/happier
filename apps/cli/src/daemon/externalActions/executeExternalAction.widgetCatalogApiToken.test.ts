@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
@@ -49,7 +49,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 function setupReceiver() {
   const app = fastify();
   const restore = installAxiosFastifyAdapter({ app, origin: home });
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(43));
   const credentials = { token: jwt(owner), encryption: null };
   const { projection } = createCounterWidgetFixture();
   const projectionReads: Array<Readonly<{ machineId: string; localActionContext?: RpcLocalActionContext }>> = [];

@@ -1,8 +1,7 @@
-import { installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { Server } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -57,13 +56,13 @@ describe('SQLite Machine access projection → UI requester Account delivery', (
         const owner = await db.account.create({ data: { encryptionMode: 'plain', name: 'Alice', firstName: 'Alice' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain', name: 'Bob', firstName: 'Bob' } });
         expect(requester.id).not.toBe(owner.id);
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, active: true,
             metadata: encodePlainMachineStoredContent({ host: 'alice-workstation', platform: 'linux', happyCliVersion: '0.3.0',
                 homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' }),
             daemonState: encodePlainMachineStoredContent({ status: 'running' }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), installationId: randomUUID(),
-            installationPublicKey: installation.publicKey,
+            installationMlDsa65PublicKey: installation.publicKey,
             installationXWingPublicKey: installationXWingPublicKeyFixture(installation.publicKey) } });
         await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'view' }));

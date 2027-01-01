@@ -38,7 +38,7 @@ export async function assertSetupSettlement(fixture: TeamSetupFFixture, actor: A
     const api = await ApiClient.create(actor.credentials);
     await waitFor(async () => {
       const executor = await api.getMachine(machine.target.machineId);
-      return Boolean(executor && (executor.encryptionMode !== 'e2ee' || executor.metadata?.installationPublicKey));
+      return Boolean(executor && (executor.encryptionMode !== 'e2ee' || executor.metadata?.installationKeyFingerprint));
     }, { failFast: true, context: 'Setup executor publishes its operation-read installation key' });
   });
   const observe = async (operationId: string) => {

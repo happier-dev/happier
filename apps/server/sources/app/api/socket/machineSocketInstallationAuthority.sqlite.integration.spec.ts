@@ -1,18 +1,17 @@
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHash, randomUUID } from "node:crypto";
 import { io } from "socket.io-client";
 import { createReleasedTokenGenerator } from "../../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit";
-import tweetnacl from "tweetnacl";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     decodeBase64,
-    encodeBase64,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1,
-    signMachineInstallationProof,
 } from "@happier-dev/protocol";
 import { ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/refreshCredential";
 import { buildMachineScopedSocketAuth } from "@happier-dev/protocol/machines/ownership/daemonOwnership";
@@ -41,17 +40,17 @@ async function createPredecessorSocketMachine(accountId?: string, encryptionMode
     const ownerId = accountId ?? (await db.account.create({ data: { encryptionMode } })).id;
     const issuer = await createReleasedTokenGenerator({ service: "handy", seed: authSeed });
     const token = await issuer.new({ user: ownerId, extras: { session: randomUUID() } });
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId: ownerId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: randomUUID(), accountId: ownerId, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
+        installationPublicKey: new Uint8Array(keys.ed25519PublicKey),
         installationKeyIsPredecessor: true, metadata: "opaque-predecessor-metadata", active: false,
         ...(encryptionMode === "plain" ? { metadata: encodePlainMachineStoredContent({ host: "retained" }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")) } : {}),
     } });
     const machineAuth = buildMachineScopedSocketAuth({
         token, machineId: machine.id, installationId,
-        installationPublicKey: encodeBase64(keys.publicKey, "base64url"),
         installationProof: signMachineInstallationProof({
             privateKey: keys.secretKey, payload: { version: 1, accountId: ownerId, machineId: machine.id, installationId },
         }),
@@ -65,16 +64,15 @@ async function createSocketMachine(owner?: { accountId: string; token: string })
     const machineToken = await auth.createToken(accountId, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
     const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
     if (!signInId) throw new Error("Missing test Machine sign-in");
-    const keys = tweetnacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId, signInId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: randomUUID(), accountId, signInId, installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent(PUBLISHED_METADATA),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
     } });
     const machineAuth = buildMachineScopedSocketAuth({
         token: machineToken, machineId: machine.id, installationId,
-        installationPublicKey: encodeBase64(keys.publicKey, "base64url"),
         installationProof: signMachineInstallationProof({
             privateKey: keys.secretKey, payload: { version: 1, accountId, machineId: machine.id, installationId },
         }),
@@ -272,6 +270,10 @@ describe("Machine installation authority through the Home socket", () => {
         await expect(connect({ ...subject.machineAuth, installationProof: undefined })).rejects.toMatchObject({
             data: { error: "invalid-machine" },
         });
+        // A computer that has not registered its ML-DSA-65 key yet stays outside until it has.
+        const waiting = await createSocketMachine();
+        await db.machine.update({ where: { id: waiting.machineId }, data: { installationMlDsa65PublicKey: null } });
+        await expect(connect(waiting.machineAuth)).rejects.toMatchObject({ data: { error: "invalid-machine" } });
         const browser = await connect({ token: subject.token, clientType: "user-scoped" });
         expect(await retireBrokerOperation(browser, broker.request)).toEqual({ ok: false, reasonCode: "resource_forbidden" });
 

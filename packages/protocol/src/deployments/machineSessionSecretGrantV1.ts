@@ -5,7 +5,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema,
+import { MachineInstallationStoredBindingSchema, MachineInstallationProofV1Schema, MachineInstallationMlDsa65PublicKeySchema,
     MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
 import { MachineAccessClassV1Schema } from '../machines/machineAccessV1.js';
 import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantAccessV1.js';
@@ -280,7 +280,7 @@ export type SessionSecretGrantResultV1 = z.infer<typeof SessionSecretGrantResult
 const sessionGrantInstallationSchema = lazyZodSchema(() => z.strictObject({
     installationId: id,
     accessClass: MachineAccessClassV1Schema,
-    installationPublicKey: MachineInstallationPublicKeySchema,
+    installationMlDsa65PublicKey: MachineInstallationMlDsa65PublicKeySchema,
     installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     installationBinding: z.optional(MachineInstallationStoredBindingSchema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),

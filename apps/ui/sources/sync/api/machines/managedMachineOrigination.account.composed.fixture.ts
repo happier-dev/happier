@@ -23,7 +23,6 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import nacl from 'tweetnacl';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -323,15 +322,14 @@ it.each(selectedCases)('%s host carries the designed Create/Send review through 
             expect(input).toMatchObject({ machineId: 'joined', policy: { active: ['sessions'] } });
             return { status: 'applied', policy: { active: ['sessions'] }, metadataVersion: 1 };
         } });
-    const guestKeys = nacl.sign.keyPair.fromSecretKey(guestRoles.installationPrivateKey);
-    const guestInstallation = installationRecipientAnswerFixture(guestKeys, guestRoles.machine.installationId!);
+    const guestInstallation = installationRecipientAnswerFixture({ secretKey: guestRoles.installationPrivateKey }, guestRoles.machine.installationId!);
     const guestContentRoot = e2eeAccount && !keylessE2ee
         ? resolveAccountScopedCryptoMaterialFromCredentials(e2eeCredentials, true, true).contentRoot : undefined;
     const guest = { ...guestRoles.machine, installationXWingPublicKey: guestInstallation.installationXWingPublicKey,
         ...(guestContentRoot ? { accessClass: 'full' as const,
             installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot: guestContentRoot, randomBytes: getRandomBytes,
                 target: { homeId, accountId, machineId: guestRoles.machine.id, installationId: guestInstallation.installationId,
-                    installationPublicKey: guestKeys.publicKey,
+                    installationMlDsa65PublicKey: decodeBase64(guestInstallation.installationMlDsa65PublicKey, 'base64url'),
                     installationXWingPublicKey: decodeBase64(guestInstallation.installationXWingPublicKey, 'base64url') } }),
         } : {}) };
     const guestSessions = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: homeId,

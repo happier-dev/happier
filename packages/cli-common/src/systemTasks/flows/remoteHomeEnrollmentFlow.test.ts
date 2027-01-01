@@ -372,7 +372,7 @@ describe('runRemoteHomeEnrollmentFlow', () => {
         supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'native-home-profile',
         hostedManagedPairing: {
           installationBindingCandidate: { v: 1, machineId, installationId, supportsRestrictedMachine: true,
-            installationEd25519Pk: generateKeyPairSync('ed25519').publicKey.export({ format: 'jwk' }).x,
+            installationMlDsa65Pk: Buffer.alloc(1952, 7).toString('base64url'),
             installationXWingPk: Buffer.from(xWing.publicKey).toString('base64url'), tag: PAIRING_SECRET },
           claimSecretHash: PAIRING_SECRET,
         },

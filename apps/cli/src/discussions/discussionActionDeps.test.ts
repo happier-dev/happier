@@ -39,7 +39,8 @@ import {
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
   type ExternalActionExecutionAuthorizationV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
@@ -784,7 +785,7 @@ describe('Home Discussion resource transport', () => {
     const target = { kind: 'session' as const, sessionId: 'agent-session' };
     const caller = { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 0 };
     const deps = action({ postAgentMessage: publish, serverIdentityId: 'server-1',
-      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation-1' });
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey, externalActionMachineInstallationId: 'installation-1' });
     const input = actionId === 'discussion.create'
       ? { ...createInput, attachmentSources, firstMessage: { ...createInput.firstMessage, content: attached } }
       : { discussionId, localId: 'message-1', content: attached, attachmentSources,
@@ -1452,7 +1453,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each(['session.status.get', 'session.targets.resolve'] as const)('signs selector participant and uncached feature reads with the original SessionTarget root (%s)', async rootActionId => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization = { v: 1, token: 'selector-proof', binding: {
       serverIdentityId: 'server-1', accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1',
@@ -1492,7 +1493,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it('uses the signed candidate root for an uncached feature read as well as its directory request', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const authorization = { v: 1, token: 'candidate-proof', binding: {
       serverIdentityId: 'server-1', accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1',
@@ -2735,7 +2736,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it.each([false, true])('uses the admitted execution proof and preserves a Home refusal (%s)', async refused => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'executor-session' };
     const authorization = {
       v: 1, token: 'execution-proof', binding: {
@@ -2771,7 +2772,7 @@ describe('Home Discussion resource transport', () => {
   });
 
   it('sends a Doc comment signed for somebody else without opening the Doc as this computer\'s owner', async () => {
-    const keyPair = tweetnacl.sign.keyPair();
+    const keyPair = installationKeyPairFixture();
     const target = { kind: 'session' as const, sessionId: 'executor-session' };
     const authorization = { v: 1, token: 'execution-proof', binding: {
       serverIdentityId: 'server-1', accountId: 'requester', principalId: 'principal-1', credentialId: 'credential-1',

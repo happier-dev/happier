@@ -1,3 +1,6 @@
+import { machineRegistrationKeys } from "../../testkit/machineRegistrationKeys.testkit";
+import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationProof";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from "node:crypto";
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { projectExternalActionMachineRuntimeDemandV1 } from "@happier-dev/protocol/actions/actionSpecs";
@@ -11,7 +14,6 @@ import { encodeBase64 as encodeProtocolBase64 } from "@happier-dev/protocol/cryp
 import { MachineAccessRecipientCensusResponseV1Schema, MachineRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
 import { updateMachineOwnerShareStatementV1 } from "@happier-dev/protocol/machines/machineOwnerShareStatementV1";
 import { prepareMachineDataKeyEnvelopesV1 } from "@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
@@ -166,7 +168,7 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         const machineToken = await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user", signIn: "new" });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machineKey = tweetnacl.randomBytes(32);
         const installationXWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const installationXWingPublicKey = encodeProtocolBase64(installationXWing.publicKey, "base64url");
@@ -175,10 +177,10 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
             id: machineId, installationId, contentPublicKeyFingerprint,
             contentPublicKey: encodeBase64(identity.binding.contentPublicKey),
             contentPublicKeySig: encodeBase64(identity.binding.contentPublicKeySig),
-            installationPublicKey: encodeProtocolBase64(installation.publicKey, "base64url"),
+            ...machineRegistrationKeys(installation),
             installationXWingPublicKey,
             installationProof: signMachineInstallationProof({
-                payload: { version: 1, accountId, machineId, installationId, contentPublicKeyFingerprint, installationXWingPublicKey },
+                payload: { version: 1, ...machineRegistrationKeys(installation), accountId, machineId, installationId, contentPublicKeyFingerprint, installationXWingPublicKey },
                 privateKey: installation.secretKey,
             }),
             metadata: encodeBase64(new Uint8Array(encrypt(machineKey, "dataKey", {
@@ -192,7 +194,6 @@ it.each(["free", "paid"] as const)("company sign-in through Team departure and r
         }), "pair computer").machine as { id: string };
         const daemonSocket = await openSocket({
             token: machineToken, clientType: "machine-scoped", machineId: registeredMachine.id, installationId,
-            installationPublicKey: encodeProtocolBase64(installation.publicKey, "base64url"),
             installationProof: signMachineInstallationProof({
                 payload: { version: 1, accountId, machineId: registeredMachine.id, installationId },
                 privateKey: installation.secretKey,

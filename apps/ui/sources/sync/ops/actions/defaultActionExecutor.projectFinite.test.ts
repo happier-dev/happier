@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +31,6 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { act } from 'react-test-renderer';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1,
@@ -108,7 +107,7 @@ function omitRunnerClaim<T extends { runnerClaim?: unknown }>(row: T): Omit<T, '
 }
 /** The key each of the person's own computers published at its installation. */
 function ownInstallation(machineId: string) {
-    return tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(machineId === 'source' ? 11 : 12));
+    return installationKeyPairFixture(new Uint8Array(32).fill(machineId === 'source' ? 11 : 12));
 }
 function answerOwnMachineActions(homeId: string, accountId: string, serverIdentityId = 'srv_finite_requester',
     machineIds: readonly string[] = ['source', 'selected-worker']): void {
@@ -119,7 +118,7 @@ function answerOwnMachineActions(homeId: string, accountId: string, serverIdenti
         id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
         installationId: `${id}-installation`, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
         access: { custodian: { accountId, displayName: accountId }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-    })), installationPublicKey: encodeBase64(ownInstallation(id).publicKey) }));
+    })), installationMlDsa65PublicKey: encodeBase64(ownInstallation(id).publicKey, 'base64url') }));
     homes.answer(homeId, '/v1/machines', { body: machines });
     for (const machine of machines) homes.answer(homeId, `GET /v1/machines/${machine.id}`, { body: { machine } });
     for (const actionId of ['projects.prepare', 'projects.script.run', 'projects.compute.exec', 'projects.inspect', 'projects.worker.status'] as const) {
@@ -250,9 +249,9 @@ describe('Project finite delivery through the default UI Action host', () => {
             const scope = { serverId, accountId: 'requester' };
             // This Team Machine belongs to another custodian. Preserve the real
             // private Account delivery path and replace only its Home HTTP replies.
-            const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+            const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
             const machine = { ...createPlainMachineRowFixture({ id: 'source', accountId: 'custodian' }),
-                installationPublicKey: encodeBase64(installation.publicKey) };
+                installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
             homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
             homes.answer(requesterHomeId, '/v1/actions/projects.open/execution-authorization', { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -815,14 +814,14 @@ describe('Project finite delivery through the default UI Action host', () => {
         } } } });
         // Own non-finite Open uses its incumbent RPC. Foreign custody is the
         // reachable Account HTTP path whose lost acknowledgement must not replay.
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const installationId = 'source-installation';
         const machine = { ...createPlainMachineRowFixture({ id: 'source', accountId: 'custodian' }), ...omitRunnerClaim(ExternalActionMachineBootstrapV1Schema.parse({
             id: 'source', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
             installationId,
             dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, runnerContentKeyBinding: null,
             access: { custodian: { accountId: 'custodian', displayName: 'Custodian' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
-        })), installationId, installationPublicKey: encodeBase64(installation.publicKey) };
+        })), installationId, installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url') };
         homes.answer(requesterHomeId, '/v1/machines', { body: [machine] });
         homes.answer(requesterHomeId, 'GET /v1/machines/source', { body: { machine } });
         homes.answer(requesterHomeId, '/v1/actions/projects.open/execution-authorization', { select: body => {
@@ -1312,25 +1311,25 @@ describe('Project finite delivery through the default UI Action host', () => {
         homes.answer(exactHome, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
             actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } },
         } } } });
-        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(3));
         const machineId = 'alice-project-machine';
         const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: guestOwned ? 'bob' : 'alice' }), kind: 'persistent', active: true, installationId: 'alice-project-installation',
-            installationPublicKey: encodeBase64(installation.publicKey), revokedAt: null, replacedByMachineId: null,
+            installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'), revokedAt: null, replacedByMachineId: null,
             dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian: guestOwned ? { accountId: 'bob', displayName: 'Bob' } : { accountId: 'alice', displayName: 'Alice' },
                 role: guestOwned ? 'manage' : 'use', resourceMode: 'plain', accessState: 'ready' } };
-        const controllerInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(5));
+        const controllerInstallation = installationKeyPairFixture(new Uint8Array(32).fill(5));
         const controller = { ...machine, id: 'carol-project-controller', installationId: 'carol-controller-installation',
-            installationPublicKey: encodeBase64(controllerInstallation.publicKey),
+            installationMlDsa65PublicKey: encodeBase64(controllerInstallation.publicKey, 'base64url'),
             access: { custodian: { accountId: 'carol', displayName: 'Carol' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
         homes.answer(exactHome, `/v1/machines/${machineId}`, { body: { machine } });
         // The controller is replaced once Home has minted the authorization naming it, so every later
         // discovery read (the census or the exact read by id, a532f4a1e0) sees the replacement. Home's one
         // admission names the controller; the App sends to that one and does not decide it again (1535ed8a3b1).
-        const replacementInstallation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(6));
+        const replacementInstallation = installationKeyPairFixture(new Uint8Array(32).fill(6));
         const currentController = () => controllerChanged && mintedEnvelope !== undefined
             ? { ...controller, installationId: 'replacement-controller-installation',
-                installationPublicKey: encodeBase64(replacementInstallation.publicKey) } : controller;
+                installationMlDsa65PublicKey: encodeBase64(replacementInstallation.publicKey, 'base64url') } : controller;
         homes.answer(exactHome, '/v1/machines', { select: () => ({ body: managedWake ? [machine, currentController()] : [machine] }) });
         if (managedWake) homes.answer(exactHome, `/v1/machines/${controller.id}`, { select: () => ({ body: { machine: currentController() } }) });
         foreignDisclosure.mockResolvedValue(false);

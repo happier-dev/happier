@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
-import tweetnacl from 'tweetnacl';
 import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { logger } from '@/ui/logger';
@@ -301,7 +301,7 @@ describe('plugin invocation ActionsService', () => {
                 input: parentInput, context, reviewAdmitted: true }).parent;
             const home = createAccountServerActionDeps({ token: 'installed-custodian', serverId, serverIdentityId,
                 serverHttpBaseUrl: origin, externalActionMachineInstallationId: installationId,
-                externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey });
+                externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey });
             const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), homeDomainAction: home.homeDomainAction,
                 actionAutomations: createEmptyActionAutomationPort(accountId) });
             const invoke = (runtimeAccountId: string) => createPluginInvocationActionsService({

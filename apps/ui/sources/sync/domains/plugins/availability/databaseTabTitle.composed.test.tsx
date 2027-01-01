@@ -1,3 +1,4 @@
+import { machineMetadataKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -323,9 +324,9 @@ async function serveDatabases(databases: readonly DatabaseDescriptorV1[], bundle
 }
 
 async function signIn(otherMachineOffline = false) {
-    const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
     await account.restore({ currentAccount: true, machines: [createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID,
-        installationPublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }),
+        installationMlDsa65PublicKey, active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }),
         ...(otherMachineOffline ? [createMachineFixture({ id: 'database-other-machine', installationId: 'other-installation',
             active: false, activeAt: 1 })] : [])],
         features: createRootLayoutFeaturesResponse({ features: {
@@ -344,11 +345,11 @@ async function signInBeforePairing() {
         materializationId: 'database-install', sourceClass: 'bundledFirstParty', portableRelease: false,
         enabled: true, trustState: 'trusted', observedAt: Date.now(), uiArtifacts: [],
     });
-    const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
     const { decodeBase64, encodeBase64 } = await import('@/encryption/base64');
-    const installationKey = decodeBase64(installationPublicKey);
-    const machine = createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationPublicKey,
-        metadata: createMachineMetadataFixture({ installationPublicKey: encodeBase64(installationKey, 'base64url') }),
+    const installationKey = decodeBase64(installationMlDsa65PublicKey, 'base64url');
+    const machine = createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationMlDsa65PublicKey,
+        metadata: createMachineMetadataFixture(machineMetadataKeysFixture(installationKey)),
         active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
     const secret = new Uint8Array(32).fill(93);
     let paired = false;
@@ -411,7 +412,7 @@ async function signInBeforePairing() {
             contentRoot: deriveAccountContentRootV2(secret),
             randomBytes: length => new Uint8Array(length).fill(93),
             target: { homeId: SERVER_IDENTITY, accountId: PAIRING_ACCOUNT_ID, machineId: MACHINE_ID, installationId: INSTALLATION_ID,
-                installationPublicKey: installationKey, installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url') },
+                installationMlDsa65PublicKey: installationKey, installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url') },
         });
         const plain = createPlainMachineRowFixture({ id: MACHINE_ID, accountId: PAIRING_ACCOUNT_ID, machine });
         const row = { ...plain, storageMode: 'e2ee' as const, dataEncryptionKey, installationXWingPublicKey, installationKeySelfBindingV1,
@@ -770,7 +771,7 @@ describe('a details tab of the Database rail', () => {
 async function signInBeforeSharing() {
     const installKey = await servedMachineActionRelayInstallationPublicKey();
     const machine = createPlainSharedMachineRowFixture({ id: MACHINE_ID, custodianAccountId: 'database-test-custodian',
-        machine: createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationPublicKey: installKey,
+        machine: createMachineFixture({ id: MACHINE_ID, installationId: INSTALLATION_ID, installationMlDsa65PublicKey: installKey,
             active: true, activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState }) });
     const { createPackageAssetArchiveV1, PluginReleaseFactsV1Schema } = await import('@happier-dev/protocol/plugins/availability');
     const bundled = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;

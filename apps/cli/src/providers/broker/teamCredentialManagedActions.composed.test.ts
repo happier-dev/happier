@@ -1,4 +1,4 @@
-import { installationXWingPublicKeyFixture, machineMetadataKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, machineMetadataKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { plainShare, plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -260,9 +260,8 @@ describe('two-Account Team provisioner managed entry point', () => {
     }
     const identity = installedHome ? await readOrCreateInstallationIdentity() : undefined;
     const installationId = identity?.installationId ?? crypto.randomUUID();
-    const signing = identity ? { publicKey: decodeBase64(identity.publicKey, 'base64url'),
-      secretKey: decodeBase64(identity.privateKey, 'base64url') } : nacl.sign.keyPair();
-    const brokerKeys = nacl.sign.keyPair();
+    const signing = identity ? installationKeyPairFixture(decodeBase64(identity.privateKey, 'base64url').slice(0, 32)) : installationKeyPairFixture();
+    const brokerKeys = installationKeyPairFixture();
     const brokerInstallationId = crypto.randomUUID();
     const owner = ownedE2ee ? shared.recipient : shared.custodian;
     const contentKey = ownedE2ee ? nacl.box.keyPair() : undefined;
@@ -271,21 +270,21 @@ describe('two-Account Team provisioner managed entry point', () => {
       encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKey.publicKey),
     } });
     await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: owner.id,
-      installationId, installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
+      installationId, installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey),
       ...(contentKey ? { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey,
         encryptionVariant: 'dataKey' }).encodeStored({ host: 'Hetzner controller', platform: 'linux', happyCliVersion: 'test',
           homeDir: '/fixture', happyHomeDir: '/fixture', ...machineMetadataKeysFixture(encodeBase64(signing.publicKey, 'base64url')) }),
         dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
           recipientPublicKey: contentKey.publicKey, randomBytes }) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
-    await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationPublicKey: brokerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(brokerKeys.publicKey) } });
+    await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationMlDsa65PublicKey: brokerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(brokerKeys.publicKey) } });
     if (!ownedE2ee) await db.machineGrant.create({ data: { principalKind: 'account', machineId: shared.machine.id,
       accountId: shared.recipient.id, accessLevel: 'admin', createdByAccountId: shared.custodian.id } });
     const session = await db.session.create({ data: { accountId: shared.recipient.id, tag: crypto.randomUUID(),
       encryptionMode: 'plain', metadata: '{}' } });
     const source = await db.machine.create({ data: { accountId: shared.recipient.id, active: true,
       metadata: shared.machine.metadata, dataEncryptionKey: shared.machine.dataEncryptionKey,
-      installationId: crypto.randomUUID(), installationPublicKey: brokerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(brokerKeys.publicKey), id: crypto.randomUUID() } });
+      installationId: crypto.randomUUID(), installationMlDsa65PublicKey: brokerKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(brokerKeys.publicKey), id: crypto.randomUUID() } });
     await db.accessKey.create({ data: { accountId: shared.recipient.id, machineId: source.id,
       sessionId: session.id, data: 'fixture-session-source' } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -526,7 +525,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     const shared = await createTeamDirectActionMaterialFixture({ manifest: bundled.manifest, serviceId: descriptor.id,
       authenticationModeId: descriptor.authentication.defaultModeId, homeServerIdentityId: homeId,
       deliveryMode: brokerRealm ? 'brokered' : 'direct' });
-    const signing = nacl.sign.keyPair();
+    const signing = installationKeyPairFixture();
     const installationId = crypto.randomUUID();
     const sharedController = role === 'check' && brokerRealm;
     const controllerOwner = sharedController ? shared.custodian : shared.recipient;
@@ -539,7 +538,7 @@ describe('two-Account Team provisioner managed entry point', () => {
           machines: [{ machineId: shared.machine.id, machineInstallationId: installationId, declaration }] } } });
     }
     await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: controllerOwner.id, installationId,
-      installationPublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1),
+      installationPublicKey: signing.ed25519PublicKey, installationMlDsa65PublicKey: signing.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(signing.publicKey), operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     await db.pluginMachineMaterialization.create({ data: { accountId: controllerOwner.id, serverIdentityId: homeId,
       machineId: shared.machine.id, materializationId: installationId, pluginId: manifest.id, version: manifest.version,
@@ -708,12 +707,12 @@ describe('two-Account Team provisioner managed entry point', () => {
         const source = await startNativeMachineIrohFixture(join(happyHomeDir, 'requester-iroh'));
         const target = await startNativeMachineIrohFixture(join(happyHomeDir, 'custodian-iroh'));
         const custodianCredentials = { token: await createAccountTokenForTests(shared.custodian.id, { kind: 'account', authority: 'present_user' }), encryption: null } as const;
-        const custodianKeys = nacl.sign.keyPair();
+        const custodianKeys = installationKeyPairFixture();
         const custodianInstallationId = crypto.randomUUID();
         await db.machine.update({ where: { id: shared.machine.id }, data: {
           operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] }, irohMachineEndpoint: { protocolVersions: [1], ...source.endpoint } } } });
         await db.machine.update({ where: { id: brokerMachine.id }, data: { installationId: custodianInstallationId,
-          installationPublicKey: custodianKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(custodianKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
+          installationPublicKey: custodianKeys.ed25519PublicKey, installationMlDsa65PublicKey: custodianKeys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(custodianKeys.publicKey), operationProtocolCapabilitiesRevision: 1,
           operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1, 3] }, irohMachineEndpoint: { protocolVersions: [1], ...target.endpoint } } } });
         await presence.connect({ baseUrl: serverUrl, accountId: controllerOwner.id,
           machineId: shared.machine.id, installationId, keys: signing });

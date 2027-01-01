@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
@@ -23,8 +25,10 @@ import { DocEditProposeResolvedInputV1Schema } from '@happier-dev/protocol/artif
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { DiscussionReadResultV1Schema, DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
-import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgentPublicationV1, signDiscussionAttachmentAgentUploadV1,
-    verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgentPublicationV1,
+    discussionAttachmentAgentSigningPayloadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
+import { deriveMachineInstallationMlDsa65PublicKey, signMachineInstallationMessage, signMachineInstallationStatement,
+    verifyMachineInstallationStatement } from '@happier-dev/protocol/machines/identity/installationSignature';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, accountSettingsParse, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
@@ -40,7 +44,6 @@ import { createTestMetadata } from '../../../../../../cli/src/testkit/backends/s
 import type { AgentInvocationTurnAdmissionWitness } from '../../../../../../cli/src/plugins/runtime/invocation/services/types';
 import { createMachineDataEncryptionKeyV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -148,7 +151,9 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const machineContent = machineKey ? sealSessionStoredContent({ mode: 'e2ee', ctx: {
             encryptionKey: machineKey.encryptionKey, encryptionVariant: 'dataKey' }, payload: {} }) : null;
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: installation.installationId,
-            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), metadata: machineContent?.t === 'encrypted'
+            installationPublicKey: decodeBase64(installation.publicKey, 'base64url'),
+            installationMlDsa65PublicKey: new Uint8Array(deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
+            metadata: machineContent?.t === 'encrypted'
                 ? machineContent.c : encodePlainMachineStoredContent({}),
             dataEncryptionKey: machineKey ? new Uint8Array(machineKey.dataEncryptionKey) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
@@ -276,8 +281,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         ? await db.artifact.findUnique({ where: { id: publication.draftReview.artifactId },
                             select: { accountId: true, kind: true, approvalSessionId: true, deletedAt: true } }) : null;
                     uploadFacts = { publisherAdmission: admission.ok ? 'admitted' : admission.error,
-                        signatureValid: verifyDiscussionAttachmentAgentUploadV1({ homeId, accountId: account.id,
-                            metadata, publicKey: decodeBase64(installation.publicKey, 'base64url'), signature: agent.signature }),
+                        signatureValid: verifyMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId: account.id, metadata }),
+                            agent.signature, deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
                         reviewed: 'draftReview' in publication && Boolean(publication.draftReview),
                         sourcePresent: Boolean(publication.sourceSession), reviewFound: Boolean(review),
                         reviewAccountMatches: review?.accountId === account.id, reviewKind: review?.kind,
@@ -840,8 +845,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                             payload: Buffer.concat([Buffer.from(`${JSON.stringify(metadata)}\n`), ciphertext]) });
                         const fresh = () => ({ ...structuredClone(admitted), input: { ...admitted.input, localId: randomUUID() } });
                         const sign = (metadata: ReturnType<typeof fresh>, accountId = account.id) => ({ ...metadata, agent: { ...metadata.agent!,
-                            signature: signDiscussionAttachmentAgentUploadV1({ homeId, accountId, metadata,
-                                privateKey: decodeBase64(installation.privateKey, 'base64url') }) } });
+                            signature: signMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId, metadata }),
+                                installation.privateKey, signMachineInstallationMessage) } });
                         // APPR-S3 admits ordinary terminal Actions; scoped API
                         // credentials still cannot attest an installed publisher.
                         const tokenId = randomUUID();
@@ -878,8 +883,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         transplanted.input.discussionId = otherDiscussion.value.discussion.id;
                         expect((await probe(transplanted)).statusCode, 'Valid signed review for X cannot be transplanted into Y').toBe(403);
                         expect(await db.discussionMessage.count({ where: { discussionId: otherDiscussion.value.discussion.id } })).toBe(1);
-                        wrongKey.agent.signature = signDiscussionAttachmentAgentUploadV1({ homeId, accountId: account.id,
-                            metadata: wrongKey, privateKey: tweetnacl.sign.keyPair().secretKey });
+                        wrongKey.agent.signature = signMachineInstallationStatement(discussionAttachmentAgentSigningPayloadV1({ homeId, accountId: account.id,
+                            metadata: wrongKey }), installationKeyPairFixture().secretKey, signMachineInstallationMessage);
                         expect((await probe(wrongKey)).statusCode).toBe(403);
                         await db.account.update({ where: { id: account.id }, data: { tokenEpoch: { increment: 1 } } });
                         try { expect((await probe(admitted)).statusCode, 'Stale terminal epoch is refused by real authentication').toBe(401); }

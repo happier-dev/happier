@@ -3,7 +3,7 @@ import { prepareSessionFollowGuestSourceKeyV1 } from '@happier-dev/protocol/sess
 import nacl from 'tweetnacl';
 import { createSessionDataKeyCipher, openGuestFollowFixtureGrant } from '@/app/session/follow/sessionFollowGuestSourceKey.testkit';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { installationRecipientAnswerFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
@@ -1314,10 +1314,10 @@ describe('Session Follow source routes', () => {
                 dataEncryptionKey: Uint8Array.from(ownerEnvelope),
             } });
         }
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const recipient = installationRecipientAnswerFixture(keys, machine.installationId);
         await db.machine.update({ where: { id: machine.id }, data: {
-            installationPublicKey: Uint8Array.from(keys.publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
             installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'),
         } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
@@ -1397,7 +1397,7 @@ describe('Session Follow source routes', () => {
             expect(await openGuestFollowFixtureGrant({
                 grant: guestSourceKey, homeId, accountId: owner.id, machineId: machine.id,
                 installationId: recipient.installationId, sessionId: destination.id,
-                installationPublicKey: keys.publicKey, destinationDataKey,
+                installationMlDsa65PublicKey: keys.publicKey, destinationDataKey,
             })).toEqual(sourceDataKey);
             const forbidden = await custodianApp.inject({ method: 'GET', url });
             expect(forbidden.statusCode, forbidden.body).toBe(403);

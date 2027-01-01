@@ -136,7 +136,7 @@ it.each(['managed', 'without a lead', 'refused', 'retry'] as const)('starts a Ta
     rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: {
         v: 2, generation: 1, actionsById: { [buildQualifiedPluginContributionKey(start)]: declaration } } }));
     await account.publishMachines(serverId, ['laptop', 'studio'].map(id => createMachineFixture({ id, activeAt: Date.now(), access: boundary.machine.access,
-        installationId: `${id}-installation`, installationPublicKey: boundary.machine.installationPublicKey })));
+        installationId: `${id}-installation`, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey })));
     const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
         createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: () => null, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } }));

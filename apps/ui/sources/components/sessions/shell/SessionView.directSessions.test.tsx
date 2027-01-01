@@ -1,4 +1,4 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import type { ExternalSessionTakeoverDialogResult } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
@@ -77,7 +77,6 @@ import type { sendVoiceSessionComposerText } from '@/voice/binding/sendVoiceSess
 import type { Socket } from 'socket.io-client';
 
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
-import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -10176,12 +10175,12 @@ describe('SessionView (direct sessions)', () => {
         await getServerFeaturesSnapshot({ serverId, force: true });
         homes.answer(homeServerId, '/v2/sessions/s1', { body: createPlainSessionByIdResponseFixture(storageState.sessions.s1) });
 
-        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+        const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
         const serverIdentityId = getServerProfileById(serverId)?.serverIdentityId;
         expect(serverIdentityId).toBeTruthy();
         const machine = {
           ...createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId }),
-          installationId: 'composer-ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+          installationId: 'composer-ask-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
           operationProtocolCapabilities: { finiteTransferRpc: { protocolVersions: [1] } },
           operationProtocolCapabilitiesRevision: 1,
           daemonState: encodePlainMachineStoredContent(storageState.machines['machine-1'].daemonState),
@@ -10394,12 +10393,12 @@ describe('SessionView (direct sessions)', () => {
         }) };
       } });
     }
-    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const installation = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const serverIdentityId = getServerProfileById(canonicalDraftScope.serverId)?.serverIdentityId;
     expect(serverIdentityId).toBeTruthy();
     const askMachine = {
       ...createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId }),
-      installationId: 'composer-ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
+      installationId: 'composer-ask-installation', installationMlDsa65PublicKey: encodeBase64(installation.publicKey, 'base64url'),
       operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
       ...(withLegacy ? { operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] }, finiteTransferRpc: { protocolVersions: [1] } },
         daemonState: encodePlainMachineStoredContent(storageState.machines['machine-1'].daemonState) } : {}),

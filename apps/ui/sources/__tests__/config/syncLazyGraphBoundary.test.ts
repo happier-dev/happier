@@ -105,3 +105,27 @@ it('does not allocate parallel lazy entries for Expo-owned workspace routes', ()
     visit(ast);
     expect(parallelEntries).toEqual([]);
 });
+
+it('starts with the shapes of a computer\'s proofs and without the ML-DSA library that checks them', async () => {
+    const protocol = resolve(process.cwd(), '../../packages/protocol/src');
+    const { metafile } = await build({
+        entryPoints: [resolve(process.cwd(), 'index.ts'), resolve(process.cwd(), 'sources/app/(app)/_layout.tsx')],
+        bundle: true, format: 'esm', platform: 'browser', outdir: 'unwritten', metafile: true, write: false, jsx: 'automatic', logLevel: 'silent',
+        conditions: ['happier-source'], resolveExtensions: ['.web.tsx', '.web.ts', '.tsx', '.ts', '.js', '.json'],
+        // Only what loads at once is followed, in the App and in this repository's packages. A checkout may lack the generated files.
+        plugins: [{ name: 'start-graph', setup: ({ onResolve }) => onResolve({ filter: /.*/ }, ({ kind, path }) => {
+            if (kind === 'entry-point') return undefined;
+            const followed = kind !== 'dynamic-import' && /^(?:@\/|\.|@happier-dev\/)/.test(path)
+                && !/\.(?:css|gif|html|jpe?g|lottie|mp3|png|riv|svg|ttf|wasm|wav|webp|woff2?|generated(?:\.js)?)$/.test(path);
+            return followed ? undefined : { path, external: true };
+        }) }],
+    });
+    const loaded = Object.entries(metafile!.inputs).map(([file, { imports }]) => ({ file: resolve(process.cwd(), file), imports }));
+    const files = new Set(loaded.map(({ file }) => file));
+    for (const shapes of ['machines/identity/installationKeySchemas.ts', 'machines/identity/installationIdentity.ts', 'crypto/accountMlDsa65.ts']) {
+        expect(files.has(resolve(protocol, shapes)), shapes).toBe(true);
+    }
+    expect(files.has(resolve(protocol, 'crypto/mlDsa65.ts'))).toBe(false);
+    expect(loaded.flatMap(({ file, imports }) => imports.filter(({ kind, path }) =>
+        kind !== 'dynamic-import' && path.startsWith('@noble/post-quantum/')).map(({ path }) => `${file} -> ${path}`))).toEqual([]);
+}, 60_000);

@@ -1,3 +1,4 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
 import { installationRecipientAnswerFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios, { AxiosHeaders } from 'axios';
 import Fastify from 'fastify';
@@ -222,11 +223,11 @@ it.each([
     if (method === 'POST' && pathname === '/v1/artifacts' && result.statusCode === 200) artifactId = data.id;
     return { status: result.statusCode, data };
   };
-  const installationPublicKey = Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64');
+  const installationMlDsa65PublicKey = readInstallationMlDsa65PublicKey(h.f.installation);
   const getMachine = async (options: Parameters<typeof axios.get>[1]) => {
     const response = await homeRead(`${url}/v1/machines/machine`, options);
     return { ...response.data.machine, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
-      installationPublicKey };
+      installationMlDsa65PublicKey };
   };
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;

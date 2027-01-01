@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import axios from 'axios';
 import { readHomeRequestArtifactReference, readHomeRequestBody } from '../homeRequestBody.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -5,7 +7,6 @@ import { DeploymentTemplateInstantiateInputV1Schema, FeaturesResponseSchema, typ
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { verifyExternalActionMachineRequestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
     type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -75,7 +76,7 @@ it('retains the signed allocated-Source refusal and partial creation through tem
         environment.environment.projectSourceId = 'allocated-source';
         const link = environment.targetLinks[0].targetLink;
         link.members = [{ machineId, installationId: installation.installationId, state: 'active' }]; link.machines = [machineId];
-        const keys = { publicKey: Buffer.from(installation.publicKey, 'base64url'), secretKey: Buffer.from(installation.privateKey, 'base64url') };
+        const keys = { publicKey: Buffer.from(readInstallationMlDsa65PublicKey(installation), 'base64url'), secretKey: Buffer.from(installation.privateKey, 'base64url') };
         const target = { kind: 'machine' as const, machineId };
         const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId: homeId, machineId,
             newProject: { name: 'App', requestKey: 'new-project', owner: { kind: 'account', accountId: 'owner' } },

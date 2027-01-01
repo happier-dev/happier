@@ -1,9 +1,17 @@
+import { deriveMachineInstallationMlDsa65PublicKey } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { expect } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { io } from 'socket.io-client';
 import { ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
-import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    decodeBase64, encodeBase64, signMachineInstallationProof, readMachineAdminAccessV1, type ActionExecutorDeps } from '@happier-dev/protocol';
+import {
+  buildAccountStoredContentCompatibilitySocketAuthV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  decodeBase64,
+  encodeBase64,
+  readMachineAdminAccessV1,
+  type ActionExecutorDeps,
+} from '@happier-dev/protocol';
 import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '@happier-dev/protocol/machines/adminAccessActionIdsV1';
@@ -85,7 +93,7 @@ export function readS0ControllerCredentials(home: DeploymentSocketHomeFixture) {
 export const installationBoundary = new AsyncLocalStorage<NonNullable<ReturnType<typeof installationStore.readInstallationIdentityIfExistsSync>>>();
 export function readS0Installation(home: DeploymentSocketHomeFixture) {
     return { version: 1 as const, installationId: home.installationId, createdAt: 1,
-        publicKey: encodeBase64(home.keys.publicKey, 'base64url'), privateKey: encodeBase64(home.keys.secretKey, 'base64url') };
+        publicKey: encodeBase64(home.keys.secretKey.subarray(32), 'base64url'), privateKey: encodeBase64(home.keys.secretKey, 'base64url') };
 }
 
 /** The incumbent receiving daemon ingress, shared by composed deployment journeys. */
@@ -375,7 +383,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
         auth: {
             token: daemonToken, clientType: 'machine-scoped', machineId: home.machineId, installationId: home.installationId,
-            installationPublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
+            installationMlDsa65PublicKey: encodeBase64(home.keys.publicKey, 'base64url'),
             installationProof: signMachineInstallationProof({
                 payload: { version: 1, installationId: home.installationId, machineId: home.machineId, accountId: home.accountId },
                 privateKey: home.keys.secretKey,
@@ -566,7 +574,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             const written = await captureMetadataPort().compareAndSwap({
                 metadata: {
                     ...metadata.metadata,
-                    installationPublicKey: installation.publicKey,
+                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
+                        deriveMachineInstallationMlDsa65PublicKey(decodeBase64(installation.privateKey, 'base64url'))),
                     installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(
                         decodeBase64(installationXWingPublicKey, 'base64url')),
                 },

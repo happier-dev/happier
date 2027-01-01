@@ -6,6 +6,7 @@ import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGr
 import { resolveReviewAccessInTx } from '@/app/reviews/reviewAccess';
 import { readAdmittedReviewTaskLinksInTx } from '@/app/reviews/reviewListService';
 import { SESSION_BOT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { verifyScmRefineSavedSessionV1, verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -167,7 +168,7 @@ import { isDeploymentWorkspaceListHttpPurpose, isDeploymentPreparationHttpPurpos
     isSetupDeploymentPreparationReadEffect, readDeploymentPrivateCandidatePublicationHttpPurpose,
     readDeploymentRolloutRecoveryScope, readFailedDeploymentRolloutForRecoveryInTx,
     type DeploymentRolloutRecoveryScope, declaresEnvironmentScopedRead } from '@/app/deployments/deploymentPreparationAuthorization';
-import { isScmRefineInputRpcPurposeV1, verifyScmRefineSavedSessionV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { isScmRefineInputRpcPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectCheckoutRemovalActionIdV1, isProjectWorkerExecutionActionIdV1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1, isProjectSetupSetChildActionIdV1, isProjectWorkspaceSyncOpenActionV1, isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
@@ -209,7 +210,7 @@ import { ProjectSourcesReadInputV1Schema } from '@happier-dev/protocol/projects/
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { ExternalActionActionIdV1Schema, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, isExternalActionProjectSessionDefaultsReadAdmittedV1, isExternalActionResolvedTargetAllowedV1, isExternalActionWorkflowActionIdV1, isExternalActionMachineWorkflowActionIdV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionMachineRpcExecutionV1, type ExternalActionTargetV1, type ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRpcRequestV1, verifyExternalActionMachineRequestV1, isExternalActionAuthorizationBoundToEnvelope, type ExternalActionMachineRpcEventV1, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { decodeExternalActionResolvedTargetV1, encodeExternalActionResolvedTargetV1, isExternalActionAuthorizationBoundToEnvelope, type ExternalActionMachineRpcEventV1, type DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentDomainNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_POLICY_GET_ACTION_ID } from '@happier-dev/protocol/actions/actionPolicyActionIds';
 import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
@@ -601,7 +602,7 @@ export type ExternalActionExecutionMachineAdmissionFacts =
     import('./externalActionManagedAdmission').ManagedActionMachineAdmissionFacts & Readonly<{
         sessionStopAdmission?: ExternalActionExecutionAuthorizationBindingV1['sessionStopAdmission'];
         /** Present when select read this key together with the installed carrier's current custody. */
-        selectedInstallationPublicKey?: Uint8Array | null;
+        selectedInstallationMlDsa65PublicKey?: Uint8Array | null;
         selectedInstallationAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         /** Where Home places the person's own start on somebody else's Machine. The mint signs this answer. */
         requesterStart?: import('@/app/machines/machineAccess').RequesterStartSelection;
@@ -861,10 +862,10 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     ): Promise<ExternalActionExecutionMachineAdmission> => {
         const machine = await reader.machine.findUnique({ where: { id: input.machineId }, select: {
             accountId: true, kind: true, installationId: true, revokedAt: true, replacedByMachineId: true,
-            installationPublicKey: true, accessClass: true, account: { select: { encryptionMode: true } },
+            installationMlDsa65PublicKey: true, accessClass: true, account: { select: { encryptionMode: true } },
         } });
         const mode = machine && resolveEffectiveAccountEncryptionModeFromAccountRow(machine.account);
-        if ((input.requesterOperationRead || options?.scopedDeploymentReadCarrier) && !machine?.installationPublicKey
+        if ((input.requesterOperationRead || options?.scopedDeploymentReadCarrier) && !machine?.installationMlDsa65PublicKey
             || telemetryRead && (input.actionId !== ACTION_INVOKE_ACTION_ID_V1
                 || input.envelope?.target?.kind !== 'machine' || input.envelope.target.machineId !== input.machineId
                 || input.envelope.target.project || input.sessionActionOrigin
@@ -883,7 +884,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             custodianAccountId: machine.accountId, installationId: machine.installationId, encryptionMode: mode.mode,
             ...(admittedTeamIds ? { admittedTeamIds } : {}),
             ...(input.requesterOperationRead || input.telemetryCollectorCodec || options?.scopedDeploymentReadCarrier
-                ? { selectedInstallationPublicKey: machine.installationPublicKey,
+                ? { selectedInstallationMlDsa65PublicKey: machine.installationMlDsa65PublicKey,
                     selectedInstallationAccessClass: machine.accessClass } : {}),
             ...(options?.scopedDeploymentReadCarrier ? { scopedDeploymentReadCarrier: true as const } : {}) };
     };
@@ -2380,7 +2381,7 @@ export async function readCurrentManagedGuestActivityInTx(reader: Tx,
 /** An admitted continuation retains its captured source signer, never its private key. */
 async function readCurrentExternalActionSourceSigningPublicKey(
     binding: ExternalActionExecutionAuthorizationBindingV1,
-    targetMachineRead?: Promise<Pick<Machine, 'installationId' | 'installationPublicKey' | 'revokedAt' | 'replacedByMachineId'> | null>,
+    targetMachineRead?: Promise<Pick<Machine, 'installationId' | 'installationMlDsa65PublicKey' | 'revokedAt' | 'replacedByMachineId'> | null>,
 ): Promise<Uint8Array | null> {
     let source: Readonly<{ machineId: string; installationId: string }> | undefined;
     if (binding.handoffContinuation || binding.handoffPreflight) {
@@ -2395,10 +2396,10 @@ async function readCurrentExternalActionSourceSigningPublicKey(
     if (!source) return null;
     const targetMachine = source.machineId === binding.machineId ? await targetMachineRead : undefined;
     const machine = targetMachine ?? await db.machine.findUnique({ where: { id: source.machineId }, select: {
-        installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+        installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
     } });
     return machine?.installationId === source.installationId
-        && classifyMachineAvailabilityState(machine) === 'available' ? machine.installationPublicKey : null;
+        && classifyMachineAvailabilityState(machine) === 'available' ? machine.installationMlDsa65PublicKey : null;
 }
 
 function isTeamCredentialUsageExportReadEffect(rootActionId: string, effectActionId: string): boolean {
@@ -3099,15 +3100,15 @@ async function verifyBackupReceiverSetupRunHttp(proof: ExternalActionExecutionRe
     if (!verified || !isDeploymentBackupConfigureNativeAdmissionV1(admission)
         || !admission.receiverMachineId || !admission.receiverInstallationId) return null;
     const receiver = await db.machine.findUnique({ where: { id: admission.receiverMachineId }, select: {
-        accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+        accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
     } });
-    if (!receiver?.installationPublicKey || receiver.installationId !== admission.receiverInstallationId
+    if (!receiver?.installationMlDsa65PublicKey || receiver.installationId !== admission.receiverInstallationId
         || classifyMachineAvailabilityState(receiver) !== 'available'
         || !verifyExternalActionMachineRequestV1({ authorizationToken: proof.authorizationToken, effectActionId,
             target, installationId: admission.receiverInstallationId, requestId: verified.binding.requestId,
             method: proof.method, path: proof.path, body: proof.body, deploymentChildExecution: packet,
             ...(proof.idempotencyKey === undefined ? {} : { idempotencyKey: proof.idempotencyKey }),
-            publicKey: receiver.installationPublicKey, signature: proof.machineSignature })
+            publicKey: receiver.installationMlDsa65PublicKey, signature: proof.machineSignature })
         || !await isBackupReceiverSetupRunHttpPurpose(verified.binding, child, proof)) return null;
     return { ...verified, deploymentChildSigner: { machineId: admission.receiverMachineId,
         installationId: admission.receiverInstallationId, custodianAccountId: receiver.accountId } };
@@ -3135,10 +3136,10 @@ async function verifyCommon(
         const referenceReview = routing?.kind === 'review' && proof.reviewedChild !== undefined;
         const admittedReadReceiver = routing && (routing.kind === 'dataRole' || routing.kind === 'serviceCopies' || routing.kind === 'domainDns' || routing.kind === 'domainTemporary' || referenceReview)
             ? await db.machine.findUnique({ where: { id: routing.machineId }, select: {
-                accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } }) : null;
+                accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } }) : null;
         // The installed receiver spends the source-signed admitted packet. Its
         // root binding and source signature are verified by the recursive owner.
-        const admittedReadContinuation = routing && admittedReadReceiver?.installationPublicKey && admittedReadReceiver.installationId === routing.installationId
+        const admittedReadContinuation = routing && admittedReadReceiver?.installationMlDsa65PublicKey && admittedReadReceiver.installationId === routing.installationId
             && classifyMachineAvailabilityState(admittedReadReceiver) === 'available'
             && verifyExternalActionMachineRequestV1({ authorizationToken: proof.authorizationToken,
                 effectActionId: effectActionId.data, target, installationId: routing.installationId,
@@ -3146,7 +3147,7 @@ async function verifyCommon(
                 method: proof.method, path: proof.path, body: proof.body, deploymentChildExecution: packet,
                 ...(proof.idempotencyKey === undefined ? {} : { idempotencyKey: proof.idempotencyKey }),
                 ...(proof.reviewedChild ? { reviewedChild: proof.reviewedChild } : {}),
-                publicKey: admittedReadReceiver.installationPublicKey, signature: proof.machineSignature });
+                publicKey: admittedReadReceiver.installationMlDsa65PublicKey, signature: proof.machineSignature });
         if (referenceReview && !admittedReadContinuation) return refuseChildHttp('reference_review_continuation');
         const verified = await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
             method: packet.method, requestId: packet.requestId, paramsPresent: packet.paramsPresent, paramsDigest: packet.paramsDigest,
@@ -3160,8 +3161,8 @@ async function verifyCommon(
             return refuseChildHttp('effect_action');
         if (!sameStrictJsonValue(target, verified.target)) return refuseChildHttp('resolved_target');
         const receiver = admittedReadReceiver ?? await db.machine.findUnique({ where: { id: routing.machineId }, select: {
-            accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
-        if (!receiver?.installationPublicKey || receiver.installationId !== routing.installationId
+            accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        if (!receiver?.installationMlDsa65PublicKey || receiver.installationId !== routing.installationId
             || classifyMachineAvailabilityState(receiver) !== 'available') return refuseChildHttp('receiver_installation');
         const verifySignature = (installationId: string, publicKey: Uint8Array) => verifyExternalActionMachineRequestV1({
                 authorizationToken: proof.authorizationToken, effectActionId: effectActionId.data, target, installationId,
@@ -3170,11 +3171,11 @@ async function verifyCommon(
                 ...(proof.reviewedChild ? { reviewedChild: proof.reviewedChild } : {}),
                 publicKey, signature: proof.machineSignature });
         let signer = { machineId: routing.machineId, installationId: routing.installationId, custodianAccountId: receiver.accountId };
-        if (!admittedReadContinuation && !verifySignature(routing.installationId, receiver.installationPublicKey)) {
+        if (!admittedReadContinuation && !verifySignature(routing.installationId, receiver.installationMlDsa65PublicKey)) {
             const domainAdmission = verified.deploymentChildAdmission?.domainAdmission;
             if (!packet.archiveOrigin && effectActionId.data === routing.actionId && domainAdmission
                 && proof.method.toUpperCase() === 'POST'
-                && verifySignature(domainAdmission.controller.installationId, decodeBase64(domainAdmission.controller.publicKey, 'base64url'))) {
+                && verifySignature(domainAdmission.controller.installationId, decodeBase64(domainAdmission.controller.mlDsa65PublicKey, 'base64url'))) {
                 signer = { machineId: domainAdmission.controller.machineId, installationId: domainAdmission.controller.installationId,
                     custodianAccountId: verified.binding.custodianAccountId };
             } else {
@@ -3187,9 +3188,9 @@ async function verifyCommon(
                     || !readsRecipient && !makesRecipientSignIn) return refuseChildHttp('receiver_signature');
                 const controller = await db.machine.findFirst({ where: { id: verified.binding.machineId,
                     accountId: verified.binding.custodianAccountId, installationId: verified.binding.installationId }, select: {
-                    installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
-                if (!controller?.installationPublicKey || classifyMachineAvailabilityState(controller) !== 'available'
-                    || !verifySignature(verified.binding.installationId, controller.installationPublicKey)) return refuseChildHttp('controller_signature');
+                    installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
+                if (!controller?.installationMlDsa65PublicKey || classifyMachineAvailabilityState(controller) !== 'available'
+                    || !verifySignature(verified.binding.installationId, controller.installationMlDsa65PublicKey)) return refuseChildHttp('controller_signature');
                 signer = { machineId: verified.binding.machineId, installationId: verified.binding.installationId,
                     custodianAccountId: verified.binding.custodianAccountId };
             }
@@ -3310,7 +3311,7 @@ async function verifyCommon(
             revokedAt: true,
             replacedByMachineId: true,
             installationId: true,
-            installationPublicKey: true,
+            installationMlDsa65PublicKey: true,
             installationXWingPublicKey: true,
         },
     });
@@ -3338,11 +3339,11 @@ async function verifyCommon(
     // Receipt and Domain custody require this exact key, even when another signer was accepted.
     let boundMachineKeySigned: boolean | undefined;
     const verifyBoundMachineKey = () => boundMachineKeySigned ??=
-        Boolean(machine?.installationPublicKey && verifySignature(machine.installationPublicKey));
+        Boolean(machine?.installationMlDsa65PublicKey && verifySignature(machine.installationMlDsa65PublicKey));
     const controllerInstallationId = custody?.target.controller?.installationId;
     let signatureCurrent = custody
         ? controllerInstallationId !== undefined
-            && verifySignature(decodeBase64(custody.installationPublicKey, 'base64url'), controllerInstallationId)
+            && verifySignature(decodeBase64(custody.installationMlDsa65PublicKey, 'base64url'), controllerInstallationId)
         : verifyBoundMachineKey();
     const boundMachineSigned = signatureCurrent;
     if ((managedExecWake || childPurpose.deploymentVersionWorkflowOrigin) && !boundMachineSigned) return refuse('machine_signature');
@@ -3391,7 +3392,7 @@ async function verifyCommon(
         !machine
         || (purpose?.kind !== 'issued-managed-acquire-native-fact' && classifyMachineAvailabilityState(machine) !== "available")
         || !machine.installationId
-        || !machine.installationPublicKey
+        || !machine.installationMlDsa65PublicKey
     ) {
         return refuse('machine_identity');
     }
@@ -3545,7 +3546,7 @@ async function verifyCommon(
         });
         if (!domainJob) return refuse('deployment_child_admission');
         const domainAdmission = await projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx(db, domainJob,
-            { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationPublicKey,
+            { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationMlDsa65PublicKey,
                 xWingPublicKey: machine.installationXWingPublicKey });
         if (!domainAdmission) return refuse('deployment_child_admission');
         const routing = DeploymentChildRoutingV1Schema.safeParse({ v: 1, kind: 'domain', actionId: effectActionId.data,
@@ -3742,10 +3743,10 @@ async function readSetupReceiverSigner(binding: ExternalActionExecutionAuthoriza
         .map(selected => selected.machineId))].filter(id => id !== binding.machineId);
     if (ids.length === 0) return undefined;
     const receivers = await db.machine.findMany({ where: { id: { in: ids } }, select: {
-        id: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
-    const receiver = receivers.find(candidate => candidate.installationId && candidate.installationPublicKey
+        id: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
+    const receiver = receivers.find(candidate => candidate.installationId && candidate.installationMlDsa65PublicKey
         && classifyMachineAvailabilityState(candidate) === 'available'
-        && verifySignature(candidate.installationPublicKey, candidate.installationId));
+        && verifySignature(candidate.installationMlDsa65PublicKey, candidate.installationId));
     if (!receiver) return undefined;
     // Mint admitted Manage for every selected receiver. This signed finite
     // preparation retains that admission and the receiver's current installation.
@@ -7519,11 +7520,11 @@ async function verifyWorkflowOtherComputerSignIn(
             selectedMachineId: binding.machineId })) return null;
     if (binding.serverIdentityId !== await initializeServerIdentityCache()) return null;
     const source = await db.machine.findFirst({ where: { id: publisherMachineId, revokedAt: null, replacedByMachineId: null },
-        select: { installationId: true, installationPublicKey: true } });
-    if (!source?.installationId || !source.installationPublicKey || !verifyExternalActionMachineRequestV1({
+        select: { installationId: true, installationMlDsa65PublicKey: true } });
+    if (!source?.installationId || !source.installationMlDsa65PublicKey || !verifyExternalActionMachineRequestV1({
         authorizationToken: proof.authorizationToken, effectActionId: binding.actionId, target,
         installationId: source.installationId, requestId: binding.requestId, method: proof.method, path: proof.path,
-        body: proof.body, idempotencyKey: proof.idempotencyKey, publicKey: source.installationPublicKey, signature: proof.machineSignature,
+        body: proof.body, idempotencyKey: proof.idempotencyKey, publicKey: source.installationMlDsa65PublicKey, signature: proof.machineSignature,
     })) return null;
     if (!await hasCurrentExternalActionWorkflowOriginInTx(db, { ...binding, publisherMachineId,
         publisherInstallationId: source.installationId }, undefined, 'execution')
@@ -8712,7 +8713,7 @@ type WorkspaceSyncHandoffWriterTargetAdmission = Readonly<{
 function workspaceSyncPrefetchSelect() {
     return withMachineContentSelect({
         ...MACHINE_ACCESS_FACTS_SELECT,
-        installationPublicKey: true,
+        installationMlDsa65PublicKey: true,
         installationXWingPublicKey: true,
         managedResource: {
             select: {
@@ -9002,14 +9003,14 @@ async function verifyWorkspaceSyncProjectSourcePacket(
         }
     }
     const rootMachine = await readPrefetchedOrDbMachine(binding.machineId, prefetchedMachines);
-    if (!rootMachine?.installationPublicKey || rootMachine.installationId !== binding.installationId
+    if (!rootMachine?.installationMlDsa65PublicKey || rootMachine.installationId !== binding.installationId
         || classifyMachineAvailabilityState(rootMachine) !== 'available'
         || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: packet.reviewedChild, authorizationToken: token,
             requesterAccountContext: packet.authorization.requesterAccountContext,
             effectActionId: packet.effectActionId, target: packet.target, installationId: packet.installationId,
             event: SOCKET_RPC_EVENTS.CALL, method: execution.method, requestId: execution.requestId,
             ...(execution.params === undefined ? {} : { params: execution.params }), workspaceSyncSourceRouting: routing,
-            publicKey: rootMachine.installationPublicKey, signature: packet.machineSignature })) return false;
+            publicKey: rootMachine.installationMlDsa65PublicKey, signature: packet.machineSignature })) return false;
     return true;
 }
 
@@ -9020,7 +9021,7 @@ export type ResolvedWorkspaceSyncSourceWriterCleanupDestination = Readonly<{
         id: string;
         accountId: string;
         installationId: string;
-        installationPublicKey: Uint8Array;
+        installationMlDsa65PublicKey: Uint8Array;
         installationXWingPublicKey: Uint8Array | null;
         encryptionMode: SocketRpcMachineAdmissionContextV1['encryptionMode'];
     }>;
@@ -9071,7 +9072,7 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
     const destination = await readPrefetchedOrDbMachine(params.routing.target.targetMachineId, machines);
     if (
         !destination?.installationId
-        || !destination.installationPublicKey
+        || !destination.installationMlDsa65PublicKey
         || destination.installationId !== targetAdmission.installationId
         || destination.accountId !== targetAdmission.custodianAccountId
         || classifyMachineAvailabilityState(destination) !== 'available'
@@ -9086,7 +9087,7 @@ export async function resolveWorkspaceSyncSourceWriterCleanupDestination(params:
             id: destination.id,
             accountId: destination.accountId,
             installationId: destination.installationId,
-            installationPublicKey: destination.installationPublicKey,
+            installationMlDsa65PublicKey: destination.installationMlDsa65PublicKey,
             installationXWingPublicKey: destination.installationXWingPublicKey,
             encryptionMode: targetAdmission.encryptionMode,
         },
@@ -9399,13 +9400,13 @@ export async function verifyExternalActionMachineRpcExecution(
         if (!isExternalActionResolvedTargetAllowedV1({ authorizedTarget: binding.target,
             resolvedTarget: execution.target, selectedMachineId: binding.machineId })) return null;
         const signer = await readPrefetchedOrDbMachine(route.machineId, machines);
-        if (!signer?.installationPublicKey || signer.installationId !== route.installationId
+        if (!signer?.installationMlDsa65PublicKey || signer.installationId !== route.installationId
             || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild, authorizationToken: execution.authorization.token,
                 requesterAccountContext: execution.authorization.requesterAccountContext,
                 effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
                 event: request.event ?? SOCKET_RPC_EVENTS.CALL, method: request.method, requestId: request.requestId,
                 ...(request.params === undefined ? {} : { params: request.params }), workspaceSyncSeedRouting: request.workspaceSyncSeedRouting,
-                publicKey: signer.installationPublicKey, signature: execution.machineSignature })) return null;
+                publicKey: signer.installationMlDsa65PublicKey, signature: execution.machineSignature })) return null;
         const { sourceWriterTarget, carrierPublicKey } = request.workspaceSyncSeedRouting;
         const sourceMachineAdmission = sourceWriterTarget.source.sourceContext.machineAdmission;
         const receivingMachineAdmission = await resolveReceivingMachineRpcAdmission({
@@ -9440,15 +9441,15 @@ export async function verifyExternalActionMachineRpcExecution(
         if (packet && (packet.archiveOrigin || packet.externalActionExecution.authorization.token !== execution.authorization.token
             || !(routing?.kind === 'review' || routing?.kind === 'member' && routing.phase !== 'cleanup'))) return null;
         const signer = await db.machine.findUnique({ where: { id: routing?.machineId ?? binding.machineId }, select: {
-            accountId: true, kind: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
-        if (!signer?.installationPublicKey || signer.installationId !== (routing?.installationId ?? binding.installationId)
+            accountId: true, kind: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        if (!signer?.installationMlDsa65PublicKey || signer.installationId !== (routing?.installationId ?? binding.installationId)
             || signer.installationId !== execution.installationId || classifyMachineAvailabilityState(signer) !== 'available'
             || !routing && signer.accountId !== binding.custodianAccountId
             || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
                 authorizationToken: execution.authorization.token, effectActionId: execution.effectActionId, target: execution.target,
                 installationId: execution.installationId, event: SOCKET_RPC_EVENTS.CALL, method: request.method, requestId: request.requestId,
                 params: request.params, ...(packet ? { deploymentChildExecution: packet } : {}),
-                publicKey: signer.installationPublicKey, signature: execution.machineSignature })) return null;
+                publicKey: signer.installationMlDsa65PublicKey, signature: execution.machineSignature })) return null;
         const parent = packet ? await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
             method: packet.method, requestId: packet.requestId, paramsPresent: packet.paramsPresent, paramsDigest: packet.paramsDigest,
             ...(routing?.kind === 'review' ? { admittedReadContinuation: true } : {}),
@@ -9523,14 +9524,14 @@ export async function verifyExternalActionMachineRpcExecution(
             || request.originalActionEnvelope && !isExternalActionAuthorizationBoundToEnvelope(binding, {
                 actionId: binding.actionId, machineId: binding.machineId, envelope: request.originalActionEnvelope })) return null;
         const receiver = await db.machine.findUnique({ where: { id: routing.machineId }, select: {
-            accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
-        if (!receiver?.installationPublicKey || receiver.installationId !== routing.installationId
+            accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true } });
+        if (!receiver?.installationMlDsa65PublicKey || receiver.installationId !== routing.installationId
             || classifyMachineAvailabilityState(receiver) !== 'available'
             || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild, authorizationToken: execution.authorization.token,
                 requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
                 target: execution.target, installationId: execution.installationId, event: request.event ?? SOCKET_RPC_EVENTS.CALL,
                 method: request.method, requestId: request.requestId, ...(request.params === undefined ? {} : { params: request.params }),
-                deploymentChildExecution: packet, publicKey: receiver.installationPublicKey, signature: execution.machineSignature })) return null;
+                deploymentChildExecution: packet, publicKey: receiver.installationMlDsa65PublicKey, signature: execution.machineSignature })) return null;
         // The Source grants this exact holder to the original requester. Installed
         // custody signs the finite phase, without borrowing that requester's identity.
         if (!source.deploymentChildAdmission) return null;
@@ -9578,19 +9579,19 @@ export async function verifyExternalActionMachineRpcExecution(
                     rootPreparationAdmission: binding.deploymentPreparationAdmission, reviewedChild: execution.reviewedChild })) return refuseExternalActionExecutionRequest('deployment_child_root_input', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
         }
         const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
-            installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
+            installationId: true, installationMlDsa65PublicKey: true, installationXWingPublicKey: true,
             revokedAt: true, replacedByMachineId: true,
         } });
         // Mint owns root permission admission; this finite child proves the captured installation and exact routing.
         const principal = projectAcceptedDeploymentPrincipal(binding);
-        if (!machine?.installationPublicKey || machine.installationId !== binding.installationId
+        if (!machine?.installationMlDsa65PublicKey || machine.installationId !== binding.installationId
             || classifyMachineAvailabilityState(machine) !== 'available' || !principal
             || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild, authorizationToken: execution.authorization.token,
                 requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
                 target: execution.target, installationId: execution.installationId, event: request.event ?? SOCKET_RPC_EVENTS.CALL,
                 method: request.method, requestId: request.requestId,
                 ...(digestOnly ? { paramsPresent: request.paramsPresent, paramsDigest: request.paramsDigest } : { params: request.params }),
-                deploymentChildRouting: routing.data, publicKey: machine.installationPublicKey, signature: execution.machineSignature })) return refuseExternalActionExecutionRequest('deployment_child_signature', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
+                deploymentChildRouting: routing.data, publicKey: machine.installationMlDsa65PublicKey, signature: execution.machineSignature })) return refuseExternalActionExecutionRequest('deployment_child_signature', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
         let deploymentChildAdmission = await readDeploymentChildAdmissionInTx(db, binding, routing.data, {
             authenticationAuthority: principal.authority, authenticationEvidence: principal.authenticationEvidence },
         request.admittedReadContinuation, execution.reviewedChild);
@@ -9601,7 +9602,7 @@ export async function verifyExternalActionMachineRpcExecution(
         }
         if (deploymentChildAdmission.domainJob) {
             const domainAdmission = await projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx(db, deploymentChildAdmission.domainJob,
-                { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationPublicKey,
+                { machineId: binding.machineId, installationId: binding.installationId, publicKey: machine.installationMlDsa65PublicKey,
                     xWingPublicKey: machine.installationXWingPublicKey });
             if (!domainAdmission) return refuseExternalActionExecutionRequest('deployment_child_routing', { rpc: RPC_METHODS.DAEMON_DEPLOYMENT_CHILD });
             deploymentChildAdmission = { ...deploymentChildAdmission, domainAdmission };
@@ -9631,18 +9632,18 @@ export async function verifyExternalActionMachineRpcExecution(
             || execution.installationId !== binding.installationId || execution.managedAdmission || execution.deploymentChildExecution
             || request.paramsPresent !== true || request.paramsDigest === undefined || request.params !== undefined) return null;
         const source = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
-            accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
+            accountId: true, installationId: true, installationMlDsa65PublicKey: true, revokedAt: true, replacedByMachineId: true,
         } });
         const current = await verifyCurrentExternalActionPrincipal(binding);
         const principal = current && projectVerifiedExternalActionBoundPrincipal(binding, current);
-        if (!principal || !source?.installationPublicKey || source.accountId !== binding.custodianAccountId
+        if (!principal || !source?.installationMlDsa65PublicKey || source.accountId !== binding.custodianAccountId
             || source.installationId !== binding.installationId || classifyMachineAvailabilityState(source) !== 'available'
             || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
                 requesterAccountContext: execution.authorization.requesterAccountContext, authorizationToken: execution.authorization.token,
                 effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
                 event: SOCKET_RPC_EVENTS.CALL, method: request.method, requestId: request.requestId,
                 paramsPresent: true, paramsDigest: request.paramsDigest,
-                publicKey: source.installationPublicKey, signature: execution.machineSignature })) return null;
+                publicKey: source.installationMlDsa65PublicKey, signature: execution.machineSignature })) return null;
         return { binding, effectActionId: execution.effectActionId, target: execution.target,
             principal, effectiveAuthority: principal.authority };
     }
@@ -9746,7 +9747,7 @@ export async function verifyExternalActionMachineRpcExecution(
                 || !derived.matchesLaunch(slot.modelLaunch)) return null;
         }
         const machine = await db.machine.findUnique({ where: { id: binding.machineId }, select: {
-            installationId: true, installationPublicKey: true,
+            installationId: true, installationMlDsa65PublicKey: true,
             revokedAt: true, replacedByMachineId: true,
         } });
         const destination = await resolveMachineAdmission({ actorAccountId: binding.accountId, machineId,
@@ -9754,7 +9755,7 @@ export async function verifyExternalActionMachineRpcExecution(
         const current = await verifyCurrentExternalActionPrincipal(binding);
         const principal = current && projectVerifiedExternalActionBoundPrincipal(binding, current);
         const bindingAction = ActionIdSchema.safeParse(binding.actionId);
-        if (!machine?.installationPublicKey || machine.installationId !== binding.installationId
+        if (!machine?.installationMlDsa65PublicKey || machine.installationId !== binding.installationId
             || classifyMachineAvailabilityState(machine) !== 'available' || destination.kind !== 'admitted'
             || backupReceiverChild && execution.effectActionId === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action
                 && (!isDeploymentBackupConfigureNativeAdmissionV1(binding.deploymentNativeAdmission)
@@ -9769,7 +9770,7 @@ export async function verifyExternalActionMachineRpcExecution(
                 requesterAccountContext: execution.authorization.requesterAccountContext, effectActionId: execution.effectActionId,
                 target: execution.target, installationId: execution.installationId, event: request.event ?? SOCKET_RPC_EVENTS.CALL,
                 method: request.method, requestId: request.requestId, ...(request.params === undefined ? {} : { params: request.params }),
-                publicKey: machine.installationPublicKey, signature: execution.machineSignature })) return null;
+                publicKey: machine.installationMlDsa65PublicKey, signature: execution.machineSignature })) return null;
         // Opaque original/child input is opened and compared by the admitted receiver;
         // the SOURCE signature attests derivation, never permission on the destination.
         return { binding, effectActionId: effect, target: execution.target, principal, effectiveAuthority: principal.authority };
@@ -9809,7 +9810,7 @@ export async function verifyExternalActionMachineRpcExecution(
                 || !isWorkspaceSyncSourceWriterTargetMethodV1(routing.target.phase, request.method, routing.target.targetMachineId)) return null;
             const verified = await readCurrentWorkspaceSyncCopyAuthorization(execution.authorization, routing, machines);
             const writer = await readPrefetchedOrDbMachine(routing.sourceWriter.machineId, machines);
-            if (!verified || !writer?.installationPublicKey || writer.accountId !== routing.source.sourceContext.machineAdmission.custodianAccountId
+            if (!verified || !writer?.installationMlDsa65PublicKey || writer.accountId !== routing.source.sourceContext.machineAdmission.custodianAccountId
                 || writer.installationId !== routing.sourceWriter.installationId || execution.installationId !== writer.installationId
                 || classifyMachineAvailabilityState(writer) !== 'available'
                 || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
@@ -9817,7 +9818,7 @@ export async function verifyExternalActionMachineRpcExecution(
                     requesterAccountContext: execution.authorization.requesterAccountContext, installationId: execution.installationId,
                     event: request.event ?? SOCKET_RPC_EVENTS.CALL, method: request.method, requestId: request.requestId,
                     ...(request.params === undefined ? {} : { params: request.params }), workspaceSyncSourceWriterTargetRouting: routing,
-                    publicKey: writer.installationPublicKey, signature: execution.machineSignature })) return null;
+                    publicKey: writer.installationMlDsa65PublicKey, signature: execution.machineSignature })) return null;
             return verified;
         }
         const admitted = await readCurrentWorkspaceSyncHandoffWriterTarget(execution.authorization, routing,
@@ -9829,12 +9830,12 @@ export async function verifyExternalActionMachineRpcExecution(
         const signer = request.workspaceSyncTargetRouting ? admitted.target : admitted.writer;
         if (execution.installationId !== signer.installationId) return null;
         const writer = await readPrefetchedOrDbMachine(signer.machineId, machines);
-        if (!writer?.installationPublicKey || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
+        if (!writer?.installationMlDsa65PublicKey || !verifyExternalActionMachineRpcRequestV1({ reviewedChild: execution.reviewedChild,
             authorizationToken: execution.authorization.token, effectActionId: execution.effectActionId, target: execution.target,
             requesterAccountContext: execution.authorization.requesterAccountContext,
             installationId: execution.installationId, event: request.event ?? SOCKET_RPC_EVENTS.CALL,
             method: request.method, requestId: request.requestId, ...(request.params === undefined ? {} : { params: request.params }),
-            workspaceSyncSourceWriterTargetRouting: routing, publicKey: writer.installationPublicKey,
+            workspaceSyncSourceWriterTargetRouting: routing, publicKey: writer.installationMlDsa65PublicKey,
             signature: execution.machineSignature })) return null;
         if (!await hasCurrentExternalActionSessionSource(admitted.verified.binding)) return null;
         return { ...admitted.verified, workspaceSyncWriterTargetAdmission: admitted };
@@ -10049,7 +10050,7 @@ export async function verifyExternalActionMachineRpcExecution(
             revokedAt: true,
             replacedByMachineId: true,
             installationId: true,
-            installationPublicKey: true,
+            installationMlDsa65PublicKey: true,
         },
     }).then(machine => machine);
     const [sourceKey, machine] = await Promise.all([
@@ -10057,7 +10058,7 @@ export async function verifyExternalActionMachineRpcExecution(
         machineRead,
     ]);
     if (requiresSource && !sourceKey) return refuse('source_before_principal');
-    const signingPublicKey = requiresSource ? sourceKey : machine?.installationPublicKey;
+    const signingPublicKey = requiresSource ? sourceKey : machine?.installationMlDsa65PublicKey;
     if (refineInputPurpose && (!signingPublicKey
         || !verifyScmRefineSavedSessionV1(execution.authorization, signingPublicKey))) return null;
     if (

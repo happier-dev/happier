@@ -190,16 +190,16 @@ export async function createSessionFilesViewFixture(input: Readonly<{
         return issuer;
     };
     // With an advertised Home identity (required by the Account-carrier Action transport), the Machine's installation key is shared by every Action issuer, so its rows publish the one the carrier seals to.
-    const installationPublicKey = (await issuerFor('daemon.filesystem.listDirectory'))?.machine.installationPublicKey;
+    const installationMlDsa65PublicKey = (await issuerFor('daemon.filesystem.listDirectory'))?.machine.installationMlDsa65PublicKey;
     const machine = input.machine === null ? null
         : { ...(input.machine ?? transferMachine({ id: input.machineId ?? 'm1', storageMode: 'plain', presenceProtocolVersion: 1 })), active: true, activeAt: Date.now(),
             // Seed the same content/installation identity the HTTP boundary serves during bootstrap.
-            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(installationPublicKey ? { installationPublicKey } : {}) };
+            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...(installationMlDsa65PublicKey ? { installationMlDsa65PublicKey } : {}) };
     // Own-Machine Action admission reads the Machine's ready custody from the full row.
     const ownedMachine = machine && serverIdentityId && !machine.access
-        ? { ...machine, access: createPlainMachineRowFixture({ id: machine.id, accountId }).access, installationId: machine.installationId ?? 'test-installation', installationPublicKey }
+        ? { ...machine, access: createPlainMachineRowFixture({ id: machine.id, accountId }).access, installationId: machine.installationId ?? 'test-installation', installationMlDsa65PublicKey }
         : machine;
-    const machineRow = machine ? { ...(serverIdentityId ? createPlainMachineRowFixture({ id: machine.id, accountId }) : {}), ...machine, ...(installationPublicKey ? { installationPublicKey } : {}),
+    const machineRow = machine ? { ...(serverIdentityId ? createPlainMachineRowFixture({ id: machine.id, accountId }) : {}), ...machine, ...(installationMlDsa65PublicKey ? { installationMlDsa65PublicKey } : {}),
         dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         metadata: encodePlainMachineStoredContent(machine.metadata),
         daemonState: machine.daemonState ? encodePlainMachineStoredContent(machine.daemonState) : null } : null;

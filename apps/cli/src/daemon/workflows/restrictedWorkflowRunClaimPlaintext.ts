@@ -125,7 +125,7 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: Readonly<{
   frozenInputs: ArmedWorkflowRunFrozenInputsV1;
   teamController: Pick<ArmOpening, 'presetId' | 'installation' | 'requesterBinding'>;
   grant: ArmOpening['grant'];
-  installationEd25519SecretKey: Uint8Array;
+  installationSecretKey: Uint8Array;
   installationXWingSeed: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
   signal?: AbortSignal;
@@ -143,7 +143,7 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: Readonly<{
   }
   signal?.throwIfAborted();
   return await openTeamControllerArmedWorkflowGrantV1({ ...teamController, grant,
-    installationEd25519SecretKey: input.installationEd25519SecretKey, installationXWingSeed: input.installationXWingSeed,
+    installationSecretKey: input.installationSecretKey, installationXWingSeed: input.installationXWingSeed,
     ...(triggerOccurrence ? { trigger: { envelope, occurrence: triggerOccurrence } } : {}),
     use: async arm => {
       const { material, trigger } = arm;

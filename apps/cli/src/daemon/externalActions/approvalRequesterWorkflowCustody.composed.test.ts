@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { createRequesterHopAccount, createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import fastify from 'fastify';
@@ -15,7 +17,7 @@ import { createPrepareDeploymentBindingsForHost } from '@/deployments/secrets/pr
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectExternalActionRequesterHttpAuthorization, resolveExternalActionRequesterServerRequestHeaders, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -231,7 +233,7 @@ it.each([
           resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
           resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
           isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
-          externalActionMachinePublicKey: installation.publicKey,
+          externalActionMachinePublicKey: readInstallationMlDsa65PublicKey(installation),
           verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
             privateKey: installation.privateKey, installationId: installation.installationId, serverHttpBaseUrl: endpoint }),
         });

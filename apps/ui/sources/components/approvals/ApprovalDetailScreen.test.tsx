@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { parseToken } from '@/utils/auth/parseToken';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -60,9 +62,8 @@ import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/s
 import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
 import type { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
 import { projectTargetActionApprovalInvocationV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -446,7 +447,7 @@ async function createSignedRequesterApprovalOrigin(
   const target = { kind: 'session' as const, sessionId: 'session-1' };
   const requestId = 'received-question';
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
   const actionRequestAttributionV1 = { requestRef: requestId,
     requester: { serverId: creatorLocalServerId ?? source.serverId, accountId: requesterAccountId },
     persona: { serverId: creatorLocalServerId ?? source.serverId, sessionId: 'session-1' }, origin: null };
@@ -500,7 +501,7 @@ async function captureApiApprovalProducer(actionId: ApprovalRequestV2['actionId'
   if (!installationId) throw new Error('Expected the Home-published API installation');
   const target = { kind: 'session' as const, sessionId: 'session-1' };
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'request-1', target, input });
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(29));
   // Home issuer and installed-key signing are external boundaries. Their admitted
   // principal is confined to this captured Account, Action and exact target;
   // the actual executor, origin producer, Artifact writer and readers stay real.
@@ -1039,7 +1040,7 @@ function clientExecutionEffects() {
 function exactApprovalMachine(accountId = 'account-1') {
   const publishedRow = createPlainMachineRowFixture({ id: 'machine-exact', accountId });
   const published = { ...publishedRow,
-    installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29)).publicKey, 'base64') };
+    installationMlDsa65PublicKey: encodeBase64(installationKeyPairFixture(new Uint8Array(32).fill(29)).publicKey, 'base64url') };
   return normalizePlainMachineRow(published);
 }
 
@@ -5110,7 +5111,7 @@ describe('ApprovalDetailScreen', () => {
       action: 'bindSecret', connectionId: 'pc_secret', credentialSlotId: 'apiKey', savedSecretId: 'ss_saved_key', scope: 'account',
     };
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const executor = createActionExecutor({
       actionAutomations: createActionAutomationPortV1({ accountId: 'account-1', seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
       sessionSpawnNew: async () => { throw new Error('Review must happen before starting'); },

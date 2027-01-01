@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,7 +36,7 @@ afterEach(async () => { resetVerifiedRequesterAccountSettingsCacheForTests(); aw
 
 const HOME = 'https://continue-older-home.test';
 const SOURCE = 'older-encrypted';
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(41));
 const token = (session: string) => `e30.${Buffer.from(JSON.stringify({ sub: 'bob', session,
   provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
 const keptKeys = (fill: number) => {

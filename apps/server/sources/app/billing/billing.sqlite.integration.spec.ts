@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,7 +32,6 @@ import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { readOperatorEconomicsAnalysis } from "@/app/economics/operatorEconomicsAnalysis";
 import { buildOperatorEconomicsGroupCsv } from "@/app/economics/operatorEconomicsCsv";
 import { readHostedAccountLimitsInTx, setManagedServerEnrollmentInTx } from "@/app/plans/accountPlanEntitlement";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from "@happier-dev/protocol/machines/managed/repairActionIdsV1";
 import { executeManagedRepairAction } from "@/app/machines/managed/managedRepairActions";
 import { prepareSignedManagedRepairSetupFixture } from "@/app/machines/managed/managedRepairSetup.testkit";
@@ -3062,7 +3062,7 @@ describe("Polar billing end to end on a real database", () => {
             return AccountPlanResponseV1Schema.parse(response.json());
         };
         const machines = Array.from({ length: remainingUnits ? 2 : 1 }, () => ({
-            machineId: randomUUID(), installationId: randomUUID(), keys: deriveEd25519KeyPair(randomBytes(32)),
+            machineId: randomUUID(), installationId: randomUUID(), keys: installationKeyPairFixture(randomBytes(32)),
         }));
         const requestFor = (machineId: string) => ({ actorAccountId: accountId, machineId, signal: new AbortController().signal });
         const setup = async ({ machineId, installationId, keys }: typeof machines[number]) => {
@@ -3091,7 +3091,7 @@ describe("Polar billing end to end on a real database", () => {
             for (const machine of machines) {
                 const { machineId, installationId, keys } = machine;
                 await db.machine.create({ data: {
-                    id: machineId, accountId, metadata: "{}", installationId, installationPublicKey: Uint8Array.from(keys.publicKey),
+                    id: machineId, accountId, metadata: "{}", installationId, installationMlDsa65PublicKey: Uint8Array.from(keys.publicKey),
                     active: true, lastActiveAt: new Date(now.getTime() - 700_000),
                     maintenancePolicyV1: { v: 1, window: { v: 1,
                         schedule: { kind: "daily", timeZone: "UTC", startTime: "22:00", endTime: "02:00" } },

@@ -49,7 +49,7 @@ describe('Home admission for an encrypted guest Review', () => {
         if (!binding) throw new Error('Expected the signed Review admission');
         const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
         const installation = { installationId, accessClass,
-            installationPublicKey: Buffer.alloc(32, 3).toString('base64url'),
+            installationMlDsa65PublicKey: Buffer.alloc(32, 3).toString('base64url'),
             installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') };
         return { binding, installation };
     }

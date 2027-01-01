@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -127,7 +128,7 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
         const controller = { machineId: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { id: controller.machineId, accountId: owner.id, metadata: '{}', active: true,
-            installationId: controller.installationId, installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationId: controller.installationId, installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
             pluginMaterializationRevision: 1n } });
         const manifest = await seedBundledManagedAvailability(owner.id, homeId, controller);
         const launch = { provider: { pluginId: manifest.id, localId: 'lima' }, schemaVersion: 1, name: 'Projected guest',
@@ -167,7 +168,7 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         const controllerIds = [controller.machineId, ...Array.from({ length: 127 }, () => randomUUID())];
         const sample = await db.machine.findUniqueOrThrow({ where: { id: controller.machineId } });
         await db.machine.createMany({ data: controllerIds.slice(1).map(id => ({ id, accountId: owner.id, metadata: '{}', active: true,
-            installationId: randomUUID(), installationPublicKey: sample.installationPublicKey, pluginMaterializationRevision: 1n })) });
+            installationId: randomUUID(), installationMlDsa65PublicKey: sample.installationMlDsa65PublicKey, pluginMaterializationRevision: 1n })) });
         const controllers = await db.machine.findMany({ where: { id: { in: controllerIds } } });
         const materialization = await db.pluginMachineMaterialization.findFirstOrThrow({ where: { machineId: controller.machineId, pluginId: manifest.id } });
         await db.pluginMachineMaterialization.createMany({ data: controllers.filter(row => row.id !== controller.machineId).map(row => ({

@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -25,8 +27,14 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
-    signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
+import {
+  computeDeploymentTransitionRequestDigestV1,
+  DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+  DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+  DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,
+  DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+  type DeploymentTransitionInputV1,
+} from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema, DeploymentVersionWriteResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
@@ -140,7 +148,7 @@ async function prepareAnalyticsMove(f: Fixture, accountId: string, teamId: strin
     }, 'Retained analytics'));
     const machine = await db.machine.create({ data: {
         id: randomUUID(), accountId: accountId, installationId: randomUUID(),
-        installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+        installationMlDsa65PublicKey: new Uint8Array(installationKeyPairFixture().publicKey),
         metadata: encodePlainMachineStoredContent({ host: 'Retained analytics', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/retainer', happyHomeDir: '/home/retainer/.happier' }),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
@@ -1772,7 +1780,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             if (signedActivation) {
-                const installKeys = tweetnacl.sign.keyPair();
+                const installKeys = installationKeyPairFixture();
                 const installationId = randomUUID();
                 const other = await fixture(false, f.ownerId);
                 const sibling = await db.deploymentVersion.create({ data: {
@@ -1782,7 +1790,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 } });
                 const savedEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
                 const machine = await db.machine.update({ where: { id: savedEnvironment.controllerMachineId! },
-                    data: { installationId, installationPublicKey: new Uint8Array(installKeys.publicKey) } });
+                    data: { installationId, installationMlDsa65PublicKey: new Uint8Array(installKeys.publicKey) } });
                 const target = await db.deploymentTargetLink.findFirstOrThrow({ where: { environmentId: f.environmentId, role: 'runtime' } });
                 await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { runtimeTargetLinkId: target.id } });
                 let linkRevision = target.revision;
@@ -2668,10 +2676,10 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         registerDeploymentRoutes(app);
         const f = await fixture(false);
         expect((await ingest(f)).statusCode).toBe(200);
-        const keys = tweetnacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const saved = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
         const machine = await db.machine.update({ where: { id: saved.controllerMachineId! },
-            data: { installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+            data: { installationId: randomUUID(), installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
         const reference = { contentArtifactId: saved.contentArtifactId, contentHeaderVersion: saved.contentHeaderVersion,
             contentBodyVersion: saved.contentBodyVersion };
         const link = await db.deploymentTargetLink.create({ data: { ...reference, environmentId: f.environmentId,

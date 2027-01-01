@@ -1,6 +1,5 @@
-import { machineRowKeysFixture, installationXWingPublicKeyFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -27,7 +26,7 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
   sessionActionOrigin, sessionActionSource: { machineId: 'requester-machine', installationId: 'requester-installation' },
   sessionPluginChild: clientActionBinding,
 } });
-const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+const installationKeys = installationKeyPairFixture(new Uint8Array(32).fill(31));
 const credentials = { token: 'requester-token', encryption: null };
 
 let restore: (() => void) | undefined;

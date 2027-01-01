@@ -1,4 +1,4 @@
-import { installationKeyFingerprintsFixture, installationXWingPublicKeyFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeyFingerprintsFixture, installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it } from 'vitest';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -146,16 +146,16 @@ describe('Environment collector key pins', () => {
   it('replaces an old pin with the current installation verified by the owner device', () => {
     const row = environment('shared');
     const link = createDeploymentTargetLinkHeaderV1({ environmentId: row.header.id });
-    const recipient = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+    const recipient = installationKeyPairFixture(new Uint8Array(32).fill(9));
     const contentRoot = new Uint8Array(32).fill(7);
     const xWing = installationXWingPublicKeyFixture(recipient.publicKey);
     const identity = { homeId: 'home', accountId: 'owner', machineId: 'current-machine', installationId: 'current-installation' };
     const machine = {
       id: identity.machineId, installationId: identity.installationId,
-      installationPublicKey: encodeBase64(recipient.publicKey),
+      installationMlDsa65PublicKey: encodeBase64(recipient.publicKey, 'base64url'),
       installationXWingPublicKey: encodeBase64(xWing, 'base64url'),
       installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
-        contentRoot, target: { ...identity, installationPublicKey: recipient.publicKey, installationXWingPublicKey: xWing },
+        contentRoot, target: { ...identity, installationMlDsa65PublicKey: recipient.publicKey, installationXWingPublicKey: xWing },
         randomBytes: tweetnacl.randomBytes,
       }),
     };

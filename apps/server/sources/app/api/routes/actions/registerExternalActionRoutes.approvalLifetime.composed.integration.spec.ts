@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { request as httpRequest } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Server } from 'socket.io';
-import nacl from 'tweetnacl';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -40,11 +40,11 @@ describe('approval decision HTTP observation lifetime', () => {
     it.each(['approval.request.decide', 'deployments.deploy', 'session.spawn_new'] as const)(
         'preserves the decision and a pressed deploy but retains ordinary Action cancellation after an HTTP disconnect (%s)', async actionId => {
             const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-            const keys = nacl.sign.keyPair();
+            const keys = installationKeyPairFixture();
             const machineId = randomUUID();
             const machine = await db.machine.create({ data: { id: machineId, accountId: account.id,
                 metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                installationId: randomUUID(), installationPublicKey: keys.publicKey, active: true,
+                installationId: randomUUID(), installationMlDsa65PublicKey: keys.publicKey, active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
             const targetLinkId = randomUUID(), environmentId = randomUUID();
@@ -178,7 +178,7 @@ describe('approval decision HTTP observation lifetime', () => {
         const installationId = randomUUID();
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-            installationId, installationPublicKey: nacl.sign.keyPair().publicKey, active: true,
+            installationId, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey, active: true,
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 sessionInputAdmission: { protocolVersions: [1, 2] } } } });

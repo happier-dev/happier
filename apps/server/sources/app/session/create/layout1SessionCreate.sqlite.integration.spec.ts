@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { buildBackendTargetKeyV2 } from "@happier-dev/protocol/backends/targets/backendTargetRefV2";
 import { registerSessionTurnMutationRoute } from "@/app/api/routes/session/registerSessionTurnMutationRoute";
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions/executor/workflowTriggerAccountHost";
@@ -193,13 +194,14 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             possessionSignature: encode(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), signingSeed, randomBytes)),
         }));
         expect(enrolled.status).toBe("enrolled");
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const installationRecipient = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: "account" } });
         const installationId = randomUUID();
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, metadata: "{}", installationId, signInId: signIn.id,
-            installationPublicKey: Buffer.from(installation.publicKey),
+            installationPublicKey: Buffer.from(installation.ed25519PublicKey),
+            installationMlDsa65PublicKey: Buffer.from(installation.publicKey),
             installationXWingPublicKey: Buffer.from(installationRecipient.publicKey),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
             operationProtocolCapabilitiesRevision: 1,
@@ -225,7 +227,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
 
         const upgradeRequest = {
             v: 1 as const, homeId, accountId: owner.id, machineId: machine.id, installationId,
-            installationEd25519Pk: encode(installation.publicKey), signInId: signIn.id, xwingPk: encode(installationRecipient.publicKey),
+            installationEd25519Pk: encode(installation.ed25519PublicKey), signInId: signIn.id, xwingPk: encode(installationRecipient.publicKey),
         };
         const acknowledgement = {
             v: 1 as const, requestId: computeMachineContentRootRequestIdV1(upgradeRequest),

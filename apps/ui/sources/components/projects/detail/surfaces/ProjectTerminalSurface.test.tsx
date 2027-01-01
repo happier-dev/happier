@@ -109,12 +109,12 @@ function ActiveProjectPane(props: React.PropsWithChildren<{ scopeId: string }>) 
 async function serveCensusHome(serverId: string, refs: readonly WorkspaceRefV1[], machine?: ReturnType<typeof createMachineFixture>, additionalMachines: readonly ReturnType<typeof createMachineFixture>[] = [], terminalApprovalWaived = false, route?: (request: ServedHomeRequest) => Response | undefined | Promise<Response | undefined>) {
     const serverUrl = `https://${serverId}.test`;
     const accountId = 'bob';
-    const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+    const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
     const machineRows = [machine, ...additionalMachines].map(machine => ({
         ...(machine?.isShared && machine.access
             ? createPlainSharedMachineRowFixture({ id: machine.id, custodianAccountId: machine.access.custodian.accountId, role: machine.access.role, machine })
             : createPlainMachineRowFixture({ id: machine?.id ?? 'machine', accountId, machine })),
-        installationPublicKey,
+        installationMlDsa65PublicKey,
     }));
     let relay: Awaited<ReturnType<typeof createServedTerminalActionRelay>> | null = null;
     const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl, accountId, serverIdentityId: serverId, currentAccount: true,

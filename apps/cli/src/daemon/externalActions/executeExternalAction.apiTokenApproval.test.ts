@@ -1,8 +1,10 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { API_TOKEN_FULL_GRANT_V1, AutomationDefinitionDetailSchema, AutomationV3RunMutationResponseSchema } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { createHarness, resetFilesystemApprovalSocketBoundary } from './executeExternalAction.filesystemApprovals.testkit';
@@ -61,7 +63,7 @@ describe('installed API-token approval HTTP custody', () => {
           installationId: h.installation.installationId, requestId: 'original-request', method: request.method, path: request.path,
           ...(request.headers['Idempotency-Key'] === undefined ? {} : { idempotencyKey: request.headers['Idempotency-Key'] }),
           signature: request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]!,
-          publicKey: Buffer.from(h.installation.publicKey, 'base64url') })).toBe(true);
+          publicKey: Buffer.from(readInstallationMlDsa65PublicKey(h.installation), 'base64url') })).toBe(true);
         effects++;
         return Promise.resolve({ status: 200, data: receipt });
       },

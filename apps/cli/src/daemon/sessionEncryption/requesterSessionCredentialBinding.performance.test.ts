@@ -1,11 +1,11 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import fastify from 'fastify';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -59,7 +59,7 @@ it.each([
   const origin = 'http://requester-binding.test';
   const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
   const secret = new Uint8Array(32).fill(19);
-  const installation = tweetnacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   let materialReads = 0;
   let access = true;
   let mode: 'plain' | 'e2ee' = 'e2ee';
@@ -241,7 +241,7 @@ it.each([
   const credentials = { token, encryption: null };
   let current = true;
   let mode: 'plain' | 'e2ee' = 'plain';
-  const installation = tweetnacl.sign.keyPair();
+  const installation = installationKeyPairFixture();
   const attribution = { serverId: 'bob-home', accountId: 'bob', machineId: 'machine', installationId: 'installation' };
   let hold: string | undefined;
   let entered: (() => void) | undefined;

@@ -305,7 +305,7 @@ describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contrac
                 job,
                 managedId: admitted.machine.id,
                 nativeResource: { machineId: "fly-vm-1" },
-                installationPublicKey: randomBytes(32),
+                installationMlDsa65PublicKey: randomBytes(32),
             }));
             expect(enrolled.managedId).toBe(admitted.machine.id);
             expect(enrolled.enrolledMachineId).toBeTruthy();

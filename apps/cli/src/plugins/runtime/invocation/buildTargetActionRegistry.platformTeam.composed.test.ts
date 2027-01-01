@@ -1,6 +1,5 @@
-import { installationXWingPublicKeyFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationXWingPublicKeyFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { createDeploymentTargetRoleAdmissionFixture } from '@/deployments/targets/deploymentTargetRoleAdmission.testkit';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, ARTIFACT_PLAIN_DATA_KEY_MARKER, decodeBase64 } from '@happier-dev/protocol';
@@ -92,12 +91,12 @@ describe('Team platform Home operation binding', () => {
                 ? (await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } })).id : actorAccountId;
             const token = await createAccountTokenForTests(actorAccountId, { kind: 'account', authority: 'present_user' });
             const homeIdentity = await getOrCreateServerIdentityId(process.env);
-            const identityPair = nacl.sign.keyPair();
+            const identityPair = installationKeyPairFixture();
             await db.machine.create({ data: { id: 'controller', accountId: custodian.id, active: true,
                 metadata: encodePlainMachineStoredContent(MachinePublishedMetadataV1Schema.parse({ host: 'controller', platform: 'linux',
                     happyCliVersion: '0.3.0', homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' })),
                 dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-                installationId: 'installation-controller', installationPublicKey: identityPair.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(identityPair.publicKey),
+                installationId: 'installation-controller', installationPublicKey: identityPair.ed25519PublicKey, installationMlDsa65PublicKey: identityPair.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(identityPair.publicKey),
                 operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
             if (actorAccountId !== custodian.id) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                 actorAccountId: custodian.id, machineId: 'controller', principal: { kind: 'account', accountId: actorAccountId }, level: 'admin' })))
@@ -283,7 +282,7 @@ describe('Team platform Home operation binding', () => {
                     await openRead({ deploymentId: foreign.id }), await openRead({ operationId: foreignOperationId }),
                     await openRead({ environmentId: otherEnvironment.id }),
                     await openRead({}, 'deployments.deploy'), await openRead({}, 'deployments.rollback'),
-                    await openRead({}, undefined, nacl.sign.keyPair().secretKey),
+                    await openRead({}, undefined, installationKeyPairFixture().secretKey),
                 ]) expect(refused.statusCode, refused.body).toBe(401);
                 // The read root starts no deployment or rollback.
                 for (const operation of ['deploy', 'rollback'] as const) {

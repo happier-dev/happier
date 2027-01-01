@@ -3,6 +3,7 @@ import { BROKER_JOBS_PATH_V1, BrokerApiKeyPressDetailsV1Schema, BrokerJobSuccess
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readBotSettingActionTargetV1 } from '@happier-dev/protocol/actions/settingsDeclarationGetInputV1';
 import { SETTINGS_GET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -121,7 +122,6 @@ import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionI
 import { isHomeClearInputActionSpecV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { resolveExternalActionTargetFromInputV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isPlainDeploymentReadInvocationTransportV1, isRestrictedDeploymentCarrierCodecV1, projectManagedCreationContinuationV1, SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
@@ -228,9 +228,9 @@ async function readInstalledSessionRequestPrincipal(
     if (builtInAction.success && getActionSpec(builtInAction.data).originalExecution?.nativePurpose === 'session_board_write' && (body.envelope.target?.kind !== 'session'
         || body.envelope.target.sessionId !== origin.caller.sessionId || body.machineId !== source.machineId)) return null;
     const sourceMachine = await db.machine.findUnique({ where: { id: source.machineId },
-        select: { installationPublicKey: true } });
-    if (!sourceMachine?.installationPublicKey
-        || !verifyMachineInstallationProof({ publicKey: sourceMachine.installationPublicKey,
+        select: { installationMlDsa65PublicKey: true } });
+    if (!sourceMachine?.installationMlDsa65PublicKey
+        || !verifyMachineInstallationProof({ publicKey: sourceMachine.installationMlDsa65PublicKey,
             proof: body.installationProof, payload: { version: 1, accountId: principal.accountId, ...source,
                 externalActionOrigin: { homeId: await getOrCreateServerIdentityId(), actionId,
                     requestId: body.envelope.requestId!,
@@ -279,7 +279,7 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
     if (!origin || !body.installationProof || !('authentication' in principal)) return null;
     const homeId = await getOrCreateServerIdentityId();
     const source = await db.machine.findFirst({ where: { id: body.machineId,
-        revokedAt: null, replacedByMachineId: null }, select: { accountId: true, installationId: true, installationPublicKey: true } });
+        revokedAt: null, replacedByMachineId: null }, select: { accountId: true, installationId: true, installationMlDsa65PublicKey: true } });
     const foreignPublisher = !body.executionAuthorization && source?.accountId !== principal.accountId;
     let contributedActionId: ReturnType<typeof formatQualifiedPluginActionId> | undefined;
     if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
@@ -293,10 +293,10 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
     const sessionDesignBuild = body.envelope.target?.kind === 'session'
         && contributedActionId === formatQualifiedPluginActionId(DESIGN_BUILD_SAVE_ACTION_REF_V1);
     const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(body.envelope);
-    if (!source?.installationId || !source.installationPublicKey
+    if (!source?.installationId || !source.installationMlDsa65PublicKey
         || foreignPublisher && (signInMachineId !== body.machineId
             || body.envelope.target?.kind !== 'machine' && !sessionDesignBuild)
-        || !verifyMachineInstallationProof({ publicKey: source.installationPublicKey, proof: body.installationProof,
+        || !verifyMachineInstallationProof({ publicKey: source.installationMlDsa65PublicKey, proof: body.installationProof,
             payload: { version: 1, accountId: principal.accountId, machineId: body.machineId, installationId: source.installationId,
                 externalActionOrigin: { homeId, actionId, requestId: body.envelope.requestId!,
                     requestEnvelopeDigest, origin } } })) return null;
@@ -1518,7 +1518,7 @@ export function registerExternalActionRoutes(
             if (reviewCountTarget && ownSessionPlacement && ownSessionPlacement.installationId !== admission.installationId) {
                 return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             }
-            const selectedInstallation = 'selectedInstallationPublicKey' in admission;
+            const selectedInstallation = 'selectedInstallationMlDsa65PublicKey' in admission;
             const { installed, effectiveAccessClass } = await inReadSnapshot(async tx => {
                 const installed = await tx.machine.findFirst({
                 where: { id: receivingMachineId, accountId: admission.custodianAccountId,
@@ -1527,7 +1527,7 @@ export function registerExternalActionRoutes(
                     revokedAt: true,
                     replacedByMachineId: true,
                     installationId: true,
-                    installationPublicKey: true,
+                    installationMlDsa65PublicKey: true,
                     accessClass: true,
                     installationXWingPublicKey: true,
                     installationBinding: true,
@@ -1540,9 +1540,9 @@ export function registerExternalActionRoutes(
             });
             // A selected carrier only relays this work; nothing below may read a start's placement from its row.
             const machine = requesterOperationRead || selectedInstallation ? null : installed;
-            const installationPublicKey = installed?.installationId && classifyMachineAvailabilityState(installed) === 'available'
-                ? installed.installationPublicKey : undefined;
-            if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+            const installationMlDsa65PublicKey = installed?.installationId && classifyMachineAvailabilityState(installed) === 'available'
+                ? installed.installationMlDsa65PublicKey : undefined;
+            if (!installationMlDsa65PublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
                 const restrictedWorkflowStart = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
                     && requesterStart?.kind === 'workflow_review' && admission.requesterStart?.placement === 'scoped';
@@ -1627,7 +1627,7 @@ export function registerExternalActionRoutes(
                 // Whoever may send this computer work gets the one pair of keys that work is sealed to.
                 const installationRecipient = installed?.installationId && installationKeys ? {
                         installationId: installed.installationId,
-                        installationPublicKey: Buffer.from(installationPublicKey).toString('base64url'),
+                        installationMlDsa65PublicKey: Buffer.from(installationMlDsa65PublicKey).toString('base64url'),
                         accessClass: installed.accessClass,
                         ...installationKeys,
                         ...(enrolledWorkflowRunStep || restrictedWorkflowStart || plainScopedBackgroundStart

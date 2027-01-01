@@ -1,3 +1,7 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { GITHUB_COMMENT_CREATE_ACTION_REF_V1 } from '@happier-dev/plugins-scm-github/connected-account-service';
 import { readSpawnStartDecision } from '@/api/machine/rpcHandlers.mcpServers';
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
@@ -45,8 +49,12 @@ import { SessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBr
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '../sessionEncryption/requesterSessionCustody';
 import { hostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
-import { accountSettingsParse, FeaturesResponseSchema, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, ExecutionRunListResponseSchema,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
+import {
+  accountSettingsParse,
+  FeaturesResponseSchema,
+  CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+  ExecutionRunListResponseSchema,
+} from '@happier-dev/protocol';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MachineSessionTerminalCaptureRequestV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
@@ -193,7 +201,7 @@ import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/acco
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema, RequesterSessionCurrentnessPurposeV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createInstalledProjectFiniteRuntime } from './createInstalledProjectFiniteRuntime';
@@ -684,7 +692,7 @@ function machineAdmissionResponse(body: unknown, installation: Awaited<ReturnTyp
   const rpcAdmission = { context: SocketRpcMachineAdmissionContextV1Schema.parse(body.context),
     ...('method' in body ? { method: String(body.method) }
       : 'purpose' in body ? { purpose: RequesterSessionCurrentnessPurposeV1Schema.parse(body.purpose) } : {}) };
-  const valid = verifyMachineInstallationProof({ publicKey: installation.publicKey,
+  const valid = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation),
     proof: MachineInstallationProofV1Schema.parse(body.proof), payload: {
       version: 1, accountId: 'df38-owner', machineId: 'df38-machine', installationId: installation.installationId, rpcAdmission,
     } });
@@ -891,7 +899,7 @@ async function prepareFailedSpawnManagedTarget(accountId: string, sessionId: str
   const homeId = await getOrCreateServerIdentityId();
   await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
   const controller = await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(),
-    installationPublicKey: tweetnacl.sign.keyPair().publicKey, pluginMaterializationRevision: BigInt(1),
+    installationMlDsa65PublicKey: installationKeyPairFixture().publicKey, pluginMaterializationRevision: BigInt(1),
     active: true, lastActiveAt: new Date(), metadata: encodePlainMachineStoredContent(fixtureMachineMetadata()),
     dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
   const native = fixture({ privateNative: true, supportedIntents: ['stop', 'delete'] });
@@ -2441,7 +2449,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         }
         const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
         const proof = MachineInstallationProofV1Schema.parse(body.proof);
-        const valid = verifyMachineInstallationProof({ publicKey: installation.publicKey, proof, payload: {
+        const valid = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation), proof, payload: {
           version: 1, accountId: 'df38-owner', machineId: 'df38-machine', installationId: installation.installationId,
           rpcAdmission: { context, method: String(body.method) },
         } });
@@ -2888,7 +2896,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (!body || typeof body !== 'object' || !('context' in body) || !('purpose' in body) || !('proof' in body)) {
           throw new Error('Missing actual retained requester proof');
         }
-        const proof = verifyMachineInstallationProof({ publicKey: resumeInstallation!.publicKey,
+        const proof = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(resumeInstallation!),
           proof: body.proof as Parameters<typeof verifyMachineInstallationProof>[0]['proof'], payload: {
             version: 1, accountId: 'df38-owner', machineId: 'df38-machine', installationId: resumeInstallation!.installationId,
             rpcAdmission: { context: SocketRpcMachineAdmissionContextV1Schema.parse(body.context),
@@ -3107,7 +3115,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             expect(resolved).toEqual(target);
             expect(verifyExternalActionMachineRequestV1({ authorizationToken: 'signed-stop-root', effectActionId: 'session.stop',
               target, installationId: installation.installationId, requestId: sourceStop.requestId,
-              method: 'GET', path: `/v2/sessions/${sessionId}`, publicKey: decodeBase64(installation.publicKey, 'base64url'),
+              method: 'GET', path: `/v2/sessions/${sessionId}`, publicKey: decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url'),
               signature: String(headers.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) ?? ''),
             })).toBe(true);
             expect(headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER)).toBe('session.stop');
@@ -5719,7 +5727,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const purpose = RequesterSessionCurrentnessPurposeV1Schema.parse(body.purpose);
       const proof = MachineInstallationProofV1Schema.parse(body.proof);
       const valid = context.actorAccountId === 'df38-member' && context.custodianAccountId === 'df38-owner'
-        && context.role === 'use' && verifyMachineInstallationProof({ publicKey: installation.publicKey, proof,
+        && context.role === 'use' && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installation), proof,
           payload: { version: 1, accountId: 'df38-owner', machineId: 'df38-machine', installationId: installation.installationId,
             rpcAdmission: { context, purpose } } });
       admissionRequests.push({ actorAccountId: context.actorAccountId, valid });
@@ -6389,7 +6397,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     await expect(initializeServerIdentityCache()).resolves.toBe(input.homeId);
     await db.account.create({ data: { id: input.custodianAccountId, encryptionMode: 'plain' } });
     await db.machine.create({ data: { id: input.machineId, installationId: input.installationId, accountId: input.custodianAccountId,
-      active: true, kind: 'persistent', installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+      active: true, kind: 'persistent', installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
       metadata: encodePlainMachineStoredContent(fixtureMachineMetadata()),
       dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
       operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
@@ -6513,7 +6521,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const installed = { token: `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId, sid: 'installation-sign-in' })).toString('base64url')}.signature`, encryption: null };
     await updateMachineRegistration(current => ({ ...current, accountId: custodianAccountId, machineId, confirmedByServer: true }));
     const scope = { v: 1 as const, homeId, machineId, installationId: identity.installationId };
-    const recipient = { ...scope, accountId: custodianAccountId, installationEd25519Pk: identity.publicKey, installationXWingPk };
+    const recipient = { ...scope, accountId: custodianAccountId, installationMlDsa65Pk: readInstallationMlDsa65PublicKey(identity), installationXWingPk };
     const recoverySecret = randomBytes(32);
     const accountMlDsa65Pk = Buffer.from(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret))).toString('base64url');
     const paired = await signMachineInstallationBindingV1({ payload: recipient, recoverySecret, accountMlDsa65Pk, randomBytes });

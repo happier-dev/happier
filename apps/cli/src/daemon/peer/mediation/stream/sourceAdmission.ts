@@ -1,4 +1,6 @@
-import { signMachineInstallationProof, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { DaemonMachineLiveStreamSourceAdmitRequestV1Schema, DaemonMachineLiveStreamSourceAdmitResponseV1Schema,
     type DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/relayStartRpcV1';
 import { MachineLiveStreamSourceAdmissionPayloadV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -74,7 +76,7 @@ export function registerMachineLiveStreamSourceAdmissionHandler(
             },
         });
         return DaemonMachineLiveStreamSourceAdmitResponseV1Schema.parse({ protocolVersion: 1,
-            result: { ok: true, sourceAdmission: { payload, proof: signMachineInstallationProof({ payload, privateKey: installation.privateKey }) } },
+            result: { ok: true, sourceAdmission: { payload, proof: signMachineInstallationProof({ payload, privateKey: installation.privateKey }, signCliMachineInstallationMessage) } },
         });
     });
 }

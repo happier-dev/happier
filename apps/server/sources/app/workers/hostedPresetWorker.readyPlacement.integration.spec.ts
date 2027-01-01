@@ -1,3 +1,6 @@
+import { signMachineInstallationMessage } from '@happier-dev/protocol/machines/identity/installationSignature';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { Prisma } from '@prisma/client';
 import { CHANNEL_DELIVERIES_COLLECTION, PLUGIN_MANIFEST as CHANNELS_MANIFEST,
     type ConversationOutwardDeliveryObligation } from '@happier-dev/plugins-channels';
@@ -17,7 +20,6 @@ import { join } from 'node:path';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import http from 'node:http';
 import { prismaRuntime } from '@/storage/prisma';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -37,7 +39,6 @@ import { attestTeamControllerArmingKeyV1, openMachineSecretGrantBoxV1, sealMachi
 import { AutomationStoredWorkflowDefinitionV2ReadSchema, parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -1438,11 +1439,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const installationSeed = randomBytes(32);
             const installation = await createXWingDraft11Recipient(installationSeed);
             const installationId = randomUUID();
-            const guestSigner = tweetnacl.sign.keyPair();
+            const guestSigner = installationKeyPairFixture();
             const verifiedInstallation = {
                 machineId: deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.accountId, managedId: allocated.id, installationId }),
                 installationId,
-                installationEd25519Pk: encodeBase64(guestSigner.publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(guestSigner.publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(installation.publicKey, 'base64url'),
             };
             if (!('presetContent' in admission)) throw new Error('Expected the opaque hosted launch');
@@ -1509,7 +1510,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const enroll = (pinnedJob = job, guest = guestInstallation, resource = nativeResource) => {
                 const enrollment = {
                     job: pinnedJob, managedId: machine.id, nativeResource: resource,
-                    installationPublicKey: decodeBase64(guest.installationEd25519Pk, 'base64url'),
+                    installationMlDsa65PublicKey: decodeBase64(guest.installationMlDsa65Pk, 'base64url'),
                     hostedInstallation: guest,
                 };
                 return inTx(tx => enrollHostedPresetSandboxInTx(tx, enrollment));
@@ -1926,16 +1927,16 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: account.accountId, managedId: row.id, installationId });
         guest.secretKey.fill(0);
         replacement.secretKey.fill(0);
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const pairing = await signMachineInstallationBindingV1({ payload: { v: 1, homeId, accountId: account.accountId, ...controller,
-            installationEd25519Pk: encodeBase64(controllerKeys.publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(controllerKeys.publicKey, 'base64url'),
             installationXWingPk: encodeBase64(replacement.publicKey, 'base64url') }, accountMlDsa65Pk: context.accountBinding.binding.mlDsa65Pk,
             recoverySecret: new Uint8Array(32).fill(51), randomBytes });
         if (!pairing) throw new Error('Expected a paired controller');
         // The paired controller signs for its guest with its own installation key.
-        const signGuest = (approverEd25519SecretKey: Uint8Array) => signMachineInstallationBindingV3({ approver: pairing, approverEd25519SecretKey,
+        const signGuest = (approverInstallationSecretKey: Uint8Array) => signMachineInstallationBindingV3({ approver: pairing, approverInstallationSecretKey, signMessage: signMachineInstallationMessage,
             payload: { v: 1, homeId, accountId: account.accountId, machineId, installationId,
-                installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url'),
+                installationMlDsa65Pk: encodeBase64(installationKeyPairFixture().publicKey, 'base64url'),
                 installationXWingPk: encodeBase64(guest.publicKey, 'base64url') } });
         const installationBinding = signGuest(controllerKeys.secretKey);
         const issue = (binding: typeof installationBinding, changed: Readonly<{ row?: typeof row; controllerMachineId?: string }> = {}) =>
@@ -1948,7 +1949,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         await expect(issue(installationBinding)).rejects.toMatchObject({ code: 'controller_pairing_required' });
         await db.machine.update({ where: { id: controller.machineId }, data: { installationBinding: pairing } });
         await expect(issue(installationBinding, { controllerMachineId: randomUUID() })).rejects.toMatchObject({ code: 'controller_pairing_required' });
-        await expect(issue(signGuest(tweetnacl.sign.keyPair().secretKey))).rejects.toMatchObject({ code: 'permission_denied' });
+        await expect(issue(signGuest(installationKeyPairFixture().secretKey))).rejects.toMatchObject({ code: 'permission_denied' });
         await expect(issue({ ...installationBinding, installationXWingPk: encodeBase64(replacement.publicKey, 'base64url') }))
             .rejects.toMatchObject({ code: 'permission_denied' });
         await expect(issue(installationBinding, { row: { ...row, id: randomUUID() } })).rejects.toMatchObject({ code: 'permission_denied' });
@@ -1970,11 +1971,11 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         const controllerInstallationId = randomUUID();
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controller = await db.machine.create({ data: {
             id: randomUUID(), accountId: plainAccount.id, active: true,
             installationId: controllerInstallationId,
-            installationPublicKey: new Uint8Array(controllerKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(controllerKeys.publicKey),
             metadata: 'controller',
         } });
         await createHostedPreset(plainAccount.id, presetId, 'stop', {
@@ -1997,7 +1998,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const controllerRecipient = await createXWingDraft11Recipient(controllerXWingSeed);
         controllerRecipient.secretKey.fill(0);
         const controllerInstallation = { v: 1 as const, homeId, accountId: account.accountId, machineId: controller.id,
-            installationId: controllerInstallationId, installationEd25519Pk: encodeBase64(controllerKeys.publicKey, 'base64url'),
+            installationId: controllerInstallationId, installationMlDsa65Pk: encodeBase64(controllerKeys.publicKey, 'base64url'),
             installationXWingPk: encodeBase64(controllerRecipient.publicKey, 'base64url') };
         const controllerBinding = await signMachineInstallationBindingV1({ payload: controllerInstallation,
             accountMlDsa65Pk, recoverySecret, randomBytes });
@@ -2035,7 +2036,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         // What the paired controller signs for the guest of one start, with the key inside the stored arm.
         const signGuestOfArm = async (stored: unknown, scope: HostedRestrictedRunGrantOriginScopeV1, sealedContent: string) => {
             const signed = await openTeamControllerArmedWorkflowGrantV1({ grant: AccountArmedWorkflowGrantV1Schema.parse(stored),
-                presetId, installation: controllerInstallation, installationEd25519SecretKey: controllerKeys.secretKey,
+                presetId, installation: controllerInstallation, installationSecretKey: controllerKeys.secretKey,
                 installationXWingSeed: controllerXWingSeed, requesterBinding: accountBinding.proof,
                 use: async ({ delegation, delegateSigningSeed }) => {
                     const signer = { delegation, delegateSigningSeed, scope, randomBytes };
@@ -2256,7 +2257,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const guestInstallationId = randomUUID();
             const guestXWing = await createXWingDraft11Recipient(randomBytes(32));
             const guest = { installationId: guestInstallationId,
-                installationEd25519Pk: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64url'),
+                installationMlDsa65Pk: Buffer.from(installationKeyPairFixture().publicKey).toString('base64url'),
                 installationXWingPk: Buffer.from(guestXWing.publicKey).toString('base64url') };
             const managedId = randomUUID();
             const machineId = randomUUID();
@@ -2322,12 +2323,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 if (admitted.kind !== 'admitted') throw new Error('Expected re-armed Run');
                 const guestId = randomUUID();
                 const guestInstallationId = randomUUID();
-                const guestKeys = tweetnacl.sign.keyPair();
+                const guestKeys = installationKeyPairFixture();
                 const guestRecipient = await createXWingDraft11Recipient(randomBytes(32));
                 guestRecipient.secretKey.fill(0);
                 const installation = { homeId, accountId: account.accountId, machineId: guestId,
                     installationId: guestInstallationId,
-                    installationEd25519Pk: encodeBase64(guestKeys.publicKey, 'base64url'),
+                    installationMlDsa65Pk: encodeBase64(guestKeys.publicKey, 'base64url'),
                     installationXWingPk: encodeBase64(guestRecipient.publicKey, 'base64url') };
                 const scope = { homeId, accountId: account.accountId, automationId,
                     templateVersion: 2, armingGrantId: nextGrant.armingGrantId,
@@ -2344,7 +2345,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const guest = await db.machine.create({ data: {
                     id: guestId, accountId: account.accountId, installationId: guestInstallationId,
                     active: true, lastActiveAt: now, metadata: 'guest', accessClass: 'restricted', signInId,
-                    installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: new Uint8Array(guestRecipient.publicKey),
+                    installationMlDsa65PublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: new Uint8Array(guestRecipient.publicKey),
                     installationBinding,
                 } });
                 const managed = await db.managedMachine.create({ data: {
@@ -2586,7 +2587,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
         const readyPlacements: HostedReadyPlacementV1[] = [];
         const onError = vi.fn();
-        const sandboxKeys = tweetnacl.sign.keyPair();
+        const sandboxKeys = installationKeyPairFixture();
         const worker = startHostedPresetWorker({
             redisEnabled: false,
             onError,
@@ -2595,7 +2596,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             },
             provisionSandbox: async ({ job }) => ({
                 nativeResource: { vmId: `vm-${job.requestId}` },
-                installationPublicKey: sandboxKeys.publicKey,
+                installationMlDsa65PublicKey: sandboxKeys.publicKey,
             }),
         });
         try {
@@ -2683,7 +2684,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             },
             provisionSandbox: async () => ({
                 nativeResource: { vmId: 'vm-refused' },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
         });
         try {
@@ -2718,7 +2719,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const worker = startHostedPresetWorker({ redisEnabled: false,
             onError: error => { errors.push(error); },
             provisionSandbox: async () => ({ nativeResource: { vmId: 'keyed-arrival' },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey }),
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey }),
         });
         await worker.settled();
         const queueReads: unknown[] = [];
@@ -2786,7 +2787,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             job: firstJob,
             managedId: firstAdmitted.machine.id,
             nativeResource: { vmId: 'stopped-vm-1' },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         await inTx(async tx => {
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: firstAdmitted.machine.id } });
@@ -2810,7 +2811,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
 
         const provisionSandbox = vi.fn(async () => ({
             nativeResource: { vmId: 'unexpected-second-vm' },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         const wokenManagedIds: string[] = [];
         const readyPlacements: HostedReadyPlacementV1[] = [];
@@ -2996,14 +2997,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             signInId,
         }))).toBeTruthy();
 
-        const guestSign = tweetnacl.sign.keyPair();
+        const guestSign = installationKeyPairFixture();
         const guestXWing = await createXWingDraft11Recipient(randomBytes(32));
         guestXWing.secretKey.fill(0);
         const machineId = randomUUID();
         const installationId = randomUUID();
         const installation = {
             installationId,
-            installationEd25519Pk: encodeBase64(guestSign.publicKey, 'base64url'),
+            installationMlDsa65Pk: encodeBase64(guestSign.publicKey, 'base64url'),
             installationXWingPk: encodeBase64(guestXWing.publicKey, 'base64url'),
         };
         const binding = await signMachineInstallationBindingV1({
@@ -3024,7 +3025,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             job,
             managedId: admitted.machine.id,
             nativeResource: pinnedResource,
-            installationPublicKey: guestSign.publicKey,
+            installationMlDsa65PublicKey: guestSign.publicKey,
             restrictedInstallation: {
                 machineId,
                 installation,
@@ -3084,7 +3085,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             job,
             managedId: admitted.machine.id,
             nativeResource: pinnedResource,
-            installationPublicKey: guestSign.publicKey,
+            installationMlDsa65PublicKey: guestSign.publicKey,
             restrictedInstallation: {
                 machineId,
                 installation,
@@ -3131,7 +3132,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId: account.id, requestId: firstRun.id, presetId }));
             const { machine } = await admitHostedPresetSandbox({ job });
             const { enrolledMachineId: machineId } = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: machine.id,
-                nativeResource: { vmId }, installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
+                nativeResource: { vmId }, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey }));
             const hear = (active: boolean) => db.machine.update({ where: { id: machineId }, data: { active, daemonStateVersion: 1, lastActiveAt: new Date(),
                 managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
             await hear(false);
@@ -3151,7 +3152,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
     }
 
     function startWorkerForSilentComputer(failedStops = 0) {
-        const provisionSandbox = vi.fn(async () => ({ nativeResource: { vmId: 'second-vm' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
+        const provisionSandbox = vi.fn(async () => ({ nativeResource: { vmId: 'second-vm' }, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey }));
         const power: string[] = [];
         const worker = startHostedPresetWorker({ redisEnabled: false, onError: vi.fn(), provisionSandbox, onReadyPlacement: async () => {},
             stopHostedMachine: async ({ managedId }) => {
@@ -3489,7 +3490,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             job: firstJob,
             managedId: firstAdmitted.machine.id,
             nativeResource: { vmId: 'stopped-vm-retry' },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         await inTx(async tx => {
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: firstAdmitted.machine.id } });
@@ -3613,7 +3614,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             },
             provisionSandbox: async () => ({
                 nativeResource: { vmId: 'vm-sweep-refusal' },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
         });
         try {
@@ -3705,7 +3706,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             onError,
             provisionSandbox: async () => ({
                 nativeResource: { vmId: 'vm-already-bound' },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
         });
         try {

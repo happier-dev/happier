@@ -1,4 +1,4 @@
-import { installationRecipientFixture, machineRowKeysFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, machineRowKeysFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { Socket } from 'socket.io-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -807,13 +807,10 @@ describe('machineRpcWithServerScope', () => {
 
     it('keeps the requester sign-in installation-sealed on the existing Plain Machine carrier', async () => {
         const { b } = await openHomes();
-        // RFC 8032 installation test vector; the real shared seal/open codec remains in the path.
-        const installationPublicKey = '11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=';
-        const privateHex = '9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a';
-        const installationPrivateKey = Uint8Array.from(privateHex.match(/../gu)!, byte => Number.parseInt(byte, 16));
+        const { secretKey: installationPrivateKey } = installationKeyPairFixture(new Uint8Array(32).fill(11));
         const row = plainRow('b', 'machine-plain');
-        const installed = { ...row, installationId: 'installation', ...machineRowKeysFixture({ publicKey: installationPrivateKey.slice(32), secretKey: installationPrivateKey }),
-            installationPublicKey, accessClass: 'full',
+        const installed = { ...row, installationId: 'installation', ...machineRowKeysFixture({ secretKey: installationPrivateKey }),
+            accessClass: 'full',
             access: { ...row.access, custodian: { accountId: 'account-a', displayName: 'Alice' } } };
         rows.b.set('machine-plain', installed);
         answer = () => ({ decoded: true });
@@ -848,10 +845,11 @@ describe('machineRpcWithServerScope', () => {
             await expect(send(payload === request ? RPC_METHODS.SESSION_SPAWN_NEW : RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY, payload))
                 .rejects.toMatchObject({ code: 'access_denied' });
         }
-        for (const unavailableKey of [undefined, 'AAAA', 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=']) {
-            rows.b.set('machine-plain', { ...installed, installationPublicKey: unavailableKey });
-            await expect(send(RPC_METHODS.SESSION_SPAWN_NEW, request)).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable' });
-        }
+        rows.b.set('machine-plain', { ...installed, installationMlDsa65PublicKey: undefined });
+        await expect(send(RPC_METHODS.SESSION_SPAWN_NEW, request)).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable' });
+        // The Home's answer with any other form of key is not a computer's row.
+        rows.b.set('machine-plain', { ...installed, installationMlDsa65PublicKey: 'AAAA' });
+        await expect(send(RPC_METHODS.SESSION_SPAWN_NEW, request)).rejects.toThrow();
         expect(calls).toHaveLength(2);
     });
 
@@ -859,7 +857,7 @@ describe('machineRpcWithServerScope', () => {
         const { b } = await openHomes({ b: 'e2ee' }, 'b');
         const row = plainRow('b', 'machine-plain');
         rows.b.set('machine-plain', { ...row, accessClass: 'full', installationId: 'installation',
-            ...machineRowKeysFixture({ publicKey: Uint8Array.from(atob('11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo='), c => c.charCodeAt(0)) }),
+            ...machineRowKeysFixture(installationKeyPairFixture(new Uint8Array(32).fill(13))),
             access: { ...row.access, custodian: { accountId: 'account-a', displayName: 'Alice' } } });
         const payload = { kind: 'requester_session_bootstrap_v1', input: {
             executionTarget: { serverId: b.id, machineId: 'machine-plain' },
@@ -874,7 +872,7 @@ describe('machineRpcWithServerScope', () => {
         const schedule = sealSessionRequesterBootstrapRpcRequestV1({ request: { kind: payload.kind, scope: 'workflow_trigger',
             input: { executionTarget: payload.input.executionTarget, scopeId: 'trigger', operation: 'retain' },
             requesterBootstrap: payload.requesterBootstrap }, installationId: 'installation', randomBytes: length => new Uint8Array(length).fill(7),
-            ...installationRecipientFixture({ publicKey: Uint8Array.from(atob('11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo='), char => char.charCodeAt(0)) }) });
+            ...installationRecipientFixture(installationKeyPairFixture(new Uint8Array(32).fill(13))) });
         const save = () => machineRpcWithServerScope({ machineId: 'machine-plain', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,
             payload: schedule, serverId: b.id, requireEncryptedPayload: true });
         await expect(save()).rejects.toMatchObject({ code: 'pq_account_foreign_machine' });

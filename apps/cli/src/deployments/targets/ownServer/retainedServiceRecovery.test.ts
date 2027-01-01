@@ -110,12 +110,11 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const interrupted = interruptedBuild || interruptedHealth || interruptedBeforeSwitch;
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
     const installation = { machineId: 'machine-a', installationId: 'installation-a',
-        publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),
-        xWingPublicKey: (await machineSecretGrantTestKeys(installationKeys.secretKey)).wire.xWingPublicKey };
+        ...(await machineSecretGrantTestKeys(installationKeys.secretKey)).wire };
     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
     vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
         installationId: installation.installationId, createdAt: 1,
-        publicKey: prepareReadRole || interrupted ? installation.publicKey : Buffer.alloc(32).toString('base64url'),
+        publicKey: prepareReadRole || interrupted ? Buffer.from(installationKeys.publicKey).toString('base64url') : Buffer.alloc(32).toString('base64url'),
         privateKey: prepareReadRole || interrupted ? Buffer.from(installationKeys.secretKey).toString('base64url') : Buffer.alloc(64).toString('base64url') });
     const target = { serverId: profile.id, machineId: 'machine-a' };
     // Reload16: serving B reused the native container created from retained A.

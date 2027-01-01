@@ -1,7 +1,7 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -49,9 +49,9 @@ const codeOf = (promise: Promise<unknown>) => promise.then(() => 'ok', (error: u
 async function setUp(from: 'form' | 'preset' = 'form', neverBound?: 'unknown' | 'not found') {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const homeId = await getOrCreateServerIdentityId();
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const computer = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, installationId: randomUUID(),
-        installationPublicKey: keys.publicKey, active: true, lastActiveAt: new Date(), pluginMaterializationRevision: BigInt(1),
+        installationPublicKey: keys.ed25519PublicKey, installationMlDsa65PublicKey: keys.publicKey, active: true, lastActiveAt: new Date(), pluginMaterializationRevision: BigInt(1),
         metadata: encodePlainMachineStoredContent({ host: 'managing', platform: 'linux', happyCliVersion: 'test',
             homeDir: '/home/m', happyHomeDir: '/home/m/.happier' }),
         dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });

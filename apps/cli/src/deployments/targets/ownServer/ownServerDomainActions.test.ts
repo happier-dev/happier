@@ -119,7 +119,7 @@ it.each(domainSettlementScenarios)('settles native Verify and keeps DNS operands
             async dispatch(job) {
                 if (job.kind !== 'domain') return unexpected();
                 return { capture: job.capture, state: 'warning', dnsComparison,
-                    proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') } };
+                    proof: { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.alloc(3_309).toString('base64url') } };
             },
         });
         const result = await actions('deployments.domains.verify', input, {});
@@ -287,7 +287,7 @@ it.each([DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, 'deployments.domains.verify'] as co
                             { serverId: 'public', listen: [':443'], tls: true, automaticHttpsDisabled: false,
                                 endpoints: [{ hostAddress: '0.0.0.0', hostPort: 443, containerPort: 443 }] }] } };
                 if (job.kind !== 'domain') return unexpected();
-                const proof = { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') };
+                const proof = { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.alloc(3_309).toString('base64url') };
                 return job.capture.listener === 'privateOrigin' ? { capture: job.capture, proof, state: 'warning',
                     networkExposure: { kind: 'unavailable', reason: 'private_scope_unenforceable', requiredFact } }
                     : { capture: job.capture, proof, state: 'active',
@@ -565,7 +565,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                 persistPreparedContent: unexpected, headers: async () => ({}),
                 async dispatch(job) {
                     if (job.kind !== 'domain') return unexpected();
-                    const proof = { version: 1 as const, algorithm: 'ed25519' as const, signature: Buffer.alloc(64).toString('base64url') };
+                    const proof = { version: 1 as const, algorithm: 'ml-dsa-65' as const, signature: Buffer.alloc(3_309).toString('base64url') };
                     return {
                         capture: job.capture, state: 'removed' as const,
                         removal: { kind: 'removed' as const, placement: job.capture.placement, routeIds: ['route-1'] },
@@ -775,7 +775,7 @@ describe('ownServer domain fan-out cost contracts', () => {
                                     endpoints: [{ hostAddress: '0.0.0.0', hostPort: 443, containerPort: 443 }] }] } };
                 }
                 if (job.kind === 'domain') {
-                    return { capture: job.capture, proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') },
+                    return { capture: job.capture, proof: { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.alloc(3_309).toString('base64url') },
                         state: 'active', networkExposure: { kind: 'ready', listener: 'privateOrigin', localOrigin: true, fallback: false, listeners: [] } };
                 }
                 return unexpected();
@@ -881,7 +881,7 @@ it('settles a protected direct probe binding when reconciling an already active 
                 if (job.kind !== 'domain') return unexpected();
                 observed.push(job.capture.content);
                 return { capture: job.capture, state: 'active',
-                    proof: { version: 1, algorithm: 'ed25519', signature: Buffer.alloc(64).toString('base64url') } };
+                    proof: { version: 1, algorithm: 'ml-dsa-65', signature: Buffer.alloc(3_309).toString('base64url') } };
             },
         });
         const result = await actions.reconcileMembership({ environmentId, targetLinkId: link.id, deploymentId: 'accepted-membership',

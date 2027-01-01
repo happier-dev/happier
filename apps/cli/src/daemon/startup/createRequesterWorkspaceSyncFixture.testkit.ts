@@ -1,3 +1,7 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
+import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
@@ -49,7 +53,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { createDaemonExternalActionTargetResolver, createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createInstalledAccountActionCustody, projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/externalActions/approvalExecutionAuthorization';
-import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionDaemonDispatchRequestSchema, ExternalActionMachineBootstrapV1Schema, parseExternalActionDaemonDispatchResult,
   bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, type ExternalActionRequestEnvelope,
@@ -89,7 +93,7 @@ import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/upda
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
-import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, verifyMachineInstallationProof, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RpcRequest, RpcHandlerRegistrar, RpcHandlerContext } from '@/api/rpc/types';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -426,7 +430,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetResourceKey = targetResourceMode === 'e2ee' ? createMachineDataEncryptionKeyV1({
     material: targetMaterial, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetMaterial.machineKey).publicKey,
     randomBytes: tweetnacl.randomBytes }) : null;
-  const targetKeys = tweetnacl.sign.keyPair();
+  const targetKeys = installationKeyPairFixture();
   /** The X-Wing key an installation published. */
   const xWingRecipientOf = async (installation: MachineInstallationIdentityV1, identityPath?: string) => {
     return { installationXWingPublicKey: await readInstallationXWingPublicKey(installation, identityPath) };
@@ -434,12 +438,12 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   // Read now: later calls can run where the identity path means the other computer.
   const installedRecipient = await xWingRecipientOf(installed.installation);
   const targetInstallation = { version: 1 as const, createdAt: 1, installationId: 'target-parent-installation',
-    publicKey: Buffer.from(targetKeys.publicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
+    publicKey: Buffer.from(targetKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(targetKeys.secretKey).toString('base64url') };
   const targetInstallationPath = join(installed.directory, 'target-installation.json');
   await writeFile(targetInstallationPath, JSON.stringify(targetInstallation), { mode: 0o600 });
   const targetXWingRecipient = await xWingRecipientOf(targetInstallation, targetInstallationPath);
   const publishedKeysOf = (installation: Pick<MachineInstallationIdentityV1, 'publicKey'>, recipient: typeof installedRecipient) => ({
-    installationPublicKey: installation.publicKey,
+    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(readInstallationMlDsa65PublicKey(installation), 'base64url')),
     installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(recipient.installationXWingPublicKey, 'base64url')) });
   const targetMetadata = { host: 'target', platform: 'linux', homeDir: installed.directory,
     happyCliVersion: 'test', happyHomeDir: installed.directory, ...publishedKeysOf(targetInstallation, targetXWingRecipient) };
@@ -467,7 +471,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetContentRoot = targetResourceMode === 'e2ee' ? resolveCliAccountScopedCryptoMaterial(targetCredentials, 'exclude')?.contentRoot : undefined;
   const targetInstallationKeySelfBinding = targetContentRoot ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({
     target: { homeId: installed.homeServerIdentityId, accountId: targetCustodianAccountId, machineId: 'target-parent',
-      installationId: targetInstallation.installationId, installationPublicKey: targetKeys.publicKey,
+      installationId: targetInstallation.installationId, installationMlDsa65PublicKey: targetKeys.publicKey,
       installationXWingPublicKey: decodeBase64(targetXWingRecipient.installationXWingPublicKey, 'base64url') },
     contentRoot: targetContentRoot, randomBytes: tweetnacl.randomBytes }) } : {};
   const rowCipher = createProjectAccountRowCipherV1({ mode: accountMode, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }),
@@ -530,7 +534,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       }
       const routing = WorkspaceSyncSeedRoutingV1Schema.parse(payload.workspaceSyncSeedRouting);
       const signed = ExternalActionMachineRpcExecutionV1Schema.parse(payload.externalActionExecution);
-      expect(verifyExternalActionMachineRpcRequestV1({ publicKey: targetInstallation.publicKey,
+      expect(verifyExternalActionMachineRpcRequestV1({ publicKey: readInstallationMlDsa65PublicKey(targetInstallation),
         signature: signed.machineSignature, authorizationToken: signed.authorization.token,
         effectActionId: signed.effectActionId, target: signed.target, installationId: signed.installationId,
         method: payload.method, requestId: payload.requestId, params: payload.params, workspaceSyncSeedRouting: routing })).toBe(true);
@@ -586,7 +590,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       throw new Error('Incomplete signed physical Sync packet');
     }
     const routing = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse(payload.workspaceSyncSourceWriterTargetRouting);
-    expect(verifyExternalActionMachineRpcRequestV1({ publicKey: installed.installation.publicKey,
+    expect(verifyExternalActionMachineRpcRequestV1({ publicKey: readInstallationMlDsa65PublicKey(installed.installation),
       signature: execution.machineSignature, authorizationToken: execution.authorization.token,
       requesterAccountContext: execution.authorization.requesterAccountContext,
       effectActionId: execution.effectActionId, target: execution.target, installationId: execution.installationId,
@@ -804,7 +808,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (url.endsWith('/v1/machines/target-parent')) return { status: 200, data: { machine: {
         ...machineBootstrap(true),
         id: 'target-parent', active: true, managedMachineRef: null, installationId: targetInstallation.installationId,
-        installationPublicKey: Buffer.from(targetInstallation.publicKey, 'base64url').toString('base64'), ...targetXWingRecipient,
+        installationPublicKey: Buffer.from(targetInstallation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(targetInstallation), ...targetXWingRecipient,
         ...(requester === (targetCustodianAccountId === 'member-a') ? targetInstallationKeySelfBinding : {}),
         dataEncryptionKey: targetResource ? requester ? targetResource.requesterDataEncryptionKey : targetResource.ownerDataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: targetCustodianAccountId, displayName: 'Target custodian' }, role: 'manage',
@@ -814,7 +818,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       if (url.endsWith('/v1/machines/machine')) return { status: 200, data: { machine: {
         ...machineBootstrap(false),
         id: installed.machineId, active: true, managedMachineRef: null, installationId: installed.installation.installationId,
-        installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url').toString('base64'), ...installedRecipient,
+        installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url').toString('base64'), installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed.installation), ...installedRecipient,
         dataEncryptionKey: sourceResource ? requester ? sourceResource.requesterDataEncryptionKey : sourceResource.ownerDataEncryptionKey : MACHINE_PLAIN_DATA_KEY_MARKER,
         access: { custodian: { accountId: sourceCustodianAccountId, displayName: 'Custodian' }, role: requester ? role : 'manage',
           resourceMode: sourceResourceMode, accessState: 'ready' }, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
@@ -853,7 +857,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
               && session.sessionActionSource.installationId === installed.installation.installationId
               && session.sessionActionOrigin.caller.kind === 'session' && session.sessionActionOrigin.caller.sessionId === agentSessionId
               && installationProof !== undefined
-              && verifyMachineInstallationProof({ publicKey: installed.installation.publicKey, proof: installationProof,
+              && verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installed.installation), proof: installationProof,
                 payload: { version: 1, machineId: installed.machineId, installationId: installed.installation.installationId,
                   accountId: options.guestAgentPolicy ? 'member-a' : sourceCustodianAccountId,
                   externalActionOrigin: { homeId: installed.homeServerIdentityId,
@@ -861,9 +865,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), origin: session.sessionActionOrigin } } });
             if (!valid) return { status: 403, data: { error: 'access_denied' } };
           }
-          const { installationId, publicKey } = installed.installation;
+          const { installationId } = installed.installation;
           return { status: 200, data: { ...createHomeAuthorization(request.envelope, `member-sync-root-${request.envelope.requestId}`, session, actionId),
-            installationRecipient: { installationId, installationPublicKey: publicKey, ...installedRecipient } } };
+            installationRecipient: { installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed.installation), ...installedRecipient } } };
         }
         const dispatch = ExternalActionDaemonDispatchRequestSchema.parse({ actionId,
           envelope: request.envelope, executionAuthorization: request.executionAuthorization,
@@ -909,7 +913,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         && ('workspaceSyncSourceWriterTargetRouting' in body || 'workspaceSyncSeedRouting' in body)) {
         const { proof, ...wirePurpose } = body;
         const { v: _version, ...rpcAdmission } = wirePurpose as Record<string, unknown>;
-        const ok = verifyMachineInstallationProof({ publicKey: installed.installation.publicKey,
+        const ok = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(installed.installation),
           proof: MachineInstallationProofV1Schema.parse(proof), payload: MachineInstallationProofPayloadV1Schema.parse({
             version: 1, accountId: sourceCustodianAccountId, machineId: installed.machineId,
             installationId: installed.installation.installationId, rpcAdmission }) });
@@ -918,7 +922,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
           : { machineId: 'target-parent', installation: targetInstallation };
         return { status: ok ? 200 : 403, data: ok ? { v: 1, ok: true,
           destinationInstallation: { machineId: destination.machineId, installationId: destination.installation.installationId,
-            installationPublicKey: destination.installation.publicKey },
+            installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(destination.installation) },
           destinationRecipient: destination.machineId === 'target-parent' ? targetRecipient : installedRecipient } : { error: 'access_denied' } };
       }
       if (url.endsWith('/v1/machines/machine/admission/verify') && originalHomePost) {
@@ -932,12 +936,12 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         && 'proof' in body) {
         const { proof, ...wirePurpose } = body;
         const { v: _version, ...rpcAdmission } = wirePurpose as Record<string, unknown>;
-        const ok = verifyMachineInstallationProof({ publicKey: targetInstallation.publicKey,
+        const ok = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(targetInstallation),
           proof: MachineInstallationProofV1Schema.parse(proof), payload: MachineInstallationProofPayloadV1Schema.parse({ version: 1,
             machineId: 'target-parent', installationId: targetInstallation.installationId, accountId: targetCustodianAccountId, rpcAdmission }) });
         return { status: ok ? 200 : 403, data: ok ? { v: 1, ok: true,
           ...('workspaceSyncSeedRouting' in body ? { destinationInstallation: { machineId: installed.machineId,
-            installationId: installed.installation.installationId, installationPublicKey: installed.installation.publicKey },
+            installationId: installed.installation.installationId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed.installation) },
             destinationRecipient: installedRecipient } : {})
         } : { error: 'access_denied' } };
       }
@@ -950,7 +954,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         const ok = root
           && config?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER] === root.binding.actionId
           && typeof signature === 'string' && verifyExternalActionMachineRequestV1({
-            publicKey: installed.installation.publicKey, signature, authorizationToken: root.token,
+            publicKey: readInstallationMlDsa65PublicKey(installed.installation), signature, authorizationToken: root.token,
             effectActionId: root.binding.actionId, target: { kind: 'machine', machineId: installed.machineId },
             installationId: installed.installation.installationId, requestId: root.binding.requestId, method: 'POST', path, body });
         return { status: ok ? 200 : 403, data: ok ? { ok: true } : { error: 'access_denied' } };
@@ -968,7 +972,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       const effectActionId = config?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER];
       const signedRequester = root && typeof signature === 'string' && typeof effectActionId === 'string' && verifyExternalActionMachineRequestV1({
-        publicKey: installed.installation.publicKey, signature, authorizationToken: root.token,
+        publicKey: readInstallationMlDsa65PublicKey(installed.installation), signature, authorizationToken: root.token,
         effectActionId, target: root.binding.target,
         installationId: installed.installation.installationId, requestId: root.binding.requestId,
         method: 'POST', path: new URL(url).pathname, body });

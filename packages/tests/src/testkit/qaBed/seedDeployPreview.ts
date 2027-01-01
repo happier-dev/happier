@@ -1,14 +1,23 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
   admitAccountWritePolicy,
-  AutomationStoredWorkflowDefinitionV2Schema, DeploymentEnvironmentCreateResultV1Schema,
-  DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentReceiptResultV1Schema,
-  DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkResultV1Schema,
-  FeaturesResponseSchema, computeDeploymentTransitionRequestDigestV1, DeploymentActionOutputSchemasV1,
-  DeploymentDomainAddAdmissionInputV1Schema, DeploymentDomainContentV1Schema,
-  DeploymentDomainMutationResultV1Schema, deploymentDomainObservationProofPayloadV1,
-  sealAccountScopedBlobCiphertext, signMachineInstallationProof, type DeploymentTransitionInputV1,
+  AutomationStoredWorkflowDefinitionV2Schema,
+  DeploymentEnvironmentCreateResultV1Schema,
+  DeploymentEnvironmentCreateStorageInputV1Schema,
+  DeploymentReceiptResultV1Schema,
+  DeploymentTargetLinkInputV1Schema,
+  DeploymentTargetLinkResultV1Schema,
+  FeaturesResponseSchema,
+  computeDeploymentTransitionRequestDigestV1,
+  DeploymentActionOutputSchemasV1,
+  DeploymentDomainAddAdmissionInputV1Schema,
+  DeploymentDomainContentV1Schema,
+  DeploymentDomainMutationResultV1Schema,
+  deploymentDomainObservationProofPayloadV1,
+  sealAccountScopedBlobCiphertext,
+  type DeploymentTransitionInputV1,
 } from '@happier-dev/protocol';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';

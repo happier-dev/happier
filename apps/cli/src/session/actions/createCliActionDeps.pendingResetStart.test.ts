@@ -1,11 +1,16 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomBytes } from 'node:crypto';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { PendingResetStartSetInputV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, projectExternalActionPendingResetStartAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
-  verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import {
+  decodeExternalActionHttpBodyV1,
+  EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
@@ -214,7 +219,7 @@ describe('CLI reset start admission', () => {
     const home = 'home';
     const origin = 'http://pending-reset.home.test';
     const machine = { machineId: 'machine', installationId: 'installation' };
-    const keys = nacl.sign.keyPair();
+    const keys = installationKeyPairFixture();
     const accountId = 'agent-session-account';
     const custodianAccountId = 'installed-account';
     const token = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
@@ -322,7 +327,7 @@ describe('CLI reset start admission', () => {
     const deps = createCliActionDeps({ token: 'custodian-token', credentials: { token: 'custodian-token', encryption: null },
       sessionId: input.sessionId, mode: 'plain', ctx: null, serverId: home, serverIdentityId: home,
       serverHttpBaseUrl: 'http://pending-reset.home.test', externalActionMachineInstallationId: 'installation',
-      externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      externalActionMachineRequestPrivateKey: installationKeyPairFixture().secretKey,
       resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }) });
     expect(await deps.sessionPendingResetStartSet!({ ...input, context: { surface: 'api', authority: 'account_automation',
       externalActionTarget: target, externalActionCredential: identity, externalActionExecutionAuthorization: authorization } }))

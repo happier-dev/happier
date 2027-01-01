@@ -1,9 +1,10 @@
+import { signExternalActionMachineRequestV1 } from "@happier-dev/protocol/actions/externalActionMachineSignature";
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import tweetnacl from "tweetnacl";
 
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -44,7 +45,7 @@ import {
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from "@happier-dev/protocol/actions/externalActionApi";
 import {
-    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+    encodeExternalActionResolvedTargetV1,
 } from "@happier-dev/protocol/actions/externalActionExecutionAuthorization";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
@@ -92,7 +93,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         const dueAt = new Date(now.getTime() - 1_000);
         const triggerId = randomUUID();
@@ -214,7 +215,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         const now = new Date();
         const triggerId = randomUUID();
@@ -449,10 +450,10 @@ describe("Automation current transport and retained 0.2 data", () => {
         try {
             const account = await db.account.create({ data: { encryptionMode: "plain" } });
             const installationId = randomUUID();
-            const installation = tweetnacl.sign.keyPair();
+            const installation = installationKeyPairFixture();
             const machine = await db.machine.create({ data: {
                 id: randomUUID(), accountId: account.id, installationId, active: true,
-                installationPublicKey: new Uint8Array(installation.publicKey),
+                installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
                 metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
                     happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
                 dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
@@ -555,7 +556,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         const somebodyElse = await db.account.create({ data: { encryptionMode: "plain" } });
         const machineId = randomUUID();
         const installationId = randomUUID();
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
         const automation = await db.automation.create({ data: {
             accountId: account.id, name: "Pressed Workflow", enabled: true,
@@ -716,10 +717,10 @@ describe("Automation current transport and retained 0.2 data", () => {
     it("admits one current computer check look, refusing an offline or paused check", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const installationId = randomUUID();
-        const installation = tweetnacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId, active: true,
-            installationPublicKey: new Uint8Array(installation.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installation.publicKey),
             metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
                 happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
@@ -1587,7 +1588,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         const install = async (accountId: string) => {
             const machineId = randomUUID();
             const installationId = randomUUID();
-            const keyPair = tweetnacl.sign.keyPair();
+            const keyPair = installationKeyPairFixture();
             await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
             return { machineId, installationId, keyPair };
         };

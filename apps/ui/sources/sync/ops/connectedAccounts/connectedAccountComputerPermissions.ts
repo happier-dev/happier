@@ -5,6 +5,7 @@ import { deriveBrokerApiKeySigningPublicKeyV1, type BrokerConnectedAccountCreden
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createMachineInstallationBindingSigningInputV1, MachineInstallationBindingPayloadV1Schema,
@@ -32,6 +33,12 @@ export type PendingApiKeyPermissionWithdrawal = Readonly<{
     name: string;
 }>;
 
+const fingerprint = (installationMlDsa65Pk: string) => computeMachineInstallationKeyFingerprintV1(decodeBase64(installationMlDsa65Pk, 'base64url'));
+/** A permission counts only for the key it names. One that names another key of the computer is made again. */
+function hasPermission(kept: Kept, installationId: string | null | undefined, installationMlDsa65Pk: string): boolean {
+    const permission = kept.machinePermissions?.find(candidate => candidate.installationId === installationId);
+    return permission !== undefined && permission.installationKeyFingerprint === fingerprint(installationMlDsa65Pk);
+}
 /** App-side producer for standing permissions stored with the exact selected credential. */
 export function createUiConnectedAccountComputerPermissions(input: Readonly<{
     account: LazyActionAccountContext;
@@ -62,10 +69,10 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
         if (!machineIds.length) return [];
         const machines = await readMachineRows({ request: account.request, machineIds, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1,
             includeAccessClass: true, fresh: true, signal });
-        const remaining = [...machines.values()].filter((machine): machine is MachinePublishedRowV1 => Boolean(machine
+        const remaining = [...machines.values()].filter((machine): machine is MachinePublishedRowV1 => Boolean(machine?.installationMlDsa65PublicKey
             && !machine.revokedAt && !machine.replacedByMachineId && machine.accessClass === 'full'
             && machine.access?.custodian.accountId === account.accountId && machine.access.accessState === 'ready'
-            && !kept.machinePermissions?.some(permission => permission.installationId === machine.installationId)));
+            && !hasPermission(kept, machine.installationId, machine.installationMlDsa65PublicKey)));
         if (!remaining.length) return [];
         const { ownerSigningPublicKey } = kept.signedEntry.entry;
         const encrypted = signer.encryptionMode !== 'plain' ? (await account.resolveAccountEncryption(signal)).encryption : null;
@@ -76,8 +83,7 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
                 const certified = await Promise.all(remaining.map(async machine => {
                     const expected = MachineInstallationBindingPayloadV1Schema.safeParse({
                         v: 1, homeId, accountId: account.accountId, machineId: machine.id, installationId: machine.installationId,
-                        installationEd25519Pk: machine.installationPublicKey
-                            && encodeBase64(decodeBase64(machine.installationPublicKey, 'base64'), 'base64url'),
+                        installationMlDsa65Pk: machine.installationMlDsa65PublicKey,
                         installationXWingPk: machine.installationXWingPublicKey,
                     });
                     if (!expected.success) return null;
@@ -118,8 +124,10 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
             if (permission.permissionId !== expected.permissionId || permission.permissionDigest !== expected.permissionDigest) {
                 return fail('broker_operation_unavailable');
             }
-            const existing = updated.get(kept)?.machinePermissions ?? kept.machinePermissions ?? [];
-            updated.set(kept, { ...kept, machinePermissions: [...existing, { installationId: binding.installationId, permission, receiptPublicKey }] });
+            const others = (updated.get(kept)?.machinePermissions ?? kept.machinePermissions ?? [])
+                .filter(existing => existing.installationId !== binding.installationId);
+            updated.set(kept, { ...kept, machinePermissions: [...others, { installationId: binding.installationId,
+                installationKeyFingerprint: fingerprint(binding.installationMlDsa65Pk), permission, receiptPublicKey }] });
         });
         return updated;
     }
@@ -286,7 +294,7 @@ export function createUiConnectedAccountComputerPermissions(input: Readonly<{
                 || payload.machineId.startsWith(MANAGED_GUEST_MACHINE_ID_PREFIX)) return;
             const rows = (await readStored('oauth')).filter(row => renewable(row.ref, row.authenticationModeId));
             const targets = (await Promise.all(rows.map(async row => ({ row, kept: await persistence.openBrokerCredential(row) }))))
-                .filter(({ kept }) => !kept.machinePermissions?.some(permission => permission.installationId === payload.installationId));
+                .filter(({ kept }) => !hasPermission(kept, payload.installationId, payload.installationMlDsa65Pk));
             if (!targets.length) return;
             const signer = await authority();
             const binding = await withInstalledBrokerJobSigningSeed(signer, false, (_homeId, seed) => signBinding(payload, seed));

@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -123,9 +126,7 @@ import { createStablePluginResourcesOwner } from './services/resources';
 import { createDynamicResourceActionBinding } from './services/resourceActions';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineConnectorSecretGrantInputV1Schema, computeEnvironmentSecretLaunchAdmissionDigestV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import * as installationStore from '@/daemon/identity/store';
@@ -140,7 +141,7 @@ import { logger } from '@/ui/logger';
 import type { WorkspaceSyncSourceExecutionV1 } from '@happier-dev/protocol/socketRpc';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 const deploymentRoleFixtureSelector = { type: 'object', properties: {
@@ -1265,10 +1266,10 @@ describe('buildTargetActionInvocationRegistry', () => {
                 if (signedContinuation) {
                     // Real requester custody and signing; Home HTTP/socket and vendor HTTP are boundaries.
                     requesterChannel = await createRequesterCurrentnessSocketHarness();
-                    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+                    const keys = installationKeyPairFixture(new Uint8Array(32).fill(43));
                     const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
                         version: 1, createdAt: 1, installationId: 'installation-controller',
-                        publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
+                        publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url'),
                     });
                     vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
                     restoreInstallation = () => installation.mockRestore();
@@ -2188,11 +2189,11 @@ describe('buildTargetActionInvocationRegistry', () => {
 
     it('seals a minted connector token through the admitted Account invocation for its distinct target installation', async () => {
         const portable = manifest({ execution: { target: 'account', account: { artifactId: 'portable', exportName: 'activate' } } });
-        const controller = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(41));
-        const receiver = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+        const controller = installationKeyPairFixture(new Uint8Array(32).fill(41));
+        const receiver = installationKeyPairFixture(new Uint8Array(32).fill(42));
         const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
             version: 1, createdAt: 1, installationId: 'controller-installation',
-            publicKey: encodeBase64(controller.publicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url'),
+            publicKey: encodeBase64(controller.ed25519PublicKey, 'base64url'), privateKey: encodeBase64(controller.secretKey, 'base64url'),
         });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const token = 'minted-connector-token-withheld-from-result';
@@ -4391,7 +4392,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         stored.state.environment.content.definition = definition;
         stored.state.receipt.content.sourceIntent = definition;
         const input = { ...stored.input, ...(role === 'deploy' ? { sourceIntent: definition } : {}) };
-        const keys = nacl.sign.keyPair();
+        const keys = installationKeyPairFixture();
         const link = stored.state.environment.targetLinks[0]!.targetLink;
         link.machineId = 'runtime'; link.installationId = 'runtime-installation';
         const host = { ...stored.host, machineId: 'runtime', installationId: 'runtime-installation',
@@ -4406,7 +4407,7 @@ describe('buildTargetActionInvocationRegistry', () => {
         // Installed identity, signed Home transport and executable resolution are
         // genuine system boundaries; the role, source, facade and Exec owners stay real.
         const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
-            installationId: host.installationId, createdAt: 1, publicKey: encodeBase64(keys.publicKey, 'base64url'),
+            installationId: host.installationId, createdAt: 1, publicKey: encodeBase64(keys.ed25519PublicKey, 'base64url'),
             privateKey: encodeBase64(keys.secretKey, 'base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const requests: unknown[] = [];

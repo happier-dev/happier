@@ -37,8 +37,8 @@ type Host = Readonly<{
     readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: Pick<Environment['environment'], 'id' | 'owner'>):
         Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables' | 'preparedNative' | 'providerEnvironment'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
-    readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string; installationXWingKeyFingerprint?: string }> | null;
-        installationPublicKey?: string | null; installationXWingPublicKey?: string; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
+    readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationKeyFingerprint?: string; installationXWingKeyFingerprint?: string }> | null;
+        installationMlDsa65PublicKey?: string; installationXWingPublicKey?: string; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
     publicCollectorDomain?: Readonly<{
         get(input: Parameters<PublicCollectorDomainInput['get']>[0], context: ActionExecutorContext): ReturnType<PublicCollectorDomainInput['get']>;
         open(id: string, context: ActionExecutorContext): ReturnType<PublicCollectorDomainInput['open']>;
@@ -129,10 +129,10 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 // own E2EE content is the source; plain content leaves the Home row keys (owner-accepted).
                 const contentPin = readExecutorKeyPinFromMachineContentV1({ machineId,
                     contentMode: machine.encryptionMode === 'e2ee' ? 'e2ee' : 'plain',
-                    installationPublicKey: machine.metadata?.installationPublicKey,
+                    installationKeyFingerprint: machine.metadata?.installationKeyFingerprint,
                     installationXWingKeyFingerprint: machine.metadata?.installationXWingKeyFingerprint });
                 if (contentPin === null) return refuse('installation_key_unbound', { machineId, recovery: 'restart_daemon' });
-                const rowKey = machine.installationPublicKey;
+                const rowKey = machine.installationMlDsa65PublicKey;
                 const pin = contentPin ?? (rowKey ? { machineId,
                     installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(decodeBase64(rowKey, 'base64url')),
                     ...(machine.installationXWingPublicKey ? { installationXWingKeyFingerprint: computeMachineInstallationKeyFingerprintV1(

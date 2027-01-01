@@ -9,15 +9,16 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { sealXWingBoxV1, type XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
-import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { createRunnerEndpointFactsBoxContextV1, signRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
+import { signRunnerConsentV1, signRunnerEndpointFactsV1, verifyRunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/runnerStatements';
 import type { RunnerClaimV1, RunnerEndpointFactsContentV1, RunnerEndpointFactsV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
-import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import type { RunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import type { RunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import type { RunnerEndpointDeclineResponseV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
+import { deriveCliMachineInstallationMlDsa65PublicKey, signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import type { PluginRegistryProfileRequirement, PluginResourceSelection } from '@/plugins/daemon/changeContract';
 import { logger } from '@/ui/logger';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
@@ -596,7 +597,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             installationXWingPublicKey,
           },
           privateKey: input.installation.privateKey,
-        });
+        }, signCliMachineInstallationMessage);
         claim = signRunnerClaimV1({
           payload: {
             v: 1,
@@ -605,6 +606,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             installation: {
               installationId: input.installation.installationId,
               publicKey: input.installation.publicKey,
+              mlDsa65PublicKey: encodeBase64(deriveCliMachineInstallationMlDsa65PublicKey(installationPrivateKey), 'base64url'),
               proof: installationProof,
               installationXWingPublicKey,
             },
@@ -701,7 +703,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               content,
             },
             installationSecretKey: installationPrivateKey,
-          });
+          }, signCliMachineInstallationMessage);
         } finally {
           installationPrivateKey.fill(0);
         }
@@ -808,7 +810,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
               launchManifestCommitment: review.launchManifestCommitment,
             },
             installationSecretKey: consentInstallationKey,
-          });
+          }, signCliMachineInstallationMessage);
         } finally {
           consentInstallationKey.fill(0);
         }

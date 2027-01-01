@@ -32,7 +32,7 @@ async function renderPressedHeader(tab?: 'overview' | 'security', attention: obj
         machineId: 'pressed', actionId: 'machines.terminal.list', tokenEpoch: 0, requesterInvocation: 'credentials',
         execute: () => ({ ok: true, terminals: [], machineShell: { ok: true, cwd: '/home/qa' } }) });
     const machine = createHydratedPlainMachineFixture({ id: 'pressed', accountId: 'owner', machine: { active: true, activeAt: Date.now(), presenceProtocolVersion: 1, isShared: false,
-        installationPublicKey: shell.machine.installationPublicKey,
+        installationMlDsa65PublicKey: shell.machine.installationMlDsa65PublicKey,
         metadata: { ...createMachineFixture({ id: 'pressed' }).metadata!, homeDir: '/home/qa' },
         daemonState: { resources: { ...calm, attention } } } });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine });

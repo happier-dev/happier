@@ -1,8 +1,8 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "@happier-dev/protocol";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { deriveEd25519KeyPair } from "@happier-dev/protocol/crypto/ed25519";
 import { deriveAccountSigningSeedV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { encodeCanonicalBase64Url } from "@happier-dev/protocol/machines/peer/mediation/strictBase64Url";
@@ -61,7 +61,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
 
     async function installation(seedByte: number) {
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(seedByte));
-        const ed25519 = deriveEd25519KeyPair(new Uint8Array(32).fill(seedByte + 1)).publicKey;
+        const ed25519 = installationKeyPairFixture(new Uint8Array(32).fill(seedByte + 1)).publicKey;
         return { xWing, ed25519, installationId: `installation-${seedByte}` };
     }
 
@@ -73,7 +73,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
         const accountMlDsa65Pk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
         const expected: MachineInstallationBindingPayloadV1 = {
             v: 1, homeId, accountId: account.id, machineId, installationId: keys.installationId,
-            installationEd25519Pk: encodeCanonicalBase64Url(keys.ed25519),
+            installationMlDsa65Pk: encodeCanonicalBase64Url(keys.ed25519),
             installationXWingPk: encodeCanonicalBase64Url(keys.xWing.publicKey),
         };
         const binding = await signMachineInstallationBindingV1({ payload: expected, recoverySecret, accountMlDsa65Pk, randomBytes });
@@ -81,7 +81,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
             id: machineId, accountId: account.id, installationId: keys.installationId,
             metadata: encodePlainMachineStoredContent({ host: "host", platform: "linux", happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")),
-            installationPublicKey: new Uint8Array(keys.ed25519), installationXWingPublicKey: new Uint8Array(keys.xWing.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keys.ed25519), installationXWingPublicKey: new Uint8Array(keys.xWing.publicKey),
             ...(options.signed ? { installationBinding: binding! } : {}),
         } });
         const seal = (dataKey: Uint8Array, scope: MachineInstallationDataKeyScopeV1) =>
@@ -128,7 +128,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
         const machine = await db.machine.findUniqueOrThrow({ where: { id: m.machineId } });
         await inTx(tx => updateMachineInstallationIdentityInTx(tx, machine, {
             installationId: replacement.installationId,
-            installationPublicKey: new Uint8Array(replacement.ed25519),
+            installationMlDsa65PublicKey: new Uint8Array(replacement.ed25519),
             installationXWingPublicKey: new Uint8Array(replacement.xWing.publicKey),
             installationBinding: null,
         }));
@@ -165,7 +165,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
             suite: "self", purpose: "machine", contentRoot: recoverySecret, dataKey: machineKey, randomBytes,
         });
         const proof = Buffer.from(sealMachineInstallationKeySelfBindingV1({
-            target: { homeId, accountId, machineId, installationId: key.installationId, installationPublicKey: key.ed25519,
+            target: { homeId, accountId, machineId, installationId: key.installationId, installationMlDsa65PublicKey: key.ed25519,
                 installationXWingPublicKey: key.xWing.publicKey },
             contentRoot: recoverySecret, randomBytes,
         }), "base64");
@@ -197,7 +197,7 @@ describe("Machine installation data keys (SQLite integration)", () => {
         const row = await read();
         await inTx(tx => updateMachineInstallationIdentityInTx(tx, row, {
             installationId: replacement.installationId,
-            installationPublicKey: new Uint8Array(replacement.ed25519),
+            installationMlDsa65PublicKey: new Uint8Array(replacement.ed25519),
         }));
         expect((await read()).installationKeySelfBindingV1).toBeNull();
     });

@@ -3231,11 +3231,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
         const nacl = (await import('tweetnacl')).default;
         const ordinary = await createManagedDraft();
-        const installationPublicKey = encodeBase64(decodeBase64(await servedMachineActionRelayInstallationPublicKey(), 'base64'), 'base64url');
+        const installationMlDsa65PublicKey = await servedMachineActionRelayInstallationPublicKey();
         const preset = createDelegatedManagedPresetFixture({ preset: { id: 'team-preset', homeId: runtime.serverIdentityId,
             revision: 1, name: 'Team sandbox', owner: { kind: 'team', teamId: 'team' }, launch: ordinary.receipt.launch,
             controller: ordinary.receipt.controller, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
-            custodianAccountId: 'company', installationPublicKey, descriptor: { id: 'native', title: 'Compute', icon: 'server',
+            custodianAccountId: 'company', installationMlDsa65PublicKey, descriptor: { id: 'native', title: 'Compute', icon: 'server',
                 resourceKind: 'VM', schemaVersion: 1, launchSchema: { type: 'object', properties: {}, additionalProperties: false },
                 resourceSchema: { type: 'object', properties: {}, additionalProperties: false }, platforms: ['linux'], prerequisites: [],
                 billing: ordinary.receipt.billing, retention: ordinary.receipt.retentionCapabilities,
@@ -3281,7 +3281,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 id: preset.id, revision: preset.revision, contentEncryptionMode: preset.contentEncryptionMode,
             },
             controller: ordinary.receipt.controller,
-            controllerAccess: { custodian: { accountId: 'company' }, installationPublicKey },
+            controllerAccess: { custodian: { accountId: 'company' }, installationMlDsa65PublicKey },
             allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now',
             intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
         const admittedSnapshot = prepareManagedOpaquePresetReportV1({
@@ -3369,7 +3369,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 return await acquire.handle(url, init) ?? await listOperations.handle(url, init) ?? await getOperation.handle(url, init);
             }
             if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return Response.json({ kind: 'resolved', controller,
-                controllerAccess: { installationPublicKey, custodian: { accountId: 'company' } } });
+                controllerAccess: { installationMlDsa65PublicKey, custodian: { accountId: 'company' } } });
             if (path === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
             if (path === '/v1/auth/response') {
                 pairingApprovals.push(JSON.parse(String(init?.body)));

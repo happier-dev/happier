@@ -1,3 +1,6 @@
+import { installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { createManagedPolicyProofV1 } from '@happier-dev/protocol/machines/managed/managedPolicySignature';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, DIRECT_SIGN_IN_RESTART_FAILURE_PHASE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -38,7 +41,7 @@ import {
     type SessionMessageAcceptedDeliveryContentV1,
     type SessionMessageProvenanceV1,
     ManagedWakeTargetV1Schema,
-    ManagedResourceV1Schema, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
+    ManagedResourceV1Schema, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
 } from "@happier-dev/protocol";
 
 import { db, getActivePrismaRuntime } from "@/storage/db";
@@ -995,9 +998,9 @@ describe("pendingMessageService (shared sessions)", () => {
         const owner = await createAccount("managed-input-owner");
         const session = await createSession(owner.id);
         const homeId = await getOrCreateServerIdentityId();
-        const controllerKeys = tweetnacl.sign.keyPair();
+        const controllerKeys = installationKeyPairFixture();
         const controller = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id,
-            metadata: "{}", installationId: "input-controller-installation", installationPublicKey: Buffer.from(controllerKeys.publicKey) } });
+            metadata: "{}", installationId: "input-controller-installation", installationMlDsa65PublicKey: Buffer.from(controllerKeys.publicKey) } });
         const guest = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}", installationId: 'input-target-installation',
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1 } });
@@ -7704,7 +7707,7 @@ describe("pendingMessageService (shared sessions)", () => {
         const machineId = randomUUID();
         const installationId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: custodian.id, installationId, active: true,
-            installationPublicKey: Uint8Array.from(tweetnacl.sign.keyPair().publicKey),
+            installationMlDsa65PublicKey: Uint8Array.from(installationKeyPairFixture().publicKey),
             metadata: encodePlainMachineStoredContent({ host: "fixture", platform: "linux", happyCliVersion: "test",
                 homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
             dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
@@ -11786,9 +11789,9 @@ describe("pendingMessageService (shared sessions)", () => {
             if (viaMachine) {
                 const { machineUpdateHandler } = await import("@/app/api/socket/machineUpdateHandler");
                 const { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } = await import("@/app/api/socket/machineSocketInstallationProof");
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const machine = await db.machine.update({ where: { id: machineId },
-                    data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+                    data: { installationMlDsa65PublicKey: new Uint8Array(keys.publicKey) } });
                 const io = new SocketIOServer(createServer());
                 try {
                     const machineSocket = createAuthenticatedFakeSocket({ nsp: io.of("/"), data: {
@@ -11831,7 +11834,7 @@ describe("pendingMessageService (shared sessions)", () => {
                             let agentOrigin;
                             if (sender === "signed-agent") {
                                 const { SessionActionRpcOriginV1Schema } = await import("@happier-dev/protocol/socketRpc");
-                                const { signMachineInstallationProof } = await import("@happier-dev/protocol/machines/identity/installationIdentity");
+                                const { signMachineInstallationProof } = await import("@happier-dev/protocol/machines/identity/installationProof");
                                 const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
                                     caller: { kind: "session", sessionId, starterDepth: 0, turnDepth: 1 },
                                     sourceTurnId: "sender-agent-turn", callerPermissionMode: "read-only", requestId,
@@ -11885,7 +11888,7 @@ describe("pendingMessageService (shared sessions)", () => {
                             if (!authorization) throw new Error("Expected Home-issued authorization");
                             expect(authorization.binding).toMatchObject({ accountId: expectedAccountId, custodianAccountId: installedAccountId });
                             externalAction = { v: 1, authorization, target, effectActionId: actionId, installationId: machine.installationId,
-                                machineSignature: protocol.signExternalActionMachineRpcRequestV1({
+                                machineSignature: signExternalActionMachineRpcRequestV1({
                                     authorizationToken: authorization.token, target, effectActionId: actionId,
                                     installationId: machine.installationId, requestId, event, method: event,
                                     params: request, privateKey: keys.secretKey,

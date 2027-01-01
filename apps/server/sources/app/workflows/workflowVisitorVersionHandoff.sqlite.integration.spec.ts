@@ -1,11 +1,12 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import {
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1,
 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createAccountServerActionDeps } from '../../../../cli/src/api/accountServerActionDeps';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
@@ -278,11 +279,11 @@ describe('visitor round Actions at the Home', () => {
                 return { reached: reached.promise, release: release.resolve };
             };
             if (scenario === 'before_switch' || scenario === 'switch_before_stop') {
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const installationId = randomUUID();
                 const machine = await db.machine.create({ data: {
                     id: randomUUID(), accountId: owner.id, metadata: '{}',
-                    installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                    installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                 } });
                 const run = await pausedRun(round.stop, machine, true);
                 await createRoot(run.id);
@@ -355,14 +356,14 @@ describe('visitor round Actions at the Home', () => {
                 return;
             }
             if (scenario === 'native_guest') {
-                const keys = tweetnacl.sign.keyPair();
+                const keys = installationKeyPairFixture();
                 const installationId = randomUUID();
                 const machine = await db.machine.create({ data: {
                     id: randomUUID(), accountId: other.id, active: true, lastActiveAt: new Date(),
                     metadata: encodePlainMachineStoredContent({ host: 'shared', platform: 'linux', happyCliVersion: 'test',
                         homeDir: '/home/shared', happyHomeDir: '/home/shared/.happier' }),
                     dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
-                    installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                    installationId, installationMlDsa65PublicKey: new Uint8Array(keys.publicKey),
                     operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                         requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
                 } });

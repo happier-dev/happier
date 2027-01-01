@@ -227,7 +227,8 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
                 revision: forkEnvironment.revision, runtimeTargetLinkId: forkEnvironment.runtimeTargetLinkId } };
         }
         if (scenario.allowCreate && request.method === 'POST' && path.endsWith('/secret-launch-admission')) {
-            const admitted = { ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).wire.xWingPublicKey };
+            const admitted = { machineId: installation.machineId, installationId: installation.installationId,
+                ...(await machineSecretGrantTestKeys(keys.secretKey)).wire };
             return { status: 200, data: { ok: true, grants: [], bindingPreparation: {
                 runtimeInstallations: [admitted], buildInstallation: admitted,
             } } };

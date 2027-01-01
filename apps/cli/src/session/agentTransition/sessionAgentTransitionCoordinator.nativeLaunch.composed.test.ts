@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
@@ -9,7 +11,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineInstallationProofV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -175,7 +177,7 @@ describe('Agent transition requester identity through target native activation',
                 && 'method' in body && 'context' in body && 'proof' in body) {
                 const context = SocketRpcMachineAdmissionContextV1Schema.parse(body.context);
                 const proof = MachineInstallationProofV1Schema.parse(body.proof);
-                const valid = verifyMachineInstallationProof({ publicKey: h.f.installation.publicKey, proof,
+                const valid = verifyMachineInstallationProof({ publicKey: readInstallationMlDsa65PublicKey(h.f.installation), proof,
                     payload: { version: 1, accountId: custodian, machineId: 'machine', installationId: h.f.installation.installationId,
                         rpcAdmission: { context, method: String(body.method) } } });
                 identityChecks++;

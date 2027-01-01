@@ -1,11 +1,18 @@
+import { machineRegistrationKeys } from "../../testkit/machineRegistrationKeys.testkit";
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Socket } from 'socket.io';
-import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
-    sealEncryptedDataKeyEnvelopeV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+  computeContentPublicKeyFingerprint,
+  encodePlainMachineStoredContent,
+  MACHINE_PLAIN_DATA_KEY_MARKER,
+  sealEncryptedDataKeyEnvelopeV1,
+} from '@happier-dev/protocol';
 import { packSessionDataKeyBundle, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -185,7 +192,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                     managedEnrollment = { homeId, managedId, requestId, expectedIntentRevision: managed.intentRevision };
                 }
 
-                const installation = tweetnacl.sign.keyPair();
+                const installation = installationKeyPairFixture();
                 replacementId = randomUUID();
                 const identity = { installationId: randomUUID(), ...(managedEnrollment ? {} : {
                     replacesMachineId: controller.id, replacementReason: 'reauth' as const,
@@ -194,8 +201,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                 const response = await current.app.inject({ method: 'POST', url: '/v1/machines', headers: current.headers,
                     payload: { ...identity, id: replacementId, metadata: controller.metadata, managedEnrollment,
                         dataEncryptionKey: encodeBase64(controller.dataEncryptionKey!),
-                        installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
-                        installationProof: signMachineInstallationProof({ payload: { version: 1, ...identity,
+                        ...machineRegistrationKeys(installation),
+                        installationProof: signMachineInstallationProof({ payload: { version: 1, ...machineRegistrationKeys(installation), ...identity,
                             accountId: current.account.id, machineId: replacementId }, privateKey: installation.secretKey }) } });
                 expect(response.statusCode, response.body).toBe(200);
                 if (managedEnrollment) {

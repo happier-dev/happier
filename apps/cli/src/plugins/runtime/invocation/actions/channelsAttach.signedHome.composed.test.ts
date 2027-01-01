@@ -1,9 +1,9 @@
-import { installationRecipientAnswerFixture, machineRowKeysFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, machineRowKeysFixture, installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
-import nacl from 'tweetnacl';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { getActionSpec, type ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -22,7 +22,8 @@ import { ExternalActionActionIdV1Schema, ExternalActionRequestEnvelopeV1Schema, 
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1, verifyExternalActionMachineRequestV1,
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
@@ -68,7 +69,7 @@ const sessionId = 'c123456789012345678901234';
 const localId = 'session-pull-request-binding-v1';
 const qualifiedActionId = formatQualifiedPluginActionId({ pluginId: CHANNELS_PLUGIN.manifest.id, localId });
 const actionId = 'action.invoke';
-const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(21));
+const keys = installationKeyPairFixture(new Uint8Array(32).fill(21));
 const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId,
     tokenEpoch: 1,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },

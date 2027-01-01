@@ -1,7 +1,6 @@
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationProof';
 import { io, type Socket } from 'socket.io-client';
 import { Server } from 'socket.io';
-import { encodeBase64 } from '@happier-dev/protocol';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { buildMachineScopedSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -36,7 +35,7 @@ export function startTeamCredentialActionSocketPresence(app: Fastify) {
                 autoConnect: false, reconnection: false,
                 auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
                     ...buildMachineScopedSocketAuth({ token, machineId: input.machineId,
-                    installationId: input.installationId, installationPublicKey: encodeBase64(input.keys.publicKey, 'base64url'),
+                    installationId: input.installationId,
                     installationProof: signMachineInstallationProof({ privateKey: input.keys.secretKey,
                         payload: { version: 1, installationId: input.installationId, machineId: input.machineId,
                             accountId: input.accountId } }) }) } });

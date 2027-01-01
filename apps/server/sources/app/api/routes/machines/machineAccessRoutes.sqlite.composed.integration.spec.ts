@@ -1,3 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -35,10 +37,12 @@ import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/mac
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import {
-    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1,
-    signExternalActionMachineRequestV1, EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
-    EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-    EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+  computeExternalActionRequestEnvelopeDigestV1,
+  encodeExternalActionResolvedTargetV1,
+  EXTERNAL_ACTION_EFFECT_ACTION_HEADER,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions';
 import { auth } from '@/app/auth/auth';
 import { setManagedServerEnrollmentInTx } from '@/app/plans/accountPlanEntitlement';
@@ -963,7 +967,7 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         await makeShareEligibleForTest(owner.id, requester.id);
         const controller = await db.machine.create({ data: { ...original, id: randomUUID(),
-            installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey, active: true,
+            installationId: randomUUID(), installationMlDsa65PublicKey: installationKeyPairFixture().publicKey, active: true,
         } });
         const guest = await db.machine.create({ data: { ...controller, id: randomUUID(), installationId: randomUUID(), active: false,
             operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
@@ -1287,9 +1291,9 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             id: `other-machine-${randomUUID()}`, accountId: owner.id,
             metadata: machine.metadata, dataEncryptionKey: machine.dataEncryptionKey,
         } });
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         await db.machine.update({ where: { id: machine.id }, data: {
-            installationPublicKey: new Uint8Array(installationKeys.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey),
         } });
         const root = 'machines.access.grant.set';
         const read = 'machines.access.grants.list';
@@ -1362,11 +1366,11 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
 
     it('admits an exact signed grant-set key continuation from another installation and rechecks current resource authority', async () => {
         const { owner, recipient, machine } = await fixture();
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         const executor = await db.machine.create({ data: {
             id: `executor-${randomUUID()}`, accountId: owner.id,
             metadata: machine.metadata, daemonState: machine.daemonState, dataEncryptionKey: machine.dataEncryptionKey,
-            installationId: `installation-${randomUUID()}`, installationPublicKey: new Uint8Array(installationKeys.publicKey),
+            installationId: `installation-${randomUUID()}`, installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey),
         } });
         const issued = await auth.createApiToken({ accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Machine access continuation') });
         const principal = (await auth.verifyTokenForRoute(issued.token))?.apiTokenPrincipal;
@@ -1436,11 +1440,11 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             expect(access.statusCode, access.body).toBe(200);
             expect(access.json()).toMatchObject({ canManage: true, access: { role: 'manage', accessState: 'ready' } });
         });
-        const installationKeys = tweetnacl.sign.keyPair();
+        const installationKeys = installationKeyPairFixture();
         const executor = await db.machine.create({ data: {
             id: `executor-${randomUUID()}`, accountId: manager.id,
             metadata: machine.metadata, daemonState: machine.daemonState, dataEncryptionKey: machine.dataEncryptionKey,
-            installationId: `installation-${randomUUID()}`, installationPublicKey: new Uint8Array(installationKeys.publicKey),
+            installationId: `installation-${randomUUID()}`, installationMlDsa65PublicKey: new Uint8Array(installationKeys.publicKey),
         } });
         const issued = await auth.createApiToken({ accountId: manager.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(manager.id, 'Foreign Machine Manager continuation') });
         const principal = (await auth.verifyTokenForRoute(issued.token))?.apiTokenPrincipal;

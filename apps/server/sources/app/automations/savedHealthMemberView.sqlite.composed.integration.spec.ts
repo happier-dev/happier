@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi, beforeEach } from 'vitest';
 import nacl from 'tweetnacl';
@@ -93,7 +93,7 @@ async ({ mode, checkSessionIsolation }) => {
     const bearer = (value: string) => ({ authorization: `Bearer ${value}`, ...currentAccountStoredContentCompatibilityHeaders });
     try {
         const team = await db.team.create({ data: { name: 'Shared production' } });
-        const installation = nacl.sign.keyPair();
+        const installation = installationKeyPairFixture();
         const authorAccount = encrypted ? await createRotatedE2eeAccount() : null;
         const readerAccount = encrypted ? await createRotatedE2eeAccount() : null;
         const reader = await seedSavedChecksEnvironment(serverId, undefined, undefined, false,
@@ -118,12 +118,12 @@ async ({ mode, checkSessionIsolation }) => {
         if (!installationId) throw new Error('Expected installed watcher');
         const recipient = installationRecipientFixture(installation, installationId);
         const installationXWingPublicKey = new Uint8Array(recipient.installationXWing.publicKey);
-        await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: installation.publicKey, installationXWingPublicKey,
+        await db.machine.update({ where: { id: machineId }, data: { installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey,
             // The author's own daemon confirms its key with the Account's current root.
             ...(authorAccount ? {
                 installationKeySelfBindingV1: new Uint8Array(Buffer.from(sealMachineInstallationKeySelfBindingV1({
                     contentRoot: authorAccount.rotatedRoot, randomBytes: nacl.randomBytes, target: { homeId: serverId, accountId: author.owner.id,
-                        machineId, installationId, installationPublicKey: installation.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),
+                        machineId, installationId, installationMlDsa65PublicKey: installation.publicKey, installationXWingPublicKey } }), 'base64')) } : {}),
             active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
         registerAccountEncryptionRoutes(app);
@@ -338,7 +338,7 @@ async ({ mode, checkSessionIsolation }) => {
             // The refreshed rows arrive first; the App opens their encrypted content right after.
             const { storage } = await import('../../../../ui/sources/sync/domains/state/storageStore');
             await vi.waitFor(() => expect(storage.getState().machineListByServerId[editingLifetime.scope.serverId]
-                ?.find(machine => machine.id === machineId)?.metadata).toMatchObject({ installationPublicKey: expect.any(String) }));
+                ?.find(machine => machine.id === machineId)?.metadata).toMatchObject({ installationKeyFingerprint: expect.any(String) }));
             await publishSavedHealthWatcherPin(editingLifetime, { receipt }, signal);
         } else {
             for (const [credentials, payload] of [[authorToken, authorSave], [readerToken, readerSave]] as const) {
@@ -396,7 +396,7 @@ async ({ mode, checkSessionIsolation }) => {
         if (encrypted) {
             // The Home now offers a different public key for the same installation. The member
             // must keep the pin written into Environment content by the author.
-            await db.machine.update({ where: { id: machineId }, data: { installationPublicKey: nacl.sign.keyPair().publicKey } });
+            await db.machine.update({ where: { id: machineId }, data: { installationMlDsa65PublicKey: installationKeyPairFixture().publicKey } });
             const changedKey = await readSharedEnvironmentSavedHealth(lifetime, author.environment.environmentId, signal);
             expect(changedKey.items).toEqual([]);
             expect(changedKey.unavailable).toMatchObject([{ code: 'installation_key_mismatch', triggerIds: [authorTriggerId] }]);

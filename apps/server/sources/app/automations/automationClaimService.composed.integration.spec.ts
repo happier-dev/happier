@@ -1,3 +1,4 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import tweetnacl from 'tweetnacl';
@@ -371,10 +372,10 @@ describe("automationClaimService (integration)", () => {
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
         if (!installationId) throw new Error("Expected an installed computer");
 
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const signIn = await db.accountSignIn.create({ data: { accountId: custodianAccountId, kind: "terminal" } });
         await db.machine.update({ where: { id: machineId }, data: {
-            signInId: signIn.id, accessClass: "restricted", installationPublicKey: new Uint8Array(keyPair.publicKey),
+            signInId: signIn.id, accessClass: "restricted", installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
         } });
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
             actorAccountId: custodianAccountId, machineId,
@@ -472,12 +473,12 @@ describe("automationClaimService (integration)", () => {
         await publishInstalledTestMachine(machineId);
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
         if (!installationId) throw new Error("Expected an installed computer");
-        const keyPair = tweetnacl.sign.keyPair();
+        const keyPair = installationKeyPairFixture();
         const installationXWingSeed = tweetnacl.randomBytes(32);
         const recipient = await createXWingDraft11Recipient(installationXWingSeed);
         recipient.secretKey.fill(0);
         await db.machine.update({ where: { id: machineId }, data: {
-            installationPublicKey: new Uint8Array(keyPair.publicKey),
+            installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey),
             installationXWingPublicKey: new Uint8Array(recipient.publicKey),
             active: false,
         } });
@@ -1075,9 +1076,9 @@ describe("automationClaimService (integration)", () => {
                 expect(definition).not.toHaveProperty('reportOnly');
                 expect(definition.inlineDefinition?.defaults.conversation).toEqual({ kind: 'origin_session' });
 
-                const keyPair = tweetnacl.sign.keyPair();
+                const keyPair = installationKeyPairFixture();
                 const { installationId } = await db.machine.update({ where: { id: newMachine },
-                    data: { installationPublicKey: new Uint8Array(keyPair.publicKey) }, select: { installationId: true },
+                    data: { installationMlDsa65PublicKey: new Uint8Array(keyPair.publicKey) }, select: { installationId: true },
                 });
                 if (!installationId) throw new Error('Expected the moved Run to have an enrolled computer');
                 const origin = 'http://workflow-move.test';

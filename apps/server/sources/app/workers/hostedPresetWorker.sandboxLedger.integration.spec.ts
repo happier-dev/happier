@@ -1,5 +1,5 @@
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { HOSTED_SANDBOX_DELETE_AFTER_MS } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -184,7 +184,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         let now = new Date(lease.expiresAt.getTime() - (expiredBeforeProvision ? 0 : 1));
         const provision = vi.fn(async () => {
             if (expiredDuringProvision) now = lease.expiresAt;
-            return { nativeResource: { sandboxId: `sbx-${machine.id}` }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+            return { nativeResource: { sandboxId: `sbx-${machine.id}` }, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey };
         });
         const worker = startHostedPresetWorker({
             redisEnabled: false,
@@ -244,7 +244,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 leaseSeenDuringProvision = lease ? { status: lease.status, providerResourceId: lease.providerResourceId } : null;
                 return {
                     nativeResource: { sandboxId: `sbx-${managed.id}` },
-                    installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                    installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
                 };
             },
             stopHostedMachine: stopSpy,
@@ -432,7 +432,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         let clockMs = Date.now();
         const provisionSpy = vi.fn(async ({ managed }: { managed: { id: string } }) => ({
             nativeResource: { sandboxId: `sbx-${managed.id}`, managedId: managed.id },
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
         }));
         const wakeStoppedSpy = vi.fn(async ({ managedId }: { managedId: string }) => {
             const hold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
@@ -548,7 +548,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
         let clockMs = Date.now();
         const provision = vi.fn<HostedPresetSandboxProvisioner>(async ({ managed, job, presetContent }) => {
             const nativeResource = { sandboxId: `sbx-${managed.id}`, managedId: managed.id };
-            const enrollment = { nativeResource, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+            const enrollment = { nativeResource, installationMlDsa65PublicKey: installationKeyPairFixture().publicKey };
             if (placement === 'unassigned') return enrollment;
 
             const content = ManagedMachinePresetStoredContentV1Schema.parse(presetContent?.content);
@@ -695,7 +695,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
                 });
                 return {
                     nativeResource: { sandboxId: `sbx-${managed.id}` },
-                    installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                    installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
                 };
             },
             destroyHostedMachine: destroySpy,
@@ -740,7 +740,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             destroyHostedMachine: destroySpy,
             onError: error => { throw error; },
@@ -799,7 +799,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             now: () => new Date(clockMs),
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}` },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             onError: error => { throw error; },
         });
@@ -863,7 +863,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             redisEnabled: false,
             provisionSandbox: async ({ managed }) => ({
                 nativeResource: { sandboxId: `sbx-${managed.id}`, managedId: managed.id },
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             onReadyPlacement,
             onError: error => { throw error; },
@@ -934,7 +934,7 @@ describe('hostedPresetWorker sandboxLedger metering wiring', () => {
             provisionSandbox: async () => ({
                 nativeResource: { sandboxId: 'e2b-cold-single-update' },
                 installationId: `inst_${randomUUID()}`,
-                installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+                installationMlDsa65PublicKey: installationKeyPairFixture().publicKey,
             }),
             onError: error => { throw error; },
         });

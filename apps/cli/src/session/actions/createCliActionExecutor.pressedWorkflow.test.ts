@@ -1,6 +1,5 @@
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
-import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -26,7 +25,7 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
 import { createCliActionExecutor } from './createCliActionExecutor';
@@ -42,7 +41,7 @@ afterAll(() => pluginReloadController.shutdown());
 it('carries an admitted encrypted guest Workflow through the CLI requester projection', async () => {
   onTestFinished(() => { vi.restoreAllMocks(); });
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
-  const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+  const installation = installationKeyPairFixture(new Uint8Array(32).fill(23));
   const ownerToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
   const serverId = 'home-profile';
   const serverIdentityId = 'srv_workflow_guest';

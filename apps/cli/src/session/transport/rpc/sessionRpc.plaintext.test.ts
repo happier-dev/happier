@@ -1,4 +1,5 @@
-import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
+import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { once } from 'node:events';
@@ -10,10 +11,9 @@ import { projectSocketRpcTargetAcknowledgementV1 } from '@happier-dev/protocol/s
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { AgentState } from '@/api/types';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import tweetnacl from 'tweetnacl';
 import { decrypt, decodeBase64, encrypt, encodeBase64 } from '@/api/encryption';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
-import { API_TOKEN_FULL_GRANT_V1, verifyExternalActionMachineRpcRequestV1, type ActionExecutorContext } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, type ActionExecutorContext } from '@happier-dev/protocol';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { io } from 'socket.io-client';
 import axios from 'axios';
@@ -807,7 +807,7 @@ describe('current-turn cancellation through the CLI Action owner', () => {
   });
 
   it.each(['session.turn.cancel', 'session.compact'] as const)('carries the admitted external %s proof to the exact payload', async actionId => {
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'session' as const, sessionId };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(key, 'installation'), binding: {
       serverIdentityId: 'home', accountId: 'account', custodianAccountId: 'account', installationId: 'installation', principalId: 'account',
@@ -1226,7 +1226,7 @@ describe('callSessionRpc (plaintext sessions)', () => {
   });
 
   it('seals the original private caller into the signed Session transition packet at the actual RPC boundary', async () => {
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(17));
     const target = { kind: 'session' as const, sessionId: 'sess_1' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-root', installationRecipient: installationRecipientAnswerFixture(key, 'installation'), binding: {
       accountId: 'account', custodianAccountId: 'account', accountEncryptionMode: 'plain',
@@ -1267,7 +1267,7 @@ describe('callSessionRpc (plaintext sessions)', () => {
     ['plain', 'session.permission.respond', 'session.permission.respond'],
     ['e2ee', 'session.user_action.answer', 'session.user_action.answer'],
   ] as const)('binds an external %s %s RPC to its exact payload and refuses missing proof', async (mode, effectActionId, method) => {
-    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
+    const key = installationKeyPairFixture(new Uint8Array(32).fill(7));
     const target = { kind: 'session' as const, sessionId: 'sess_1' };
     const authorization = { v: 1 as const, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(key, 'installation'), binding: {
       serverIdentityId: 'home', accountId: 'account', custodianAccountId: 'account', installationId: 'installation', principalId: 'account',

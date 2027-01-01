@@ -1,3 +1,5 @@
+import { readInstallationMlDsa65PublicKey } from '@/daemon/identity/readInstallationMlDsa65PublicKey';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import {
@@ -23,7 +25,7 @@ const accountId = 'installed-account';
 const serverIdentityId = 'srv_home';
 const target = { kind: 'machine', machineId: 'target-machine' } as const;
 const installationId = 'target-installation';
-const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+const installation = installationKeyPairFixture(new Uint8Array(32).fill(17));
 const contentRoot = new Uint8Array(32).fill(3);
 const credentials = { token: 'installed', encryption: {
   type: 'rotatedContent' as const, contentRoot, recoveryLocator: new Uint8Array(32).fill(5),
@@ -248,7 +250,7 @@ describe('installed Account proof at codec dispatch', () => {
           installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') };
         envelope = sealManagedCreationActionCodecV1({
           authorization: parent, actionId: 'session.spawn_new', continuation, envelope: base, material,
-          recipient: { ...xwing, machineId: target.machineId, installationPublicKey: installed.publicKey },
+          recipient: { ...xwing, machineId: target.machineId, installationMlDsa65PublicKey: readInstallationMlDsa65PublicKey(installed) },
           kem: recipient.installationXWing.kem, randomBytes: nacl.randomBytes,
         });
         executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-child', binding: {

@@ -46,7 +46,7 @@ import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follo
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { logger } from '@/ui/logger';
 
-import { machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { machineRowKeysFixture, installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import * as requesterAccountOwner from './requesterAccountActionProjection';
 
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
@@ -229,12 +229,12 @@ it.each([
   const credentials = { token: `fixture.${tokenBody}.signature`, encryption: encrypted?.cliEncryption ?? null };
   const installedAccountId = noMachineGrant ? otherAccountId : computer === 'colleague' ? 'owner' : accountId;
   const installedCredentials = composedDelivery ? credentials : { ...credentials, token: `fixture.${Buffer.from(JSON.stringify({ sub: installedAccountId })).toString('base64url')}.signature` };
-  const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(computer ? 53 : 52));
+  const sourceKeys = installationKeyPairFixture(new Uint8Array(32).fill(52));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(computer ? 53 : 52));
   const installation = { version: 1 as const, installationId: targetInstallation, createdAt: 1,
-    publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+    publicKey: Buffer.from(keys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
   const sourceInstallation = { version: 1 as const, installationId: 'source-installation', createdAt: 1,
-    publicKey: Buffer.from(sourceKeys.publicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') };
+    publicKey: Buffer.from(sourceKeys.ed25519PublicKey).toString('base64url'), privateKey: Buffer.from(sourceKeys.secretKey).toString('base64url') };
   const receiving = new AsyncLocalStorage<boolean>();
   if (distinctProfiles) {
     vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockImplementation(async () => {
