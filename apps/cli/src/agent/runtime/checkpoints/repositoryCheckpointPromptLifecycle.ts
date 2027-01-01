@@ -332,23 +332,46 @@ export function createRepositoryCheckpointPromptLifecycle(params: Readonly<{
         },
         async publishTurnChangeSet(publication) {
             if (publication.hasToolActivity === false) {
-                // Let the fallback release input as soon as the terminal projection
-                // settles. Opening evidence and retirement stay on the checkpoint tail.
-                const { turnId } = publication.turnChangeSet;
+                const { turnChangeSet } = publication;
+                const { turnId } = turnChangeSet;
                 const active = findTurnBinding(turnId);
                 if (active) {
                     const [messageId, binding] = active;
                     bindingsByMessageId.set(messageId, { ...binding, publication });
                 }
-                checkpointPreparation = checkpointPreparation.then(() => {
+                const published = publishRuntimeTurnChangeSet({ ...publication, session: params.session, provider: params.provider, source: params.source });
+                const retainCompletedReply = (binding: ActiveCheckpointBinding | undefined) => {
+                    if (turnChangeSet.status !== 'completed' || turnChangeSet.files.length || publication.fileEdits?.length
+                        || !binding?.repoRoot || !binding.refs.turnStart || binding.unavailableReason) return;
+                    const toolFreeStartCommitSha = binding.receipts.find(receipt => receipt.ref === binding.refs.turnStart?.ref)?.commitSha;
+                    if (!toolFreeStartCommitSha) return;
+
+                    const cwd = binding.repoRoot;
+                    return published.then(async () => {
+                        try {
+                            await runWithScmCommandRunner(params.scmCommandRunner, () => retainRepositoryCheckpointTurnEvidence({
+                                cwd, scopeId: binding.scopeId, turnChangeSet, toolFreeStartCommitSha,
+                                evidenceRoot: binding.context?.checkpointGitPaths?.checkpointEvidence,
+                            }));
+                        } catch (error) {
+                            logger.debug('Repository tool-free turn evidence retention unavailable (non-fatal)', error);
+                        }
+                    }, () => undefined);
+                };
+                // A prepared opening needs only a local record write. Opening Git work
+                // that is still in flight stays on the checkpoint tail as before.
+                const retained = retainCompletedReply(active?.[1]);
+                checkpointPreparation = checkpointPreparation.then(async () => {
                     const match = findTurnBinding(turnId);
                     if (!match) return;
                     const [messageId, binding] = match;
                     bindingsByMessageId.delete(messageId);
                     endAttributionInterval(binding);
                     prepareContext();
+                    await (retained ?? retainCompletedReply(binding));
                 });
-                await publishRuntimeTurnChangeSet({ ...publication, session: params.session, provider: params.provider, source: params.source });
+                await published;
+                await retained;
                 return;
             }
             await checkpointPreparation;

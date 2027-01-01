@@ -7,6 +7,7 @@ import {
   useHunkReviewController,
   type HunkReviewActionTarget,
 } from '@/components/workspaces/scm/review/hunkReview/useHunkReviewController';
+import { describeCapturedInventoryUnavailable } from '@/components/sessions/files/comparison/filesComparison';
 import { useCapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
 import type { ReviewKeyboardController } from '@/components/workspaces/scm/review/hunkReview/useReviewKeyboard';
 import { useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
@@ -141,7 +142,7 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
   // Nothing failed and Retry can't help: the start of this Session was never saved.
   const noSessionStart = captured?.inventory.unavailableCode === 'session_start_not_saved';
   const capturedUnavailableReason = noSessionStart ? null : captured?.inventory.state === 'unavailable'
-    ? captured.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')
+    ? describeCapturedInventoryUnavailable(captured.inventory)
     : capturedFile?.evidence.state === 'unavailable'
       ? capturedFile.evidence.reason
       : null;

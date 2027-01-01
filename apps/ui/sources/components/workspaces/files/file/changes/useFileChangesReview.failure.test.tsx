@@ -185,6 +185,69 @@ describe('File changes dependency settlement', () => {
         expect(screen.getTextContent()).not.toContain('unexpected-diff');
     });
 
+    it('waits for the selected running turn, then shows the settled empty comparison', async () => {
+        const turnId = 'running-turn';
+        const source = { kind: 'turnCheckpoint', sessionId: 's1', turnId } as const;
+        const reason = 'Canonical turn evidence is unavailable';
+        let running = true;
+        const captures: string[] = [];
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            captures.push(running ? 'running' : 'completed');
+            const captured = ScmComparisonSchema.parse({ ...comparison, source,
+                inventory: { state: running ? 'unavailable' : 'complete', reasons: running ? [reason] : [], files: [] } });
+            return { success: true, comparison: captured, metadata: { sourceKey: captured.id, source } };
+        } });
+        const currentFixture = fixture;
+        const setTurnStatus = (latestTurnStatus: 'in_progress' | 'completed') => {
+            currentFixture.storage.getState().applySessions([{ ...currentFixture.session, latestTurnId: turnId, latestTurnStatus }]);
+        };
+        setTurnStatus('in_progress');
+        function Probe() {
+            const review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                view: { changesScope: { kind: 'turn', turnId } }, liveDiff: null,
+                refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
+            return <FileChangesBody review={review} keyboardActive={false}>{() => null}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        expect(screen.findByTestId('file-changes-loading')).not.toBeNull();
+        expect(screen.findByTestId('file-changes-error')).toBeNull();
+
+        await act(async () => {
+            running = false;
+            setTurnStatus('completed');
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('file-changes-empty')).not.toBeNull());
+        expect(captures).toEqual(['completed']);
+    });
+
+    it('uses the existing checkpoint-unavailable copy in the file and review list', async () => {
+        const reason = 'Internal diagnostic for missing turn evidence';
+        const source = { kind: 'turnCheckpoint', sessionId: 's1', turnId: 'lost-turn' } as const;
+        const unavailable = ScmComparisonSchema.parse({ ...comparison, source,
+            inventory: { state: 'unavailable', unavailableCode: 'turn_checkpoint_unavailable', reasons: [reason], files: [] } });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            return { success: true, comparison: unavailable, metadata: { sourceKey: unavailable.id, source } };
+        } });
+        const currentFixture = fixture;
+        function Probe() {
+            const review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                view: { changesScope: { kind: 'turn', turnId: source.turnId } }, liveDiff: null,
+                refreshLiveDiff: () => {}, onChangesScopeChange: () => {}, active: true });
+            return <>
+                <FileChangesBody review={review} keyboardActive={false}>{() => null}</FileChangesBody>
+                <CapturedComparisonFilesView comparison={unavailable} sessionId="s1" serverId={currentFixture.scope.serverId}
+                    maxFiles={25} maxChangedLines={2000} onRefresh={() => {}} />
+            </>;
+        }
+        const screen = await fixture.render(<Probe />);
+        await vi.waitFor(() => expect(screen.findByTestId('file-changes-error-action')).not.toBeNull());
+        expect(screen.findByTestId('captured-comparison-unavailable-action')).not.toBeNull();
+        expect(screen.getTextContent().split(t('files.checkpointUnavailable')).length - 1).toBe(2);
+        expect(screen.getTextContent()).not.toContain(reason);
+    });
+
     it.each([
         { filePath: 'a.ts', readOnly: false },
         { filePath: 'logo.svg', readOnly: false },

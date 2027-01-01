@@ -769,17 +769,25 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         reasons.push('Agent-reported tool fragments do not establish complete repository endpoints');
         reasons.push(...files.flatMap((file) => file.unavailableReason ? [`${file.path}: ${file.unavailableReason}`] : []));
         state = 'incomplete';
+      } else if (turnId && turn.toolFreeStartCommitSha) {
+        const { turnStart } = buildRepositoryCheckpointRefs({ scopeId, turnId });
+        if (!turnStart || await revision(rootPath, turnStart.ref) !== turn.toolFreeStartCommitSha) {
+          throw new Error('Tool-free turn no longer matches its retained opening checkpoint');
+        }
+        // The lifecycle proved the empty inventory without taking a final snapshot.
+        // Leave the endpoints absent so the comparison grants no restore authority.
+        evidenceIdentity = JSON.stringify(['tool-free', turn.toolFreeStartCommitSha]);
       } else {
-      if (!checkpoint || checkpoint.scopeId !== scopeId) throw new Error('Canonical turn checkpoint receipt is unavailable');
-      if (checkpoint.unavailableReason) throw new Error(`Canonical turn checkpoint is unavailable (${checkpoint.unavailableReason})`);
-      if (!checkpoint.startRef || !checkpoint.finalRef
-        || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.startRef })
-        || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.finalRef })) throw new Error('Canonical turn checkpoint endpoints are unavailable');
-      before = await revision(rootPath, checkpoint.startRef); after = await revision(rootPath, checkpoint.finalRef);
-      for (const [ref, oid] of [[checkpoint.startRef, before], [checkpoint.finalRef, after]] as const) {
-        const receipt = checkpoint.receipts.find((item) => item.ref === ref && item.commitSha);
-        if (!receipt || receipt.commitSha !== oid) throw new Error('Turn checkpoint object does not match its canonical receipt');
-      }
+        if (!checkpoint || checkpoint.scopeId !== scopeId) throw new Error('Canonical turn checkpoint receipt is unavailable');
+        if (checkpoint.unavailableReason) throw new Error(`Canonical turn checkpoint is unavailable (${checkpoint.unavailableReason})`);
+        if (!checkpoint.startRef || !checkpoint.finalRef
+          || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.startRef })
+          || !parseRepositoryCheckpointRef({ scopeId, ref: checkpoint.finalRef })) throw new Error('Canonical turn checkpoint endpoints are unavailable');
+        before = await revision(rootPath, checkpoint.startRef); after = await revision(rootPath, checkpoint.finalRef);
+        for (const [ref, oid] of [[checkpoint.startRef, before], [checkpoint.finalRef, after]] as const) {
+          const receipt = checkpoint.receipts.find((item) => item.ref === ref && item.commitSha);
+          if (!receipt || receipt.commitSha !== oid) throw new Error('Turn checkpoint object does not match its canonical receipt');
+        }
       }
     } else if (source.kind === 'revisionRange') {
       before = await revision(rootPath, source.baseOid, rangeEnvironment);
@@ -849,6 +857,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
     }
     reasons.push(error instanceof Error ? error.message : 'Comparison evidence is unavailable'); state = files.length ? 'incomplete' : 'unavailable';
   }
+  if (source.kind === 'turnCheckpoint' && state === 'unavailable') unavailableCode = 'turn_checkpoint_unavailable';
   const identity = { source, repositoryRootPath: rootPath, beforeOid: before, afterOid: after, indexOid,
     ...((source.kind === 'session' || source.kind === 'turnCheckpoint') && sessionId ? { sessionId } : {}),
     turnId, checkpointReceiptId: receiptId, turnEvidenceMode: evidenceMode, evidenceIdentity };

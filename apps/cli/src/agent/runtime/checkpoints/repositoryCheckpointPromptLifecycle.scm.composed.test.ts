@@ -12,6 +12,7 @@ import { createHostScmCommandRunner, createScmCommandRunnerFromExecService, runS
 import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
 import { captureScmComparison, deleteCapturedScmComparison, prepareCapturedScmComparisonInvestigation } from '@/scm/comparisons/captureScmComparison';
+import { buildRepositoryCheckpointRefs } from '@/scm/checkpoints';
 import { createRepositoryCheckpointPromptLifecycle } from './repositoryCheckpointPromptLifecycle';
 import { configuration } from '@/configuration';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -246,6 +247,54 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                         if (turnId === 'turn-1') await native.replaceDaemon();
                     }
                 }
+                if (availability !== 'unavailable') {
+                    const scopeId = `${sessionId}:${cwd}`;
+                    const readTurn = async (turnId: string) => {
+                        const captured = await asRequester(() => runWithScmCommandRunner(reader,
+                            () => captureScmComparison({ cwd, sessionId, source: { kind: 'turnCheckpoint', turnId } })));
+                        captures.push(captured);
+                        return captured.comparison;
+                    };
+                    const turnId = 'reply-only';
+                    const refs = buildRepositoryCheckpointRefs({ scopeId, messageId: turnId, turnId });
+                    await lifecycle.onBeforePromptDispatch?.({ messageId: turnId });
+                    await lifecycle.onTurnStarted?.({ messageId: turnId, turnId, sequence: 3 });
+                    expect((await readTurn(turnId)).inventory.state).toBe('unavailable');
+                    const beforeReply = [...messages];
+                    await lifecycle.publishTurnChangeSet({ eventKind: 'turn-complete', hasToolActivity: false, turnChangeSet: {
+                        sessionId, turnId, seqRange: { startSeqInclusive: 3, endSeqInclusive: 4 },
+                        status: 'completed', provider: 'codex', derivedAt: 4, files: [],
+                    } });
+                    // A change elsewhere in the checkout must not be attributed to this reply.
+                    await writeFile(join(cwd, 'untracked.txt'), 'edited outside the reply\n');
+                    const finished = await readTurn(turnId);
+                    expect(finished.inventory).toEqual({ state: 'complete', reasons: [], files: [] });
+                    expect(finished.endpoints).toEqual({});
+                    expect(messages).toEqual(beforeReply);
+                    expect(git('for-each-ref', '--format=%(refname)', refs.turnStart!.ref)).toBe(refs.turnStart!.ref);
+                    expect(git('for-each-ref', '--format=%(refname)', refs.turnFinal!.ref)).toBe('');
+
+                    git('update-ref', '-d', refs.turnStart!.ref);
+                    expect((await readTurn(turnId)).inventory).toMatchObject({
+                        state: 'unavailable', unavailableCode: 'turn_checkpoint_unavailable', files: [],
+                    });
+                    const toolTurnRefs = buildRepositoryCheckpointRefs({ scopeId, turnId: 'turn-2' });
+                    git('update-ref', '-d', toolTurnRefs.turnFinal!.ref);
+                    expect((await readTurn('turn-2')).inventory).toMatchObject({
+                        state: 'unavailable', unavailableCode: 'turn_checkpoint_unavailable', files: [],
+                    });
+
+                    const interruptedId = 'interrupted-reply';
+                    await lifecycle.onBeforePromptDispatch?.({ messageId: interruptedId });
+                    await lifecycle.onTurnStarted?.({ messageId: interruptedId, turnId: interruptedId, sequence: 5 });
+                    await lifecycle.publishTurnChangeSet({ eventKind: 'turn-cancelled', hasToolActivity: false, turnChangeSet: {
+                        sessionId, turnId: interruptedId, seqRange: { startSeqInclusive: 5, endSeqInclusive: 6 },
+                        status: 'interrupted', provider: 'codex', derivedAt: 6, files: [],
+                    } });
+                    expect((await readTurn(interruptedId)).inventory).toMatchObject({
+                        state: 'unavailable', unavailableCode: 'turn_checkpoint_unavailable', files: [],
+                    });
+                }
                 expect(git('status', '--porcelain')).toBe('?? untracked.txt');
                 if (availability !== 'unavailable') {
                     native.withdrawOnNextAdmission();
@@ -263,7 +312,8 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                 expect(native.requests.slice(beforeUnsupported)).toEqual(['host_scm.run_v1']);
             } finally {
                 await lifecycle.onSessionEnd?.();
-                await Promise.all(captures.map(captured => asRequester(() => deleteCapturedScmComparison({ cwd, sessionId, comparisonId: captured.comparison.id }))));
+                const comparisonIds = new Set(captures.map(captured => captured.comparison.id));
+                await Promise.all(Array.from(comparisonIds, comparisonId => asRequester(() => deleteCapturedScmComparison({ cwd, sessionId, comparisonId }))));
                 await native.dispose();
             }
         });

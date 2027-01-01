@@ -7,7 +7,7 @@ import { ChangedFilesReview } from '@/components/workspaces/scm/review/ChangedFi
 import { ScmComparisonHeader } from './ScmComparisonHeader';
 import { ScmComparisonHeaderToggle } from './ScmComparisonBar';
 import { buildCapturedComparisonFiles } from './capturedComparisonFiles';
-import { resolveFilesComparisonLabel } from './filesComparison';
+import { describeCapturedInventoryUnavailable, resolveFilesComparisonLabel } from './filesComparison';
 import { scmReviewComparisonOfCaptured } from '@/sync/domains/scm/diffSummary/selection';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -155,7 +155,7 @@ export function CapturedComparisonFilesView(props: Readonly<{
                 turnId: props.scopeChoice.latestTurnId }, props.scopeChoice.latestTurnId) : null,
             uncommitted: resolveFilesComparisonLabel({ kind: 'workingTree' }, null),
         }) : null} /> : unavailableEmpty ? <SurfaceStateCard testID="captured-comparison-unavailable" kind="error"
-        title={comparison.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')}
+        title={describeCapturedInventoryUnavailable(comparison.inventory)}
         action={props.onRefresh ? { label: t('common.retry'), onPress: props.onRefresh } : undefined} /> : undefined;
     const renderReview = (hunkReview?: ReviewProps['hunkReview'], viewed?: ViewedControls) => <ChangedFilesReview activeReviewFile={props.activeReviewFile} theme={theme} sessionId={props.sessionId} fileViewedTotal={props.page?.totalFiles}
             {...viewed}

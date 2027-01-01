@@ -15399,6 +15399,11 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a completed tool-free turn can have a complete empty SCM comparison.
+The local turn evidence records its opening checkpoint commit. Missing turn evidence
+carries the optional inventory cause `turn_checkpoint_unavailable`. Use matching daemon
+and App builds for the new enum member. Earlier evidence can still omit that cause.
+
 In unreleased 0.3, a detached Run transcript hint uses `transcriptChanged: true`
 on the daemon's existing Machine `execution-run-updated` event. Home emits it on
 the same Account socket as `execution-run-transcript-updated`. This distinct
