@@ -228,24 +228,31 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         return buildHappierWorkTimeline(focusHappierWorkTimeline(shown,
             new Set([lead.key, ...branch, ...input.branches.flatMap(({ key, starterKey }) => starterKey !== null && branch.has(starterKey) ? [key] : [])])));
     }, [group, input, lead.key, oneBranch, showsMessages, shownFollowed, whole]);
-    const externalReturns = React.useMemo(() => {
+    // A helper handed over, or the Session a Run came back to, is no longer in this Work; its own title still names it.
+    const outsideWork = React.useMemo(() => {
         if (!serverId) return [];
-        const keys = new Set(projection.backgroundRuns.flatMap(({ timelineReturn }) =>
-            timelineReturn && timelineReturn.recipientKey !== lead.key && !itemByKey.has(timelineReturn.recipientKey)
-                ? [timelineReturn.recipientKey] : []));
-        return [...keys].map(key => ({ key, sessionId: key.slice('session:'.length), serverId }));
-    }, [itemByKey, lead.key, projection.backgroundRuns, serverId]);
-    const returnTitles = useSessionDisplayNameProjections(externalReturns, projectSessionDisplayTitle);
-    const returnActors = React.useMemo(() => {
-        const actors = new Map<string, HappierWorkTimelineActor>();
-        for (const [index, { key }] of externalReturns.entries()) {
-            actors.set(key, { key, title: returnTitles[index] || t('session.untitled'), agentId: null, startedAtMs: null });
+        const returns = new Set(projection.backgroundRuns.flatMap(({ timelineReturn }) =>
+            timelineReturn ? [timelineReturn.recipientKey] : []));
+        const members = history?.kind === 'ready'
+            ? history.pages.flatMap(page => page.members.map(({ sessionId }) => `session:${sessionId}`)) : [];
+        return [...new Set([...returns, ...members])].flatMap(key => key === lead.key || itemByKey.get(key)?.title ? [] : [{
+            key, sessionId: key.slice('session:'.length), serverId, isReturn: returns.has(key) && !itemByKey.has(key),
+        }]);
+    }, [history, itemByKey, lead.key, projection.backgroundRuns, serverId]);
+    const outsideTitles = useSessionDisplayNameProjections(outsideWork, projectSessionDisplayTitle);
+    const { outsideNames, returnActors } = React.useMemo(() => {
+        const outsideNames = new Map<string, string>();
+        const returnActors = new Map<string, HappierWorkTimelineActor>();
+        for (const [index, { key, isReturn }] of outsideWork.entries()) {
+            const title = outsideTitles[index] || t('session.untitled');
+            outsideNames.set(key, title);
+            if (isReturn) returnActors.set(key, { key, title, agentId: null, startedAtMs: null });
         }
-        return actors;
-    }, [externalReturns, returnTitles]);
+        return { outsideNames, returnActors };
+    }, [outsideTitles, outsideWork]);
     const nameOf = React.useCallback((key: string) => key === '' ? ''
-        : (key === lead.key ? lead.title : itemByKey.get(key)?.title ?? returnActors.get(key)?.title) || t('session.untitled'),
-    [itemByKey, lead, returnActors]);
+        : (key === lead.key ? lead.title : itemByKey.get(key)?.title || outsideNames.get(key)) || t('session.untitled'),
+    [itemByKey, lead, outsideNames]);
     // The Home tells that a person wrote, not who. Where nobody else takes part it was the reader.
     const written = React.useMemo(() => [...new Set(input?.events.flatMap(event => event.kind === 'person_step' ? [event.branchKey] : []))], [input]);
     const mine = useStorage(useShallow(state => written.filter(key => {

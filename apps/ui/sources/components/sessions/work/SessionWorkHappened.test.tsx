@@ -156,6 +156,34 @@ it('says You wrote where nobody else takes part, and a person where somebody els
     expect(said('email')).toContain('A person wrote to');
 });
 
+it('names Timeline members that left the current Work roster after handover', async () => {
+    const leadId = '77e30d33-0f75-4e76-b3bc-70bae6381386';
+    const ids = ['c7cee5a3-ad76-4888-87d6-71d58eb76c9b', '3249b6ed-58d2-431a-ad57-fdd58801b5ec'];
+    const names = ['Page', 'Checkout'];
+    const history: SessionWorkTimelineHistory = {
+        kind: 'ready', pages: [{ nextCursor: null, exchanges: [], personInputs: [],
+            members: [leadId, ...ids].map((sessionId, index) => ({
+                sessionId, starterSessionId: index ? leadId : null,
+                startedAt: index * 10_000, endedAt: null, turns: [], models: [],
+            })),
+        }],
+    };
+    storage.setState({ sessions: Object.fromEntries(ids.map((id, index) => [id, createSessionFixture({
+        id, serverId, metadata: { summary: { text: names[index]!, updatedAt: 1 }, path: '/shop', host: 'runner' },
+    })])) });
+    const screen = await renderScreen(<SessionWorkTimelineContent serverId={serverId} onRetry={() => {}} live
+        size="page" projection={work([]).projection} history={history} onOpenItem={() => {}}
+        lead={{ key: `session:${leadId}`, title: 'Gift vouchers', agentId: null, startedAtMs: 0 }} />);
+    await act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({
+        nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 600 } },
+    }));
+    for (const [index, id] of ids.entries()) {
+        expect(screen.findByTestId(`session-work-timeline-row:start:session:${id}`)?.props.accessibilityLabel).toContain(names[index]);
+        expect(screen.findByTestId(`session-work-timeline-follow:session:${id}`)?.props.accessibilityLabel).toBe(names[index]);
+    }
+    expect(screen.getTextContent()).not.toContain('Untitled session');
+});
+
 it('names the Session that actually received a Run after handover', async () => {
     const { runs: [returned] } = answerReader(ExecutionRunListResponseSchema).parse({ runs: [{
         runId: "run_ba8a23b2-c08e-43de-9541-7386ce1a4f76",
