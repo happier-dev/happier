@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
-import type {
-  ApprovalInteractionOptions,
-  InteractionTransientAuthorQuestionV1,
-  InteractionTransientQuestionAnswerV1,
+import {
+  InteractionTransientAuthorRequestV1Schema,
+  type ApprovalInteractionOptions,
+  type InteractionTransientApprovalAuthorRequestV1,
+  type InteractionTransientAuthorQuestionV1,
+  type InteractionTransientQuestionAnswerV1,
 } from '@happier-dev/plugin-sdk/interactions';
-import { MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 import { CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY, resolveClaudeYoloRemovalSafetyPolicy } from '../../agentSettings/definition.js';
 import type { PermissionResult } from '../sdk/types.js';
@@ -196,9 +197,18 @@ export async function requestClaudeNativePermissionDecision(
     return nativeChoices;
   };
   if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;
-  const reason = options.decisionReason?.trim();
-  const description = reason && !/\p{Surrogate}/u.test(reason)
-    && [...reason].length <= MAX_INTERACTION_TRANSIENT_PROMPT_CODE_POINTS_V1 ? reason : undefined;
+  const approval: InteractionTransientApprovalAuthorRequestV1 = {
+    kind: 'approval', title: 'Claude permission', nativeChoices,
+    subject: { kind: 'tool', name: toolName, input: toolInput.data,
+      ...(toolCallId ? { toolCallId } : {}),
+    },
+    // Session grants stay with the host; next-mode operations carry explicit setMode updates.
+    ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
+  };
+  const description = options.decisionReason?.trim();
+  const describedApproval = { ...approval, description };
+  const request = description && InteractionTransientAuthorRequestV1Schema.safeParse(describedApproval).success
+    ? describedApproval : approval;
   if (options.removalSafetyCheck && !options.signal?.aborted) {
     try {
       const value = await context.services.settings.forScope({ kind: 'account' }).get(CLAUDE_YOLO_REMOVAL_SAFETY_POLICY_SETTING_KEY);
@@ -207,7 +217,7 @@ export async function requestClaudeNativePermissionDecision(
       if (policy === 'deny') {
         buildNativeChoices.fullAccessAnswer = {
           decision: 'denied',
-          rationale: ['Declined under your Claude YOLO removal-check preference.', description].filter(Boolean).join(' '),
+          rationale: ['Declined under your Claude YOLO removal-check preference.', request.description].filter(Boolean).join(' '),
         };
       }
     } catch (error) {
@@ -217,15 +227,7 @@ export async function requestClaudeNativePermissionDecision(
     }
   }
   const requestApproval = options.requestNativeChildApproval ?? context.services.interactions.requestApproval;
-  const result = await requestApproval({
-    kind: 'approval', title: 'Claude permission', nativeChoices,
-    ...(description ? { description } : {}),
-    subject: { kind: 'tool', name: toolName, input: toolInput.data,
-      ...(toolCallId ? { toolCallId } : {}),
-    },
-    // Session grants stay with the host; next-mode operations carry explicit setMode updates.
-    ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
-  }, { ...(options.signal ? { signal: options.signal } : {}),
+  const result = await requestApproval(request, { ...(options.signal ? { signal: options.signal } : {}),
     ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
     ...(options.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true } : {}),
     buildNativeChoices,
