@@ -58,8 +58,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
+import { createInMemoryAccountCollection } from "@happier-dev/plugin-sdk/collections";
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext } from "@happier-dev/plugin-sdk/background-services";
 import type { PluginInvocationContext } from "@happier-dev/plugin-sdk";
+import { InternalTaskActionIdSchema } from "@happier-dev/protocol/actions/internalTaskActions";
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from "@happier-dev/protocol/todos/todoActionOperationsV1";
+import { createTaskEventSourceAdapter, taskEventActions } from "../../../../../packages/plugins/triage/src/internalTasks/automationEvents";
+import { TASK_EVENT_CHECKPOINTS } from "../../../../../packages/plugins/triage/src/internalTasks/eventCheckpoints";
 import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1 } from "@happier-dev/protocol/changes";
 
 import {
@@ -258,6 +263,7 @@ type StoredGithubCheckpointRow = Readonly<{
 type DynamicEventActionExecutor = (args: DynamicRecord) => Promise<unknown>;
 type DynamicAdoptedDefinitionSet = DynamicRecord & Pick<AutomationEventAdoptedDefinitionSetV1, "invalidate" | "listPublicProjection"> & Readonly<{
     refresh(signal?: AbortSignal): Promise<unknown>;
+    listPublicProjection(params: DynamicRecord): Promise<unknown>;
     prepareAdmission(params: DynamicRecord): Promise<AsyncIterable<unknown> | null>;
 }>;
 type DynamicGithubObserver = Readonly<{
@@ -3244,6 +3250,8 @@ describe("Automation Event admission", () => {
         eventRef?: Readonly<{ pluginId: string; localId: string }>;
         sourceInstanceId?: string;
         recoverySecret?: Uint8Array;
+        sourceConfig?: PluginJsonValueV2;
+        filter?: PluginJsonValueV2;
     }> = {}) {
         const e2ee = await configureE2eeAccount(params.recoverySecret);
         const e2eeRecipe = encryptedStrictEventDefinitionRecipe({
@@ -3276,9 +3284,9 @@ describe("Automation Event admission", () => {
                         definition: {
                             v: 1,
                             sourceInstanceId: params.sourceInstanceId ?? EVENT_ADMISSION_SOURCE_INSTANCE_ID,
-                            sourceConfig: {},
+                            sourceConfig: params.sourceConfig ?? {},
                             displayLabel: "Repository happier/example",
-                            filter: null,
+                            filter: params.filter ?? null,
                             maximumObservationAgeMs: null,
                         },
                     }),
@@ -3287,6 +3295,132 @@ describe("Automation Event admission", () => {
         });
         return { e2ee, e2eeRecipe };
     }
+
+    it.each([true, false])("works on a ready Task labelled before saving only when enabled (%s)", async includeExisting => {
+        const eventRef = { pluginId: triageManifest.id, localId: "task-labeled" };
+        const materialization = { pluginId: eventRef.pluginId, machineId: MACHINE_ID,
+            materializationId: MATERIALIZATION_ID };
+        const eventCaller = { ...caller, pluginId: eventRef.pluginId };
+        const rows = new Map<string, { value: unknown; version: number }>();
+        const port: AccountJsonKvCollectionPort = {
+            read: async key => rows.get(key) ?? { value: null, version: -1 },
+            list: async prefix => [...rows].filter(([key]) => key.startsWith(prefix))
+                .map(([key, row]) => ({ key, ...row })),
+            mutate: async mutations => ({
+                success: true,
+                results: mutations.map(({ key, value, version }) => {
+                    rows.set(key, { value, version: version + 1 });
+                    return { key, version: version + 1 };
+                }),
+            }),
+        };
+        const label = "b1-paper";
+        const taskId = randomUUID();
+        const laterTaskId = randomUUID();
+        const taskAction = (id: string, input: unknown, createId = taskId) => executeInternalTaskAction({
+            actionId: InternalTaskActionIdSchema.parse(id), input, port,
+            scope: { serverId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID },
+            requireCurrent() {}, createId: () => createId,
+        });
+        const created = await taskAction("tasks.internal.create", { fields: { title: "Existing paper", labels: [label] } });
+        expect(created).toMatchObject({ status: "applied", todo: { labelChange: { occurredAt: expect.any(Number) } } });
+        if (created.status !== "applied" || !("todo" in created) || !created.todo?.labelChange) throw new Error("Missing Task label change");
+        if (!includeExisting) {
+            await expect(taskAction("tasks.internal.create", { fields: { title: "Later paper" } }, laterTaskId))
+                .resolves.toMatchObject({ status: "applied" });
+        }
+        const setupAt = created.todo.labelChange.occurredAt + 1;
+        const setup = taskEventActions["task-labeled/setup"]!.run({ v: 1, serverId: SERVER_IDENTITY_ID },
+            { invokedAtMs: setupAt } as PluginInvocationContext);
+        const sourceConfig = { ...setup.sourceConfig, ...(includeExisting ? { includeExisting: true } : {}) };
+        const filter = { v: 1, all: [{ op: "contains", field: "/labels", value: label }] };
+        await seed({ eventRef, sourceInstanceId: setup.sourceInstanceId });
+        await db.accountPluginRelease.updateMany({
+            where: { accountId: ACCOUNT_ID, pluginId: eventRef.pluginId },
+            data: { normalizedManifest: { ...triageManifest, version: PLUGIN_VERSION } },
+        });
+        const { e2ee } = await configureE2eeEventAutomation({ eventRef, sourceInstanceId: setup.sourceInstanceId, sourceConfig, filter });
+
+        const sources = await loadCurrentAutomationAdmissionSources();
+        const { collection } = createInMemoryAccountCollection({ definition: TASK_EVENT_CHECKPOINTS, pluginId: eventRef.pluginId });
+        const observations: unknown[] = [];
+        const status: unknown[] = [];
+        const runObserver = async () => {
+            const signal = new AbortController().signal;
+            const adopted = sources.createAdoptedDefinitionSet({
+                credentials: { token: "test-token", encryption: e2ee.snapshot.material },
+                caller: materialization,
+                occurrenceId: eventCaller.occurrenceId,
+                sourceCustody: eventCaller.sourceCustody,
+                transport: { kind: "checkpointedPull" },
+                occurrenceSignal: signal,
+                isOccurrenceCurrent: () => true,
+                revalidateCallerMaterialization: async () => true,
+                revalidateCallerOccurrence: async () => true,
+                readStoredDefinitions: async ({ input }: DynamicRecord) => {
+                    const page = await readAutomationEventStoredDefinitionsV1({ accountId: ACCOUNT_ID, caller: eventCaller, input });
+                    return Object.defineProperty(page, sources.workflowSubjectIndexSupport, { value: true });
+                },
+                resolveAccountEncryptionCurrentness: async () => {
+                    const account = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID },
+                        select: { seq: true, updatedAt: true } });
+                    return { ...e2ee.accountCurrentness, version: account.seq, updatedAt: account.updatedAt.getTime(),
+                        accountScopedWriteV2At: e2ee.accountScopedWriteV2At,
+                        signingKeyFingerprint: null, recipientEnvelopeReadiness: { status: "available" } };
+                },
+                resolveAccountEncryptionMaterial: async () => e2ee.snapshot,
+            });
+            const host = { subscribe: () => ({ dispose() {} }) };
+            const context = {
+                plugin: { id: eventRef.pluginId, version: PLUGIN_VERSION },
+                materialization, signal, services: {
+                    storage: { account: { collection: () => collection } },
+                    events: { host },
+                    actions: {
+                        async execute(id: string, input: unknown) {
+                            if (id === "tasks.internal.list") return taskAction(id, input);
+                            if (id === "automation.event.sources.list") {
+                                return adopted.listPublicProjection({
+                                    accountId: ACCOUNT_ID, input: AutomationEventSourcesListInputV1Schema.parse(input), signal,
+                                });
+                            }
+                            if (id === "automation.event.source.status.report") {
+                                status.push(input);
+                                return { kind: "reported" };
+                            }
+                            if (id !== "automation.event.admit") throw new Error(`Unexpected observer Action: ${id}`);
+                            const requests = await adopted.prepareAdmission({
+                                accountId: ACCOUNT_ID, caller: { pluginId: eventRef.pluginId,
+                                    occurrenceId: eventCaller.occurrenceId, sourceCustody: eventCaller.sourceCustody, materialization },
+                                input, randomBytes: (length: number) => crypto.getRandomValues(new Uint8Array(length)),
+                            });
+                            if (!requests) throw new Error("Missing encrypted Task event admission");
+                            const results = [];
+                            for await (const raw of requests) {
+                                const request = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse(raw);
+                                if ("input" in request) throw new Error("Expected encrypted Task event admission");
+                                const admitted = await admitAutomationEventV1Impl({ accountId: ACCOUNT_ID, caller: eventCaller, request });
+                                results.push(...admitted.results);
+                            }
+                            observations.push({ input, results });
+                            return { results };
+                        },
+                    },
+                },
+            } as unknown as BackgroundServiceContext;
+            await runCheckpointedPluginEventObserverV1({ context, source: createTaskEventSourceAdapter(context.services.events.host), mode: "once" });
+        };
+        const countRuns = () => db.automationRun.count({ where: { automationId: AUTOMATION_ID } });
+        await runObserver();
+        expect(await countRuns(), JSON.stringify({ observations, status })).toBe(includeExisting ? 1 : 0);
+
+        if (!includeExisting) {
+            await expect(taskAction("tasks.internal.edit", { taskId: laterTaskId, fields: { labels: [label] } }))
+                .resolves.toMatchObject({ status: "applied" });
+        }
+        await runObserver();
+        expect(await countRuns(), JSON.stringify({ observations, status })).toBe(1);
+    });
 
     it("evaluates a repeated encrypted definition once and expands the outcome to every supplied position", async () => {
         await seed();
