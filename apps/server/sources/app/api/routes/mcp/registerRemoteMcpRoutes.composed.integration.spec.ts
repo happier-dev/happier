@@ -628,7 +628,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const { account, app, request } = await createCatalogProbe();
             try {
                 const first = await request("tools/list");
-                const directNames = listDefaultDirectMcpToolActionIds("mcp").map(findMcpToolNameForActionId);
+                const directNames = listDefaultDirectMcpToolActionIds("mcp")
+                    .filter(id => getActionSpec(id).surfaces.mcp)
+                    .map(findMcpToolNameForActionId);
                 expect.soft(first.tools.map((tool: { name: string }) => tool.name).sort())
                     .toEqual(["action_execute", ...directNames].sort());
                 for (const name of ["session_status_get", "session_transcript_get", "session_wait_idle", "machines_list", "projects_list"]) {
@@ -657,8 +659,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             try {
                 await db.account.update({ where: { id: account.id }, data: { settings: "opaque-encrypted-settings" } });
                 const listed = await request("tools/list");
+                const directNames = listDefaultDirectMcpToolActionIds("mcp")
+                    .filter(id => getActionSpec(id).surfaces.mcp)
+                    .map(findMcpToolNameForActionId);
                 expect(listed.tools.map((tool: { name: string }) => tool.name).sort())
-                    .toEqual(["action_execute", ...listDefaultDirectMcpToolActionIds("mcp").map(findMcpToolNameForActionId)].sort());
+                    .toEqual(["action_execute", ...directNames].sort());
             } finally {
                 await app.close();
             }
