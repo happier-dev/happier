@@ -10677,6 +10677,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.closing.commentRefused'
     | 'plugins.triage.closing.commentThere'
     | 'plugins.triage.closing.commentUnknown'
+    | 'plugins.triage.closing.ifYouComment'
     | 'plugins.triage.closing.inYourName'
     | 'plugins.triage.closing.leaveForNow'
     | 'plugins.triage.closing.leaveOpen'
@@ -23553,6 +23554,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.closing.commentRefused",
   "plugins.triage.closing.commentThere",
   "plugins.triage.closing.commentUnknown",
+  "plugins.triage.closing.ifYouComment",
   "plugins.triage.closing.inYourName",
   "plugins.triage.closing.leaveForNow",
   "plugins.triage.closing.leaveOpen",

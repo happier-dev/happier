@@ -10679,6 +10679,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.closing.commentRefused": "{source} 沒有接受你的留言",
   "plugins.triage.closing.commentThere": "你的留言已在那裡。",
   "plugins.triage.closing.commentUnknown": "你的留言可能已在那裡，也可能沒有。「再試一次」會先查看，不會重複發佈。",
+  "plugins.triage.closing.ifYouComment": "如果你新增留言，它會以你的名義在那裡發佈。",
   "plugins.triage.closing.inYourName": "將以你的名義在那裡發佈：",
   "plugins.triage.closing.leaveForNow": "暫時不管",
   "plugins.triage.closing.leaveOpen": "保持開啟",
