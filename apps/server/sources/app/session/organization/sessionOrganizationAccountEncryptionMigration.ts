@@ -62,7 +62,7 @@ export type SessionOrganizationAccountEncryptionMigrationPostStateResult =
 
 export class SessionOrganizationAccountEncryptionMigrationConflictError
     extends Error {
-    constructor() {
+    constructor(readonly check: string) {
         super(
             "Session Organization account-encryption migration lost its currentness precondition",
         );
@@ -367,7 +367,7 @@ async function batchUpdateDisplayDbValuesInTx(
                         ? await tx.sessionOrganizationLabel.updateMany({ where, data })
                         : await tx.sessionAppearance.updateMany({ where, data });
             if (updated.count !== 1) {
-                throw new SessionOrganizationAccountEncryptionMigrationConflictError();
+                throw new SessionOrganizationAccountEncryptionMigrationConflictError("session_organization.display-write");
             }
         }
         return;
@@ -395,7 +395,7 @@ async function batchUpdateDisplayDbValuesInTx(
                 AND (${predicates})
         `);
         if (updated !== chunk.length) {
-            throw new SessionOrganizationAccountEncryptionMigrationConflictError();
+            throw new SessionOrganizationAccountEncryptionMigrationConflictError("session_organization.display-write");
         }
     }
 }
@@ -458,7 +458,7 @@ export async function migrateSessionOrganizationAccountEncryptionInTx(
         data: { version: params.directive.expectedVersion + 1 },
     });
     if (checkpoint.count !== 1) {
-        throw new SessionOrganizationAccountEncryptionMigrationConflictError();
+        throw new SessionOrganizationAccountEncryptionMigrationConflictError("session_organization.checkpoint-write");
     }
 
     const folderById = new Map(inventory.folders.map((row) => [row.id, row]));

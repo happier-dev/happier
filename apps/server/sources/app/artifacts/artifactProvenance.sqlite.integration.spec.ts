@@ -263,7 +263,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const stale = { ...directive, items: [{ ...item, recipientKeyEnvelopes: [{ ...peerEnvelope,
             recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, otherEnvelope] }] };
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
-            fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toEqual({ status: 'migration_incomplete' });
+            fromMode: 'plain', toMode: 'e2ee', directive: stale, targetRecipient }))).toMatchObject({ status: 'migration_incomplete' });
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: id } })).toBe(0);
         expect(await inTx(async tx => {
             const result = await migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: 'plain', toMode: 'e2ee', directive, targetRecipient });

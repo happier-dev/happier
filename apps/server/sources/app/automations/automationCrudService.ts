@@ -1595,7 +1595,7 @@ export async function loadAutomationTx(
 }
 
 export class AutomationAccountEncryptionMigrationConflictError extends Error {
-    constructor() {
+    constructor(readonly check: string) {
         super(
             "Automation account-encryption migration lost its template-version precondition",
         );
@@ -2205,9 +2205,9 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
 }>) {
     const { tx, accountId, transition } = params;
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
-    if (fence.status !== "ready") throw new AutomationAccountEncryptionMigrationConflictError();
+    if (fence.status !== "ready") throw new AutomationAccountEncryptionMigrationConflictError("automations.inventory-fence");
     const sourceMode = fence.account.currentness.encryptionMode;
-    if (transition?.toMode === sourceMode) throw new AutomationAccountEncryptionMigrationConflictError();
+    if (transition?.toMode === sourceMode) throw new AutomationAccountEncryptionMigrationConflictError("automations.inventory-mode");
     if (await hasPreSnapshotWorkflowTriggerAdmissionInTx(tx, accountId)) {
         throw new AutomationAccountEncryptionMigrationApprovalPendingError();
     }
@@ -2216,7 +2216,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     const census = transition && await readWorkflowMigrationFinishedCensusInTx(tx, accountId, sourceMode, { sourceOnly: true });
     const finishedIds = census ? census.finished.filter(run => run.inSourceMode).map(run => run.id) : [];
     const start = laterPage ? finishedIds.indexOf(transition.beforeRunId!) + 1 : 0;
-    if (laterPage && start === 0) throw new AutomationAccountEncryptionMigrationConflictError();
+    if (laterPage && start === 0) throw new AutomationAccountEncryptionMigrationConflictError("automations.inventory-cursor");
     const pageIds = finishedIds.slice(start, start + AUTOMATION_V3_RUN_LIST_MAX_ITEMS);
     const [requiredRuns, finishedRuns] = census
         ? await Promise.all([
@@ -3425,7 +3425,7 @@ async function clearLoadedAutomationsForAccountInTx(params: Readonly<{
             take: 1,
         }) !== 0
     ) {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.delete-census");
     }
 
     if (params.rows.some((automation) =>
@@ -3522,7 +3522,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                         set: { errorMessage: null },
                     })),
             });
-            if (!cleared) throw new AutomationAccountEncryptionMigrationConflictError();
+            if (!cleared) throw new AutomationAccountEncryptionMigrationConflictError("automations.failure-clear");
         }
         return { status: "applied" };
     };
@@ -3556,7 +3556,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         return { status: "migration_incomplete" };
     }
     if (inventoryMatch === "stale") {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.template-revision");
     }
     const runInventoryMatch = automationMigrationRunItemsMatchInventory(
         runRows,
@@ -3567,7 +3567,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         },
     );
     if (runInventoryMatch !== "match") {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+        throw new AutomationAccountEncryptionMigrationConflictError(runInventoryMatch === "stale" ? "automations.run-revision" : "automations.run-census");
     }
 
     const templatesById = new Map(
@@ -3622,7 +3622,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         if (workflow.sourceAcceptedSnapshotEnvelope !== row.workflowAcceptedSnapshotEnvelope
             || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope
             || (workflow.resultRecipient?.sourceEnvelope ?? null) !== row.resultRecipientEnvelope) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.run-source-envelopes");
         }
         const invocations = loadedWorkflowInvocationsByRunId.get(row.id) ?? [];
         const byId = new Map(workflow.invocations.map((invocation) => [invocation.id, invocation]));
@@ -3636,14 +3636,14 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 return { status: "migration_incomplete" };
             }
             if (target.film && invocation.filmEnvelope !== target.film.sourceEnvelope) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
+                throw new AutomationAccountEncryptionMigrationConflictError("automations.run-film");
             }
             if (invocation.destinations.length !== (target.destinationEnvelopes?.length ?? 0)) {
                 return { status: "migration_incomplete" };
             }
             if (invocation.contentEnvelope !== target.sourceContentEnvelope
                 || invocation.contentRevision.toString() !== target.expectedContentRevision) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
+                throw new AutomationAccountEncryptionMigrationConflictError("automations.invocation-revision");
             }
         }
         const census = workflowKeyCensusByRunId.get(row.id)!;
@@ -3651,7 +3651,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             return { status: "invalid_content", check: "Workflow Run key is missing" };
         }
         if (census.dataEncryptionKey !== workflow.expectedDataEncryptionKey) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.run-key");
         }
         workflowInvocationsByRunId.set(row.id, invocations);
     }
@@ -3784,7 +3784,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             },
         });
         if (updated.count !== 1) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.template-write");
         }
         const triggerDefinitionTargets = targetTriggerDefinitionsById.get(row.id) ?? [];
         for (const triggerDefinitionTarget of triggerDefinitionTargets) {
@@ -3802,7 +3802,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 },
             });
             if (triggerUpdated.count !== 1) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
+                throw new AutomationAccountEncryptionMigrationConflictError("automations.trigger-definitions-write");
             }
         }
 
@@ -3812,7 +3812,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             includeDeleted: true,
         });
         if (!automation) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.readback");
         }
         await markAutomationChangedTx(params.tx, {
             accountId: params.accountId,
@@ -3896,7 +3896,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         increment: "revision",
         updatedAt,
     });
-    if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+    if (!runsUpdated) throw new AutomationAccountEncryptionMigrationConflictError("automations.run-write");
 
     if (accountFence.account.currentness.encryptionMode === "plain" && params.toMode === "e2ee") {
         let afterId: string | undefined;
@@ -3924,7 +3924,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                     return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
                 }),
             });
-            if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError();
+            if (!readingsUpdated) throw new AutomationAccountEncryptionMigrationConflictError("automations.readings-write");
             if (events.length < AUTOMATION_V3_RUN_LIST_MAX_ITEMS) break;
             afterId = events[events.length - 1]!.id;
         }
@@ -3960,9 +3960,14 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         increment: "contentRevision",
         updatedAt,
     });
-    if (!invocationsUpdated || !await rewriteWorkflowDestinationsInTx(params.tx, destinations)
-        || !await activateWorkflowRunFileConversionsInTx(params.tx, params.accountId, fileWrites)) {
-        throw new AutomationAccountEncryptionMigrationConflictError();
+    if (!invocationsUpdated) {
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.invocation-write");
+    }
+    if (!await rewriteWorkflowDestinationsInTx(params.tx, destinations)) {
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.destinations-write");
+    }
+    if (!await activateWorkflowRunFileConversionsInTx(params.tx, params.accountId, fileWrites)) {
+        throw new AutomationAccountEncryptionMigrationConflictError("automations.run-files-write");
     }
     try {
         await replaceWorkflowRunKeyEnvelopesInTx(params.tx, {
@@ -3972,7 +3977,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         });
     } catch (error) {
         if (error instanceof WorkflowRunAccessError && error.code === "currentness_conflict") {
-            throw new AutomationAccountEncryptionMigrationConflictError();
+            throw new AutomationAccountEncryptionMigrationConflictError("automations.run-keys-write");
         }
         throw error;
     }
@@ -3984,10 +3989,10 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             where: { id: { in: [...ids] }, accountId: params.accountId },
             select: { ...automationRunUpdateSelect, originKind: true, causeKind: true },
         });
-        if (updatedRuns.length !== ids.length) throw new AutomationAccountEncryptionMigrationConflictError();
+        if (updatedRuns.length !== ids.length) throw new AutomationAccountEncryptionMigrationConflictError("automations.run-readback-census");
         for (const run of updatedRuns) {
             const state = projectAutomationRunState(run.state);
-            if (state === null || !isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError();
+            if (state === null || !isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError("automations.run-readback-state");
             const automationId = run.automationId;
             let cursor = cursors.get(automationId);
             if (!cursor) {

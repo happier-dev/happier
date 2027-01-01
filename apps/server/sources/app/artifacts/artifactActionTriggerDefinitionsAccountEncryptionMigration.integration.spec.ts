@@ -57,7 +57,7 @@ it('converts every author’s Workflow Action content atomically with its Artifa
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], blobs: [], revisions: [] };
     const options = { accountId: owner.id, fromMode: 'e2ee' as const, toMode: 'plain' as const, markChanged: async () => 1 };
     expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ ...options, tx, directive: { action: 'migrate', items: [item] } })))
-        .toEqual({ status: 'migration_incomplete' });
+        .toMatchObject({ status: 'migration_incomplete' });
     const directive = { action: 'migrate' as const, items: [{ ...item, actionTriggerDefinitions: { expected: shared, target } }] };
     for (const invalidTarget of [target.slice(1), target.map(entry => ({ ...entry, triggerRevision: entry.triggerRevision + 1 })),
         shared, target.map(entry => ({ ...entry, content: sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
@@ -65,7 +65,7 @@ it('converts every author’s Workflow Action content atomically with its Artifa
             definition: { kind: 'action', actionIds: ['session.stop'], phase: 'after', subject } }) }))]) {
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ ...options, tx, directive: { action: 'migrate',
             items: [{ ...item, actionTriggerDefinitions: { expected: shared, target: invalidTarget } }] } })))
-            .toEqual({ status: 'migration_incomplete' });
+            .toMatchObject({ status: 'migration_incomplete' });
     }
     const rollback = new Error('transaction-control');
     await expect(inTx(async tx => {

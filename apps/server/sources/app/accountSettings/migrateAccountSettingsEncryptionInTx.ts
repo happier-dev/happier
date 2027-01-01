@@ -28,14 +28,14 @@ export async function readAccountSettingsEncryptionMigrationInventoryInTx(params
     beforeVersion?: number;
 }>): Promise<
     | Readonly<{ status: 'ready'; page: AccountEncryptionMigrateSettingsHistoryInventoryPage }>
-    | Readonly<{ status: 'inventory_changed' | 'migration_too_large' }>
+    | Readonly<{ status: 'inventory_changed' | 'migration_too_large'; check: string }>
 > {
     const account = await params.tx.account.findUnique({
         where: { id: params.accountId },
         select: { encryptionMode: true },
     });
     if (!account || (account.encryptionMode !== 'plain' && account.encryptionMode !== 'e2ee')) {
-        return { status: 'inventory_changed' };
+        return { status: 'inventory_changed', check: 'settings_history.account-mode' };
     }
     const rows = await params.tx.accountSettingsSnapshot.findMany({
         where: { accountId: params.accountId,
@@ -51,16 +51,16 @@ export async function readAccountSettingsEncryptionMigrationInventoryInTx(params
     for (const row of rows) {
         if (items.length === ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS) break;
         if (row.encryptionMode !== account.encryptionMode || (row.settingsDbValue === '' && row.settingsDbValueBytes == null)) {
-            return { status: 'inventory_changed' };
+            return { status: 'inventory_changed', check: 'settings_history.source-mode' };
         }
         let content: AccountSettingsStoredContentEnvelope | null;
         try { content = accountSettingsSnapshotToContent(row); }
-        catch { return { status: 'inventory_changed' }; }
+        catch { return { status: 'inventory_changed', check: 'settings_history.source-content' }; }
         const item: AccountEncryptionMigrateSettingsHistoryInventoryPage['items'][number] = { version: row.version, createdAt: row.createdAt.toISOString(),
             encryptionMode: account.encryptionMode, content };
         const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + (items.length ? 1 : 0);
         if (bytes + itemBytes > SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1) {
-            if (items.length === 0) return { status: 'migration_too_large' };
+            if (items.length === 0) return { status: 'migration_too_large', check: 'settings_history.item-size' };
             break;
         }
         items.push(item);
@@ -73,12 +73,9 @@ export async function readAccountSettingsEncryptionMigrationInventoryInTx(params
 
 export type AccountSettingsEncryptionMigrationResult =
     | Readonly<{ status: "applied"; settingsVersion: number }>
-    | Readonly<{
-        status:
-            | "account_not_found"
-            | "version_mismatch"
-            | "inventory_changed";
-    }>;
+    | Readonly<{ status: "account_not_found" }>
+    | Readonly<{ status: "version_mismatch" }>
+    | Readonly<{ status: "inventory_changed"; check: string }>;
 
 export type AccountSettingsEncryptionMigrationPostStateResult =
     | Readonly<{ status: "matched" }>
@@ -188,7 +185,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
         mode.status === "inconsistent"
         || mode.mode !== params.fromMode
     ) {
-        return { status: "inventory_changed" };
+        return { status: "inventory_changed", check: "settings.source-mode" };
     }
     if (current.settingsVersion !== params.expectedSettingsVersion) {
         return { status: "version_mismatch" };
@@ -197,7 +194,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
     // A migration replaces the representation of the same logical Settings
     // inventory. Null is therefore valid only when the fenced source was null.
     if ((current.settings === null) !== (params.replacementContent === null)) {
-        return { status: "inventory_changed" };
+        return { status: "inventory_changed", check: "settings.source-presence" };
     }
     if (
         params.replacementContent
@@ -208,25 +205,25 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
                 && params.replacementContent.t !== "encrypted")
         )
     ) {
-        return { status: "inventory_changed" };
+        return { status: "inventory_changed", check: "settings.target-mode" };
     }
 
     const snapshots = await params.tx.accountSettingsSnapshot.findMany({ where: { accountId: params.accountId } });
     const replacements = new Map(params.history?.items.map(item => [item.version, item]));
     if (snapshots.length !== replacements.size
-        || replacements.size !== (params.history?.items.length ?? 0)) return { status: 'inventory_changed' };
+        || replacements.size !== (params.history?.items.length ?? 0)) return { status: 'inventory_changed', check: 'settings_history.census' };
     for (const snapshot of snapshots) {
         const replacement = replacements.get(snapshot.version);
         if (!replacement || snapshot.encryptionMode !== params.fromMode || (snapshot.settingsDbValue === '' && snapshot.settingsDbValueBytes == null)) {
-            return { status: 'inventory_changed' };
+            return { status: 'inventory_changed', check: 'settings_history.source-version' };
         }
         let content: AccountSettingsStoredContentEnvelope | null;
         try { content = accountSettingsSnapshotToContent(snapshot); }
-        catch { return { status: 'inventory_changed' }; }
+        catch { return { status: 'inventory_changed', check: 'settings_history.source-content' }; }
         if (!isDeepStrictEqual(content, replacement.expectedContent)
             || (content === null) !== (replacement.content === null)
             || (replacement.content !== null && replacement.content.t !== (params.toMode === 'plain' ? 'plain' : 'encrypted'))) {
-            return { status: 'inventory_changed' };
+            return { status: 'inventory_changed', check: 'settings_history.captured-content' };
         }
     }
 
@@ -238,7 +235,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
         if (content?.t === 'encrypted') accountScopedWrites.push({ kind: 'account_settings', ciphertext: content.c });
     }
     if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, accountScopedWrites)) {
-        return { status: 'inventory_changed' };
+        return { status: 'inventory_changed', check: 'settings.target-content' };
     }
 
     const nextSettings =
@@ -268,7 +265,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
             updatedAt: new Date(),
         },
     });
-    if (updated.count !== 1) return { status: "inventory_changed" };
+    if (updated.count !== 1) return { status: "inventory_changed", check: "settings.write-precondition" };
 
     const snapshotRewrites = snapshots.map((snapshot) => {
         const replacement = replacements.get(snapshot.version)!;
@@ -332,7 +329,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
                 WHERE ${accountIdCol} = ${params.accountId} AND (${predicates})
             `));
             // The caller aborts the containing Account transaction for any refusal.
-            if (affected !== chunk.length) return { status: "inventory_changed" };
+            if (affected !== chunk.length) return { status: "inventory_changed", check: "settings_history.write-precondition" };
         }
     } else {
         for (const { snapshot, nextSettingsDbValue, nextSettingsDbValueBytes, nextContentKind } of snapshotRewrites) {
@@ -353,7 +350,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
                 },
             });
             // The caller aborts the containing Account transaction for any refusal.
-            if (rewritten.count !== 1) return { status: "inventory_changed" };
+            if (rewritten.count !== 1) return { status: "inventory_changed", check: "settings_history.write-precondition" };
         }
     }
 

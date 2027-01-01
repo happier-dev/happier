@@ -425,7 +425,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             if (result.status === 'applied') await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
             return result;
         });
-        expect(await convert()).toEqual({ status: 'migration_incomplete' });
+        expect(await convert()).toMatchObject({ status: 'migration_incomplete' });
         expect((await inventory())?.items).toMatchObject([{ id: artifact.id, publicAudience: 'retained' }]);
         expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toEqual(artifact);
         expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).encryptionMode).toBe('plain');
@@ -470,7 +470,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         }] };
         const convert = (directive: AccountEncryptionMigrateArtifactsDirective) => inTx(tx =>
             migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive }));
-        expect(await convert(directive)).toEqual({ status: 'migration_incomplete' });
+        expect(await convert(directive)).toMatchObject({ status: 'migration_incomplete' });
         const inventory = await inTx(tx => readArtifactAccountEncryptionMigrationInventoryInTx({ tx, accountId: owner.id, limit: 10 }));
         expect(inventory?.items).toMatchObject([{ id: artifact.id, publicAudience: 'retained' }]);
         expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).toEqual(artifact);
@@ -592,12 +592,12 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
                 return result;
             });
         };
-        expect(await convert({ ...item, designBuilds: buildTransfers.slice(0, 1) }, 'e2ee', 'plain')).toEqual({ status: 'migration_incomplete' });
+        expect(await convert({ ...item, designBuilds: buildTransfers.slice(0, 1) }, 'e2ee', 'plain')).toMatchObject({ status: 'migration_incomplete' });
         const staleDecisionTransfers = buildTransfers.map(build => build.decisions ? { ...build, decisions: {
             ...build.decisions, expected: { t: 'encrypted' as const, c: 'AgQ=' },
         } } : build);
         expect(await convert({ ...item, designBuilds: staleDecisionTransfers }, 'e2ee', 'plain'))
-            .toEqual({ status: 'migration_incomplete' });
+            .toMatchObject({ status: 'migration_incomplete' });
         expect(await convert(item, 'e2ee', 'plain')).toEqual({ status: 'applied' });
         expect(await read()).toMatchObject({ ok: true, value: { content: { t: 'plain', v: Buffer.from(picture.bytes).toString('base64') } } });
         expect((await inventory())?.items).toMatchObject([{ designBuilds: [
@@ -674,12 +674,12 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
             blobs: item.blobs.map((blob, index) => ({ ...blob, blobId: other.blobs[index]!.blobId })) }] };
         const foreignStages = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: other.owner.id, directive: substituted });
         await expect(inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: other.owner.id, fromMode: 'e2ee', toMode: 'plain',
-            directive: substituted, preparedBlobs: foreignStages }))).resolves.toEqual({ status: 'migration_incomplete' });
+            directive: substituted, preparedBlobs: foreignStages }))).resolves.toMatchObject({ status: 'migration_incomplete' });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: other.artifact.id } })).bodyVersion).toBe(2);
         const preparedBlobs = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: owner.id, directive });
         const migrate = (directive: AccountEncryptionMigrateArtifactsDirective) => inTx(tx => migrateArtifactAccountEncryptionInTx({ tx,
             accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', directive, preparedBlobs }));
-        await expect(migrate({ action: 'migrate', items: [{ ...item, blobs: item.blobs.slice(0, 1) }] })).resolves.toEqual({ status: 'migration_incomplete' });
+        await expect(migrate({ action: 'migrate', items: [{ ...item, blobs: item.blobs.slice(0, 1) }] })).resolves.toMatchObject({ status: 'migration_incomplete' });
         expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyVersion).toBe(2);
         expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(2);
         expect(await commentKey()).toEqual({ artifactWrappedKey: Uint8Array.of(2) });

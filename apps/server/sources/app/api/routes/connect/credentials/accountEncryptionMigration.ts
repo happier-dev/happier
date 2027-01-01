@@ -80,7 +80,7 @@ export type ConnectedServicesAccountEncryptionMigrationPostStateResult =
 
 export class ConnectedServicesAccountEncryptionMigrationConflictError
     extends Error {
-    constructor(readonly reason: string) {
+    constructor(readonly reason: string, readonly check: string) {
         super(
             `Connected Services account-encryption migration rejected: ${reason}`,
         );
@@ -524,7 +524,7 @@ export async function migrateConnectedServicesAccountEncryptionInTx(
             if (mutation.status === "broker_operation_unavailable") return mutation;
             if (mutation.status !== "written") {
                 throw new ConnectedServicesAccountEncryptionMigrationConflictError(
-                    `legacy_${mutation.status}`,
+                    `legacy_${mutation.status}`, "connected_services.legacy-write",
                 );
             }
             changed = true;
@@ -553,7 +553,7 @@ export async function migrateConnectedServicesAccountEncryptionInTx(
             if (mutation.status === "broker_operation_unavailable") return mutation;
             if (mutation.status !== "written") {
                 throw new ConnectedServicesAccountEncryptionMigrationConflictError(
-                    `qualified_${mutation.status}`,
+                    `qualified_${mutation.status}`, "connected_services.qualified-write",
                 );
             }
             if (
@@ -582,7 +582,7 @@ export async function migrateConnectedServicesAccountEncryptionInTx(
                 if (configurationMutation.status === "broker_operation_unavailable") return configurationMutation;
                 if (configurationMutation.status !== "written") {
                     throw new ConnectedServicesAccountEncryptionMigrationConflictError(
-                        `configuration_${configurationMutation.status}`,
+                        `configuration_${configurationMutation.status}`, "connected_services.configuration-write",
                     );
                 }
             }

@@ -1155,7 +1155,7 @@ describe("protected Session share", () => {
                     key: plainTask.key, expectedVersion: plainTask.version, value: encodeBase64(new TextEncoder().encode(JSON.stringify(encryptedTask))),
                     recipientKeyEnvelopes: migrationKeys,
                 }] },
-            }))).toEqual({ status: "migration_incomplete" });
+            }))).toMatchObject({ status: "migration_incomplete" });
             expect.soft(await db.taskKeyEnvelope.count({ where: { taskId: plainTask.id } })).toBe(0);
             expect.soft(await db.userKVStore.findUniqueOrThrow({ where: { id: plainTask.id } })).toEqual(plainTask);
 

@@ -187,7 +187,7 @@ export class ArtifactCreateIdConflictError extends Error {
 }
 
 export class ArtifactAccountEncryptionMigrationConflictError extends Error {
-    constructor() {
+    constructor(readonly check: string) {
         super("Artifact account-encryption migration lost its version precondition");
         this.name = "ArtifactAccountEncryptionMigrationConflictError";
     }
@@ -203,7 +203,7 @@ export class ArtifactAccountEncryptionMigrationQuotaExceededError extends Error 
 export type ArtifactAccountEncryptionMigrationResult =
     | Readonly<{ status: "applied" }>
     | Readonly<{ status: "not_empty" }>
-    | Readonly<{ status: "migration_incomplete" }>
+    | Readonly<{ status: "migration_incomplete"; check: string }>
     | Readonly<{ status: "invalid_content" }>;
 
 export type ArtifactAccountEncryptionMigrationPostStateResult =
@@ -577,7 +577,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         pluginUiArtifact: row.pluginUiArtifact,
         packageAssetRelease: row.packageAssetRelease,
     }, params.accountId).kind === "invalid")) {
-        return { status: "migration_incomplete" };
+        return { status: "migration_incomplete", check: "artifacts.classification" };
     }
     if (params.directive.action === "assert_empty") {
         return rows.length === 0
@@ -588,7 +588,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
     // Issued links retain their audience, but this transition has no local URL
     // fragment with which to wrap the replacement key. Leave both unchanged.
     if (rows.some(row => projectArtifactAccountEncryptionMigrationAudience(row) === 'retained')) {
-        return { status: 'migration_incomplete' };
+        return { status: 'migration_incomplete', check: 'artifacts.retained-audience' };
     }
 
     const itemsById = new Map(
@@ -598,7 +598,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         itemsById.size !== params.directive.items.length
         || itemsById.size !== rows.length
     ) {
-        return { status: "migration_incomplete" };
+        return { status: "migration_incomplete", check: "artifacts.census" };
     }
 
     const versionRecipients = protectedE2ee
@@ -630,12 +630,12 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
     for (const row of rows) {
         const item = itemsById.get(row.id);
         if (!artifactReviewGraphMatches(row.reviewGraph, item?.reviewGraph?.expected)
-            || !await artifactReviewGraphReplacementValid(row.id, row.reviewGraph, item?.reviewGraph?.target, params.toMode)) return { status: 'migration_incomplete' };
+            || !await artifactReviewGraphReplacementValid(row.id, row.reviewGraph, item?.reviewGraph?.target, params.toMode)) return { status: 'migration_incomplete', check: 'artifacts.review-graph' };
         if (!artifactActionTriggerDefinitionsMatch(row.actionTriggerDefinitions, item?.actionTriggerDefinitions?.expected)
             || !artifactActionTriggerDefinitionsReplacementValid(row.actionTriggerDefinitions, row.actionTriggerDefinitions,
                 row.actionTriggerDefinitionRows, params.fromMode)
             || !artifactActionTriggerDefinitionsReplacementValid(row.actionTriggerDefinitions, item?.actionTriggerDefinitions?.target,
-                row.actionTriggerDefinitionRows, params.toMode)) return { status: 'migration_incomplete' };
+                row.actionTriggerDefinitionRows, params.toMode)) return { status: 'migration_incomplete', check: 'artifacts.trigger-definitions' };
         if (
             !item
             || item.expectedHeaderVersion !== row.headerVersion
@@ -644,13 +644,13 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 row.dataEncryptionKey, new Uint8Array(Buffer.from(item.expectedDataEncryptionKey, "base64")),
             )
         ) {
-            return { status: "migration_incomplete" };
+            return { status: "migration_incomplete", check: "artifacts.head-precondition" };
         }
         const sourceProvenance = row.provenance ? openArtifactProvenanceBytes({ accountId: params.accountId, artifactId: row.id,
             mode: params.fromMode, bodyVersion: row.bodyVersion, dataEncryptionKey: row.dataEncryptionKey,
             provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: row.provenance }) : null;
         if (!nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(item.expectedProvenance))
-            || !nullableArtifactBytesEqual(row.provenanceDataEncryptionKey, privateDirectiveBytes(item.expectedProvenanceDataEncryptionKey))) return { status: 'migration_incomplete' };
+            || !nullableArtifactBytesEqual(row.provenanceDataEncryptionKey, privateDirectiveBytes(item.expectedProvenanceDataEncryptionKey))) return { status: 'migration_incomplete', check: 'artifacts.provenance' };
         if (!artifactStoredProvenanceMatchesAccountMode({ mode: params.fromMode, artifactId: row.id, bodyVersion: row.bodyVersion,
             provenance: sourceProvenance, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey })) return { status: 'invalid_content' };
         const provenanceDataEncryptionKey = privateDirectiveBytes(item.provenanceDataEncryptionKey);
@@ -673,7 +673,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         const retainedIds = addArtifactDesignBuildBlobIds(new Set(
             [row.currentBlobId, ...row.revisions.map(revision => revision.blobId)].filter((id): id is string => Boolean(id))), row.designBuilds);
         if (retainedIds.size !== item.blobs.length || new Set(item.blobs.map(blob => blob.blobId)).size !== item.blobs.length) {
-            return { status: 'migration_incomplete' };
+            return { status: 'migration_incomplete', check: 'artifacts.blob-census' };
         }
         const blobs: PreparedArtifactAccountEncryptionConversionBlob[] = [];
         for (const blob of item.blobs) {
@@ -688,12 +688,12 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 || candidate.target.row.storageKey !== artifactConversionBlobKey(row.id, blob.blobId, blob.content.uploadId)
                 || candidate.target.contentSha256 !== blob.content.contentSha256
                 || !await params.tx.uploadedFile.findFirst({ where: { accountId: params.accountId, path: candidate.target.row.storageKey,
-                    reuseKey: artifactConversionBlobCustody(candidate.target.row) } })) return { status: 'migration_incomplete' };
+                    reuseKey: artifactConversionBlobCustody(candidate.target.row) } })) return { status: 'migration_incomplete', check: 'artifacts.blob-precondition' };
             blobs.push(candidate);
         }
         const buildTargets = new Map((item.designBuilds ?? []).map(build => [build.number, build]));
         if (buildTargets.size !== row.designBuilds.length || buildTargets.size !== (item.designBuilds?.length ?? 0)) {
-            return { status: 'migration_incomplete' };
+            return { status: 'migration_incomplete', check: 'artifacts.design-build-census' };
         }
         const designBuilds = [];
         const blobsById = new Map(blobs.map(blob => [blob.source.id, blob.target]));
@@ -704,7 +704,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             const source = openArtifactDesignBuildManifest({ ...sourceScope, content: build.manifest });
             const sourceDecisions = build.decisions ? openArtifactDesignBuildDecisions({ ...sourceScope, content: build.decisions }) : undefined;
             if (!target || !source || !isDeepStrictEqual(source, target.expectedManifest)
-                || !isDeepStrictEqual(sourceDecisions, target.decisions?.expected)) return { status: 'migration_incomplete' };
+                || !isDeepStrictEqual(sourceDecisions, target.decisions?.expected)) return { status: 'migration_incomplete', check: 'artifacts.design-build-precondition' };
             if (target.manifest.t === 'plain') {
                 const pictureRefs = readArtifactDesignBuildManifestBlobReferences(target.manifest, addArtifactDesignBuildBlobIds(new Set(), [build]));
                 if (!pictureRefs || pictureRefs.some(ref => {
@@ -752,11 +752,11 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             if (classification.kind === 'ordinary') {
                 if (row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
                     const versionAudience = versionRecipients?.get(row.id);
-                    if (!versionAudience) return { status: 'migration_incomplete' };
+                    if (!versionAudience) return { status: 'migration_incomplete', check: 'artifacts.version-audience' };
                     recipients = versionAudience;
                 } else {
                     const census = await readArtifactRecipientCensusInTx(params.tx, { actorAccountId: params.accountId, artifactId: row.id });
-                    if (!census.ok) return { status: 'migration_incomplete' };
+                    if (!census.ok) return { status: 'migration_incomplete', check: 'artifacts.recipient-census' };
                     recipients = census.value.recipients;
                     managingRecipients = new Set(census.value.recipients.filter(recipient => recipient.canReadProvenance)
                         .map(recipient => recipient.recipientAccountId));
@@ -767,11 +767,11 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 recipientKeyEnvelopes: [{ recipientAccountId: params.accountId, encryptedDataKey: item.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, ...item.recipientKeyEnvelopes],
             })) {
-                return { status: "migration_incomplete" };
+                return { status: "migration_incomplete", check: "artifacts.recipient-envelopes" };
             }
             if (provenanceDataEncryptionKey && recipientKeyEnvelopes.some(envelope =>
                 managingRecipients.has(envelope.recipientAccountId) && !envelope.encryptedProvenanceDataKey)) {
-                return { status: "migration_incomplete" };
+                return { status: "migration_incomplete", check: "artifacts.recipient-provenance" };
             }
             recipientKeyEnvelopes = recipientKeyEnvelopes.map(envelope => {
                 if (managingRecipients.has(envelope.recipientAccountId)) return envelope;
@@ -822,7 +822,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         if (!plainBodyMatchesBlob(body, row.currentBlobId)) return { status: 'invalid_content' };
         const revisionsByVersion = new Map(item.revisions.map(revision => [revision.bodyVersion, revision]));
         if (revisionsByVersion.size !== item.revisions.length || revisionsByVersion.size !== row.revisions.length) {
-            return { status: "migration_incomplete" };
+            return { status: "migration_incomplete", check: "artifacts.revision-census" };
         }
         const revisions = [];
         for (const revision of row.revisions) {
@@ -831,13 +831,13 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 mode: params.fromMode,
                 field: "body", dataEncryptionKey: row.dataEncryptionKey, content: revision.body });
             if (!target || !sourceBody || !artifactBytesEqual(sourceBody, Buffer.from(target.expectedBody, "base64"))) {
-                return { status: "migration_incomplete" };
+                return { status: "migration_incomplete", check: "artifacts.revision-body" };
             }
             const body = Buffer.from(target.body, "base64");
             const sourceProvenance = revision.provenance ? openArtifactProvenanceBytes({ accountId: params.accountId,
                 artifactId: row.id, bodyVersion: revision.bodyVersion, mode: params.fromMode, dataEncryptionKey: row.dataEncryptionKey,
                 provenanceDataEncryptionKey: row.provenanceDataEncryptionKey, content: revision.provenance }) : null;
-            if (!nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(target.expectedProvenance))) return { status: 'migration_incomplete' };
+            if (!nullableArtifactBytesEqual(sourceProvenance, privateDirectiveBytes(target.expectedProvenance))) return { status: 'migration_incomplete', check: 'artifacts.revision-provenance' };
             const storedProvenance = convertProvenance(sourceProvenance, target.provenance, revision.bodyVersion);
             if (storedProvenance === undefined) return { status: 'invalid_content' };
             if (!plainBodyMatchesBlob(body, revision.blobId)) return { status: 'invalid_content' };
@@ -958,7 +958,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             },
         });
         if (updated.count !== 1) {
-            throw new ArtifactAccountEncryptionMigrationConflictError();
+            throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.head-write");
         }
         const deploymentHeadMoved = await moveDeploymentContentHeadInTx(params.tx, { id: item.artifactId, kind: replacement.kind },
             { headerVersion: item.expectedHeaderVersion, bodyVersion: item.expectedBodyVersion }, nextHead);
@@ -967,12 +967,12 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         if (item.actionTriggerDefinitions && !await writeArtifactActionTriggerDefinitionsInTx(params.tx, item.artifactId,
             actionRowsByArtifactId.get(item.artifactId) ?? [], item.actionTriggerDefinitions.target,
             nextHead)) {
-            throw new ArtifactAccountEncryptionMigrationConflictError();
+            throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.trigger-definitions-write");
         }
         // Ordinary body writers acquire this same parent CAS before retaining
         // or pruning history. Recheck the whole set after acquiring that fence.
         if (await params.tx.artifactRevision.count({ where: { artifactId: item.artifactId } }) !== replacement.revisions.length) {
-            throw new ArtifactAccountEncryptionMigrationConflictError();
+            throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.revision-census");
         }
         for (const revision of replacement.revisions) {
             const migrated = await params.tx.artifactRevision.updateMany({
@@ -980,7 +980,7 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                     provenance: revision.expectedStoredProvenance ? Buffer.from(revision.expectedStoredProvenance) : null },
                 data: { body: Buffer.from(revision.body), provenance: revision.provenance ? Buffer.from(revision.provenance) : null },
             });
-            if (migrated.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError();
+            if (migrated.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.revision-write");
         }
         for (const build of replacement.designBuilds) {
             await params.tx.artifactDesignBuild.update({
@@ -997,10 +997,10 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             const migrated = await params.tx.artifactBlob.updateMany({ where: { id: blob.source.id, artifactId: item.artifactId,
                 storageKey: blob.source.storageKey, encryptionMode: params.fromMode, storedSizeBytes: blob.source.storedSizeBytes },
                 data: { storageKey: blob.target.row.storageKey, encryptionMode: params.toMode, storedSizeBytes: blob.target.row.storedSizeBytes } });
-            if (migrated.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError();
+            if (migrated.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.blob-write");
             const consumed = await params.tx.uploadedFile.deleteMany({ where: { accountId: params.accountId, path: blob.target.row.storageKey,
                 reuseKey: artifactConversionBlobCustody(blob.target.row) } });
-            if (consumed.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError();
+            if (consumed.count !== 1) throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.blob-custody");
         }
         // A replacement resource key invalidates every previously wrapped key.
         await params.tx.artifactKeyEnvelope.deleteMany({ where: { artifactId: item.artifactId } });
@@ -1012,14 +1012,14 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
                 ? await artifactGrantStorageAdapter.readAccessFactsInTx(params.tx, item.artifactId)
                 : undefined;
             if (facts === null || (facts && facts.ownerAccountId !== params.accountId)) {
-                throw new ArtifactAccountEncryptionMigrationConflictError();
+                throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.recipient-authority");
             }
             const committed = await applyArtifactRecipientKeyEnvelopesInTx(params.tx, {
                 artifactId: item.artifactId, recipientKeyEnvelopes: replacement.recipientKeyEnvelopes,
             }, facts ? { ...facts, encryptionMode: 'e2ee' } : undefined,
             versionAudience && new Set(versionAudience.map(recipient => recipient.recipientAccountId)));
             if (protectedE2ee && committed.appliedRecipientAccountIds.length !== item.recipientKeyEnvelopes.length) {
-                throw new ArtifactAccountEncryptionMigrationConflictError();
+                throw new ArtifactAccountEncryptionMigrationConflictError("artifacts.recipient-envelopes");
             }
             for (const accountId of committed.appliedRecipientAccountIds) notifiedRecipients.add(accountId);
         }

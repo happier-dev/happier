@@ -9,6 +9,8 @@ import { serializeMachineKeyBasis } from "./machineSerialization";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
 
 export class MachineAccountEncryptionMigrationConflictError extends Error {
+    readonly check = "machines.write-precondition";
+
     constructor() {
         super("Machine account-encryption migration lost its version precondition");
         this.name = "MachineAccountEncryptionMigrationConflictError";

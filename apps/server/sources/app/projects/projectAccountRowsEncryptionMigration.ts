@@ -37,17 +37,20 @@ function indexDirective(params: Params) {
 /** The Account transition holds its existing fence and rolls back any rejected domain. */
 export async function migrateProjectAccountRowsForAccountModeInTx(tx: Tx, params: Params): Promise<
     | Readonly<{ status: 'applied'; rows: readonly ProjectAccountRowV1[] }>
-    | Readonly<{ status: 'migration_incomplete' | 'invalid_content' }>
+    | Readonly<{ status: 'migration_incomplete'; check: string }>
+    | Readonly<{ status: 'invalid_content' }>
 > {
     const source = await listProjectAccountRowsInTx(tx, { accountId: params.accountId, kinds: [...PROJECT_ACCOUNT_ROW_KINDS_V1], includeAuthoringSession: true });
     if (source.status !== 'listed') return { status: 'invalid_content' };
     const rows = source.rows.filter(row => row.content !== null);
     const items = indexDirective(params);
     if (!items) return { status: 'invalid_content' };
-    if (items.size !== rows.length || rows.some(row => {
+    if (items.size !== rows.length) return { status: 'migration_incomplete', check: 'project_rows.census' };
+    for (const row of rows) {
         const item = items.get(buildProjectAccountRowPhysicalKeyV1(row.key));
-        return !item || item.expectedRevision !== row.revision;
-    })) return { status: 'migration_incomplete' };
+        if (!item) return { status: 'migration_incomplete', check: 'project_rows.census' };
+        if (item.expectedRevision !== row.revision) return { status: 'migration_incomplete', check: 'project_rows.revision' };
+    }
     if (rows.length === 0) return { status: 'applied', rows: [] };
     const accountScopedWrites = [...items.values()].flatMap(({ content }) => {
         const write = readProjectAccountRowCiphertext(content);
@@ -63,7 +66,7 @@ export async function migrateProjectAccountRowsForAccountModeInTx(tx: Tx, params
         if (value === null) throw new Error('Validated Project row cannot be encoded');
         return { key, version: row.revision, value };
     }));
-    if (!application.success) return { status: 'migration_incomplete' };
+    if (!application.success) return { status: 'migration_incomplete', check: 'project_rows.write-precondition' };
     const migrated: ProjectAccountRowV1[] = [];
     const changeEntries: Array<Readonly<{ key: ProjectAccountRowV1['key']; revision: number }>> = [];
     for (const row of rows) {

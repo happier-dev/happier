@@ -16,7 +16,7 @@ type Params = Readonly<{ accountId: string; toMode: 'plain' | 'e2ee'; directive?
 type ProfileConversionResult = Readonly<{
     rows: readonly ProfileRowV1[]; referenceGuardRevision: number | 'absent'; transferControl: ProfileTransferRowReadResponseV1;
 }>;
-type ConversionFailure = Readonly<{ status: 'migration_incomplete' | 'invalid_content' }>;
+type ConversionFailure = Readonly<{ status: 'migration_incomplete'; check: string }> | Readonly<{ status: 'invalid_content' }>;
 
 /** Raw census includes inactive/prepared rows; activation is not conversion admission. */
 async function readProfileConversionInventoryInTx(tx: Tx, accountId: string) {
@@ -43,16 +43,16 @@ function checkCapturedInventory(
 ): ConversionFailure | null {
     if (!directive) {
         return inventory.rows.length !== 0 || inventory.guardRevision !== 'absent' || inventory.transfer.status !== 'absent'
-            ? { status: 'migration_incomplete' } : null;
+            ? { status: 'migration_incomplete', check: 'profile_rows.census' } : null;
     }
-    if (directive.expectedReferenceGuardRevision !== inventory.guardRevision) return { status: 'migration_incomplete' };
+    if (directive.expectedReferenceGuardRevision !== inventory.guardRevision) return { status: 'migration_incomplete', check: 'profile_rows.reference-guard' };
     const candidate = directive.transferControl;
     const current = inventory.transfer;
     if (current.status === 'present') {
         if (candidate.content === null || candidate.expectedRevision === 'absent'
-            || current.revision !== candidate.expectedRevision + (replay ? 1 : 0)) return { status: 'migration_incomplete' };
+            || current.revision !== candidate.expectedRevision + (replay ? 1 : 0)) return { status: 'migration_incomplete', check: 'profile_rows.transfer-control' };
     } else if (candidate.content !== null || candidate.expectedRevision !== (current.status === 'absent' ? 'absent' : current.revision)) {
-        return { status: 'migration_incomplete' };
+        return { status: 'migration_incomplete', check: 'profile_rows.transfer-control' };
     }
     return null;
 }
@@ -99,11 +99,13 @@ export async function migrateProfileRowsForAccountModeInTx(tx: Tx, params: Param
             return markProfileRowChangedInTx(changeTx, { accountId: params.accountId, id, revision });
         },
     });
+    if (rows.status === 'migration_incomplete') return { ...rows, check: 'profile_rows.records' };
     if (rows.status !== 'applied') return rows;
     const transfer = await migrateReservedAccountScopedKvRowsForAccountModeInTx(tx, {
         ...transferMigrationParams(params), markChanged: ({ tx: changeTx, revision }) =>
             markProfileTransferChangedInTx(changeTx, { accountId: params.accountId, revision }),
     });
+    if (transfer.status === 'migration_incomplete') return { ...transfer, check: 'profile_rows.transfer-control' };
     if (transfer.status !== 'applied') return transfer;
     const migratedControl = transfer.rows[0];
     return {

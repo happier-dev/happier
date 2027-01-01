@@ -227,7 +227,7 @@ type AccountEncryptionMigrationSessionRow = Readonly<{
 
 export class SessionAccountEncryptionMigrationConflictError
     extends Error {
-    constructor() {
+    constructor(readonly check: string) {
         super(
             "Session account-encryption migration lost its tuple precondition",
         );
@@ -245,7 +245,7 @@ export type SessionAccountEncryptionMigrationResult =
         }>[];
       }>
     | Readonly<{ status: "not_empty" }>
-    | Readonly<{ status: "migration_incomplete" }>
+    | Readonly<{ status: "migration_incomplete"; check: string }>
     | Readonly<{ status: "invalid_content" }>;
 
 export type SessionAccountEncryptionMigrationPostStateResult =
@@ -314,12 +314,7 @@ function classifySessionAccountEncryptionMigrationInventory(
         >;
         retainedSessionIds: ReadonlySet<string>;
       }>
-    | Readonly<{
-        status:
-            | "not_empty"
-            | "migration_incomplete"
-            | "invalid_content";
-      }> {
+    | Exclude<SessionAccountEncryptionMigrationResult, { status: "applied" }> {
     const retainedSessionIds = new Set<string>();
     if (params.directive.action === "assert_empty") {
         return params.rows.length === 0
@@ -336,7 +331,7 @@ function classifySessionAccountEncryptionMigrationInventory(
         itemsById.size !== params.directive.items.length
         || itemsById.size !== params.rows.length
     ) {
-        return { status: "migration_incomplete" };
+        return { status: "migration_incomplete", check: "sessions.census" };
     }
     for (const row of params.rows) {
         const item = itemsById.get(row.id);
@@ -358,7 +353,7 @@ function classifySessionAccountEncryptionMigrationInventory(
             || item.expectedMetadataLayoutVersion !== row.metadataLayoutVersion
             || !isDeepStrictEqual(ownerMetadata, params.envelopeSide === 'source' ? item.expectedOwnerMetadata : item.ownerMetadata)
         ) {
-            return { status: "migration_incomplete" };
+            return { status: "migration_incomplete", check: "sessions.source-tuple" };
         }
         if (params.envelopeSide === "source" || retain) {
             // An opaque retained tuple keeps the source Account's view on replay.
@@ -369,7 +364,7 @@ function classifySessionAccountEncryptionMigrationInventory(
                 recipient: { type: 'owner', accountId: row.accountId, accountMode: sourceMode },
             });
             if (!isDeepStrictEqual(sourceDisplay?.owner, item.expectedOwnerDisplay)) {
-                return { status: "migration_incomplete" };
+                return { status: "migration_incomplete", check: "sessions.owner-display" };
             }
         }
         if (retain) retainedSessionIds.add(row.id);
@@ -476,7 +471,7 @@ export async function migrateSessionAccountEncryptionInTx(
         });
         if (updated.count !== 1) {
             throw new
-                SessionAccountEncryptionMigrationConflictError();
+                SessionAccountEncryptionMigrationConflictError("sessions.write-precondition");
         }
         updatedSessions.push({
             ...row,

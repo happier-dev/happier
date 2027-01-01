@@ -31,7 +31,7 @@ type AccountJsonKvMigrationMutationOwner = (
 ) => Promise<KVMutateResult>;
 
 export class AccountJsonKvEncryptionMigrationConflictError extends Error {
-    constructor() {
+    constructor(readonly check: string) {
         super("Account JSON KV encryption migration lost its version precondition");
         this.name = "AccountJsonKvEncryptionMigrationConflictError";
     }
@@ -40,7 +40,7 @@ export class AccountJsonKvEncryptionMigrationConflictError extends Error {
 export type AccountJsonKvEncryptionMigrationResult =
     | Readonly<{ status: "applied"; managedTasks?: ReadonlySet<string> }>
     | Readonly<{ status: "not_empty" }>
-    | Readonly<{ status: "migration_incomplete" }>
+    | Readonly<{ status: "migration_incomplete"; check: string }>
     | Readonly<{ status: "invalid_content" }>;
 
 export type AccountJsonKvEncryptionMigrationPostStateResult =
@@ -207,7 +207,7 @@ export async function convertReleasedAccountJsonKvToPlainInTx(tx: Tx, accountId:
         && classifyModeMatchingValue(item.key, privacyKit.decodeBase64(item.value), 'plain') !== null)
         .map(item => ({ key: item.key, version: item.expectedVersion, value: item.value }));
     if (mutations.length > 0 && !(await kvMutateAccountJsonKvEncryptionTransitionInTx(tx, { uid: accountId }, mutations, 'e2ee', 'plain')).success) {
-        throw new AccountJsonKvEncryptionMigrationConflictError();
+        throw new AccountJsonKvEncryptionMigrationConflictError("todos.managed-task-reset");
     }
     return 'applied';
 }
@@ -242,13 +242,13 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
         itemsByKey.size !== params.directive.items.length
         || itemsByKey.size !== rows.length
     ) {
-        return { status: "migration_incomplete" };
+        return { status: "migration_incomplete", check: `${params.namespace}.census` };
     }
     const accountScopedWrites: AccountScopedWrite[] = [];
     for (const row of rows) {
         const item = itemsByKey.get(row.key);
         if (!item || item.expectedVersion !== row.version) {
-            return { status: "migration_incomplete" };
+            return { status: "migration_incomplete", check: `${params.namespace}.revision` };
         }
         const managed = row.task?.managed === true;
         const envelopes = 'recipientKeyEnvelopes' in item ? item.recipientKeyEnvelopes : undefined;
@@ -277,7 +277,7 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
             accountId: params.accountId, row: row.task, toMode: params.toMode,
             ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
             targetRecipient: params.targetRecipient, recipientKeyEnvelopes: envelopes,
-        })) return { status: 'migration_incomplete' };
+        })) return { status: 'migration_incomplete', check: "todos.managed-task-authority" };
     }
     if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, accountScopedWrites)) {
         return { status: 'invalid_content' };
@@ -302,14 +302,14 @@ export async function migrateAccountJsonKvEncryptionInTx(params: Readonly<{
             ))
     )(mutations);
     if (!result.success) {
-        throw new AccountJsonKvEncryptionMigrationConflictError();
+        throw new AccountJsonKvEncryptionMigrationConflictError(`${params.namespace}.write-precondition`);
     }
     if (managedRows.length > 0) {
         const application = await applyUserKvMutationsInTx(params.tx, { uid: params.accountId }, managedRows.map(row => {
             const item = itemsByKey.get(row.key)!;
             return { key: item.key, version: item.expectedVersion, value: item.value };
         }));
-        if (!application.success) throw new AccountJsonKvEncryptionMigrationConflictError();
+        if (!application.success) throw new AccountJsonKvEncryptionMigrationConflictError("todos.managed-task-write");
         for (const row of managedRows) {
             const item = itemsByKey.get(row.key)!;
             const envelopes = 'recipientKeyEnvelopes' in item ? item.recipientKeyEnvelopes : undefined;

@@ -1,3 +1,4 @@
+import * as migrationLogging from "@/utils/logging/log";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createHash, randomUUID } from "node:crypto";
 import Fastify from "fastify";
@@ -332,6 +333,20 @@ async function readSessionMigrationState(accountId: string) {
         }),
     ]);
     return { account, sessions, changes, snapshots };
+}
+
+async function expectLoggedInventoryRefusal(inject: () => PromiseLike<{ statusCode: number; body: string; json(): unknown }>, check: string) {
+    const diagnostic = vi.spyOn(migrationLogging, 'log');
+    try {
+        const refused = await inject();
+        expect(refused.statusCode, refused.body).toBe(400);
+        expect(refused.json()).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+        expect(diagnostic).toHaveBeenCalledWith({
+            module: 'account-encryption', level: 'error', route: 'POST /v1/account/encryption/migrate', check,
+        }, 'Account encryption change refused');
+    } finally {
+        diagnostic.mockRestore();
+    }
 }
 
 async function createE2eeSessionInventoryFixture() {
@@ -1896,7 +1911,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     };
                     const { revision } = await readRun(runId);
                     await db.automationRun.update({ where: { id: runId }, data: { revision: revision + 1 } });
-                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    const afterChange = await readState();
+                    await expectLoggedInventoryRefusal(() => app.inject(request), 'automations.run-revision');
+                    expect(await readState()).toEqual(afterChange);
                     await db.automationRun.update({ where: { id: runId }, data: { revision } });
 
                     const added = await createComparisonRun(randomUUID());
@@ -2115,13 +2132,15 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const before = await db.artifact.findMany({ where: { accountId: account.id }, orderBy: { id: "asc" }, include: { revisions: true } });
         const app = createTestApp();
         try {
-            const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+            const inject = () => app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
                 headers: { "x-test-user-id": account.id, ...currentCompatibilityHeaders() }, payload });
-            if (drift.endsWith("_quota")) {
+            if (drift === "added_artifact") await expectLoggedInventoryRefusal(inject, 'artifacts.census');
+            const response = drift === "added_artifact" ? null : await inject();
+            if (response && drift.endsWith("_quota")) {
                 expect(response.statusCode, response.body).toBe(413);
                 expect(response.json()).toEqual({ error: "quota_exceeded", budget: drift === "account_quota" ? "account" : "document",
                     limitBytes, usedBytes: drift === "account_quota" ? convertedDocumentBytes * 2 : convertedDocumentBytes });
-            } else {
+            } else if (response) {
                 expect(response.statusCode, response.body).toBe(400);
                 expect(response.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
             }
@@ -3185,6 +3204,13 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 }
                 const firstPhysicalKey = buildProjectAccountRowPhysicalKeyV1(payloads[0]!.key);
                 const firstBefore = before.find(row => row.key === firstPhysicalKey)!;
+                if (toMode === 'e2ee') {
+                    const captured = await build({ items });
+                    const where = { accountId_key: { accountId: account.id, key: firstPhysicalKey } };
+                    await db.userKVStore.update({ where, data: { version: { increment: 1 } } });
+                    await expectLoggedInventoryRefusal(() => app.inject({ ...options, payload: captured }), 'project_rows.revision');
+                    await db.userKVStore.update({ where, data: { version: firstBefore.version } });
+                }
                 await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: firstPhysicalKey } },
                     data: { value: new TextEncoder().encode(JSON.stringify(items[0]!.content)) } });
                 const mixed = await app.inject({ ...options, payload: await build({ items }) });

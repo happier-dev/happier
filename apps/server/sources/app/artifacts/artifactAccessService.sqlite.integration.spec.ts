@@ -2392,12 +2392,12 @@ describe("Artifact document grants (real SQLite)", () => {
         }] };
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient,
             directive: { ...directive, items: [{ ...directive.items[0]!, expectedDataEncryptionKey: wrap(oldKey, owner.contentPublicKey!) }] } })))
-            .toEqual({ status: "migration_incomplete" });
+            .toMatchObject({ status: "migration_incomplete" });
         // The second recipient's key moved on and the third lost access: neither may receive the replacement key.
         for (const stale of [prepared[1]!, prepared[2]!]) {
             expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient,
                 directive: { ...directive, items: [{ ...directive.items[0]!, recipientKeyEnvelopes: [prepared[0]!, stale] }] } })))
-                .toEqual({ status: "migration_incomplete" });
+                .toMatchObject({ status: "migration_incomplete" });
         }
         const invalidEnvelope = Buffer.from(prepared[0]!.encryptedDataKey, 'base64');
         invalidEnvelope[0] = 255; // An unsupported format, not a well-sized current envelope.

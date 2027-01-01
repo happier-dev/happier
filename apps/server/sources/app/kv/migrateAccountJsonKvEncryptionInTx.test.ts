@@ -63,7 +63,7 @@ describe("migrateAccountJsonKvEncryptionInTx", () => {
         ]), update: vi.fn() } } as unknown as Parameters<typeof migrateAccountJsonKvEncryptionInTx>[0]['tx'];
         const params = { tx, accountId: 'account-1', namespace: 'workspace' as const, fromMode: 'e2ee' as const, toMode: 'plain' as const };
         await expect(migrateAccountJsonKvEncryptionInTx({ ...params, directive: { action: 'assert_empty' } })).resolves.toEqual({ status: 'not_empty' });
-        await expect(migrateAccountJsonKvEncryptionInTx({ ...params, directive: { action: 'migrate', items: [] } })).resolves.toEqual({ status: 'migration_incomplete' });
+        await expect(migrateAccountJsonKvEncryptionInTx({ ...params, directive: { action: 'migrate', items: [] } })).resolves.toMatchObject({ status: 'migration_incomplete' });
         const item = { key, expectedVersion: 4, value: Buffer.from(value).toString('base64') };
         await expect(matchAccountJsonKvEncryptionMigrationPostStateInTx({ ...params, directive: { action: 'migrate', items: [item] } })).resolves.toEqual({ status: 'matched' });
         await expect(matchAccountJsonKvEncryptionMigrationPostStateInTx({ ...params, directive: { action: 'migrate', items: [{ ...item, expectedVersion: 3 }] } })).resolves.toEqual({ status: 'mismatch' });
@@ -97,7 +97,7 @@ describe("migrateAccountJsonKvEncryptionInTx", () => {
                 }],
             },
             mutate,
-        })).resolves.toEqual({ status: "migration_incomplete" });
+        })).resolves.toMatchObject({ status: "migration_incomplete" });
         expect(mutate).not.toHaveBeenCalled();
     });
 

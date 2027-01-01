@@ -211,6 +211,10 @@ function logMigrationRefusal(request: Readonly<{ method: string; routeOptions?: 
         "Account encryption change refused");
 }
 
+function migrationInventoryChanged(check: string) {
+    return { type: "migration-inventory-changed" as const, check };
+}
+
 function refuseWithoutReason(request: Parameters<typeof logMigrationRefusal>[0], check: string) {
     logMigrationRefusal(request, check);
     return { error: "invalid-params" as const };
@@ -306,25 +310,19 @@ class AccountEncryptionMigrationAutomationRejectedError extends Error {
 
 class AccountEncryptionMigrationSettingsRejectedError extends Error {
     constructor(
-        readonly status:
-            | "account_not_found"
-            | "version_mismatch"
-            | "inventory_changed",
+        readonly result: Exclude<Awaited<ReturnType<typeof migrateAccountSettingsEncryptionInTx>>, { status: "applied" }>,
         readonly currentVersion: number,
     ) {
-        super(`Account Settings migration rejected: ${status}`);
+        super(`Account Settings migration rejected: ${result.status}`);
         this.name = "AccountEncryptionMigrationSettingsRejectedError";
     }
 }
 
 class AccountEncryptionMigrationSessionRejectedError extends Error {
     constructor(
-        readonly status:
-            | "not_empty"
-            | "migration_incomplete"
-            | "invalid_content",
+        readonly result: Exclude<Awaited<ReturnType<typeof migrateSessionAccountEncryptionInTx>>, { status: "applied" }>,
     ) {
-        super(`Session migration rejected: ${status}`);
+        super(`Session migration rejected: ${result.status}`);
         this.name = "AccountEncryptionMigrationSessionRejectedError";
     }
 }
@@ -337,6 +335,9 @@ class AccountEncryptionMigrationSessionDraftRejectedError extends Error {
 }
 
 class AccountEncryptionMigrationDomainRejectedError extends Error {
+    readonly check: string;
+    readonly presetWithComputerToDelete?: string;
+
     constructor(
         readonly domain:
             | "connected_services"
@@ -378,9 +379,11 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "home_computers_present"
             | "broker_operation_unavailable"
             | "unsupported_machine_kind",
-        readonly presetWithComputerToDelete?: string,
+        options?: Readonly<{ presetWithComputerToDelete?: string; check?: string }>,
     ) {
         super(`Account encryption migration rejected by ${domain}: ${status}`);
+        this.check = options?.check ?? `${domain}.${status}`;
+        this.presetWithComputerToDelete = options?.presetWithComputerToDelete;
         this.name = "AccountEncryptionMigrationDomainRejectedError";
     }
 }
@@ -514,6 +517,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 tx, accountId: request.userId, beforeVersion: request.query.beforeVersion,
             }));
             if (inventory.status === 'ready') return reply.send(inventory.page);
+            logMigrationRefusal(request, inventory.check);
             if (inventory.status === 'migration_too_large') return reply.code(400).send({ error: 'migration_too_large' });
             return reply.code(400).send({ error: 'invalid-params',
                 reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed });
@@ -547,6 +551,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     }, async (request, reply) => {
         const { toMode, beforeRunId, runFilms } = request.query;
         if (toMode === undefined && beforeRunId !== undefined) {
+            logMigrationRefusal(request, "automations.inventory-cursor-mode");
             return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
         }
         try {
@@ -562,6 +567,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 return reply.code(400).send({ error: "invalid-params", reason: "workflow_admission_approval_pending" });
             }
             if (toMode !== undefined && error instanceof AutomationAccountEncryptionMigrationConflictError) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
             }
             if (isTransactionDeadlineExceededError(error)) {
@@ -803,10 +809,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                                     .contentKeyBinding
                                     .contentPublicKeyFingerprint
                         ) {
-                            return {
-                                type:
-                                    "migration-inventory-changed" as const,
-                            };
+                            return migrationInventoryChanged("replay.key-proof");
                         }
                         const sourceWasKeyless =
                             replayRequest
@@ -823,10 +826,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             && !sourceWasKeyless
                             && !replayRequest.passwordCredential
                         ) {
-                            return {
-                                type:
-                                    "migration-inventory-changed" as const,
-                            };
+                            return migrationInventoryChanged("replay.password-proof");
                         }
                     } else if (
                         replayRequest.externalAuthProof
@@ -837,10 +837,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             !== replayRequest
                                 .expectedContentKeyFingerprint
                     ) {
-                        return {
-                            type:
-                                "migration-inventory-changed" as const,
-                        };
+                        return migrationInventoryChanged("replay.source-key-fingerprints");
                     }
 
                     if (
@@ -851,10 +848,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             !== replayRequest
                                 .expectedSettingsVersion + 1
                     ) {
-                        return {
-                            type:
-                                "migration-inventory-changed" as const,
-                        };
+                        return migrationInventoryChanged("replay.versions");
                     }
                     const protocolRequestDigest =
                         createAccountEncryptionMigrateRequestBindingDigestV1({
@@ -892,10 +886,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                                 .accountEncryptionMigrationReplayBinding,
                         )
                     ) {
-                        return {
-                            type:
-                                "migration-inventory-changed" as const,
-                        };
+                        return migrationInventoryChanged("replay.request-binding");
                     }
 
                     const settingsPostState =
@@ -1056,46 +1047,37 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             tx,
                             userId,
                         );
-                    if (
-                        settingsPostState.status !== "matched"
-                        || !pluginRecordsMatch
-                        || !collectionsMatch
-                        || connectedServicesPostState.status
-                            !== "matched"
-                        || automationsPostState.status !== "matched"
-                        || machinesPostState.status !== "matched"
-                        || todosPostState.status !== "matched"
-                        || workspacePostState.status !== 'matched'
-                        || artifactsPostState.status !== "matched"
-                        || discussionsPostState.status !== 'matched'
-                        || sessionsPostState.status !== "matched"
-                        || sessionDraftsPostState.status !== "matched"
-                        || authoringMemoryPostState.status !== "matched"
-                        || profileRowsPostState.status !== 'matched'
-                        || promptLibraryPostState.status !== 'matched'
-                        || sessionFollowRulesPostState.status !== 'matched'
-                        || acpCatalogPostState.status !== 'matched'
-                        || mcpServerCatalogPostState.status !== 'matched'
-                        || providerConnectionsPostState.status !== 'matched'
-                        || connectedConfigurationsPostState.status !== 'matched'
-                        || connectedPurposesPostState.status !== 'matched'
-                        || remoteHostsPostState.status !== 'matched'
-                        || notificationChannelsPostState.status !== 'matched'
-                        || connectedPresentationPostState.status !== 'matched'
-                        || connectedAcknowledgementsPostState.status !== 'matched'
-                        || workspaceExecutionConfigPostState.status !== 'matched'
-                        || projectRowsPostState.status !== 'matched'
-                        || projectTrustPostState.status !== 'matched'
-                        || !reviewCommentsPostStateMatches
-                        || sessionOrganizationPostState.status
-                            !== "matched"
-                        || petsPostState.status !== "empty"
-                    ) {
-                        return {
-                            type:
-                                "migration-inventory-changed" as const,
-                        };
-                    }
+                    if (settingsPostState.status !== "matched") return migrationInventoryChanged("replay.settings");
+                    if (!pluginRecordsMatch) return migrationInventoryChanged("replay.plugin_records");
+                    if (!collectionsMatch) return migrationInventoryChanged("replay.collections");
+                    if (connectedServicesPostState.status !== "matched") return migrationInventoryChanged("replay.connected_services");
+                    if (automationsPostState.status !== "matched") return migrationInventoryChanged("replay.automations");
+                    if (machinesPostState.status !== "matched") return migrationInventoryChanged("replay.machines");
+                    if (todosPostState.status !== "matched") return migrationInventoryChanged("replay.todos");
+                    if (workspacePostState.status !== 'matched') return migrationInventoryChanged("replay.workspace");
+                    if (artifactsPostState.status !== "matched") return migrationInventoryChanged("replay.artifacts");
+                    if (discussionsPostState.status !== 'matched') return migrationInventoryChanged("replay.discussions");
+                    if (sessionsPostState.status !== "matched") return migrationInventoryChanged("replay.sessions");
+                    if (sessionDraftsPostState.status !== "matched") return migrationInventoryChanged("replay.drafts");
+                    if (authoringMemoryPostState.status !== "matched") return migrationInventoryChanged("replay.authoring_memory");
+                    if (profileRowsPostState.status !== 'matched') return migrationInventoryChanged("replay.profile_rows");
+                    if (promptLibraryPostState.status !== 'matched') return migrationInventoryChanged("replay.prompt_library");
+                    if (sessionFollowRulesPostState.status !== 'matched') return migrationInventoryChanged("replay.session_follow_rules");
+                    if (acpCatalogPostState.status !== 'matched') return migrationInventoryChanged("replay.acp_catalog");
+                    if (mcpServerCatalogPostState.status !== 'matched') return migrationInventoryChanged("replay.mcp_server_catalog");
+                    if (providerConnectionsPostState.status !== 'matched') return migrationInventoryChanged("replay.provider_connections");
+                    if (connectedConfigurationsPostState.status !== 'matched') return migrationInventoryChanged("replay.connected_configurations");
+                    if (connectedPurposesPostState.status !== 'matched') return migrationInventoryChanged("replay.connected_purposes");
+                    if (remoteHostsPostState.status !== 'matched') return migrationInventoryChanged("replay.remote_hosts");
+                    if (notificationChannelsPostState.status !== 'matched') return migrationInventoryChanged("replay.notification_channels");
+                    if (connectedPresentationPostState.status !== 'matched') return migrationInventoryChanged("replay.connected_presentation");
+                    if (connectedAcknowledgementsPostState.status !== 'matched') return migrationInventoryChanged("replay.connected_acknowledgements");
+                    if (workspaceExecutionConfigPostState.status !== 'matched') return migrationInventoryChanged("replay.workspace_execution_config");
+                    if (projectRowsPostState.status !== 'matched') return migrationInventoryChanged("replay.project_rows");
+                    if (projectTrustPostState.status !== 'matched') return migrationInventoryChanged("replay.project_trust");
+                    if (!reviewCommentsPostStateMatches) return migrationInventoryChanged("replay.review_comments");
+                    if (sessionOrganizationPostState.status !== "matched") return migrationInventoryChanged("replay.session_organization");
+                    if (petsPostState.status !== "empty") return migrationInventoryChanged("replay.pets");
                     return {
                         type: "success" as const,
                         mode: toMode,
@@ -1130,9 +1112,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     || migrationRequest.expectedContentKeyFingerprint
                         !== account.contentKeyFingerprint
                 ) {
-                    return {
-                        type: "migration-inventory-changed" as const,
-                    };
+                    return migrationInventoryChanged("account.source-key-fingerprints");
                 }
                 const isFirstKeyEnrollment =
                     currentMode === "plain"
@@ -1269,7 +1249,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     if (currentPasswordCredential.revision !== requestedPasswordCredential.expectedRevision
                         || !parseAccountPasswordCredentialV1(currentMode, currentPasswordCredential.credential).ok
                         || !parseAccountPasswordCredentialV1(toMode, requestedPasswordCredential.credential).ok) {
-                        return { type: "migration-inventory-changed" as const };
+                        return migrationInventoryChanged("password.source-credential");
                     }
                     if (currentMode === "e2ee") {
                         if (!requestedPasswordCredential.proof) {
@@ -1398,7 +1378,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     accountId: userId, toMode, directive: profileRows,
                 });
                 if (profileRowsMigration.status !== 'applied') {
-                    throw new AccountEncryptionMigrationDomainRejectedError('profile_rows', profileRowsMigration.status);
+                    throw new AccountEncryptionMigrationDomainRejectedError('profile_rows', profileRowsMigration.status,
+                        profileRowsMigration.status === "migration_incomplete" ? { check: profileRowsMigration.check } : undefined,
+                    );
                 }
                 const promptLibraryMigration = await migratePromptLibraryForAccountModeInTx(tx, {
                     accountId: userId, toMode, directive: promptLibrary,
@@ -1476,7 +1458,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     accountId: userId, toMode, directive: projectRows,
                 });
                 if (projectRowsMigration.status !== 'applied') {
-                    throw new AccountEncryptionMigrationDomainRejectedError('project_rows', projectRowsMigration.status);
+                    throw new AccountEncryptionMigrationDomainRejectedError('project_rows', projectRowsMigration.status,
+                        projectRowsMigration.status === "migration_incomplete" ? { check: projectRowsMigration.check } : undefined,
+                    );
                 }
                 const projectTrustMigration = await migrateProjectTrustForAccountModeInTx(tx, { accountId: userId, toMode, directive: projectTrust });
                 if (projectTrustMigration.status !== 'applied') {
@@ -1514,7 +1498,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     // rejection below states it.
                     throw new
                         AccountEncryptionMigrationSessionRejectedError(
-                            sessionMigration.status,
+                            sessionMigration,
                         );
                 }
                 const sessionPublications =
@@ -1530,7 +1514,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             });
                         if (!("ownerMetadata" in projection)) {
                             throw new
-                                SessionAccountEncryptionMigrationConflictError();
+                                SessionAccountEncryptionMigrationConflictError("sessions.owner-projection");
                         }
                         return {
                             accountId: userId,
@@ -1576,7 +1560,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     // throwing is the transaction-abort contract.
                     throw new
                         AccountEncryptionMigrationSettingsRejectedError(
-                            settingsMigration.status,
+                            settingsMigration,
                             account.settingsVersion,
                         );
                 }
@@ -1611,13 +1595,16 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     throw new AccountEncryptionMigrationDomainRejectedError(
                         "todos",
                         todoMigration.status,
+                        todoMigration.status === "migration_incomplete" ? { check: todoMigration.check } : undefined,
                     );
                 }
                 const workspaceMigration = await migrateAccountJsonKvEncryptionInTx({
                     tx, accountId: userId, namespace: 'workspace', fromMode: currentMode, toMode, directive: workspace,
                 });
                 if (workspaceMigration.status !== 'applied') {
-                    throw new AccountEncryptionMigrationDomainRejectedError('workspace', workspaceMigration.status);
+                    throw new AccountEncryptionMigrationDomainRejectedError('workspace', workspaceMigration.status,
+                        workspaceMigration.status === "migration_incomplete" ? { check: workspaceMigration.check } : undefined,
+                    );
                 }
                 const artifactMigration =
                     await migrateArtifactAccountEncryptionInTx({
@@ -1633,6 +1620,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     throw new AccountEncryptionMigrationDomainRejectedError(
                         "artifacts",
                         artifactMigration.status,
+                        artifactMigration.status === "migration_incomplete" ? { check: artifactMigration.check } : undefined,
                     );
                 }
 
@@ -1687,7 +1675,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     throw new AccountEncryptionMigrationDomainRejectedError(
                         'managed_machine_presets',
                         managedMachinePresetsMigration.status,
-                        managedMachinePresetsMigration.presetWithComputerToDelete,
+                        { presetWithComputerToDelete: managedMachinePresetsMigration.presetWithComputerToDelete },
                     );
                 }
 
@@ -1875,6 +1863,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 return reply.code(409).send({ error: "version-mismatch", currentVersion: result.currentVersion });
             }
             if (result.type === "migration-inventory-changed") {
+                logMigrationRefusal(request, result.check);
                 return reply.code(400).send(
                     {
                         error: "invalid-params",
@@ -1943,6 +1932,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         error: "metadata_privacy_upgrade_required",
                     });
                 }
+                logMigrationRefusal(request, rejection.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -1954,15 +1944,16 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 error
                 instanceof AccountEncryptionMigrationSessionRejectedError
             ) {
-                if (error.status === "not_empty") {
+                if (error.result.status === "not_empty") {
                     return reply.code(400).send({
                         error:
                             "metadata_privacy_upgrade_required",
                     });
                 }
                 if (
-                    error.status === "migration_incomplete"
+                    error.result.status === "migration_incomplete"
                 ) {
+                    logMigrationRefusal(request, error.result.check);
                     return reply.code(400).send({
                         error: "invalid-params",
                         reason:
@@ -1976,17 +1967,18 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 error
                 instanceof AccountEncryptionMigrationSettingsRejectedError
             ) {
-                if (error.status === "account_not_found") {
+                if (error.result.status === "account_not_found") {
                     return reply.code(500).send({
                         error: "internal",
                     });
                 }
-                if (error.status === "version_mismatch") {
+                if (error.result.status === "version_mismatch") {
                     return reply.code(409).send({
                         error: "version-mismatch",
                         currentVersion: error.currentVersion,
                     });
                 }
+                logMigrationRefusal(request, error.result.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed,
@@ -1997,15 +1989,18 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 instanceof AccountEncryptionMigrationDomainRejectedError
             ) {
                 if (error.domain === 'workspace') {
+                    logMigrationRefusal(request, error.check);
                     return reply.code(400).send({ error: 'invalid-params', reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed });
                 }
                 if (error.status === "migration_incomplete") {
+                    logMigrationRefusal(request, error.check);
                     return reply.code(400).send({
                         error: "invalid-params",
                         reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed,
                     });
                 }
                 if (error.status === "migration_too_large") {
+                    logMigrationRefusal(request, error.check);
                     return reply.code(400).send({ error: "migration_too_large" });
                 }
                 if (error.status === "home_computers_present" || error.status === "broker_operation_unavailable") {
@@ -2045,6 +2040,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     return reply.code(400).send({ error: 'plugin_webhooks_pending' });
                 }
                 // An assert-empty partition can become populated before the conversion acquires the Account fence.
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.migration_inventory_changed,
@@ -2054,6 +2050,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 error
                 instanceof MachineAccountEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -2065,6 +2062,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 error
                 instanceof AccountJsonKvEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -2079,6 +2077,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 error
                 instanceof ArtifactAccountEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -2091,6 +2090,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 instanceof
                 SessionAccountEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -2103,6 +2103,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 instanceof
                 SessionOrganizationAccountEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -2115,6 +2116,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 instanceof
                 ConnectedServicesAccountEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
@@ -2140,6 +2142,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 error
                 instanceof AutomationAccountEncryptionMigrationConflictError
             ) {
+                logMigrationRefusal(request, error.check);
                 return reply.code(400).send({
                     error: "invalid-params",
                     reason:
