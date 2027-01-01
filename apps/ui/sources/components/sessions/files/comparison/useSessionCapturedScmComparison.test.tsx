@@ -297,7 +297,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
         const { t } = await import('@/text');
         const reason = 'Internal diagnostic for a missing start';
         const comparison = ScmComparisonSchema.parse({ id: 'e'.repeat(64), source: { kind: 'session', sessionId },
-            repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'unavailable',
+            repository: { rootPath: '/repo/exact' }, endpoints: {}, freshness: 'unknown', inventory: { state: 'unavailable',
                 unavailableCode: 'session_start_not_saved', reasons: [reason], files: [] } });
         const screen = await renderScreen(React.createElement(KeyboardShortcutProvider, null,
             React.createElement(CapturedComparisonFilesView, { comparison, sessionId, serverId, maxFiles: 1, maxChangedLines: 100,
@@ -306,6 +306,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
             expect(screen.findByTestId('captured-comparison-no-session-start')).not.toBeNull();
             expect(screen.findByTestId('captured-comparison-unavailable')).toBeNull();
             expect(screen.findByTestId('captured-comparison-no-session-start-action')).toBeNull();
+            expect(screen.findByTestId('captured-comparison-freshness')).toBeNull();
             const text = screen.getTextContent();
             expect(text).not.toContain(reason);
             expect(text.includes(t('scmComparison.scope.workingTree'))).toBe(latestTurnId !== undefined);
