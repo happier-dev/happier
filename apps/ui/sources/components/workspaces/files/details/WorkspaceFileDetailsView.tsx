@@ -878,7 +878,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
 
     const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.viewer, props.initialView?.blame, props.deepLinkAnchor]);
     const launchViewPending = React.useRef(true);
-    const appliedInitialView = React.useRef({ key: initialViewKey, view: false, blame: false });
+    const appliedInitialView = React.useRef({ key: initialViewKey, view: false, blame: false, blameRequest: props.initialView?.blameRequest });
     const builtinViewer = fileView.viewer ?? props.initialView?.viewer;
     // A restored editor first flushes through the mounted Action owner; other launches choose their first body here.
     const launchView = launchViewPending.current && persistedDraft?.isEditingFile !== true ? props.initialView?.view : undefined;
@@ -1375,7 +1375,13 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         // Changes reads its selected comparison, which does not require current working-tree text.
         if (!isActive || (requested?.view !== 'changes' && !fileContent && !hasRenderableDiff && persistedDraft?.isEditingFile !== true)) return;
         const owner = fileViewActionOwner.current;
-        if (appliedInitialView.current.key !== initialViewKey) appliedInitialView.current = { key: initialViewKey, view: false, blame: false };
+        if (appliedInitialView.current.key !== initialViewKey) {
+            appliedInitialView.current = { key: initialViewKey, view: false, blame: false, blameRequest: requested?.blameRequest };
+        } else if (appliedInitialView.current.blameRequest !== requested?.blameRequest) {
+            // An explicit reopen can request the same blame setting after the person changed the tab's view.
+            appliedInitialView.current.blameRequest = requested?.blameRequest;
+            appliedInitialView.current.blame = false;
+        }
         if (!owner || (!requested?.view && requested?.blame === undefined)) return;
         // References name file coordinates; Markdown/SVG therefore open their Source mode.
         const mode = requested.view === 'view' && !owner.availableModes.includes('view')
@@ -1399,7 +1405,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
             }
         })();
         return () => { current = false; };
-    }, [initialViewKey, isActive, fileContent, hasRenderableDiff, persistedDraft?.isEditingFile,
+    }, [initialViewKey, props.initialView?.blameRequest, isActive, fileContent, hasRenderableDiff, persistedDraft?.isEditingFile,
         headerModel.editUnavailableReason, scmSnapshot?.capabilities?.readBlame]);
 
     const onStageFile = useEventCallback(() => {

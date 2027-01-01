@@ -32,7 +32,7 @@ function firstString(value: unknown): string | null {
     return null;
 }
 
-export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath' | 'filePosition'> & { openAs?: 'preview' | 'pinned' }>;
+export type WorkspaceFileLinkView = Readonly<Pick<WorkspaceFileOpenInput, 'view' | 'viewer' | 'blame' | 'rootPath' | 'filePosition'> & { openAs?: 'preview' | 'pinned'; blameRequest?: string }>;
 
 export type CapturedFileReviewContext = Readonly<{ reviewId: string; roundOrdinal: number }>;
 
@@ -88,6 +88,7 @@ export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkVie
     const viewer = WorkspaceFileOpenInputSchema.shape.viewer.safeParse(firstString(record.fileViewer) ?? undefined);
     const blame = typeof record.blame === 'boolean' ? record.blame : firstString(record.blame);
     const openAs = firstString(record.fileOpenAs);
+    const blameRequest = firstString(record.blameRequest);
     const filePosition = readFilePositionParam(record.filePosition);
     const rootPath = WorkspaceFileOpenInputSchema.shape.rootPath.safeParse(firstString(record.rootPath) ?? undefined);
     return {
@@ -96,6 +97,7 @@ export function readWorkspaceFileLinkView(params: unknown): WorkspaceFileLinkVie
         ...(mode.success && mode.data ? { view: mode.data } : {}),
         ...(viewer.success && viewer.data ? { viewer: viewer.data } : {}),
         ...(typeof blame === 'boolean' ? { blame } : blame === '1' || blame === '0' ? { blame: blame === '1' } : {}),
+        ...(blameRequest ? { blameRequest } : {}),
         ...(openAs === 'preview' || openAs === 'pinned' ? { openAs } : {}),
     };
 }

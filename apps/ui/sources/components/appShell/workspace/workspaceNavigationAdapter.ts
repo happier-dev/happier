@@ -11,6 +11,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { SETTINGS_ROUTES, settingsRoutePathname } from '@/components/settings/catalog/routes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
+import { workspaceFileDetailsTabKey } from '@/components/appShell/panes/details/fileDetailsTab';
 import { readProjectFileRouteTarget, readProjectPaneRouteTarget } from '@/components/projects/detail/projectRouteState';
 import { parseSessionPaneUrlState, serializeSessionPaneUrlState, SESSION_PANE_URL_PARAM_KEYS } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { isSessionDetailsWorkspacePath, resolveSessionCockpitRouteFromPathname } from '@/components/workspaceCockpit/session/sessionCockpitState';
@@ -281,6 +282,10 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
         // A kept file placed in its own tab or split needs a tab at that exact address.
         const addressedSessionFile = details?.kind === 'file' && details.openAs === 'pinned';
         const identity = !addressedSessionFile && sessionIdentity(target);
+        const requestedFile = target.kind === 'sessionDetails' && mode === 'preview' && target.params.blameRequest
+            ? parseSessionPaneUrlState(target.params)?.details : undefined;
+        const requestedFileKey = requestedFile?.kind === 'file'
+            ? workspaceFileDetailsTabKey(requestedFile.path, requestedFile.rootPath) : null;
         const tab = Object.values(state.tabs).find(tab => {
             if (tabId && tab.id !== tabId) return false;
             if (groupId && !state.groups[groupId]?.tabIds.includes(tab.id)) return false;
@@ -295,6 +300,12 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
                 return sameSessionIdentity(normalized, target);
             }
             if (projectIdentity(target)) return sameProjectIdentity(normalized, target);
+            if (requestedFileKey !== null && normalized.kind === 'sessionDetails' && sameSessionIdentity(normalized, target)) {
+                const retainedFile = parseSessionPaneUrlState(normalized.params)?.details;
+                if (retainedFile?.kind === 'file') {
+                    return workspaceFileDetailsTabKey(retainedFile.path, retainedFile.rootPath) === requestedFileKey;
+                }
+            }
             return sameDestinationRef(normalized, target);
         });
         const group = tab ? Object.values(state.groups).find(group => group.tabIds.includes(tab.id)) : null;
@@ -562,7 +573,7 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
                     && Object.keys(target.params).some(key => key !== 'id' && key !== 'serverId' && key !== 'accountId')) {
                     const adopted = adoptSessionTarget(retained, target);
                     if (!sameDestinationRef(retained, adopted)) input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target: adopted });
-                } else if (addressedProject && !sameDestinationRef(retained, target)) {
+                } else if ((addressedProject || target.kind === 'sessionDetails') && !sameDestinationRef(retained, target)) {
                     input.dispatch({ type: 'setTarget', tabId: reusable.tabId, target });
                 } else if (target.kind === 'session') {
                     const params = { ...retained.params,

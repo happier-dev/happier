@@ -408,7 +408,8 @@ export function createWorkspaceActionAdapter(input: Readonly<{
         // File addressing enters the incumbent href path after strict ingress validation.
         const normalized = request.actionId === 'workspace.tabs.open' && request.data.file
             ? { ...request, data: { ...request.data,
-                href: `${buildWorkspaceFileLink(request.data.file)}&fileOpenAs=${request.data.mode === 'newTab' || request.data.mode?.startsWith('split') ? 'pinned' : 'preview'}`,
+                href: `${buildWorkspaceFileLink(request.data.file)}&fileOpenAs=${request.data.mode === 'newTab' || request.data.mode?.startsWith('split') ? 'pinned' : 'preview'}`
+                    + (request.data.file.blame === undefined ? '' : `&blameRequest=${encodeURIComponent(input.createId())}`),
             } }
             : request;
         const { actionId: parsedActionId, data } = normalized;

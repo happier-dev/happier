@@ -54,6 +54,7 @@ export function createWorkspaceFileDetailsTab(fullPath: string, anchor?: FileTar
             ...(view?.viewer ? { fileViewer: view.viewer } : {}),
             ...(view?.filePosition ? { filePosition: JSON.stringify(view.filePosition) } : {}),
             ...(view?.blame === undefined ? {} : { blame: view.blame }),
+            ...(view?.blameRequest ? { blameRequest: view.blameRequest } : {}),
             ...(view?.openAs ? { fileOpenAs: view.openAs } : {}),
         },
     };

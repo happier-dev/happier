@@ -96,7 +96,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'address-file-draft', 'window-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'blame', 'blame-unavailable', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'resize-file-draft', 'retained-file-draft', 'address-file-draft', 'window-file-draft', 'board-retained-files', 'board-explicit-files', 'wide-reload-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -129,7 +129,7 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
     const fileRowTestId = `repository-tree-row-${toTestIdSafeValue(filePath)}`;
     const paths = resize ? ['note-a.txt', 'note-b.txt'] : entry === 'clean' || fromChat ? [] : [fileName];
-    const snapshot = fileViewSnapshot({ rootPath, capabilities: { readStash: entry === 'stash', readDiffFile: resize }, entries: paths.map(path => ({
+    const snapshot = fileViewSnapshot({ rootPath, isRepo: entry !== 'blame-unavailable', capabilities: { readStash: entry === 'stash', readDiffFile: resize, readBlame: entry === 'blame' }, entries: paths.map(path => ({
         path,
         ...(entry === 'retained'
             ? { kind: 'untracked', includeStatus: '?', pendingStatus: '?' }
@@ -716,6 +716,41 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
     }
 
     await openFiles();
+
+    if (entry === 'blame' || entry === 'blame-unavailable') {
+        const openFileMenu = async () => {
+            const row = screen.findAllHostsByTestId(fileRowTestId).find(host => typeof host.props.onLongPress === 'function');
+            if (!row) throw new Error('Expected the Files row to handle a long press');
+            await act(async () => { invokeTestInstanceHandler(row, 'onLongPress'); });
+            await settle();
+            expect(screen.findHostByTestId('repository-tree-menuitem-copy-path')).not.toBeNull();
+        };
+        if (entry === 'blame-unavailable') {
+            await openFileMenu();
+            expect(screen.findHostByTestId('repository-tree-menuitem-openWithBlame')).toBeNull();
+            return;
+        }
+
+        const { readActiveFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+        const openWithBlame = async (visit: string) => {
+            await openFileMenu();
+            expect(screen.findHostByTestId('repository-tree-menuitem-openWithBlame')).not.toBeNull();
+            await screen.pressByTestIdAsync('repository-tree-menuitem-openWithBlame');
+            await settle();
+            await vi.waitFor(() => expect(readActiveFileViewActionOwner(), visit).toMatchObject({ blame: true, blameAvailable: true }));
+            expect(new URL(window.location.href).searchParams.get('path')).toBe(filePath);
+        };
+        await openWithBlame('first open');
+        const fileTabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+        await act(async () => { await readActiveFileViewActionOwner()?.set({ blame: false }); });
+        await vi.waitFor(() => expect(readActiveFileViewActionOwner()?.blame).toBe(false));
+        await screen.pressByTestIdAsync('session-cockpit-tab-chat');
+        await settle();
+        await openFiles();
+        await openWithBlame('reopen in the retained tab');
+        expect(workspace.state.groups[workspace.state.focusedGroupId].activeTabId).toBe(fileTabId);
+        return;
+    }
 
     if (entry !== 'clean') {
         await screen.pressByTestIdAsync(fileRowTestId);

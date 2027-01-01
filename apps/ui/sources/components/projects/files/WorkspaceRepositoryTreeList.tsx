@@ -593,7 +593,7 @@ export const WorkspaceRepositoryTreeList = React.memo(function WorkspaceReposito
         const reviewedEntry = repositoryPath === null ? undefined : rowState.review.entries.get(repositoryPath);
         const renderActions = rowState.renderRowActions;
         const rowActions = renderActions && (node.type === 'file' || node.type === 'directory')
-            ? (control: FilesystemBrowserRowActionsControl) => renderActions(node, control)
+            ? (control: FilesystemBrowserRowActionsControl) => rowRenderStateRef.current.renderRowActions?.(node, control)
             : null;
         const changeToneColor = badge
             ? resolveScmChangeToneColor(resolveScmChangeToneForCode(badge.kindLetter), rowState.theme)

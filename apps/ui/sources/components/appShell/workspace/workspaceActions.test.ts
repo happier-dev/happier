@@ -134,7 +134,7 @@ describe('workspace Action intent adapter', () => {
         expect(execute('workspace.tabs.open', { file: { target: { kind: 'session', sessionId: 'session-a', serverId: 'home-a' }, path: 'src/a.ts', anchor, view: 'changes', blame: true }, mode: 'preview' })).toEqual({ ok: true });
         const current = state.tabs[state.groups[state.focusedGroupId].activeTabId];
         expect(current.target.kind).toBe('session');
-        expect(parseSessionPaneUrlState(current.target.params)?.details).toEqual({ kind: 'file', path: 'src/a.ts', anchor, view: 'changes', blame: true, openAs: 'preview' });
+        expect(parseSessionPaneUrlState(current.target.params)?.details).toEqual({ kind: 'file', path: 'src/a.ts', anchor, view: 'changes', blame: true, blameRequest: expect.any(String), openAs: 'preview' });
         expect(execute('workspace.tabs.open', { file: { target: { kind: 'project', workspaceRefId: 'workspace-a', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, path: 'src/a.ts', anchor, view: 'view', viewer: 'text' }, mode: 'preview' })).toEqual({ ok: true });
         const project = state.tabs[state.groups[state.focusedGroupId].activeTabId];
         expect(project.target.kind).toBe('project');

@@ -1,5 +1,6 @@
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRepositoryTreeBrowserState } from '@/hooks/workspaces/files/repositoryTreeBrowserState';
+import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { useQuickOpenFilesLauncher } from '@/components/workspaces/files/useQuickOpenEmptyState';
 import * as React from 'react';
 import { Platform, View, type ScrollViewProps } from 'react-native';
@@ -9,7 +10,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { RepositoryTreeToolbar } from '@/components/workspaces/files/repositoryTree/RepositoryTreeToolbar';
 import { RepositoryTreeCreateMenu, type RepositoryTreeCreateMenuItemId } from '@/components/workspaces/files/repositoryTree/RepositoryTreeCreateMenu';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
-import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
+import { selectScmChangedFiles, selectScmDeletedPaths } from '@/scm/scmStatusFiles';
 import { SearchResultsList } from '@/components/workspaces/files/repositoryTree/SearchResultsList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -231,6 +232,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         && (workspaceScope.workspace || machineRpcTargetAvailable) ? workspaceScope : null);
     const effectiveScmSnapshot = props.scmSnapshot !== undefined ? props.scmSnapshot : workspaceScmController.snapshot ?? null;
     const repositoryRoot = effectiveScmSnapshot?.repo.rootPath ?? null;
+    const readBlame = effectiveScmSnapshot?.capabilities?.readBlame === true;
+    const deletedPaths = readBlame && effectiveScmSnapshot ? selectScmDeletedPaths(effectiveScmSnapshot) : null;
+    const { open: openWorkspaceFile, canOpen: canOpenWorkspaceFile } = useWorkspaceFileOpener();
     const pathMapping = React.useMemo(() => createRepositoryTreePathMapping(workspaceScope.rootPath, repositoryRoot),
         [workspaceScope.rootPath, repositoryRoot]);
     const fileNavigation = props.repositoryFileNavigation;
@@ -750,6 +754,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         const actionPath = workspacePath ?? pathMapping.toWorkspaceActionPath(node.path);
         const repositoryFile = nodeKind === 'file' && workspacePath === null ? repositoryFileNavigation?.resolve(node.path) : undefined;
         const repositoryHref = repositoryFile ? buildWorkspaceFileLink(repositoryFile) : null;
+        const blameTarget = nodeKind === 'file' && canOpenWorkspaceFile && readBlame && repositoryPath !== null
+            && !deletedPaths?.has(repositoryPath) ? repositoryFile?.target ?? rowShareTarget.linkTarget : null;
+        const blamePath = repositoryFile?.path ?? workspacePath;
         const absoluteRoot = workspacePath === null && actionPath !== null ? repositoryRoot ?? undefined : undefined;
         const fileMenuContext = nodeKind === 'file' && repositoryPath !== null
             ? props.buildFileMenuContext?.(repositoryPath)
@@ -770,6 +777,15 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     ...(nodeKind === 'file' ? {
                         ...fileMenuContext,
                         machineReachable: machineRpcTargetAvailable,
+                        readBlame,
+                        openWithBlame: blameTarget && blamePath !== null ? async () => {
+                            await openWorkspaceFile({ ...blameTarget, path: blamePath }, {
+                                blame: true,
+                                rootPath: repositoryFile?.rootPath,
+                                view: repositoryFile?.view,
+                                changesScope: repositoryFile?.changesScope,
+                            });
+                        } : undefined,
                         open: repositoryFile && repositoryFileNavigation ? () => repositoryFileNavigation.open(repositoryFile, 'preview')
                             : workspacePath === null ? undefined : fileMenuContext?.open ?? (() => handleTreeOpenFile(workspacePath)),
                     } : openFolderAsGallery && workspacePath !== null ? { openAsGallery: () => openFolderAsGallery(workspacePath) } : undefined),
@@ -792,8 +808,9 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 control={control}
             />
         );
-    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery, pathMapping, props.buildFileMenuContext, props.fileHref,
-        repositoryFileNavigation, repositoryRoot, rowActions, rowShareTarget, showChangedOnly, transferActionsAvailable, uploadInto, workspaceScope.rootPath]);
+    }, [allowCreateActions, canOpenWorkspaceFile, createFolder, deletedPaths, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery,
+        openWorkspaceFile, pathMapping, props.buildFileMenuContext, props.fileHref, readBlame, repositoryFileNavigation, repositoryRoot, rowActions,
+        rowShareTarget, showChangedOnly, transferActionsAvailable, uploadInto, workspaceScope.rootPath]);
 
     // This pane has no header of its own, so its + menu ends the toolbar (the session pane's header carries it).
     // Only a real name goes into "Couldn't list files on {machine}": a Machine still loading has a placeholder title,
