@@ -37,7 +37,7 @@ export function readActionSurfaceFindings(): string[] {
         && (id === READ_CHANNEL_ANSWER_ROUTE_ACTION_ID || id === SEND_CHANNEL_ANSWER_ACTION_ID);
       if (usesCallingAgentSession) {
         if (!agent || surfaces.length !== 1) findings.push(`${action} must be Agent-only`);
-      } else if ((ui || agent) && !surfaces.includes('plugin')) {
+      } else if (personOnly !== true && (ui || agent) && !surfaces.includes('plugin')) {
         findings.push(`${action} lacks plugin access`);
       }
       if (personOnly === true && (!ui || agent)) findings.push(`${action} has a conflicting person-only declaration`);
