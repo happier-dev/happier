@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol';
+import type { StoredCredentials } from '../../../../apps/cli/src/persistence';
 
 import { encryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { enqueuePendingQueueV2 } from './pendingQueueV2';
@@ -9,6 +10,7 @@ import { fetchSessionV2 } from './sessions';
 export async function sendUserMessage(params: Readonly<{
   fixture: Readonly<{ serverBaseUrl: string; auth: Readonly<{ token: string }>; accountSecret: Uint8Array }>;
   sessionId: string;
+  credentials?: StoredCredentials;
   text: string;
   localId?: string;
   requestedAction?: PendingRequestedActionV1;
@@ -16,7 +18,7 @@ export async function sendUserMessage(params: Readonly<{
   const { fixture, sessionId } = params;
   const { crypto } = await openSessionForRead({
     rawSession: await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId), accountEncryptionMode: 'e2ee',
-    credentials: { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
+    credentials: params.credentials ?? { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
   });
   if (crypto?.mode !== 'e2ee') throw new Error('Expected an open encrypted Session');
   const localId = params.localId ?? randomUUID();

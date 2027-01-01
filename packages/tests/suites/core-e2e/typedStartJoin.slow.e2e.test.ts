@@ -69,7 +69,7 @@ import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerCli
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { replaceTestDaemonWithoutStoppingSessions, stopDaemonFromHomeDir, waitForDaemonState } from '../../src/testkit/daemon/daemon';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import {
+import { type FakeClaudeInvocation, type FakeClaudeLogEvent,
   createIsolatedFakeClaudeControlShim,
   fakeClaudeEchoResponseText,
   readFakeClaudeLogEvents,
@@ -323,7 +323,7 @@ async function nativeInputs(agent: Agent, text: string) {
 
 async function standInInputs(agent: Agent, text: string, previousPid?: number) {
   const events = await readFakeClaudeLogEvents(agent.logPath);
-  const runners = events.filter(event =>
+  const runners = events.filter((event): event is FakeClaudeInvocation & FakeClaudeLogEvent =>
     event.type === 'invocation' && event.mode === 'local' && (previousPid === undefined || event.pid !== previousPid));
   expect(await nativeInputs(agent, text)).toHaveLength(1);
   expect(runners).toHaveLength(1);
@@ -543,7 +543,7 @@ describe.runIf(process.platform === 'linux')('a typed Agent joins its Home from 
       throw new Error('The test Account purpose row could not be opened');
     }
     const { connectedAccountPurposeBindingsV1 } = writeConnectedAccountPurposeDefault({
-      purposeBindings: opened?.record.value,
+      purposeBindings: opened?.status === 'opened' && opened.record.key === 'purposes' ? opened.record.value : undefined,
       purpose: { consumer: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude, purpose: source.purpose },
       target: { kind: 'account', account },
     });
