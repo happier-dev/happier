@@ -1072,6 +1072,22 @@ describe('managed workflow Run presentation', () => {
         // The step's output says the same.
         expect(describeKnownWorkflowRunFailure(code, message)?.message).toBe(sentence);
     });
+    it('says that the Pool of a stopped step has no account to use, and keeps the words of an account that can\'t be lent', () => {
+        const read = (code: string, label?: string) => {
+            const message = describeWorkflowStepSignInRefusalV1({ code, label });
+            const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+            const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+                invocationPath: { blockId: 'a', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id, reason: { code, message } });
+            const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+            return formatWorkflowRunFailureCauseLine({ invocationId: invocation.id, invocationLifecycle: invocation.lifecycle,
+                step: { name: 'Draft', ordinal: '1' }, recovery });
+        };
+        const words = t('session.startFailure.poolWithoutAccount', { pool: 'Night shift' });
+        expect(words).toContain('Night shift');
+        expect(read('no_eligible_member', 'Night shift')).toBe(words);
+        expect(read('connected_account_not_lendable')).toBe(t('session.startFailure.cause.connected_account_not_lendable'));
+    });
     it.each(['provider_connection_not_found', 'provider_connection_disabled', 'provider_not_enabled_on_machine', 'provider_secret_unavailable', 'placement_cannot_use_provider',
     ])('names the Provider connection that stopped a step and says why (%s)', (code) => {
         const message = describeWorkflowStepProviderRefusalV1({ code, label: 'My connection' });

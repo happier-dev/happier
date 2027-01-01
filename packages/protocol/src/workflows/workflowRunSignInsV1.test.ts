@@ -7,7 +7,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { readArmedWorkflowSignInNeedsV1, readWorkflowRunLaunchSelectionsV1, readWorkflowRunSignInNeedsV1, readWorkflowStartContentProbesV1 } from './workflowRunLaunchProfilesV1.js';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readWorkflowLentBrokeredModelsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { describeWorkflowStepSignInRefusalV1, readWorkflowStepRefusedNameV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readWorkflowLentBrokeredModelsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, readWorkflowStepAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { BrokeredWorkflowTeamModelSelectionV1Schema } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
@@ -432,20 +432,25 @@ it('lends for a Pool the account it uses when the Run starts, once, and keeps to
   const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
   const choices = [work.pool, work.pool, { ...work.pool, groupId: 'empty' }, work.connected].map(binding => ConnectedServiceBindingsV2Schema.parse(bindings(binding)));
   const [pool, , empty] = choices;
-  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? { kind: 'personal' as const, accountId: 'spare' } : null);
-  const { personal: pools } = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
+  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? { kind: 'personal' as const, accountId: 'spare' }
+    : { kind: 'empty' as const, poolName: 'Night shift' });
+  const { personal: pools, empty: emptyPools } = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
   expect(readPoolAccount.mock.calls).toEqual([[{ service, groupId: 'pool' }], [{ service, groupId: 'empty' }]]);
   expect(pools).toEqual([{ service, groupId: 'pool', accountId: 'spare' }]);
   expect(listWorkflowRunLentAccountsV1(choices, pools)).toEqual([{ service, accountId: 'spare' }, { service, accountId: 'work' }]);
   const content = { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } };
-  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, pools, accounts: [{ account: { service, accountId: 'spare' }, content }] });
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, pools: [...pools, ...emptyPools], accounts: [{ account: { service, accountId: 'spare' }, content }] });
   expect(replaceWorkflowRunPoolsV1(pool!, signIns.pools)).toEqual(bindings({ ...work.connected, profileId: 'spare' }));
   const lent = selectWorkflowStepSignInGrantsV1(signIns, pool);
   if (!lent.ok) throw new Error(lent.code);
   expect(lent.selected.map(({ credential }) => credential)).toEqual([{ kind: 'connectedService', service, accountId: 'spare' }]);
   expect(readBackgroundRunSignInRefusalV1({ connectedServices: bindings(work.pool) }, signIns)).toBeNull();
-  // A Pool without an account to use stops its own step only.
-  expect(selectWorkflowStepSignInGrantsV1(signIns, empty)).toEqual({ ok: false, code: 'connected_account_not_lendable' });
+  // A Pool without an account to use stops its own step only, by its name.
+  const refused = selectWorkflowStepSignInGrantsV1(signIns, empty);
+  expect(refused).toEqual({ ok: false, code: 'no_eligible_member', label: 'Night shift' });
+  if (!refused.ok) expect(readWorkflowStepRefusedNameV1(describeWorkflowStepSignInRefusalV1(refused))).toBe('Night shift');
+  // One that isn't there keeps the reason of an account that can't come along.
+  expect(selectWorkflowStepSignInGrantsV1({ ...signIns, pools }, empty)).toEqual({ ok: false, code: 'connected_account_not_lendable' });
 });
 
 it('gives a step its account, or the reason that account could not be lent', async () => {

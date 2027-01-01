@@ -39,7 +39,8 @@ it('names the empty Pool the computer refused in both views of the failed Run', 
     await useLanguage('en');
     const error = ExecutionRunErrorSchema.parse({ code: 'no_eligible_member', poolName: 'A name from an older computer',
         inputDispatch: 'not_attempted' });
-    const copy = `Review pool · ${t('multiProviderPools.missingGroup')}`;
+    const copy = t('session.startFailure.poolWithoutAccount', { pool: 'Review pool' });
+    expect(copy).toContain('Review pool');
     expect(presentExecutionRunFailure(error, undefined, 'Review pool')?.message).toBe(copy);
     expect(presentExecutionRunFailureSummary(error, undefined, 'Review pool')?.summary).toBe(copy);
     const fallback = t('connectedServices.diagnostics.body.no_eligible_group_member');

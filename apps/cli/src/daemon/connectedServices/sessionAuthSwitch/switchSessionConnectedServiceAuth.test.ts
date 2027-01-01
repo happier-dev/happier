@@ -583,8 +583,10 @@ describe('switchSessionConnectedServiceAuth', () => {
       } });
       const deferred = Promise.withResolvers<void>();
       const superseded = Promise.withResolvers<void>();
+      const announced: unknown[] = [];
       const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false, emitSessionEvent: (_, event) => {
         if (typeof event !== 'object' || event === null || !('type' in event)) return;
+        if ('serviceId' in event) announced.push(event);
         if (event.type === 'connected_service_account_switch_deferred') deferred.resolve();
         if (event.type === 'connected_service_account_switch_deferral_superseded') superseded.resolve();
       } });
@@ -628,6 +630,7 @@ describe('switchSessionConnectedServiceAuth', () => {
         }
         expect(activeAccount).toBe('original');
         expect(writes).toEqual([]);
+        expect(announced).toMatchObject(profiles.map(toProfileId => ({ serviceId, groupId: null, toProfileId })));
 
         releaseAnswer.resolve();
         expect(await answer).toBe('original');

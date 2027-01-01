@@ -503,6 +503,7 @@ describe('start values for another person\'s Machine', () => {
   });
 
   it.each([
+    { road: 'picked', active: 'missing' }, { road: 'default', active: 'missing' },
     { road: 'picked', active: 'personal' }, { road: 'default', active: 'personal' },
     { road: 'picked', active: 'shared' }, { road: 'default', active: 'shared' },
     { road: 'picked', active: 'empty' }, { road: 'default', active: 'empty' },
@@ -518,7 +519,8 @@ describe('start values for another person\'s Machine', () => {
     const spawnInput = { agentTarget: target, ...(road === 'picked' ? { connectedServices } : {}) };
     const { reads } = prepare({ spawnInput, signInDefault: connectedServices });
     const readPoolMember = async () => active === 'personal' ? { kind: 'personal' as const, accountId: 'own-account' }
-      : active === 'shared' ? { kind: 'shared' as const, teamCredential } : null;
+      : active === 'shared' ? { kind: 'shared' as const, teamCredential, poolName: 'Night shift' }
+      : active === 'empty' ? { kind: 'empty' as const, poolName: 'Night shift' } : null;
     const resolvePoolTeamModel = async (choice: typeof teamCredential) => {
       expect(choice).toEqual(teamCredential);
       return { v: 2 as const, updatedAt: 0, ref };
@@ -532,6 +534,8 @@ describe('start values for another person\'s Machine', () => {
     } else if (active === 'personal') {
       expect(result).toMatchObject({ ok: true, connectedServices: { v: 2, bindingsByServiceId: {
         [serviceId]: { source: 'connected', selection: 'profile', profileId: 'own-account' } } } });
+    } else if (active === 'empty') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'no_eligible_member', details: { serviceId, poolName: 'Night shift' } });
     } else {
       expect(result).toMatchObject({ ok: false, errorCode: 'connected_account_not_lendable' });
     }

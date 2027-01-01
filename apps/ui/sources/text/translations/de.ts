@@ -10506,6 +10506,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           inputStopped: "Nicht gesendet: Der Durchgang wurde gestoppt",
         },
         startFailure: {
+          poolWithoutAccount: ({ pool }: { pool: string }) =>
+            `Im Pool „${pool}“ gibt es kein Konto, das verwendet werden kann. Füge dort ein Konto hinzu oder verbinde eines neu und versuche es dann erneut.`,
           sharedPoolNotLendable: ({ pool }: { pool: string }) =>
             `Der Pool „${pool}“ nutzt ein Konto, das jemand mit dir teilt und das für diesen Start nicht verwendet werden kann. Wähle eines deiner eigenen Konten.`,
           mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

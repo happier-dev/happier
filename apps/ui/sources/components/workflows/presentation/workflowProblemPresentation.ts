@@ -63,7 +63,7 @@ import { ReviewReviewerOutcomeV1Schema } from '@happier-dev/protocol/reviews/rev
 import { readAcpDefinitionDisplayIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentPoolWithoutAccount, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionApprovalDeclinedErrorCode, isActionExecuteFailure, isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -914,6 +914,8 @@ export function describeWorkflowStepSignInRefusal(code: string, recordedMessage:
     if (code === 'connected_account_own_machine_required') return presentSessionStartupFailureCause(code);
     const name = readWorkflowStepRefusedNameV1(recordedMessage);
     if (name === null) return null;
+    const poolWithoutAccount = presentPoolWithoutAccount(code, name);
+    if (poolWithoutAccount) return poolWithoutAccount;
     if (code === 'hosted_worker_use_not_allowed') return t('workflows.problem.scheduledSignInNotAllowed', { name });
     const cause = code === 'placement_cannot_use_provider' ? describeWorkflowOperationProblem(code).message : presentSessionStartupFailureCause(code);
     return cause ? `${name}: ${cause}` : recordedMessage ?? null;

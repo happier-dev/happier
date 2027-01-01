@@ -2,8 +2,8 @@ import { readSessionWorkCapacityV1, SessionWorkCapacityLimitV1Schema } from '../
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema } from '../../providers/selection/v1.js';
-import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
-import { createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolveSharedPoolStartModelV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
+import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
+import { createPoolWithoutAccountRefusalV1, createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolveSharedPoolStartModelV1, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { AdmittedSessionBirthSettingsV1Schema, type SessionStartSettingsV1 } from './sessionStartProvenanceV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -961,7 +961,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** This person's default accounts for the Agent, which that Machine can't read. */
   readAgentSignInDefault(agentTarget: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud'): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
-  readPoolMember(pool: QualifiedConnectedAccountGroupRef): Promise<ActiveConnectedAccountPoolMemberV4 | null>;
+  readPoolMember(pool: QualifiedConnectedAccountGroupRef): Promise<ConnectedAccountPoolStartMemberV4 | null>;
   resolvePoolTeamModel?(teamCredential: Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'],
     target: AgentExecutionTargetV1, modelId?: string): Promise<SessionModelSelectionV2 | ActionExecuteFailure>;
   /** One Skill of this person's own library as it is stored. */
@@ -1097,6 +1097,10 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     const service = parseQualifiedPluginContributionKey(serviceId);
     const member = service && await input.readPoolMember({ service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId });
     if (!member) return refuse('connected_account_not_lendable', 'The selected Pool has no account to use now.', { serviceId });
+    if (member.kind === 'empty') {
+      const failure = createPoolWithoutAccountRefusalV1(member.poolName);
+      return refuse(failure.errorCode, failure.error, { serviceId, poolName: member.poolName });
+    }
     const bindingsByServiceId = { ...(connectedServices ?? spawnInput.connectedServices!).bindingsByServiceId };
     if (member.kind === 'personal') {
       bindingsByServiceId[serviceId] = { source: 'connected', selection: 'profile', profileId: member.accountId };

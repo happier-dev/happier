@@ -715,10 +715,22 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         return { ...bindings, [serviceId]: profileId === null
             ? { source: 'native' } : { source: 'connected', selection: 'profile', profileId } };
     }, [guestSelectionRefusal, params.agentId, params.sessionMetadata]);
+    // An account chosen during an answer waits for its end. The newest switch event says whether one still waits, also when
+    // the choice was made elsewhere.
+    const newestSwitchEvent = params.intentionalRestartSourceEvents?.at(-1)?.event;
+    const chosenBindingsByServiceId = React.useMemo<typeof metadataBindingsByServiceId>(() => {
+        if (newestSwitchEvent?.type !== 'connected-service-account-switch-deferral'
+            && newestSwitchEvent?.type !== 'connected-service-account-switch-deferral-superseded') return metadataBindingsByServiceId;
+        const { serviceId, groupId, toProfileId } = newestSwitchEvent;
+        if (!serviceId) return metadataBindingsByServiceId;
+        return { ...metadataBindingsByServiceId, [serviceId]: groupId
+            ? { source: 'connected', selection: 'group', groupId, ...(toProfileId ? { profileId: toProfileId } : {}) }
+            : toProfileId ? { source: 'connected', selection: 'profile', profileId: toProfileId } : { source: 'native' } };
+    }, [metadataBindingsByServiceId, newestSwitchEvent]);
     const unavailableNativeSignInServiceIds = React.useMemo(() => resolveUnavailableNativeSignInServiceIds(
         params.guestAccountPicker ? undefined : params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId,
     ), [params.guestAccountPicker, params.connectedToNativeSwitchUnsupported, metadataBindingsByServiceId]);
-    const [optimisticBindingsByServiceId, setOptimisticBindingsByServiceId] = React.useState(metadataBindingsByServiceId);
+    const [optimisticBindingsByServiceId, setOptimisticBindingsByServiceId] = React.useState(chosenBindingsByServiceId);
     const guestRouting = React.useMemo(() => {
         if (!params.guestAccountPicker) return undefined;
         const agentId = params.agentId;
@@ -732,17 +744,17 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                 .map(row => route({ source: 'connected', selection: 'profile', profileId: row.profileId }))];
         });
     }, [params.guestAccountPicker, params.agentId, profileOptionsByServiceId, supportedConnectedServiceIds]);
-    const lastMetadataSelectionRef = React.useRef({ bindings: metadataBindingsByServiceId, refusal: guestSelectionRefusal });
+    const lastChosenSelectionRef = React.useRef({ bindings: chosenBindingsByServiceId, refusal: guestSelectionRefusal });
     React.useEffect(() => {
-        const previous = lastMetadataSelectionRef.current;
-        if (previous.refusal === guestSelectionRefusal && areBindingsEqual(previous.bindings, metadataBindingsByServiceId)) return;
-        lastMetadataSelectionRef.current = { bindings: metadataBindingsByServiceId, refusal: guestSelectionRefusal };
+        const previous = lastChosenSelectionRef.current;
+        if (previous.refusal === guestSelectionRefusal && areBindingsEqual(previous.bindings, chosenBindingsByServiceId)) return;
+        lastChosenSelectionRef.current = { bindings: chosenBindingsByServiceId, refusal: guestSelectionRefusal };
         setOptimisticBindingsByServiceId((previousBindings) => (
-            areBindingsEqual(previousBindings, metadataBindingsByServiceId)
+            areBindingsEqual(previousBindings, chosenBindingsByServiceId)
                 ? previousBindings
-                : metadataBindingsByServiceId
+                : chosenBindingsByServiceId
         ));
-    }, [guestSelectionRefusal, metadataBindingsByServiceId]);
+    }, [guestSelectionRefusal, chosenBindingsByServiceId]);
 
     const openConnectSheet = React.useCallback((serviceId: string, accountId?: string | null) => {
         const service = parseQualifiedPluginContributionKey(serviceId) ?? undefined;
@@ -1373,12 +1385,15 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
 
         const routeNative = readAccountSource(label, supportedConnectedServiceIds, ownSignInLabel, resolveServiceTitle);
         const { authSource } = routeNative;
+        const accountChanged = supportedConnectedServiceIds.some((serviceId) => !areServiceBindingsEqual(
+            optimisticBindingsByServiceId[serviceId], metadataBindingsByServiceId[serviceId]));
+        const chipNative = { ...routeNative, accountChanged: accountChanged && params.sessionActive === true };
         // "Runs through …", or "Next via …" while a route or model change is armed for the next message (D15).
         const routeChip = routePresentation
-            ? presentSessionRouteChip(routePresentation, routeNative)
+            ? presentSessionRouteChip(routePresentation, chipNative)
             : null;
         const routeSource = routePresentation
-            ? presentSessionRouteSource(routePresentation, routeNative)
+            ? presentSessionRouteSource(routePresentation, chipNative)
             : null;
         const armedSource = routePresentation
             ? presentArmedSessionRouteSource(routePresentation, routeNative)
@@ -1390,8 +1405,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             ...(routeSource && routeSource.kind !== 'armed' ? { fieldValue: automatic ?? routeSource.source } : {}),
             pending: routePresentation?.pending != null || pendingRestart !== null || partialApplicationNotice !== null
                 || actionableState !== null || providerSessionDiagnosticActionState !== null || label.warningCodes.length > 0
-                || supportedConnectedServiceIds.some((serviceId) => !areServiceBindingsEqual(
-                    optimisticBindingsByServiceId[serviceId], metadataBindingsByServiceId[serviceId])),
+                || accountChanged,
             connectedCount: label.connectedCount,
             authSource,
             popoverContent: (args: AgentInputContentPopoverRenderArgs) => popoverContent(
@@ -1436,6 +1450,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         routePresentation,
         params.agentId,
         params.agentTitle,
+        params.sessionActive,
         supportedConnectedServiceIds,
     ]);
 
@@ -1467,13 +1482,13 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         if (failed || recovered || pendingRestart.timedOut) {
             setPendingRestart(null);
             setManualRestartSignal(null);
-            setOptimisticBindingsByServiceId(metadataBindingsByServiceId);
+            setOptimisticBindingsByServiceId(chosenBindingsByServiceId);
             setRestartRetryState({
                 attemptId: pendingRestart.attemptId,
                 expectedBindingsByServiceId: pendingRestart.expectedBindingsByServiceId,
             });
         }
-    }, [manualRestartSignal, metadataBindingsByServiceId, params.sessionActive, pendingRestart, restartState]);
+    }, [chosenBindingsByServiceId, manualRestartSignal, metadataBindingsByServiceId, params.sessionActive, pendingRestart, restartState]);
 
     React.useEffect(() => {
         if (!restartRetryState) return;

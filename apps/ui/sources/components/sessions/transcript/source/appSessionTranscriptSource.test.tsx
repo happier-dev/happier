@@ -669,6 +669,13 @@ describe('app transcript source', () => {
                 messageIdsOldestFirst: [first.id, switchEvent.id, failedAttempt.id], messagesById: { first, switch: switchEvent, 'failed-attempt': failedAttempt },
             } } }); });
             expect(hook.getCurrent()).toEqual([{ event: switchEvent.event, createdAtMs: 2 }, { event: failedAttempt.event, createdAtMs: 3 }]);
+            const waiting = { id: 'waiting', kind: 'agent-event', localId: null, createdAt: 4, event: { type: 'connected-service-account-switch-deferral',
+                policy: 'defer_until_turn_boundary', serviceId: 'happier.agent.claude/anthropic', groupId: null, toProfileId: 'mine' } } satisfies Message;
+            await act(async () => { storage.setState({ sessionMessages: { [session.id]: { ...initial, messagesVersion: 3,
+                messageIdsOldestFirst: [first.id, switchEvent.id, failedAttempt.id, waiting.id],
+                messagesById: { first, switch: switchEvent, 'failed-attempt': failedAttempt, waiting },
+            } } }); });
+            expect(hook.getCurrent().at(-1)).toEqual({ event: waiting.event, createdAtMs: 4 });
             const switchEvidence = hook.getCurrent();
             await act(async () => { storage.setState({ sessionMessages: { [session.id]: { ...initial, messagesVersion: 3, messageIdsOldestFirst: [], messagesById: {}, isLoaded: false } } }); });
             expect(hook.getCurrent()).toBe(switchEvidence);

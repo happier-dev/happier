@@ -10772,6 +10772,8 @@ localTailscale: {
       inputStopped: "未送信：ターンが停止されました",
     },
     startFailure: {
+      poolWithoutAccount: ({ pool }: { pool: string }) =>
+        `プール「${pool}」には使えるアカウントがありません。プールにアカウントを追加するか再接続してから、もう一度お試しください。`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
         `プール「${pool}」は、誰かがあなたと共有しているアカウントを使っています。この起動にはそのアカウントを使えません。自分のアカウントを選んでください。`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

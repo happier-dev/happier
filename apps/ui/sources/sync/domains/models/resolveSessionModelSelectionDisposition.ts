@@ -1,4 +1,5 @@
 import type { Metadata } from '@happier-dev/session-core/state';
+import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
 import { isSessionModelCatalogForAgent, readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -40,6 +41,8 @@ export type SessionModelSelectionDisposition = Readonly<{
     /** Coherent runtime-applied history for presentation; never current runner/context authority. */
     lastAppliedSelection: ProviderBoundModelRef | null;
     lastAppliedRouteSelection: ProviderBoundModelRef | SessionModelRefV2 | null;
+    /** The Agent's own model while the Session's Pool runs it on an account somebody lent: the person chose the Pool, not that account. */
+    poolSuppliedNativeSelection: ProviderBoundModelRef | null;
     selectionTransitionPending: boolean;
     reportedSelection: ProviderBoundModelRef | null;
     reportedSelectionStatus: 'running' | 'last_used' | 'last_reported' | null;
@@ -193,6 +196,15 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     // Before the first answer only the published model says what runs. It settles an equal
     // choice, and stays out of the active and context facts.
     const settledSelection = lastAppliedFact ? lastAppliedSelection : fallbackSelection;
+    // A choice of the Agent's own model that is newer than what the runner published is still a change.
+    const proposedNative = proposedSelectionV2?.ref.source === 'native' ? proposedSelectionV2 : null;
+    const poolSuppliedNativeSelection = lastAppliedFact && appliedTeamModel && proposedNative && sessionModels
+        && proposedNative.ref.agentTargetKey === appliedTeamModel.agentTargetKey
+        && proposedNative.ref.modelId === appliedTeamModel.modelId
+        && proposedNative.updatedAt <= sessionModels.updatedAt
+        && Object.values(readSessionConnectedServiceBindings({ metadata: params.metadata, agentId: params.agentId })?.bindingsByServiceId ?? {})
+            .some(binding => binding.source === 'connected' && binding.selection === 'group')
+        ? lastAppliedSelection : null;
     const selectionTransitionPending = params.sessionActive
         && (
             teamIntent
@@ -200,7 +212,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
                 : proposedConnectedModel
                     ? lastAppliedFact !== null && !areConnectedAccountSessionModelRefsEqual(proposedConnectedModel, appliedConnectedModel)
                     : (
-                        (proposedSelectionV2 !== null && (appliedTeamModel !== null || appliedConnectedModel !== null))
+                        (proposedSelectionV2 !== null && !poolSuppliedNativeSelection && (appliedTeamModel !== null || appliedConnectedModel !== null))
                         || (
                             proposedIntent !== null
                             // Session socket presence precedes native startup/model publication.
@@ -239,6 +251,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         activeRouteSelection,
         lastAppliedSelection,
         lastAppliedRouteSelection,
+        poolSuppliedNativeSelection,
         selectionTransitionPending,
         reportedSelection,
         reportedSelectionStatus,

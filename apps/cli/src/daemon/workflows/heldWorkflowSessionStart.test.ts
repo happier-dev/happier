@@ -2962,7 +2962,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     const material = { type: 'legacy' as const, secret: secrets.guest, contentRoot: deriveAccountContentRootV2(secrets.guest) };
     const contentReads: string[] = [];
-    let activeAccountId = 'original';
+    let activeAccountId: string | null = 'original';
     vi.mocked(axios.get).mockImplementation(async (url, config) => {
       const { pathname, searchParams } = new URL(String(url));
       if (pathname === '/v4/connect/qualified/group') {
@@ -2971,11 +2971,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
         return { status: 200, data: QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
           v: 1, ref, incarnation: `${ref.groupId}-incarnation`, displayName: 'Development subscriptions', policy: { v: 2 },
           activeConnectedAccountId: activeAccountId, generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
-          members: ['original', 'replacement'].map(accountId => ({ v: 1, connectedAccountId: accountId, state: { v: 1 },
+          members: (activeAccountId === null ? [] : ['original', 'replacement']).map(accountId => ({ v: 1, connectedAccountId: accountId, state: { v: 1 },
             priority: 1, enabled: true, createdAt: 1, updatedAt: 1 })),
         } }) };
       }
-      if (pathname === '/v4/connect/qualified/credential') {
+      if (pathname === '/v4/connect/qualified/credential' && activeAccountId !== null) {
         expect(config?.headers?.Authorization).toBe(`Bearer ${token('bob')}`);
         contentReads.push(activeAccountId);
         return { status: 200, data: { ref: { service: anthropic, accountId: activeAccountId }, authenticationModeId: 'api-key',
@@ -2988,7 +2988,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       }
       return get(url, config);
     });
-    return { contentReads, switchAccount: () => { activeAccountId = 'replacement'; } };
+    return { contentReads, switchAccount: () => { activeAccountId = 'replacement'; }, removeAccounts: () => { activeAccountId = null; } };
   }
 
   const personalPoolLender = (credentials: StoredCredentials) => ({
@@ -3014,6 +3014,23 @@ describe('prepareHeldWorkflowSessionStart', () => {
       ]) }]);
       if (kind === 'provider') expect(started.session.restrictedEnvironment).toEqual({ HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' });
       expect(pool.contentReads).toEqual(['original']);
+    });
+  });
+
+  it('stops a guest step for its Pool without an account, by the Pool\'s name', async () => {
+    await withGuestRun('guest', async f => {
+      const pool = servePersonalPools();
+      pool.removeAccounts();
+      const choices = [pickPool('development')];
+      const signIns = await refreshWorkflowPoolSignIns(personalPoolLender(f.guest), { choices, poolModelChoices: [] },
+        { defaultsByAgentTargetKey: {}, accounts: [] }, machineId, false);
+      const lending = bindHeldWorkflowRun(f.guest, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
+      await expect(f.prepare(lending, undefined, choices[0])).rejects.toMatchObject({
+        code: 'no_eligible_member', message: expect.stringContaining('“Development subscriptions”'),
+      });
+      expect(pool.contentReads).toEqual([]);
+      expect(f.births).toHaveLength(0);
+      expect(f.home.grants).toHaveLength(0);
     });
   });
 

@@ -1685,7 +1685,9 @@ composer can name an Account Provider from the Session launch binding confirmed
 current by the requester's binding-status Action. That result supplies presentation
 evidence. Runtime selection and transition decisions continue to use the runner's
 facts. `presentSessionRouteChip` supplies the route label ("Runs through <source>",
-or "Next via <armed source>") when there is a known source or armed choice. A route
+or "Next via <armed source>") when there is a known source or armed choice. An account
+chosen during an answer is "Next via" as well: the daemon's deferral event names it by id
+until the switch settles. A Pool that runs on a lent account keeps the Pool's name. A route
 or model picked while the session runs is armed for
 the next message exactly like an Agent switch (D15): the session's pending model
 selection is the arm, `resolveArmedSubmitPresentation` names it on the send control

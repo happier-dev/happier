@@ -2,7 +2,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { prepareBorrowedBackgroundRunModelV1, type SavedRunPoolSignInV1 } from '@happier-dev/protocol/execution/runs/borrowedPoolModelV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
-import { readActiveConnectedAccountPoolMemberV4, type ActiveConnectedAccountPoolMemberV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readConnectedAccountPoolStartMemberV4, type ActiveConnectedAccountPoolMemberV4, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { mergeTeamCredentialCatalogResourcesV1, selectActivePoolTeamModelV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 import { TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -76,7 +76,7 @@ export function createStartPoolReads(
         return pending;
     }
     async function readPoolMember(group: QualifiedConnectedAccountGroupRef) {
-        return readActiveConnectedAccountPoolMemberV4(await read(group));
+        return readConnectedAccountPoolStartMemberV4(await read(group));
     }
     async function selectBorrowedPoolModel(
         credential: BorrowedPoolTeamCredential,

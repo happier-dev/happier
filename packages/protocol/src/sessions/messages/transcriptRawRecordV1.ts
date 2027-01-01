@@ -779,6 +779,10 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
   z.looseObject({
       type: z.literal('connected-service-account-switch-deferral'),
       policy: z.string(),
+      /** The account the person chose, by id; absent when a Pool moved by itself. */
+      serviceId: z.optional(ConnectedAccountServiceKeyIngressSchema),
+      groupId: z.optional(z.nullable(ConnectedServiceAuthGroupIdSchema)),
+      toProfileId: z.optional(z.nullable(ConnectedServiceProfileIdSchema)),
       awaitingBoundary: z.optional(z.boolean()),
       timeoutMs: z.optional(z.number()),
     }),
@@ -790,6 +794,10 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
   z.looseObject({
       type: z.literal('connected-service-account-switch-deferral-superseded'),
       policy: z.optional(z.string()),
+      /** The account the person chose, by id; absent when a Pool moved by itself. */
+      serviceId: z.optional(ConnectedAccountServiceKeyIngressSchema),
+      groupId: z.optional(z.nullable(ConnectedServiceAuthGroupIdSchema)),
+      toProfileId: z.optional(z.nullable(ConnectedServiceProfileIdSchema)),
     }),
   z.looseObject({
       type: z.literal('agent-state-sharing-degraded'),

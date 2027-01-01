@@ -10557,6 +10557,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       inputStopped: "Não enviada: o turno foi interrompido",
     },
     startFailure: {
+      poolWithoutAccount: ({ pool }: { pool: string }) =>
+        `O grupo “${pool}” não tem nenhuma conta que possa ser usada. Adicione uma conta a ele ou reconecte uma delas e tente novamente.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
         `O grupo “${pool}” usa uma conta que alguém compartilha com você e que não pode ser usada nesta inicialização. Escolha uma de suas próprias contas.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

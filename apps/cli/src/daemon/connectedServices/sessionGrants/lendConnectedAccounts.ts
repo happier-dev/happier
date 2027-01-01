@@ -1,6 +1,6 @@
 import { prepareBorrowedBackgroundRunModelV1 } from '@happier-dev/protocol/execution/runs/borrowedPoolModelV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
-import { readActiveConnectedAccountPoolMemberV4, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readConnectedAccountPoolStartMemberV4, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { prepareCliKeptWorkflowStartContent } from '@/session/creation/restrictedSessionStart';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,7 +14,7 @@ import { type WorkflowOwnAgentPresetCheckV1, prepareKeptOwnAgentsV1, prepareRunO
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { createRestrictedWorkflowUnsealedAccountRefusalV1, lendRunConnectedAccountV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, readRestrictedWorkflowSignInChoicesV1, readWorkflowLentBrokeredModelsV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type LentRunConnectedAccountV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { createPoolWithoutAccountRefusalV1, POOL_WITHOUT_ACCOUNT, createRestrictedWorkflowUnsealedAccountRefusalV1, lendRunConnectedAccountV1, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, readRestrictedWorkflowSignInChoicesV1, readWorkflowLentBrokeredModelsV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type LentRunConnectedAccountV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -173,7 +173,7 @@ function readRequesterPool(
 }
 
 export async function readRequesterPoolMember(lender: Parameters<typeof readRequesterPool>[0], group: QualifiedConnectedAccountGroupRef) {
-  return readActiveConnectedAccountPoolMemberV4(await readRequesterPool(lender, group));
+  return readConnectedAccountPoolStartMemberV4(await readRequesterPool(lender, group));
 }
 
 /** Resolve an explicit Workflow pool before starting a detached Run without a Session. */
@@ -255,6 +255,7 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
   prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>): Promise<WorkflowRunSignInsV1 | undefined> {
   const { signIns } = await readSignIns(lender, readBackgroundRunSignInNeedsV1(input), { kind: 'machine', machineId }, prepared);
   const refusal = readBackgroundRunSignInRefusalV1(input, signIns);
+  if (refusal?.code === POOL_WITHOUT_ACCOUNT && refusal.label) throw createPoolWithoutAccountRefusalV1(refusal.label);
   if (refusal) throw createActionExecuteFailureError({ ok: false, errorCode: refusal.code,
     error: refusal.code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE : refusal.code,
     ...(refusal.label ? { details: { accountName: refusal.label } } : {}), effectAttempted: false });
@@ -303,8 +304,8 @@ export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly
   const { pools, personal } = await readRunPoolSignIns(lender, poolModelChoices, saved.defaultsByAgentTargetKey, choices, machineId, async group => {
     const current = await readRequesterPool(lender, group);
     readGroups.push({ ...group, poolName: current?.displayName ?? group.groupId });
-    const member = readActiveConnectedAccountPoolMemberV4(current);
-    if (!member) {
+    const member = readConnectedAccountPoolStartMemberV4(current);
+    if (!member || member.kind === 'empty') {
       const previous = previousPools.find(pool => 'poolName' in pool && sameQualifiedConnectedAccountGroupRef(group, pool));
       if (previous && 'poolName' in previous) {
         const errorCode = 'connected_service_credential_reconnect_required';

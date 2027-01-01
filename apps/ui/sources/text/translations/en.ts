@@ -11100,6 +11100,8 @@ const enSession = {
     inputStopped: "Not sent: the turn was stopped",
   },
   startFailure: {
+    poolWithoutAccount: ({ pool }: { pool: string }) =>
+      `The pool “${pool}” has no account that can be used. Add or reconnect an account in it, then try again.`,
     sharedPoolNotLendable: ({ pool }: { pool: string }) =>
       `The pool “${pool}” is using an account that somebody shares with you, and this start can't use it. Choose one of your own accounts.`,
     mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

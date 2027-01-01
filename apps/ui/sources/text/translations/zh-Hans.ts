@@ -10150,6 +10150,8 @@ export const zhHans: TranslationStructure = {
       inputStopped: "未发送：当前轮次已停止",
     },
     startFailure: {
+      poolWithoutAccount: ({ pool }: { pool: string }) =>
+        `池“${pool}”中没有可用的账号。请在其中添加或重新连接一个账号，然后重试。`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
         `池“${pool}”正在使用他人与你共享的账号，本次启动无法使用该账号。请选择你自己的账号。`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

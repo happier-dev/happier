@@ -517,6 +517,14 @@ export function readActiveConnectedAccountPoolMemberV4(group: QualifiedConnected
   return shared ? { kind: 'shared', teamCredential: shared.teamCredential, poolName: group.displayName ?? group.ref.groupId } : null;
 }
 
+/** The same for a start, which names a Pool that has no account to use. Null only for a Pool that isn't there. */
+export type ConnectedAccountPoolStartMemberV4 = ActiveConnectedAccountPoolMemberV4 | Readonly<{ kind: 'empty'; poolName: string }>;
+
+export function readConnectedAccountPoolStartMemberV4(group: QualifiedConnectedAccountGroupV4 | null | undefined): ConnectedAccountPoolStartMemberV4 | null {
+  return readActiveConnectedAccountPoolMemberV4(group)
+    ?? (group ? { kind: 'empty', poolName: group.displayName ?? group.ref.groupId } : null);
+}
+
 export type QualifiedConnectedServiceUsageSourceV4 = z.infer<
   typeof QualifiedConnectedServiceUsageSourceV4Schema
 >;

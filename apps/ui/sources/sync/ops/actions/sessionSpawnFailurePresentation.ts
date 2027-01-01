@@ -18,7 +18,7 @@ import { SessionCreationCurrentnessFailureV1Schema, type SessionSpawnLaunchError
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
-import { presentDirectSharedSignInStartupRefusal, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection, presentUnreadableAccountPluginIntent } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentDirectSharedSignInStartupRefusal, presentPoolWithoutAccount, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection, presentUnreadableAccountPluginIntent } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
@@ -249,6 +249,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
 
     const sharedSignIn = presentDirectSharedSignInActionRefusal(result.errorCode, result.failureCause);
     if (sharedSignIn) return sharedSignIn;
+    const poolWithoutAccount = presentPoolWithoutAccount(result.errorCode, isRecord(result.details) ? result.details.poolName : undefined);
+    if (poolWithoutAccount) return poolWithoutAccount;
     if (result.errorCode === CLOUD_SESSION_START_SETTINGS_UNSUPPORTED) return redactBugReportSensitiveText(result.error);
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
     const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) 

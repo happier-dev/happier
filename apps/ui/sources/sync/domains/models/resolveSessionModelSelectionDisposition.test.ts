@@ -102,6 +102,30 @@ describe('resolveSessionModelSelectionDisposition', () => {
         });
     });
 
+    it('keeps a Pool that runs on a lent account as the Agent\'s own route until a newer choice', () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const modelId = 'gpt-5';
+        const selection = { agentTargetKey, providerConnectionId: null, modelId };
+        const runner = { pid: 42, processStartTimeMs: 10 };
+        const read = (chosenAt: number, binding: Record<string, unknown>, chosenModel = modelId) => resolveSessionModelSelectionDisposition({
+            metadata: MetadataSchema.parse({ path: '/workspace', host: 'test',
+                connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': binding } },
+                modelSelectionIntentV2: { v: 2, updatedAt: chosenAt, ref: { source: 'native', agentTargetKey, modelId: chosenModel } },
+                sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 20, currentModelId: modelId, availableModels: [],
+                    activeSelectionV1: { v: 2, source: 'runtime_apply', selection, runner, teamCredentialModel: {
+                        kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'lent', expectedResourceRevision: 0,
+                        deliveryMode: 'brokered', agentTargetKey, modelId } } },
+            }),
+            agentId: 'codex', agentTargetKey, sessionActive: true, currentRunnerProcessIdentity: runner,
+        });
+        const pool = { source: 'connected', selection: 'group', groupId: 'shared' };
+        expect(read(11, pool)).toMatchObject({ selectionTransitionPending: false, poolSuppliedNativeSelection: selection,
+            activeRouteSelection: { source: 'team_resource', resourceId: 'lent' } });
+        for (const changed of [read(30, pool), read(11, pool, 'another-model'), read(11, { source: 'connected', selection: 'profile', profileId: 'mine' })]) {
+            expect(changed).toMatchObject({ selectionTransitionPending: true, poolSuppliedNativeSelection: null });
+        }
+    });
+
     it('takes the source from the choice when the runner on another person\'s Machine can only name the model', () => {
         const selection = { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: 'pc_own', modelId: 'own-model' };
         const read = (currentModelId: string) => resolveSessionModelSelectionDisposition({

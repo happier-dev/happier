@@ -428,6 +428,31 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(superseded[1]?.occurrenceId).not.toBe(waiting?.occurrenceId);
     });
 
+    it('names the account a person chose last as the newest notice while it waits', async () => {
+        const events: { type: string; toProfileId?: string; occurrenceId: string }[] = [];
+        const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false,
+            emitSessionEvent: (_, event) => { events.push(event as (typeof events)[number]); } });
+        const sessionId = 'sess_1';
+        queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+        const choose = (profileId: string, held: boolean) => queue.requestSwitch({
+            sessionId, policy: 'defer_until_turn_boundary', source: 'manual', requestIdentity: profileId, target: target({ profileId }),
+            announcedSwitch: { serviceId: 'openai-codex', groupId: null, toProfileId: profileId },
+            runSwitch: async () => ({ ok: true }),
+            ...(held ? { runnerHold: { receipt: { ok: true }, credentialRevision: profileId, keepOnShutdown: async () => ({ ok: true }),
+                onSettledAfterAcknowledgement: async () => {}, run: () => new Promise(() => {}) } } : {}),
+        }).catch(() => undefined);
+        void choose('first', false);
+        expect(events.at(-1)).toMatchObject({ type: 'connected_service_account_switch_deferred', toProfileId: 'first' });
+        void choose('second', true);
+        expect(events.at(-1)).toMatchObject({ type: 'connected_service_account_switch_deferral_superseded', toProfileId: 'second' });
+        // The computer already holds the runner for this Session; only the account changes.
+        void choose('third', true);
+        expect(events.at(-1)).toMatchObject({ type: 'connected_service_account_switch_deferral_superseded', toProfileId: 'third' });
+        expect(new Set(events.filter(event => event.type.endsWith('superseded')).map(event => event.occurrenceId)).size).toBe(2);
+        await queue.cancelAll('daemon_shutdown');
+        expect(events.at(-1)?.type).toBe('connected_service_account_switch_deferral_completed');
+    });
+
     it('defers quota pre-turn switchUntilIdle and runs before the next forwardable turn when idle is reached', async () => {
         const emitSessionEvent = vi.fn();
         const runSwitch = vi.fn(async () => {});

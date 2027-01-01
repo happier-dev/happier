@@ -1,7 +1,7 @@
 import { createActionExecuteFailureError, isActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
-import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
+import type { ActiveConnectedAccountPoolMemberV4, ConnectedAccountPoolStartMemberV4, QualifiedConnectedAccountGroupRef } from '../../connect/qualifiedConnectedAccountsV4.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { TeamCredentialProviderModelSelectionV1 } from '../../teams/credentials/providerModelSelectionV1.js';
@@ -12,7 +12,7 @@ type BackgroundRunAgent = NonNullable<ReturnType<typeof readBackgroundRunAgentTa
 export type SavedRunPoolSignInV1 = 'defer';
 type BorrowedPoolModelPorts = Readonly<{
     readDefault(target: AgentExecutionTargetV1, serviceIds?: ReadonlySet<string>): Promise<ConnectedServiceBindingsV2 | null | undefined>;
-    readPoolMember(group: QualifiedConnectedAccountGroupRef): Promise<ActiveConnectedAccountPoolMemberV4 | null>;
+    readPoolMember(group: QualifiedConnectedAccountGroupRef): Promise<ConnectedAccountPoolStartMemberV4 | null>;
     selectBorrowedPoolModel(
         credential: Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>['teamCredential'],
         agent: BackgroundRunAgent,

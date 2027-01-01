@@ -2743,6 +2743,11 @@ export async function switchSessionConnectedServiceAuth(
             generation: input.request.expectedGroupGenerationByServiceId?.[serviceId],
           }),
           requestIdentity: randomUUID(),
+          ...(binding.source === 'team_resource' ? {} : { announcedSwitch: {
+            serviceId,
+            groupId: binding.source === 'connected' && binding.selection === 'group' ? binding.groupId : null,
+            toProfileId: binding.source === 'connected' ? binding.profileId ?? null : null,
+          } }),
           signal: turnDeferral.signal,
           runnerHold,
           runSwitch: (signal, acknowledge, admission) => apply(signal, acknowledge, admission, (current) => {

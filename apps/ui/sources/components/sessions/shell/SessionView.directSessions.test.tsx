@@ -1,5 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture, installationKeyPairFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import type { ExternalSessionTakeoverDialogResult } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import 'fake-indexeddb/auto';
@@ -267,6 +268,7 @@ const featureEnabledState = vi.hoisted(() => ({
   'files.reviewComments': false,
   'attachments.uploads': false,
   'sessions.usageLimitRecovery': false,
+  'connectedServices.accountGroups': false,
   'connectedServices.quotas': false,
   'connectedServices.poolQuotaLimitSelection': false,
   'teams.credentialResources': false,
@@ -428,6 +430,7 @@ installSessionShellCommonModuleMocks({
       translate: (key: string, params) => key === 'agentInput.agent.codex' ? 'Codex'
         : key === 'session.modelTransitionFailure.choiceByOwner' ? tLoose(key)
         : key.startsWith('session.usageLimitRecovery.operationErrors.') ? tLoose(key)
+        : key === 'connectedServices.authChip.runsThrough' || key === 'connectedServices.authChip.nextVia' ? `${key} ${String(params?.source)}`
         : key.startsWith('session.pendingMessages.') ? defaults.t(key, params) : key,
     });
   },
@@ -2602,6 +2605,7 @@ describe('SessionView (direct sessions)', () => {
     featureEnabledState['files.reviewComments'] = false;
     featureEnabledState['attachments.uploads'] = false;
     featureEnabledState['sessions.usageLimitRecovery'] = false;
+    featureEnabledState['connectedServices.accountGroups'] = false;
     featureEnabledState['connectedServices.quotas'] = false;
     featureEnabledState['connectedServices.poolQuotaLimitSelection'] = false;
     featureEnabledState['teams.credentialResources'] = false;
@@ -8460,6 +8464,79 @@ describe('SessionView (direct sessions)', () => {
     expect(routeChip?.collapsedContentPopover?.label).toBe((await import('@/text')).t('connectedServices.authChip.runsThrough', {
       source: 'Gateway · Launch',
     }));
+  });
+
+  it('names what pays for the next message of a Session whose Pool runs on a lent account', async () => {
+    featureEnabledState['connectedServices.accountGroups'] = true;
+    connectedAccountProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: { ...readyAgentInventory.projection, agentsById: {
+        ...readyAgentInventory.projection.agentsById,
+        codex: { ...readyAgentInventory.projection.agentsById.codex,
+          connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+        },
+      } },
+    });
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const modelId = 'gpt-5';
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const runtimeState = buildSessionRunnerRuntimeStatus({ sessionId: 's1', machineId: 'machine-1', versionState: 'current' });
+    const runner = { pid: runtimeState.runner.pid!, processStartTimeMs: 2_000 };
+    getSessionRunnerRuntimeStatusSpy.mockResolvedValue({ state: runtimeState, runnerProcessIdentity: runner });
+    storageState.profile = { ...AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{
+      revisionSemantics: 'legacy_unfenced', ref: { service, accountId: 'mine' }, status: 'connected',
+      authenticationModeId: null, configurationReady: true, configurationRevision: null,
+      credentialRevision: null, kind: 'token', expiresAt: null, lastUsedAt: null,
+      providerIdentity: {}, displayName: 'My own key',
+    }] }), connectedAccountGroupsV4: [{
+      v: 1, ref: { service, groupId: 'shared' }, incarnation: 'shared:1', displayName: 'Shared pool',
+      policy: { v: 1, strategy: 'least_limited', autoSwitch: true, quotaLimitSelection: { mode: 'all', providerLimitIds: [] },
+        switchOn: { usageLimit: true, authExpired: true, accountChanged: false, refreshFailure: true } },
+      activeConnectedAccountId: null, generation: 1, runtimeStateRevision: 1, state: { status: 'ready' },
+      createdAt: 0, updatedAt: 0, activeTeamCredentialMemberKey: 'lent',
+      members: [{ v: 1, memberKey: 'lent', teamCredential: { teamId: 'lenders', resourceId: 'lent-key' },
+        priority: 100, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
+    }] };
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = { ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      viewer: createSessionViewerFixture(), metadata: { ...metadata, flavor: 'codex',
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'shared' },
+        } },
+        modelSelectionIntentV2: { v: 2, updatedAt: 10, ref: { source: 'native', agentTargetKey, modelId } },
+        sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 11, currentModelId: modelId, availableModels: [{ id: modelId, name: 'GPT-5' }],
+          activeSelectionV1: { v: 2, source: 'runtime_apply', runner,
+            selection: { agentTargetKey, providerConnectionId: null, modelId },
+            teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'lenders', resourceId: 'lent-key',
+              expectedResourceRevision: 0, deliveryMode: 'brokered', agentTargetKey, modelId } },
+        },
+      } };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const { t } = await import('@/text');
+    const expectChip = (key: 'runsThrough' | 'nextVia', account: string, pending: boolean) => waitForHomeGovernance(() => {
+      const chip = (findAgentInput(screen).props.extraActionChips as readonly AgentInputExtraActionChip[])
+        .find(candidate => candidate.controlId === 'connectedServices');
+      const label = chip?.collapsedContentPopover?.label ?? '';
+      expect(label).toContain(account);
+      expect(label.startsWith(t(`connectedServices.authChip.${key}`, { source: '|' }).split('|')[0]!), label).toBe(true);
+      // Outside a pending change the composer keeps the chip out of its row.
+      expect(chip?.placement?.pending).toBe(pending);
+    });
+    await expectChip('runsThrough', 'Shared pool', false);
+    let seq = 0;
+    const receive = async (content: Readonly<Record<string, unknown>>) => {
+      seq += 1;
+      await act(async () => {
+        storage.getState().applyMessages('s1', [{ id: `switch-${seq}`, localId: null, seq, createdAt: 1_000 + seq,
+          isSidechain: false, role: 'event', content: TranscriptRawAgentEventV1Schema.parse(content) }] as never);
+      });
+    };
+    // The choice was made on another device; this one learns it from the computer's event.
+    await receive({ type: 'connected-service-account-switch-deferral', policy: 'defer_until_turn_boundary', awaitingBoundary: true,
+      serviceId: 'happier.agent.codex/openai-codex', groupId: null, toProfileId: 'mine' });
+    await expectChip('nextVia', 'My own key', true);
+    await receive({ type: 'connected-service-account-switch-deferral-completed', reason: 'switch_cancelled' });
+    await expectChip('runsThrough', 'Shared pool', false);
   });
 
   it.each([

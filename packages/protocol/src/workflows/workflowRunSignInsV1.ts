@@ -1,4 +1,4 @@
-import type { ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
+import type { ConnectedAccountPoolStartMemberV4, ActiveConnectedAccountPoolMemberV4, QualifiedConnectedAccountGroupRef, QualifiedConnectedAccountCredentialSnapshotV4 } from '../connect/qualifiedConnectedAccountsV4.js';
 import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
@@ -151,6 +151,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
         selection: TeamCredentialProviderModelSelectionV1Schema,
       })),
     }),
+    /** No account in this Pool can be used, so a step that names it stops with that reason. */
+    z.strictObject({ ...QualifiedConnectedAccountGroupRefSchema.shape, emptyPoolName: z.string().check(z.minLength(1)) }),
   ]))),
   accounts: z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema),
@@ -368,6 +370,7 @@ export function readPressedWorkflowOwnMachineRefusalV1(signIns: WorkflowRunSignI
 /** Which account a step was stopped for, by its own name. */
 export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
   if (code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE;
+  if (code === POOL_WITHOUT_ACCOUNT && label) return describePoolWithoutAccount(label);
   return label ? `Connected account: ${label}` : code;
 }
 
@@ -393,27 +396,41 @@ type SharedWorkflowRunPoolAccount = Extract<WorkflowRunPoolAccounts[number], { p
 type WorkflowRunPoolSelection = Readonly<{
   personal: PersonalWorkflowRunPoolAccount[];
   shared: Array<QualifiedConnectedAccountGroupRef & Extract<ActiveConnectedAccountPoolMemberV4, { kind: 'shared' }>>;
+  empty: Extract<WorkflowRunPoolAccounts[number], { emptyPoolName: string }>[];
 }>;
 
-/** The active account of every selected Pool, read once. Only Pools without an active account are omitted. */
+/** The active account of every selected Pool, read once, and the Pools without one. Only a Pool that isn't there is omitted. */
 export async function readWorkflowRunPoolAccountsV1(choices: Iterable<ConnectedServiceBindingsV2>,
-  readPoolMember: (pool: QualifiedConnectedAccountGroupRef) => Promise<ActiveConnectedAccountPoolMemberV4 | null>): Promise<WorkflowRunPoolSelection> {
+  readPoolMember: (pool: QualifiedConnectedAccountGroupRef) => Promise<ConnectedAccountPoolStartMemberV4 | null>): Promise<WorkflowRunPoolSelection> {
   const named = new Map([...choices].flatMap(({ bindingsByServiceId }) => Object.entries(bindingsByServiceId).flatMap(([serviceId, binding]) => {
     const service = parseQualifiedPluginContributionKey(serviceId);
     return service && binding.source === 'connected' && binding.selection === 'group' ? [[`${serviceId} ${binding.groupId}`,
       { service: { pluginId: service.pluginId, localId: service.localId }, groupId: binding.groupId }] as const] : [];
   })));
-  const pools: WorkflowRunPoolSelection = { personal: [], shared: [] };
+  const pools: WorkflowRunPoolSelection = { personal: [], shared: [], empty: [] };
   for (const pool of named.values()) {
     const member = await readPoolMember(pool);
     if (member?.kind === 'personal') pools.personal.push({ ...pool, accountId: member.accountId });
     if (member?.kind === 'shared') pools.shared.push({ ...pool, ...member });
+    if (member?.kind === 'empty') pools.empty.push({ ...pool, emptyPoolName: member.poolName });
   }
   return pools;
 }
 
 function describeSharedPoolRunSignInRefusal(poolName: string): string {
   return `The pool “${poolName}” is using an account that somebody shares with you, and this start can't use it. Choose one of your own accounts.`;
+}
+
+/** The reason every start gives for a Pool in which no account can be used. */
+export const POOL_WITHOUT_ACCOUNT = 'no_eligible_member';
+
+function describePoolWithoutAccount(poolName: string): string {
+  return `The pool “${poolName}” has no account that can be used. Add or reconnect an account in it, then try again.`;
+}
+
+export function createPoolWithoutAccountRefusalV1(poolName: string) {
+  return createActionExecuteFailureError({ ok: false, errorCode: POOL_WITHOUT_ACCOUNT, error: describePoolWithoutAccount(poolName),
+    details: { poolName }, effectAttempted: false });
 }
 
 export const CONNECTED_ACCOUNT_NOT_LENDABLE = 'connected_account_not_lendable';
@@ -532,7 +549,7 @@ type WorkflowPoolStepChoice = Pick<WorkflowPoolModelChoiceV1, 'connectedServices
   modelId?: string;
 }>;
 
-function readSharedWorkflowStepPools<T extends QualifiedConnectedAccountGroupRef>(
+function readBoundWorkflowPools<T extends QualifiedConnectedAccountGroupRef>(
   services: WorkflowPoolStepChoice['connectedServices'], pools: readonly T[],
 ): T[] {
   return Object.entries(services?.bindingsByServiceId ?? {}).flatMap(([serviceId, binding]) => {
@@ -556,9 +573,9 @@ export async function resolveWorkflowRunPoolSignInsV1(input: Readonly<{
     agent: Readonly<{ key: string; target: AgentExecutionTargetV1 }>, modelId?: string) =>
       Promise<TeamCredentialProviderModelSelectionV1 | ActionExecuteFailure>;
 }>): Promise<Readonly<{ pools: WorkflowRunPoolAccounts; personal: PersonalWorkflowRunPoolAccount[] }>> {
-  const { personal, shared } = await readWorkflowRunPoolAccountsV1(input.choices, input.readPoolMember);
+  const { personal, shared, empty } = await readWorkflowRunPoolAccountsV1(input.choices, input.readPoolMember);
   const [firstShared] = shared;
-  if (!firstShared) return { pools: personal, personal };
+  if (!firstShared) return { pools: [...personal, ...empty], personal };
   if (!input.poolModelChoices) throw createSharedPoolRunSignInRefusalV1(firstShared.poolName);
   const candidates = shared.map(pool => ({ ...pool, models: [] as SharedWorkflowRunPoolAccount['models'] }));
   for (const choice of input.poolModelChoices) {
@@ -568,7 +585,7 @@ export async function resolveWorkflowRunPoolSignInsV1(input: Readonly<{
     const services = defaults && choice.connectedServices ? { v: 2 as const,
       bindingsByServiceId: { ...defaults.bindingsByServiceId, ...choice.connectedServices.bindingsByServiceId } }
       : choice.connectedServices === undefined ? defaults : choice.connectedServices;
-    const matches = readSharedWorkflowStepPools(services, candidates);
+    const matches = readBoundWorkflowPools(services, candidates);
     const [pool] = matches;
     if (!pool) continue;
     if (matches.length > 1 || hasWorkflowStepProvider(choice)) throw createSharedPoolRunSignInRefusalV1(pool.poolName);
@@ -579,7 +596,7 @@ export async function resolveWorkflowRunPoolSignInsV1(input: Readonly<{
     if (isActionExecuteFailure(selection)) throw createActionExecuteFailureError(selection);
     pool.models.push({ agentTargetKey: key, ...(requestedModelId ? { requestedModelId } : {}), selection });
   }
-  return { pools: [...personal, ...candidates.map(({ service, groupId, poolName, models }) => ({ service, groupId, poolName, models }))], personal };
+  return { pools: [...personal, ...candidates.map(({ service, groupId, poolName, models }) => ({ service, groupId, poolName, models })), ...empty], personal };
 }
 
 export function projectWorkflowStepPoolSignInV1(signIns: Pick<WorkflowRunSignInsV1, 'pools'> | undefined, choice: WorkflowPoolStepChoice):
@@ -588,7 +605,7 @@ export function projectWorkflowStepPoolSignInV1(signIns: Pick<WorkflowRunSignIns
   const { connectedServices, teamCredentialModel, agentTarget } = choice;
   if (!connectedServices) return { ok: true, connectedServices, teamCredentialModel };
   const pools = signIns?.pools?.filter(pool => 'poolName' in pool) ?? [];
-  const matches = readSharedWorkflowStepPools(connectedServices, pools);
+  const matches = readBoundWorkflowPools(connectedServices, pools);
   const [pool] = matches;
   if (!pool) return { ok: true, connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools), teamCredentialModel };
   const requestedModelId = choice.modelRef?.modelId ?? choice.modelId;
@@ -652,8 +669,10 @@ function readChosenAccounts(connectedServices: ConnectedServiceBindingsV2) {
 
 /** The grants of one step's Session, or the reason its account could not be lent. */
 export function selectWorkflowStepSignInGrantsV1(signIns: WorkflowRunSignInsV1 | undefined, connectedServices: ConnectedServiceBindingsV2 | null | undefined):
-  Readonly<{ ok: true; selected: RestrictedSpawnSelectedGrantV1[] }> | Readonly<{ ok: false; code: z.infer<typeof refusalSchema>; label?: string }> {
+  Readonly<{ ok: true; selected: RestrictedSpawnSelectedGrantV1[] }> | Readonly<{ ok: false; code: z.infer<typeof refusalSchema> | typeof POOL_WITHOUT_ACCOUNT; label?: string }> {
   const selected: RestrictedSpawnSelectedGrantV1[] = [];
+  const [empty] = readBoundWorkflowPools(connectedServices, signIns?.pools?.filter(pool => 'emptyPoolName' in pool) ?? []);
+  if (empty) return { ok: false, code: POOL_WITHOUT_ACCOUNT, label: empty.emptyPoolName };
   for (const credential of connectedServices ? readChosenAccounts(replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools)) : []) {
     if (!credential) return { ok: false, code: 'connected_account_not_lendable' };
     const content = signIns?.accounts.find(({ account }) => sameQualifiedConnectedAccountRef(account, credential))?.content;

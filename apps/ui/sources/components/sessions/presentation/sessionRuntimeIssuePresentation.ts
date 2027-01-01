@@ -629,6 +629,13 @@ export function presentSharedPoolSignInRefusal(code: unknown, poolName: unknown)
         : null;
 }
 
+/** Every start says a Pool in which no account can be used in the same words. */
+export function presentPoolWithoutAccount(code: unknown, poolName: unknown): string | null {
+    return code === 'no_eligible_member' && typeof poolName === 'string' && poolName.length > 0
+        ? t('session.startFailure.poolWithoutAccount', { pool: poolName })
+        : null;
+}
+
 function presentUnavailableToolApproval(error: ExecutionRunFailureInput): string | null {
     const tool = error.refusedTool;
     return tool && tool.reasonCode === 'execution_run_interaction_unavailable'
@@ -674,10 +681,6 @@ export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFail
     return refusal ? presentRunTeamCredentialRejection(refusal.reason) : null;
 }
 
-function presentNamedEmptyPool(error: ExecutionRunFailureInput, ownPoolName?: string): string | null {
-    return error.code === 'no_eligible_member' && ownPoolName ? `${ownPoolName} · ${t('multiProviderPools.missingGroup')}` : null;
-}
-
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
  * error code names, else a plain "stopped with an error" with that code, unless the code only says it failed.
@@ -695,7 +698,7 @@ export function presentExecutionRunFailure(
     if (!error) return null;
     const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
     if (workspaceRefusal) return { message: workspaceRefusal, reset: null, recovery: null };
-    const credentialFailure = presentNamedEmptyPool(error, ownPoolName)
+    const credentialFailure = presentPoolWithoutAccount(error.code, ownPoolName)
         ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
     if (credentialFailure) return { message: credentialFailure, reset: null, recovery: null };
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
@@ -750,7 +753,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
     if (error.runtimeIssueV1 && !error.finiteCommandFailure && !error.refusedTool) {
         const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
         if (workspaceRefusal) return { summary: workspaceRefusal, reset: null };
-        const credentialFailure = presentNamedEmptyPool(error, ownPoolName)
+        const credentialFailure = presentPoolWithoutAccount(error.code, ownPoolName)
             ?? presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
         if (credentialFailure) return { summary: credentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });

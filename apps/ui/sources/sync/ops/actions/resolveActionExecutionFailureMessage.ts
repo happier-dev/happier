@@ -64,7 +64,7 @@ import { describeLeveledSettingStartRefusal } from '@/components/settings/levels
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
-import { presentExecutionRunStartupUnavailable, presentModelChangeFailureCause, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSharedPoolSignInRefusal, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentPoolWithoutAccount, presentExecutionRunStartupUnavailable, presentModelChangeFailureCause, presentRunTeamCredentialRejection, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery, presentSharedPoolSignInRefusal, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -378,8 +378,8 @@ export function describeConnectedAccountPoolRefusal(value: unknown): string | nu
     const refusal = asRecord(value);
     const pool = asRecord(refusal?.details)?.poolName;
     if (!refusal || typeof pool !== 'string' || pool.length === 0) return null;
-    const sharedPool = presentSharedPoolSignInRefusal(refusal.errorCode, pool);
-    if (sharedPool) return sharedPool;
+    const poolRefusal = presentSharedPoolSignInRefusal(refusal.errorCode, pool) ?? presentPoolWithoutAccount(refusal.errorCode, pool);
+    if (poolRefusal) return poolRefusal;
     const reason = readFailureFallbackMessage(refusal) ?? presentSessionStartupFailureCause(refusal.errorCode)
         ?? t('common.requestFailed');
     return `“${pool}” · ${reason}`;

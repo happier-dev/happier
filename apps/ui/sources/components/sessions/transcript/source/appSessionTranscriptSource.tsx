@@ -172,7 +172,10 @@ function selectIntentionalRestartEvents(messages: readonly Message[]): readonly 
     if (isEmbedWindowContext()) return events;
     for (const message of messages) {
         if (message.kind === 'agent-event' && (message.event.type === 'connected-service-account-switch'
-            || message.event.type === 'connected-service-account-switch-attempt')) {
+            || message.event.type === 'connected-service-account-switch-attempt'
+            || message.event.type === 'connected-service-account-switch-deferral'
+            || message.event.type === 'connected-service-account-switch-deferral-superseded'
+            || message.event.type === 'connected-service-account-switch-deferral-completed')) {
             events.push({ event: message.event, createdAtMs: message.createdAt });
         }
     }

@@ -10302,6 +10302,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       inputStopped: "Non envoyé : le tour a été arrêté",
     },
     startFailure: {
+      poolWithoutAccount: ({ pool }: { pool: string }) =>
+        `Le groupe « ${pool} » n’a aucun compte utilisable. Ajoutes-y un compte ou reconnectes-en un, puis réessaie.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
         `Le groupe « ${pool} » utilise un compte que quelqu’un partage avec toi. Tu ne peux pas utiliser ce compte pour ce démarrage. Choisis l’un de tes propres comptes.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

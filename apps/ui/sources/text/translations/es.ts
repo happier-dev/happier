@@ -10459,6 +10459,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       inputStopped: "No enviado: se detuvo el turno",
     },
     startFailure: {
+      poolWithoutAccount: ({ pool }: { pool: string }) =>
+        `El grupo «${pool}» no tiene ninguna cuenta que se pueda usar. Añade una cuenta o vuelve a conectar una de las que tiene e inténtalo de nuevo.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
         `El grupo «${pool}» usa una cuenta que alguien comparte contigo y que no se puede usar para este inicio. Elige una de tus propias cuentas.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

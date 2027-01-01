@@ -9779,6 +9779,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           inputStopped: "No s’ha enviat: s’ha aturat el torn",
         },
         startFailure: {
+          poolWithoutAccount: ({ pool }: { pool: string }) =>
+            `El grup «${pool}» no té cap compte que es pugui fer servir. Afegeix-hi un compte o torna a connectar-ne un i torna-ho a provar.`,
           sharedPoolNotLendable: ({ pool }: { pool: string }) =>
             `El grup «${pool}» fa servir un compte que algú comparteix amb tu i que no es pot fer servir per a aquest inici. Tria un dels teus comptes.`,
           mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>

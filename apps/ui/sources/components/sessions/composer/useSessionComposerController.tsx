@@ -6558,14 +6558,16 @@ export function useSessionComposerController({
             const { kind: _kind, ...ref } = requested;
             return { source: 'team_resource' as const, ...ref };
         }, [effectiveModelTransitionActionRequired?.requestedSelection]);
+        const poolSuppliedSelection = modelSelectionDisposition?.poolSuppliedNativeSelection ?? null;
         const sessionAuthRoute = React.useMemo<Parameters<typeof useSessionConnectedServicesAuthSwitch>[0]['route']>(() => ({
                 phase: session.active === true || (!modelSelectionDisposition?.proposedSelectionV2 && !modelSelectionDisposition?.contextSelection)
                     ? 'running' : 'draft',
                 selection: requestedRouteSelection ?? modelSelectionDisposition?.proposedSelectionV2?.ref ?? modelSelectionDisposition?.contextRouteSelection ?? null,
-                appliedSelection: modelSelectionDisposition?.activeRouteSelection ?? null,
+                appliedSelection: (modelSelectionDisposition?.activeRouteSelection && poolSuppliedSelection)
+                    ?? modelSelectionDisposition?.activeRouteSelection ?? null,
                 // Without applied evidence (before the first answer, or after the vendor changed the model)
                 // the published model still says the source; not for a Team or connected choice, which it cannot name.
-                reportedSelection: modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute
+                reportedSelection: poolSuppliedSelection ?? modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute
                     ?? (modelSelectionDisposition?.proposedSelectionV2 && !modelSelectionDisposition.proposedSelection
                         ? null : modelSelectionDisposition?.reportedSelection ?? null),
                 appliedProviderSource: providerLaunchBinding ? {
@@ -6579,7 +6581,7 @@ export function useSessionComposerController({
                     teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
                     sharerLabel: resource.teamId === null ? resourceSharerLabel(resource) : null,
                 })),
-        }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, appliedConnectedAccountBindings, confirmedProviderRoute,
+        }), [session.active, modelSelectionDisposition, poolSuppliedSelection, requestedRouteSelection, providerLaunchBinding, appliedConnectedAccountBindings, confirmedProviderRoute,
             visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
             providerModelProjection.shownData?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
         const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1;

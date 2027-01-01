@@ -170,6 +170,13 @@ export function presentArmedSessionRouteSource(
     return routeSourceLabel(presentation.pending, native.label);
 }
 
+type NativeRouteSource = Readonly<{
+    label: string;
+    authSource: 'native' | 'connected' | 'mixed' | 'unknown';
+    /** `label` is the account chosen while an answer still runs on the one before it. */
+    accountChanged?: boolean;
+}>;
+
 /**
  * The composer chip's words for a route (D6). The native case keeps the incumbent account label,
  * which follows the user's account choice as they make it. An armed change is named as what comes
@@ -179,7 +186,7 @@ export function presentArmedSessionRouteSource(
  */
 export function presentSessionRouteChip(
     presentation: Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }>,
-    native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown' }>,
+    native: NativeRouteSource,
 ): Readonly<{ label: string }> | null {
     const route = presentSessionRouteSource(presentation, native);
     if (route === null) {
@@ -199,11 +206,12 @@ export function presentSessionRouteChip(
  */
 export function presentSessionRouteSource(
     presentation: Readonly<{ applied: SessionRoute; pending: SessionRoute | null; reported?: SessionRoute }>,
-    native: Readonly<{ label: string; authSource: 'native' | 'connected' | 'mixed' | 'unknown' }>,
+    native: NativeRouteSource,
 ): Readonly<{ kind: 'armed' | 'own_sign_in' | 'source'; source: string }> | null {
     const armed = presentArmedSessionRouteSource(presentation, native);
     if (armed) return { kind: 'armed', source: armed };
     const applied = readRunningRoute(presentation);
+    if (native.accountChanged && (presentation.pending ?? applied).kind === 'native') return { kind: 'armed', source: native.label };
     if (applied.kind === 'native' && native.authSource === 'unknown') return null;
     const source = routeSourceLabel(applied, native.label);
     if (!source) return null;

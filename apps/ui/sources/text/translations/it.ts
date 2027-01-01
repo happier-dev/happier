@@ -10693,6 +10693,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       inputStopped: "Non inviato: il turno è stato interrotto",
     },
     startFailure: {
+      poolWithoutAccount: ({ pool }: { pool: string }) =>
+        `Il gruppo «${pool}» non ha alcun account utilizzabile. Aggiungi un account o ricollegane uno, poi riprova.`,
       sharedPoolNotLendable: ({ pool }: { pool: string }) =>
         `Il gruppo «${pool}» usa un account che qualcuno condivide con te e che non può essere usato per questo avvio. Scegli uno dei tuoi account.`,
       mcpStartupTimeout: ({ agent, names }: { agent: string; names: string }) =>
