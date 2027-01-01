@@ -5880,16 +5880,23 @@ const workflowRunCancellationTransaction = {
 
 /** A disconnected Machine has nobody who could do a stopped Run's authored cleanup, or end it on a computer a Preset made. */
 export async function settleStoppedWorkflowRunsOnMachineOffline(machineId: string, presence?: MachineDaemonPresenceSource): Promise<void> {
-    const runs = await db.automationRun.findMany({
+    // Start from the computer's assignments: asked from the Run side, the database reads every Run.
+    const query = {
         where: {
-            assignments: { some: { machineId } },
-            state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
-            OR: [{ workflowHasCleanup: true }, { managedCreationId: { not: null } }],
-            workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+            machineId,
+            run: {
+                state: { notIn: [...AUTOMATION_RUN_TERMINAL_STATES] },
+                OR: [{ workflowHasCleanup: true }, { managedCreationId: { not: null } }],
+                workflowInvocations: { some: { parentRecordId: null, lifecycle: "cancel_requested" } },
+            },
         },
-        select: { id: true, accountId: true, revision: true },
-    });
-    for (const run of runs) {
+        select: { run: { select: { id: true, accountId: true, revision: true } } },
+    } satisfies Prisma.AutomationRunAssignmentFindManyArgs;
+    // SQLite loads the Run separately, so both reads share one view.
+    const assigned = getDbProviderFromEnv(process.env, "postgres") === "sqlite"
+        ? await inReadSnapshot(tx => tx.automationRunAssignment.findMany(query))
+        : await db.automationRunAssignment.findMany({ ...query, relationLoadStrategy: "join" });
+    for (const { run } of assigned) {
         try {
             const lifecyclePoolSelections = presence
                 ? await prepareWorkflowRunLifecyclePoolSelections({ runId: run.id, ...presence }) : undefined;
