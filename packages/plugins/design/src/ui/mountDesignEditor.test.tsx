@@ -3390,7 +3390,7 @@ describe('hosted Design editor mounted observation', () => {
         }
     });
 
-    it('shows Home and Cloud guest reviews and addresses replies and moderation to the same Cloud publication', async () => {
+    it.each(['Home available', 'Home refused'] as const)('shows and addresses Cloud guest reviews with %s', async home => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3404,6 +3404,7 @@ describe('hosted Design editor mounted observation', () => {
         const presentFailure = vi.fn(async () => signInNotice);
         const watchedDiscussionIds: string[] = [];
         let cloudSignedIn = false;
+        const homeRefusal = new PluginError({ code: 'design_content_unavailable' });
         let hidden = false;
         let reply: string | undefined;
         const notices: string[] = [];
@@ -3425,6 +3426,7 @@ describe('hosted Design editor mounted observation', () => {
             }
             if (id === 'artifact.public_link.comments.list') {
                 if (cloud) expect(value).toEqual(cloudComment);
+                else if (cloudSignedIn && home === 'Home refused') throw homeRefusal;
                 return { discussionId: cloud ? 'cloud-discussion' : 'home-discussion', nextBeforeSeq: null, comments: [
                     { id: 'guest-comment', createdAt: 1, hidden: cloud && hidden, author: 'guest',
                         content: content(cloud ? 'Cloud guest' : 'Home guest', cloud ? 'Review the Cloud preview.' : 'Review the Home preview.') },
@@ -3468,6 +3470,10 @@ describe('hosted Design editor mounted observation', () => {
         await open('Layers');
         cloudSignedIn = true;
         await open('Comments');
+        if (home === 'Home refused') {
+            expect(notices).toContain('Comments on the preview link could not be read.');
+            expect(host.querySelector('.dce-cms')?.textContent).toContain('Review the Home preview.');
+        }
         const cloudRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms [role="listitem"]')]
             .find(row => row.textContent?.includes('Review the Cloud preview.'));
         expect(cloudRow).toBeDefined();

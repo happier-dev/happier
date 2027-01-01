@@ -1196,7 +1196,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const previewArtifactIds = previews.map(({ artifactId }) => artifactId);
     type PublicationOutcome =
       | { kind: 'ok'; entries: { link: DesignLinkReviewLink; comments: DesignLinkReviewComment[]; observedDiscussionId: string | undefined; question: string }[] }
-      | { kind: 'cloud_failure'; cause: unknown };
+      | { kind: 'failure'; publication: Omit<DesignLinkReviewLink, 'shareId'>; cause: unknown };
     const outcomes = await Promise.all(publications.map(async ({ preview, address: publication }): Promise<PublicationOutcome> => {
       try {
         const { publicShares, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(
@@ -1209,17 +1209,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }));
         return { kind: 'ok', entries };
       } catch (cause) {
-        if (!publication.cloudDestination || signal.aborted) throw cause;
-        return { kind: 'cloud_failure', cause };
+        if (signal.aborted) throw cause;
+        return { kind: 'failure', publication, cause };
       }
     }));
     const reviews: LinkReview[] = [];
     const questions: string[] = [];
     const activeDiscussions = new Map<string, DesignLinkReviewLink>();
-    let cloudFailure: { cause: unknown } | undefined;
+    let failure: Extract<PublicationOutcome, { kind: 'failure' }> | undefined;
     for (const outcome of outcomes) {
-      if (outcome.kind === 'cloud_failure') {
-        cloudFailure ??= { cause: outcome.cause };
+      if (outcome.kind === 'failure') {
+        failure ??= outcome;
+        for (const review of linkReview) {
+          const { artifactId, cloudDestination } = review.link;
+          if (artifactId !== outcome.publication.artifactId
+            || !pluginJsonValuesEqual(cloudDestination ?? null, outcome.publication.cloudDestination ?? null)) continue;
+          reviews.push(review);
+          if (review.discussionId) activeDiscussions.set(review.discussionId, review.link);
+        }
         continue;
       }
       for (const { link, comments, observedDiscussionId, question } of outcome.entries) {
@@ -1230,7 +1237,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
       }
     }
-    return { previewArtifactIds, reviews, questions, activeDiscussions, cloudFailure };
+    return { previewArtifactIds, reviews, questions, activeDiscussions, failure };
   }
 
   function watchLinkReviews(active: ReadonlyMap<string, DesignLinkReviewLink>) {
@@ -1385,24 +1392,24 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
-    void readLinkReview().then(({ previewArtifactIds, reviews, questions, activeDiscussions, cloudFailure }) => {
+    void readLinkReview().then(({ previewArtifactIds, reviews, questions, activeDiscussions, failure }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
       linkQuestions = questions;
-      linkReviewRead = !cloudFailure;
+      linkReviewRead = !failure;
       previousLinkReviewArtifactIds = previewArtifactIds;
       previousLinkReviewActiveIds = new Set(activeDiscussions.keys());
       watchLinkReviews(activeDiscussions);
       projected = undefined;
       render();
-      if (cloudFailure) {
-        const { cause } = cloudFailure;
-        const presented = isPluginError(cause) ? input.presentFailure?.(cause, observationSignal) : undefined;
-        void Promise.resolve(presented).catch(() => undefined).then(message => {
-          if (root && !observationSignal.aborted) {
-            input.onStatus(message ?? errorMessage(cause, say('plugins.design.ui.commentsOnTheCloudPreview', 'Comments on the Cloud preview link could not be read.')));
-          }
-        });
+      if (failure) {
+        const { cause, publication } = failure;
+        const message = publication.cloudDestination
+          ? Promise.resolve(isPluginError(cause) ? input.presentFailure?.(cause, observationSignal) : undefined)
+            .catch(() => undefined).then(words => words ?? errorMessage(cause,
+              say('plugins.design.ui.commentsOnTheCloudPreview', 'Comments on the Cloud preview link could not be read.')))
+          : refusalText(cause, say('plugins.design.ui.commentsOnThePreviewLinkCould', 'Comments on the preview link could not be read.'));
+        void message.then(words => { if (root && !observationSignal.aborted) input.onStatus(words); });
       }
       if (previewArtifactIds.length > 0 && input.fetchPublicReviewDiscussions) {
         void loadPreviousLinkReviewsPage(false);
