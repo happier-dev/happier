@@ -170,7 +170,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 import { createWorkflowEnclosingSuiteTestLocatorV1, createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
-  readWorkflowContinuationFromOutcomesV1, supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
+  readWorkflowContinuationFromOutcomesV1, supportsWorkflowAnotherRoundV1, workflowSuiteTestRowsMatchV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
 import { areServerProfileIdentifiersEquivalent } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
@@ -2924,6 +2924,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             return deps.matchesChangedPaths(patterns, paths);
           },
         }) : undefined);
+      if (priorSuite && testSelection && !workflowSuiteTestRowsMatchV1(priorSuite.accepted.definition, definition, testSelection.tests)) {
+        throw workflowError('currentness_conflict');
+      }
       const noMatchingTests = testSelection?.tests.length === 0;
       if (reviewCloudPlacement && !noMatchingTests) {
         const approval = await prepareCloudApproval(definition, admittedTarget, testSelection, async ref => {
@@ -6094,13 +6097,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(testSelection ? { testSelection } : {}) });
       }
 
-      if (source.kind !== 'repo' && !rootRevision) {
-        const current = await readDefinition({ definitionId: root });
-        if (!('revision' in current)) throw workflowError('content_unavailable');
-        rootRevision = current.revision;
-      }
-      const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow, locatorRepairDigests }
-        : { kind: 'saved', definitionId: root, revision: rootRevision };
       let testSelection = accepted.testSelection?.request;
       if (accepted.definition.purpose === 'suite') {
         const locateTest = createWorkflowEnclosingSuiteTestLocatorV1(accepted.definition);
@@ -6118,6 +6114,30 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           testSelection = { kind: 'exact', tests: [...tests].sort(([a], [b]) => a < b ? -1 : 1).map(([, test]) => test) };
         }
       }
+      const scopedTests = testSelection?.kind === 'exact'
+        ? testSelection.tests.filter(({ scope }) => scope?.some(marker => marker.kind === 'iteration')) : [];
+      let rootDigest: string | undefined;
+      if (scopedTests.length > 0) {
+        const current = await readDefinition(source.kind === 'repo' ? { workflow: root } : { definitionId: root });
+        const authored = 'document' in current ? current.document.definition : current.definition;
+        if (!workflowSuiteTestRowsMatchV1(accepted.definition, authored, scopedTests)) throw workflowError('currentness_conflict');
+        // Start must use the root checked here as well as the versions that contain the repair.
+        if ('digest' in current) {
+          if (locatorRepairDigests[root] && locatorRepairDigests[root] !== current.digest) throw workflowError('currentness_conflict');
+          rootDigest = current.digest;
+        } else {
+          if (rootRevision && !sameStrictJsonValue(rootRevision, current.revision)) throw workflowError('currentness_conflict');
+          rootRevision = current.revision;
+        }
+      }
+      if (source.kind !== 'repo' && !rootRevision) {
+        const current = await readDefinition({ definitionId: root });
+        if (!('revision' in current)) throw workflowError('content_unavailable');
+        rootRevision = current.revision;
+      }
+      const rerunSource = source.kind === 'repo' ? { kind: 'repo', workflow: source.workflow,
+        locatorRepairDigests: rootDigest === undefined ? locatorRepairDigests : { ...locatorRepairDigests, [root]: rootDigest } }
+        : { kind: 'saved', definitionId: root, revision: rootRevision };
       const rerun = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: retryId,
         source: rerunSource, inputs: accepted.inputs, executionTarget: accepted.executionTarget,

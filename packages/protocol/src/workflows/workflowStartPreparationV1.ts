@@ -82,6 +82,30 @@ export function createWorkflowEnclosingSuiteTestLocatorV1(definition: WorkflowDe
   };
 }
 
+/**
+ * A reused occurrence path identifies an authored list item by position.
+ * A retry may use that position only if it still selects the same value.
+ */
+export function workflowSuiteTestRowsMatchV1(previous: WorkflowDefinitionV1, current: WorkflowDefinitionV1,
+  tests: readonly WorkflowSelectedTestV1[]): boolean {
+  const locatePrevious = createWorkflowAuthoredOccurrenceLocatorV1(previous, {});
+  const locateCurrent = createWorkflowAuthoredOccurrenceLocatorV1(current, {});
+  const literalItems = (block: WorkflowBlock | undefined) => {
+    const repetition = block?.kind === 'loop' ? block.repetition : undefined;
+    if (repetition?.kind !== 'items' || repetition.items.kind !== 'literal') return undefined;
+    return Array.isArray(repetition.items.value) ? repetition.items.value : undefined;
+  };
+  return tests.every(({ scope = [] }) => scope.every((marker, depth) => {
+    if (marker.kind !== 'iteration') return true;
+    const path = { blockId: marker.blockId, scope: scope.slice(0, depth) };
+    const previousItems = literalItems(locatePrevious(path)?.block);
+    if (!previousItems) return true;
+    const currentItems = literalItems(locateCurrent(path)?.block);
+    return currentItems !== undefined && marker.index < previousItems.length && marker.index < currentItems.length
+      && sameStrictJsonValue(previousItems[marker.index], currentItems[marker.index]);
+  }));
+}
+
 /** Freeze the selection against the same source reads used by Run materialization. */
 export async function resolveWorkflowRunTestSelectionV1(params: Readonly<{
   definition: WorkflowDefinitionV1;
