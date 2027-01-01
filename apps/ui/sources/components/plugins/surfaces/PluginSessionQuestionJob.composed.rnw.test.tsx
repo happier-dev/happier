@@ -41,9 +41,9 @@ it('projects open App questions into the job header and updates it when a questi
         arguments: { ...(taskId === undefined ? {} : { task: { taskId, ownerAccountId: scope.accountId } }),
             questions: [{ id: 'answer', required: true, selection: 'single', question: 'Use this key?', options: [{ id: 'yes', label: 'Yes' }] }] },
     } as const);
-    const publish = (requests: Record<string, ReturnType<typeof ask>>) => {
+    const publish = (requests: Record<string, ReturnType<typeof ask>>, active = true) => {
         const session = createSessionFixture({
-            id: sessionId, serverId, active: true, activeAt: now, presence: 'online', thinking: true, thinkingAt: now, latestTurnStatus: 'in_progress',
+            id: sessionId, serverId, active, activeAt: now, presence: active ? 'online' : now, thinking: active, thinkingAt: now, latestTurnStatus: active ? 'in_progress' : 'completed',
             metadata: { path: '/shop', host: 'shop' }, agentState: { requests }, access: createSessionAccessFixture('owner'),
         });
         storage.setState({ sessions: { [sessionId]: session }, sessionListRowsByServerId: { [serverId]: { [sessionId]: session } } });
@@ -103,6 +103,8 @@ it('projects open App questions into the job header and updates it when a questi
         expect(header()).toContain('1 needs you · 3 working');
         await act(async () => { publish({ payment: ask('payment'), unnamed: ask() }); });
         expect(header()).toContain('3 need you');
+        await act(async () => { publish({ payment: ask('payment') }, false); });
+        expect(header()).toContain('1 needs you');
     } finally {
         await act(async () => { await fixture?.dispose(); });
         host.dispose();

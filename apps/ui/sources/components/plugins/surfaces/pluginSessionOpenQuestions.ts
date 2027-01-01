@@ -21,26 +21,25 @@ type AskedRequest = Readonly<{
 }>;
 
 type SessionQuestionRead = {
-    mayHaveQuestions: boolean;
+    mayHaveQuestions?: boolean;
     pending?: Readonly<{ transcript: SessionMessages | null; requests: readonly AskedRequest[] }>;
 };
 
 const bySession = new WeakMap<Session, SessionQuestionRead>();
 
-export function readPluginSessionOpenQuestions(state: StorageState, sessionId: string, scope: ServerAccountScope | null,
-    recordingVisible: SessionRecordingVisibility, activeServerId = getActiveServerSnapshot().serverId) {
-    if (!scope) return null;
-    const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, activeServerId);
-    if (!session?.access?.capabilities.readTranscript || !isSessionContentReadable(readSessionContentAvailability(session))
-        || !recordingVisible({ serverId: scope.serverId, sessionId: session.id })) return null;
+function questionRead(session: Session): SessionQuestionRead {
     let read = bySession.get(session);
-    if (!read) {
-        read = { mayHaveQuestions: shouldShowSessionRuntimePrompts(deriveTranscriptInteractionFromSession(session).permissionDisabledReason)
-            && derivePendingRequestFlagsFromSession(session, []).hasPendingUserActionRequests };
-        bySession.set(session, read);
-    }
-    if (!read.mayHaveQuestions) return null;
+    if (!read) bySession.set(session, read = {});
+    return read;
+}
 
+function isReadable(session: Session | null, scope: ServerAccountScope, recordingVisible: SessionRecordingVisibility): session is Session {
+    return session !== null && session.access?.capabilities.readTranscript === true && isSessionContentReadable(readSessionContentAvailability(session))
+        && recordingVisible({ serverId: scope.serverId, sessionId: session.id });
+}
+
+function readQuestions(state: StorageState, session: Session, scope: ServerAccountScope, activeServerId: string) {
+    const read = questionRead(session);
     const transcript = readStoredSessionTranscriptForAddress(state, { serverId: scope.serverId, sessionId: session.id }, { activeServerId });
     if (!read.pending || read.pending.transcript !== transcript) {
         // Attached Run questions belong to this Session. Detached Runs have their own request store.
@@ -57,11 +56,26 @@ export function readPluginSessionOpenQuestions(state: StorageState, sessionId: s
         ? requests.filter(({ request }) => !readWaitingSessionAnswer(waiting, request, scope)) : requests };
 }
 
-/** Partial knowledge cannot narrow the Session's attention to just some of its Tasks. */
-export function readPluginSessionQuestionTaskAddresses(state: StorageState, sessionId: string, scope: ServerAccountScope,
+export function readPluginSessionOpenQuestions(state: StorageState, sessionId: string, scope: ServerAccountScope | null,
+    recordingVisible: SessionRecordingVisibility, activeServerId = getActiveServerSnapshot().serverId) {
+    if (!scope) return null;
+    const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, activeServerId);
+    if (!session || !isReadable(session, scope, recordingVisible)) return null;
+    const read = questionRead(session);
+    read.mayHaveQuestions ??= shouldShowSessionRuntimePrompts(deriveTranscriptInteractionFromSession(session).permissionDisabledReason)
+        && derivePendingRequestFlagsFromSession(session, []).hasPendingUserActionRequests;
+    return read.mayHaveQuestions ? readQuestions(state, session, scope, activeServerId) : null;
+}
+
+/**
+ * `asking` is the Session its pending question was decided on: a question can stay open while its Agent is away.
+ * Partial knowledge cannot narrow the Session's attention to just some of its Tasks.
+ */
+export function readPluginSessionQuestionTaskAddresses(state: StorageState, asking: Session, scope: ServerAccountScope,
     recordingVisible: SessionRecordingVisibility) {
-    const open = readPluginSessionOpenQuestions(state, sessionId, scope, recordingVisible);
-    if (!open?.complete) return undefined;
+    if (!isReadable(asking, scope, recordingVisible)) return undefined;
+    const open = readQuestions(state, asking, scope, getActiveServerSnapshot().serverId);
+    if (!open.complete) return undefined;
     const tasks = [];
     for (const { task } of open.requests) {
         if (!task) return undefined;

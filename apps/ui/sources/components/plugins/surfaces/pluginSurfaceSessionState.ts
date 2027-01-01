@@ -146,7 +146,7 @@ function projectSession(storageState: ReturnType<typeof storage.getState>, sessi
     const asking = withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable');
     const questionPending = derivePendingRequestFlagsFromSession(asking).hasPendingUserActionRequests;
     const questionTaskAddresses = questionPending && accountScope
-        ? readPluginSessionQuestionTaskAddresses(storageState, session.id, accountScope, readSessionRecordingVisibility())
+        ? readPluginSessionQuestionTaskAddresses(storageState, asking, accountScope, readSessionRecordingVisibility())
         : undefined;
     const finishedRuns = accountScope
         ? readRunningExecutionRunRosterSnapshot({ serverId: accountScope.serverId, sessionId: session.id }).finishedRuns
