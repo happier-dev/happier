@@ -56,6 +56,9 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Insta
     const serviceVersion = script?.getAttribute('data-version')?.trim() || undefined;
     const declaredConsent = script?.getAttribute('data-versions-consent') ?? null;
     let pageVersions: ReturnType<typeof initBrowserPageVersions> | undefined;
+    // Added before the analytics client's own listener, so its last send takes the missing page events along.
+    const onPageHide = () => pageVersions?.end();
+    if (endpoint && script) globalThis.addEventListener?.('pagehide', onPageHide);
     const client = key && url ? createAnalyticsClient({
       url, key, serviceName, serviceVersion,
       ...(endpoint ? {
@@ -112,11 +115,8 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Insta
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) onRouteChange?.(true);
     };
-    const onPageHide = () => pageVersions?.end();
     globalThis.addEventListener?.('popstate', onPopState);
     globalThis.addEventListener?.('pageshow', onPageShow);
-    // Settle missing page events before the analytics client's pagehide flush.
-    if (pageVersions) globalThis.addEventListener?.('pagehide', onPageHide, true);
 
     function dispose() {
       if (!onRouteChange) return;
@@ -125,7 +125,7 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Insta
       restoreReplaceState?.();
       globalThis.removeEventListener?.('popstate', onPopState);
       globalThis.removeEventListener?.('pageshow', onPageShow);
-      globalThis.removeEventListener?.('pagehide', onPageHide, true);
+      globalThis.removeEventListener?.('pagehide', onPageHide);
       pageVersions?.dispose();
       client?.dispose();
       if (disposeInstalledTag === dispose) disposeInstalledTag = undefined;

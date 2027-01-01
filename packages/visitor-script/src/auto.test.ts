@@ -78,6 +78,13 @@ it.each(['pagehide', 'route change'] as const)('reports finished visit gaps thro
     { url: 'https://site.example.test/checkout', runScripts: 'outside-only' },
   );
   const window: Window & typeof globalThis = dom.window;
+  // Chromium calls the window's own pagehide listeners in the order they were added, also those for capture.
+  for (const method of ['addEventListener', 'removeEventListener'] as const) {
+    const native = window[method].bind(window);
+    window[method] = (type: string, listener: EventListenerOrEventListenerObject | null, options?: AddEventListenerOptions | boolean) => {
+      if (listener) native(type, listener, type === 'pagehide' ? false : options);
+    };
+  }
   const version = { testId: 'checkout', round: 1, allocationRevision: 1, visitorId: 'visitor' };
   const events: Record<string, unknown>[] = [];
   const beacons: Record<string, unknown>[] = [];
