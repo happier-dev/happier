@@ -5363,7 +5363,7 @@ ${pullRequestUrl}`);
         expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
     });
 
-    it.each([true, false])('shows source absence after one exact read of an identity-only link (explicit: %s)', async (explicitOpen) => {
+    it.each([true, false])('shows source absence once every connection says an identity-only link is gone (explicit: %s)', async (explicitOpen) => {
         const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
             selection: { source: SOURCE, kindId: 'pull-request', collisionScope: 'github:1424792902', entryId: '532' } });
         const shell = await mountShell({ subPath, explicitOpen, absentEntryIds: ['532'], activeSurface: true, secondInstance: true });
@@ -5372,10 +5372,10 @@ ${pullRequestUrl}`);
                 await expect(shell.getByText('This entry is no longer at the source.')).resolves.toBeDefined();
             });
         });
-        expect(currentHarness?.getEntryIds).toEqual(['532']);
-        expect(currentHarness?.exactReads).toHaveLength(1);
-        // Direct open overlaps one read-detail-v1 with the exact read; absence triggers no second read (82d82a59090).
-        expect(currentHarness?.readDetailInstanceIds).toEqual([INSTANCE]);
+        expect(currentHarness?.getEntryIds).toEqual(['532', '532']);
+        expect(currentHarness?.exactReads).toHaveLength(2);
+        // Details are read once a connection has the entry; none has it here.
+        expect(currentHarness?.readDetailInstanceIds).toEqual([]);
         expect(lastPageLocation).toBeNull();
         await expect(shell.getByRole('heading', { name: 'Pull request #532' })).resolves.toBeDefined();
         expect(document.body.textContent).not.toMatch(/github:1424792902|Reading…/);

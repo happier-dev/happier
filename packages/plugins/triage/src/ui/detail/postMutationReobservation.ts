@@ -142,10 +142,6 @@ export async function reobserveTriagePostMutationRow(
     onReadFailure?.({ failure, sourceFailure, refusal });
     return null;
   }
-  if (unboundOpen === true && result.observation.outcome.kind === 'absent') {
-    onReadFailure?.({ failure: new PluginError(TRIAGE_ENTRY_ABSENT_V1), refusal: 'absent' });
-    return null;
-  }
   const observation: CorpusQualifiedObservationV1 = {
     entryRef: result.entryRef,
     ...result.observation,
@@ -156,7 +152,10 @@ export async function reobserveTriagePostMutationRow(
     ...(taskVersion === undefined ? {} : { taskVersion }),
     ...(result.taskFieldChoices === undefined ? {} : { taskFieldChoices: result.taskFieldChoices }),
     ...(result.detailData === undefined ? {} : { detailData: result.detailData }) }, observation);
-  const published = publishObservation?.(observation, keepViewerFacts);
+  // Another connection may still have the entry, so one connection's absence stays with the open detail.
+  const unboundAbsence = unboundOpen === true && observation.outcome.kind === 'absent';
+  if (unboundAbsence) onReadFailure?.({ failure: new PluginError(TRIAGE_ENTRY_ABSENT_V1), refusal: 'absent' });
+  const published = unboundAbsence ? null : publishObservation?.(observation, keepViewerFacts);
   if (published != null) return published;
   return foldTriagePostMutationObservation({
     row: previous,

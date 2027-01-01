@@ -115,6 +115,7 @@ export function useTriagePostMutationRow(
     let next: TriageListRowV1 | null = null;
     let answeredConnection: string | undefined;
     let accessFailure: TriageExactEntryReadFailureV1 | undefined;
+    let absentRow: TriageListRowV1 | null = null;
     for (const connection of [sourceInstanceId, ...(alternatives ?? [])]) {
       if (controller.signal.aborted) break;
       const attempt: { failure?: TriageExactEntryReadFailureV1 } = {};
@@ -154,7 +155,14 @@ export function useTriagePostMutationRow(
       if (alternatives === undefined || (readFailure?.refusal !== 'access' && readFailure?.refusal !== 'absent')) break;
       // Preserve a real access refusal if the remaining connections only report absence.
       if (readFailure.refusal === 'access') accessFailure ??= readFailure;
+      else absentRow ??= next;
+      next = null;
       readFailure = accessFailure ?? readFailure;
+    }
+    if (readFailure?.refusal === 'absent' && absentRow !== null) {
+      // Every connection that could be asked says the entry is gone: that is the answer, not a failed read.
+      next = absentRow;
+      readFailure = undefined;
     }
     if (!controller.signal.aborted && reobservation.current === controller) {
       if (taskRead && next !== null) observeTriageTaskRead(sharedScope, entryRef);
