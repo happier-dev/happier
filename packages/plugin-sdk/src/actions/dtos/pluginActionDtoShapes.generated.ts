@@ -25342,37 +25342,6 @@ export type ActionDtoShape_5c7b2a15d9233875 = [
         idleMs: number;
     }
 ][0];
-export type ActionDtoShape_5c7cf25dd17e69de = [
-    {
-        title: null | string;
-        latestMessage: ActionDtoShape_e85816426fe0d5f2;
-        id: string;
-        anchor: ActionDtoShape_8bd1257c97fb8a74;
-        encryptionMode: 'e2ee' | 'plain';
-        ownerAccountId: string;
-        capabilities: ActionDtoShape_fe01839ae6aad996;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        archivedAt: null | number;
-        dataEncryptionKey: null | string;
-        keyReadiness: boolean;
-        creationLocalId: null | string;
-        messageSeq: number;
-        lastReadSeq: null | number;
-        unreadCount: number;
-        unreadMentionCount: number;
-        recentAuthorAccountIds: string[];
-        firstMessage?: ActionDtoShape_8e4916b96d6a49d0;
-        newestOpenCanvasProposal?: ActionDtoShape_8e4916b96d6a49d0;
-        currentDocProposal?: ActionDtoShape_8e4916b96d6a49d0;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        participantSessionIds?: string[] | undefined;
-        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
-        openCommentCount?: null | number | undefined;
-        recipientKeyPreparationRequired?: boolean | undefined;
-        participantAccounts?: ActionDtoShape_c8f2fa13f4e266b2;
-        publicReviewLinkV1?: ActionDtoShape_e636eb8fca38f6b8;
-    }
-][0];
 export type ActionDtoShape_5c80e9b8cde40a19 = [
     ActionDtoShape_9e4da28a3914befa | ActionDtoShape_86cbc6f9bfeea661 | ActionDtoShape_6befaf21ec83ae09
 ][0];
@@ -34073,6 +34042,14 @@ export type ActionDtoShape_7c8cc25a8120664d = [
 export type ActionDtoShape_7c8e306f0573b8b7 = [
     undefined | ActionDtoShape_108ed675a8d173e8
 ][0];
+export type ActionDtoShape_7c91ff8e55720d61 = [
+    {
+        discussion: ActionDtoShape_94b7838df9b09175;
+        v: 1;
+        serverId: string;
+        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
+    }
+][0];
 export type ActionDtoShape_7c96dd0f6f8113d1 = [
     {
         clientSecretConfigured: boolean;
@@ -40518,6 +40495,39 @@ export type ActionDtoShape_94ae3d61cb932a68 = [
 export type ActionDtoShape_94b4b7035783ab27 = [
     {
         kind: 'machine';
+    }
+][0];
+export type ActionDtoShape_94b7838df9b09175 = [
+    {
+        title: null | string;
+        latestMessage: ActionDtoShape_e85816426fe0d5f2;
+        id: string;
+        anchor: ActionDtoShape_8bd1257c97fb8a74;
+        encryptionMode: 'e2ee' | 'plain';
+        ownerAccountId: string;
+        capabilities: ActionDtoShape_fe01839ae6aad996;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        archivedAt: null | number;
+        dataEncryptionKey: null | string;
+        keyReadiness: boolean;
+        creationLocalId: null | string;
+        messageSeq: number;
+        lastReadSeq: null | number;
+        unreadCount: number;
+        unreadMentionCount: number;
+        recentAuthorAccountIds: string[];
+        firstMessage?: ActionDtoShape_8e4916b96d6a49d0;
+        newestOpenCanvasProposal?: ActionDtoShape_8e4916b96d6a49d0;
+        currentDocProposal?: ActionDtoShape_8e4916b96d6a49d0;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        participantSessionIds?: string[] | undefined;
+        commentedArtifactId?: null | string | undefined;
+        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
+        openCommentCount?: null | number | undefined;
+        recipientKeyPreparationRequired?: boolean | undefined;
+        participantAccounts?: ActionDtoShape_c8f2fa13f4e266b2;
+        publicReviewLinkV1?: ActionDtoShape_e636eb8fca38f6b8;
+        publicReviewHasGuestReaders?: boolean | undefined;
     }
 ][0];
 export type ActionDtoShape_94bd8b02c7e2cb15 = [
@@ -48771,14 +48781,6 @@ export type ActionDtoShape_b38e6a90553ab2dc = [
         published: null | number | string;
         bindAddress: null | string;
         protocol: null | string;
-    }
-][0];
-export type ActionDtoShape_b38f33c91e6d4613 = [
-    {
-        discussion: ActionDtoShape_5c7cf25dd17e69de;
-        v: 1;
-        serverId: string;
-        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
     }
 ][0];
 export type ActionDtoShape_b39db613818b2a6d = [
