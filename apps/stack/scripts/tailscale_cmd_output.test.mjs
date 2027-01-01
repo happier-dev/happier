@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { buildStackFixtureEnv } from './testkit/core/env_scope.mjs';
+
 function runNode(args, { cwd, env }) {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -63,15 +65,18 @@ test('tailscale enable output includes stack context + upstream', async () => {
 
     const res = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'enable'], {
       cwd: repoRoot,
-      env: {
-        ...process.env,
-        HAPPIER_TAILSCALE_BIN: tailscaleBin,
-        HAPPIER_STACK_SERVER_PORT: String(internalPort),
-        HAPPIER_STACK_STACK: 'repo-test-1234',
-        HAPPIER_STACK_ENV_FILE: envPath,
-        // Prevent any other behavior from probing global state.
-        HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
-      },
+      env: buildStackFixtureEnv({
+        homeDir: join(tmp, 'home'),
+        storageDir: join(tmp, 'storage'),
+        stackName: 'repo-test-1234',
+        envPath,
+        stripStackEnv: true,
+        extraEnv: {
+          HAPPIER_TAILSCALE_BIN: tailscaleBin,
+          HAPPIER_STACK_SERVER_PORT: String(internalPort),
+          HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
+        },
+      }),
     });
 
     assert.equal(res.code, 0, `expected exit 0, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
@@ -121,14 +126,17 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
 
     const envPath = join(tmp, 'stack.env');
     writeFileSync(envPath, '');
-    const env = {
-      ...process.env,
-      HAPPIER_TAILSCALE_BIN: tailscaleBin,
-      HAPPIER_STACK_ENV_FILE: envPath,
-      HAPPIER_STACK_RUNTIME_STATE_PATH: '',
-      HAPPIER_STACK_SERVER_PORT: String(relayPort),
-      HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
-    };
+    const env = buildStackFixtureEnv({
+      homeDir: join(tmp, 'home'),
+      storageDir: join(tmp, 'storage'),
+      envPath,
+      stripStackEnv: true,
+      extraEnv: {
+        HAPPIER_TAILSCALE_BIN: tailscaleBin,
+        HAPPIER_STACK_SERVER_PORT: String(relayPort),
+        HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
+      },
+    });
     const res = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url'], {
       cwd: repoRoot,
       env,
