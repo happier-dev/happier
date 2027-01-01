@@ -178,6 +178,7 @@ export type InternalTasksActionInputById = {
             replaceAttempt?: ActionDtoShape_b46c15e1edce1732;
             takeKey?: string;
             requestChanges?: true;
+            returnVersion?: number;
         };
         requestChanges?: true | undefined;
         ownerAccountId?: string | undefined;
