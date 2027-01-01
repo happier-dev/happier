@@ -623,8 +623,7 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
     const tellApproval = isRecord(approval) && isPluginActionApprovalRequestCreated(approval.receipt) && typeof approval.note === 'string'
         ? { receipt: approval.receipt, note: approval.note, ...(session?.success ? { session: session.data } : {}) } : undefined;
     let audience: DesignFeedbackTarget | undefined;
-    if (tellApproval) audience = 'agent';
-    else if (text || expressions.length) {
+    if (text || expressions.length) {
         if (stored?.audience === 'comment' || stored?.audience === 'agent') audience = stored.audience;
         // Only older link replies have a defined recipient independent of the entry point.
         else if (stored?.audience == null) audience = linkThread ? 'comment' : undefined;
@@ -817,10 +816,10 @@ export function DesignCommentPopover(props: {
         });
         return attempt;
     }
-    function writeTellApproval(approval: TellApproval | undefined) {
+    function writeTellApproval(approval: TellApproval | undefined, clearText = false) {
         if (!draftDevice || !draftKey) return;
         return draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
-            initial: emptyDraft, set: { tellApproval: approval ?? null } });
+            initial: emptyDraft, set: { tellApproval: approval ?? null, ...(clearText ? { text: '' } : {}) } });
     }
     function writeStandalonePost(post: StandalonePost | undefined) {
         if (!draftDevice || !draftKey) return;
@@ -939,18 +938,21 @@ export function DesignCommentPopover(props: {
             if (!settled) return reportUnavailable(handoff.outcome);
             await settleDraft(async () => {
                 if (observer.signal.aborted) return true;
-                const kept = (await readStoredDraft()).tellApproval;
+                const kept = await readStoredDraft();
                 if (observer.signal.aborted) return true;
-                if (kept && kept.receipt.artifactId !== tellApproval.receipt.artifactId) {
-                    showDraft({ ...latestDraft.current, tellApproval: kept });
+                if (kept.tellApproval && kept.tellApproval.receipt.artifactId !== tellApproval.receipt.artifactId) {
+                    showDraft({ ...latestDraft.current, tellApproval: kept.tellApproval });
                     return true;
                 }
-                if (kept) {
-                    const saved = await writeTellApproval(undefined);
+                const matches = (draft: FeedbackDraft) => draft.audience === 'agent' && draft.text === tellApproval.note;
+                const clearText = Boolean(kept.tellApproval && handoff.delivered && matches(kept) && matches(latestDraft.current));
+                if (kept.tellApproval) {
+                    const saved = await writeTellApproval(undefined, clearText);
                     if (saved && saved.status !== 'ready') return false;
                 }
                 if (!observer.signal.aborted) {
-                    showDraft({ ...latestDraft.current, tellApproval: undefined });
+                    const current = latestDraft.current;
+                    showDraft({ ...current, tellApproval: undefined, ...(clearText && matches(current) ? { text: '' } : {}) });
                     const status = designTellStatus({ accepted: handoff.delivered, handoff }, false, Boolean(threadId));
                     setStatus(status && { ...status, note: tellApproval.note });
                 }
@@ -1066,7 +1068,7 @@ export function DesignCommentPopover(props: {
                     const saved = await writeTellApproval(approval);
                     return !saved || saved.status === 'ready';
                 }, { keepsNote: true });
-                showDraft({ ...latestDraft.current, tellApproval: approval, audience: 'agent' });
+                showDraft({ ...latestDraft.current, tellApproval: approval });
             } else if (!telling && (result?.accepted || created)) {
                 if (!standalone) {
                     draftRecovery.current.note = undefined;

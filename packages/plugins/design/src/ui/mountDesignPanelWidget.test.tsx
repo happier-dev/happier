@@ -5681,7 +5681,15 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(started).toEqual([]);
     });
 
-    it.each(['approve', 'reject'] as const)('settles a native Tell approval after reopening in another Session: %s', async decision => {
+    it.each([
+        { decision: 'approve', next: 'Tell' },
+        { decision: 'reject', next: 'Tell' },
+        { decision: 'approve', next: 'Comment' },
+        { decision: 'reject', next: 'Comment' },
+        { decision: 'approve', next: 'Comment with the same words' },
+        { decision: 'approve', next: 'unchanged' },
+        { decision: 'reject', next: 'unchanged' },
+    ] as const)('settles a native Tell approval after reopening for $next: $decision', async ({ decision, next }) => {
         const home = await createDesignMixFixture({ targetSession, requireHandoffApproval: 'child' });
         onTestFinished(home.dispose);
         const source = pinned('destination');
@@ -5741,33 +5749,49 @@ describe('Design Panel journeys from the mounted card', () => {
         await first.click('Send');
         expect(first.element.textContent).toContain('Waiting for approval before it is sent.');
         expect(home.sends).toHaveLength(0);
+        const commenting = next.startsWith('Comment');
+        if (commenting) {
+            await first.click('Comment on design');
+            if (next === 'Comment') await first.write(nextNote);
+        }
         await act(async () => first.close());
 
         const reopened = await open({ ...targetSession, sessionId: 'different-feedback-session' });
-        expect(reopened.field()).toHaveProperty('value', firstNote);
-        await reopened.write(nextNote);
-        const send = () => reopened.element.querySelector('button[aria-label="Send"]');
-        expect(send()).toHaveProperty('disabled', true);
-        await act(async () => { (send() as HTMLButtonElement).click(); });
+        expect(reopened.field()).toHaveProperty('value', next === 'Comment' ? nextNote : firstNote);
+        if (next === 'Tell') await reopened.write(nextNote);
+        const label = commenting ? 'Post comment' : 'Send';
+        const action = (page = reopened) => Array.from(page.element.querySelectorAll('button')).find(button =>
+            button.textContent?.trim() === label || button.getAttribute('aria-label') === label,
+        );
+        expect.soft(action()).toHaveProperty('disabled', !commenting);
+        if (!commenting) await act(async () => { action()?.click(); });
         expect(handoffs).toHaveLength(1);
         await act(async () => {
             await home.decideHandoff(decision);
             decided.resolve();
         });
         expect(observations).toContain('session.message.send');
-        expect(reopened.field()).toHaveProperty('value', nextNote);
-        expect(send()).toHaveProperty('disabled', false);
+        const expectedNote = next === 'unchanged' && decision === 'approve' ? ''
+            : next === 'Comment' || next === 'Tell' ? nextNote : firstNote;
+        expect(reopened.field()).toHaveProperty('value', expectedNote);
+        expect(action()).toHaveProperty('disabled', !expectedNote);
         if (decision === 'approve') {
             expect(home.sends).toEqual([expect.objectContaining({ session: targetSession,
                 input: expect.objectContaining({ text: expect.stringContaining(firstNote) }) })]);
-            expect(reopened.element.textContent).toContain('Sent to your Session.');
-            expect(reopened.element.textContent).toContain(firstNote);
-            expect(reopened.element.textContent).not.toContain('Delivered to this session');
+            if (!commenting) {
+                expect(reopened.element.textContent).toContain('Sent to your Session.');
+                expect(reopened.element.textContent).toContain(firstNote);
+                expect(reopened.element.textContent).not.toContain('Delivered to this session');
+            }
         } else {
             expect(home.sends).toHaveLength(0);
-            expect(reopened.element.textContent).toContain('Approval was declined.');
+            if (!commenting) expect(reopened.element.textContent).toContain('Approval was declined.');
         }
         expect(home.messageWrites).toHaveLength(decision === 'approve' ? 1 : 0);
+        await act(async () => reopened.close());
+        const again = await open(targetSession);
+        expect(again.field()).toHaveProperty('value', expectedNote);
+        expect(action(again)).toBeTruthy();
     });
 
     it.each(['replays the sticker', 'removes the refused sticker'] as const)('shows a posted comment on its card and %s', async stickerRecovery => {
