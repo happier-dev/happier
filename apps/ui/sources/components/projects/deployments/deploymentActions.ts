@@ -168,6 +168,7 @@ export interface DeploymentActions {
     pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
+    observeReceipt(input: Readonly<{ environmentId: string; deploymentId: string }>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.receipts.observe'>>;
     readLogs(input: Omit<Extract<DeploymentLogsReadInputV1, { kind: 'build' }>, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.logs.read'>>;
     readReferenceFacts(input: DeploymentUiReferenceFactsInput, operation?: Pick<UiActionOperation, 'signal'>): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DRIFT_READ_ACTION_ID_V1>>;
     addDomain(input: DeploymentUiDomainAddInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.add'>>;
@@ -549,6 +550,12 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             if (revision !== null) return send(revision);
             if ('error' in first) throw first.error;
             return first.result;
+        },
+        /** One read of what the platform says about this deploy now; the controller records it on the same receipt. */
+        async observeReceipt(input: Readonly<{ environmentId: string; deploymentId: string }>, operation?: UiActionOperation) {
+            assertCurrent();
+            return DeploymentActionOutputSchemasV1['deployments.receipts.observe'].parse(await invoke(
+                'deployments.receipts.observe', { ...input, serverId: lifetime.scope.serverId }, operation));
         },
         /**
          * One step's masked stage-log page (DEP-43): `tail` reads the latest window, a cursor the next finite page.

@@ -20,6 +20,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from '@/sync/ops/actions/actionResult';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 
@@ -157,6 +158,8 @@ export const DeploymentReceiptDetail = React.memo(
       rollback: ReturnType<typeof createDeploymentActions>['rollback'] | null;
       /** The Action owner's cancel, offered only while the receipt read says this receipt is cancellable. */
       cancel: ReturnType<typeof createDeploymentActions>['cancel'] | null;
+      /** The Action owner's one read of the platform, for a platform deploy whose outcome is unknown. */
+      observeReceipt?: ReturnType<typeof createDeploymentActions>['observeReceipt'] | null;
       /** The Action owner's Deploy, for "Deploy again" of a failed receipt's own commit. */
       deploy: ReturnType<typeof createDeploymentActions>['deploy'] | null;
       /** Resumes this teardown receipt through the same Action owner. */
@@ -180,6 +183,7 @@ export const DeploymentReceiptDetail = React.memo(
     // The version a press is rolling back to, said while it runs (R17-D7) instead of a bare spinner.
     const rollbackPress = useDeploymentPress(props.review, props.onOpenReceipt);
     const againPress = useDeploymentPress(props.review, props.onOpenReceipt);
+    const checkPress = useDeploymentPress(props.review, props.onOpenReceipt);
     // The deploy Action answers only when the deploy ends; its receipt is in the history, by request key, once it starts.
     const [startedAgain, setStartedAgain] = React.useState<Readonly<{ requestKey: string; answer: AbortController }> | null>(null);
     const attempts = useDeploymentHistory(startedAgain ? props.controller : null, props.environmentId, props.demand, ATTEMPTS_ONLY);
@@ -269,10 +273,12 @@ export const DeploymentReceiptDetail = React.memo(
       () => [...(opened?.facts.failure?.nativeCleanupWarnings ?? []), ...(warnings ?? [])],
       [opened?.facts.failure?.nativeCleanupWarnings, warnings],
     );
+    const controllerMachineId = platformRef ? environmentValue?.environment.controllerMachineId ?? null : null;
     const machineIds = React.useMemo(
       () => [...new Set([...(opened?.content.machines ?? []), ...(opened?.content.buildMachineId ? [opened.content.buildMachineId] : []),
-        ...nativeCleanupWarnings.map(warning => warning.machineId), ...Object.keys(opened?.facts.servingMembers ?? {})])],
-      [opened?.content.machines, opened?.content.buildMachineId, nativeCleanupWarnings, opened?.facts.servingMembers],
+        ...nativeCleanupWarnings.map(warning => warning.machineId), ...Object.keys(opened?.facts.servingMembers ?? {}),
+        ...(controllerMachineId ? [controllerMachineId] : [])])],
+      [controllerMachineId, opened?.content.machines, opened?.content.buildMachineId, nativeCleanupWarnings, opened?.facts.servingMembers],
     );
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId: props.serverId });
     const { theme } = useUnistyles();
@@ -567,6 +573,22 @@ export const DeploymentReceiptDetail = React.memo(
       && deploymentEnvironmentHealthKind(currentHealth) === 'unchecked';
     const noticeState = unchecked ? 'running_unverified' : deploymentSettledReceiptState(deployment.state);
     const notice = deploymentStateNotice(noticeState, facts.failure);
+    // Only the platform knows how its deploy ended. Checking reads it once and never deploys again.
+    const observeReceipt = platform && deployment.state === 'outcome_unknown' ? props.observeReceipt ?? null : null;
+    const checkStatus = () => {
+      if (!observeReceipt) return;
+      void checkPress.press(async () => {
+        const result = await observeReceipt({ environmentId, deploymentId: deployment.id });
+        if (result.ok) await receipt.refresh();
+        return result;
+      }, { openReceipt: false });
+    };
+    const checkOutcome = observeReceipt ? checkPress.outcome : null;
+    const checkUnconfirmed = checkOutcome?.kind === 'refused' && isActionOutcomeUnknownErrorCodeV1(checkOutcome.code);
+    const platformState = content.platform?.observation.state;
+    const checkedLine = checkOutcome?.kind === 'receipt' && platformState && deploymentInProgressStates().includes(platformState)
+      ? t('projects.deployments.receipt.checkStillRunning')
+      : checkOutcome?.kind === 'receipt' || checkUnconfirmed ? t('projects.deployments.receipt.checkStillUnknown') : null;
     // Domains are read only while this receipt serves natively, so a historical one never borrows them.
     const live = resolveDeploymentLiveAddress({ ...openedReceipt, facts }, nativeAddressDemand ? domains.result.items : [], serving);
     const outcomeUrl = live?.url ?? null;
@@ -993,13 +1015,24 @@ export const DeploymentReceiptDetail = React.memo(
                 </View>
               </ItemGroup>
             ) : null}
+            {!pressAttention && checkOutcome && !checkUnconfirmed ? (
+              <DeployOutcomeBanner controller={checkPress.banner} machine={null} copy="check"
+                controllerMachine={controllerMachineId ? knownMachineName(controllerMachineId) : null} />
+            ) : null}
             {!pressAttention && !requestingRollback && notice && !(machineUnreachable && noticeState === 'outcome_unknown') ? (
               <AttentionBanner
                 testID={`project-deployments.receipt.notice.${noticeState}`}
                 tone={notice.tone}
                 title={deploymentStateLabel(noticeState)}
-                description={notice.text}
-                // An unknown outcome is settled by looking at what runs: the Machine's Services say it.
+                description={checkedLine ? `${checkedLine}\n${notice.text}` : notice.text}
+                {...(observeReceipt ? { action: {
+                  label: t('projects.deployments.receipt.checkStatus'),
+                  icon: 'arrow-clockwise' as const,
+                  loading: checkPress.running,
+                  disabled: checkPress.running || checkPress.reviewPending,
+                  onPress: checkStatus,
+                } } : {})}
+                // An own server's unknown outcome is settled by looking at what runs: the Machine's Services say it.
                 {...(deployment.state === 'outcome_unknown' && content.machines.length === 1 ? { action: {
                   label: t('projects.deployments.openMachineServices'),
                   onPress: () => router.push(machinePageHref({ door: 'rail',

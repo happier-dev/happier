@@ -2314,7 +2314,9 @@ the observer does not manufacture an intermediate running state. In current
 development source, the live Deploy keeps observing its original provider build
 at the target's existing cadence when viewers leave. If Home marks that receipt
 `outcome_unknown` while the controller is out of reach, the live Deploy or an
-explicit observation can still record the provider's final result. Queued or
+explicit observation can still record the provider's final result. On a platform
+receipt with an unknown outcome the App offers that observation as **Check status**:
+one press is one provider read, and opening the receipt reads only Home. Queued or
 running provider progress retains the unknown receipt and its released effect
 slot. Success uses the captured installation, receipt revision and TargetLink
 revision. A newer receipt for the target takes precedence. An admitted Stop can

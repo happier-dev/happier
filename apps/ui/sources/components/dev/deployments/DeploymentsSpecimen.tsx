@@ -324,7 +324,7 @@ function railwayReceipt(receipt: ReturnType<typeof createDeploymentReceiptDetail
   const { sourceMethod, ...link } = RAILWAY_LINK;
   const recorded = receipt.deployment.state;
   const state =
-    recorded === 'running_unverified' || recorded === 'outcome_unknown'
+    recorded === 'running_unverified'
       ? 'running'
       : recorded === 'skipped'
         ? 'cancelled'
@@ -932,6 +932,14 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
     cancel: async () => {
       await pause();
       return refusal('deployment_conflict');
+    },
+    // Check status on a platform deploy (`?tabs=railway-domains&receipt=outcome_unknown`): still unknown, or `?deploy=offline`.
+    observeReceipt: async (input: Readonly<{ environmentId: string; deploymentId: string }>) => {
+      await pause();
+      if (deploy === 'offline') throw new HappyError('target_unavailable', false, { code: 'target_unavailable',
+        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+      return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: input.deploymentId,
+        deploymentRevision: 1, state: 'outcome_unknown' as const };
     },
     // The step's masked pages, as `deployments.logs.read` serves them by ref.
     readLogs: async (input: Readonly<{ ref?: string; tail?: true; cursor?: { sourceRevision: string; token: string } }>) => {

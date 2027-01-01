@@ -698,6 +698,7 @@ const ProjectDeploymentsPage = React.memo(
           onOpenRecoveryDestination={openRecoveryDestination}
           rollback={props.actions?.rollback ?? null}
           cancel={props.actions?.cancel ?? null}
+          observeReceipt={props.actions?.observeReceipt ?? null}
           promote={props.actions?.promote ?? null}
           onOpenPromotionReceipt={openPromotionReceipt}
           onCreateProduction={createProduction}
