@@ -389,17 +389,26 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
     const controller = new AbortController();
     const abort = () => controller.abort();
     let admittedCredentials: AuthCredentials | null = null;
+    let renewalBeforeAdmission: HomeCredentialMutationEvent | undefined;
+    // A renewal stored during the read replaces exactly the sign-in that read returned.
+    const currentSignIn = (read: AuthCredentials): AuthCredentials => {
+        const { previousCredentials, credentials } = renewalBeforeAdmission ?? {};
+        return previousCredentials && credentials && areCredentialsEqual(previousCredentials, read) ? credentials : read;
+    };
     let observeRetainedCredential: ((event: HomeCredentialMutationEvent) => void) | undefined;
     let liveWatches = 0;
     const watch = () => {
         // Actions retain their explicit Home/Account, including while focused
         // Sync reauthenticates. Transport availability is not Account retirement.
-        // Before admission any write to this Home aborts. After it, only an Account leaving that is not
-        // the admitted one does: admission itself may report the Home's previous Account leaving.
+        // Before admission any Account leaving this Home aborts; a renewed sign-in of the same Account is the
+        // one to admit. After it, only an Account leaving that is not the admitted one aborts: admission
+        // itself may report the Home's previous Account leaving.
         const unsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
             if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
-            if (!admittedCredentials || (accountLeft && !retainsHomeAccountCredential(admittedCredentials, event.credentials))) {
+            if (accountLeft && !retainsHomeAccountCredential(admittedCredentials, event.credentials)) {
                 abort();
+            } else if (!admittedCredentials) {
+                renewalBeforeAdmission = event;
             } else if (!accountLeft && !controller.signal.aborted) {
                 observeRetainedCredential?.(event);
             }
@@ -453,7 +462,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             const { AccountStorageCurrentnessUnavailableError } = await import('@/sync/encryption/accountStorageContext');
             throw new AccountStorageCurrentnessUnavailableError(undefined, 'unauthorized', 'action_home_signed_out');
         }
-        const credentials: AuthCredentials = storedCredentials;
+        const credentials: AuthCredentials = currentSignIn(storedCredentials);
         let currentCredentials = credentials;
         admittedCredentials = credentials;
         admitHomeCredential(serverId, credentials);

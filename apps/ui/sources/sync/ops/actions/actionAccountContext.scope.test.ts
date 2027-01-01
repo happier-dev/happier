@@ -41,4 +41,33 @@ describe('captured Account admission', () => {
             try { expect(matching.accountId).toBe('account-b'); } finally { matching.dispose(); }
         } finally { current.dispose(); }
     });
+
+    it.each([
+        { written: 'the same Account renewed', accountId: 'account-a', admitted: true },
+        { written: 'another Account', accountId: 'account-b', admitted: false },
+    ])('reads the sign-in while $written is written (admitted: $admitted)', async ({ accountId, admitted }) => {
+        const serverUrl = `https://renewed-${accountId}.test`;
+        const home = await upsertServerProfileOnly({ serverUrl });
+        const signIn = (sub: string, jti: string) => ({ secret: 'secret-' + sub,
+            token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub, sid: 'sign-in-' + sub, jti, tokenEpoch: 0,
+                provenance: { v: 1, kind: 'account', authority: 'present_user' } })), 'base64url')}.signature` });
+        const before = signIn('account-a', 'first');
+        const written = signIn(accountId, 'second');
+        runtimeFetch.mockImplementation(async () => json({ features: {}, capabilities: {} }));
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, before);
+        const read = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementationOnce(async (...args) => {
+            const stored = await read(...args);
+            await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home.id }, written);
+            return stored;
+        });
+
+        const capture = captureLazyActionAccountContext(home.id);
+        if (!admitted) return await expect(capture).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+        const context = await capture;
+        try {
+            expect(context.accountId).toBe('account-a');
+            expect(context.credentials.token).toBe(written.token);
+        } finally { context.dispose(); }
+    });
 });
