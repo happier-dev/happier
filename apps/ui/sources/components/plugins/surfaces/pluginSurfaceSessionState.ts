@@ -409,17 +409,22 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const { sessionId, includeArchivedStop, includeWaitingAnswer } = parsed.data;
         const pendingSessionId = normalizeSessionId(sessionId);
         const includeActivity = parsed.data.includeActivity !== false;
-        await hydrateSession(sessionId, options);
+        let observable = true;
+        try {
+            observable = await hydrateSession(sessionId, options);
+        } catch (error) {
+            if (!isPluginError(error) || !error.retryable) throw error;
+            // A failed hydration establishes no absence. The scoped store can still deliver this Session.
+        }
         const retiredAfterHydration = refusal(options);
         if (retiredAfterHydration) return retiredAfterHydration;
         if (watches.has(subscriptionId)) {
             return createPluginSurfaceHostApiError('invalid_payload', ['session_watch_subscription_reused']);
         }
+        if (!observable) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
         const initial = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
-        if (!initial) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
-
-        let lastDigest = digestSessionState(initial.state);
-        let questionPending = initial.state.taskClaimFacts?.questionPending === true;
+        let lastDigest = initial ? digestSessionState(initial.state) : undefined;
+        let questionPending = initial?.state.taskClaimFacts?.questionPending === true;
         let unsubscribeRecording: (() => void) | undefined;
         let catalogMachineId: string | undefined;
         let unsubscribeCatalog = () => {};
@@ -438,7 +443,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 });
             }) : () => {};
         };
-        bindCatalog(initial.state);
+        if (initial) bindCatalog(initial.state);
         const readInputs = (state: ReturnType<typeof storage.getState>) => ({
             session: readScopedSession(sessionId, input.accountScope, state),
             messages: state.sessionMessages?.[pendingSessionId],
@@ -498,6 +503,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
             lastInputs = nextInputs;
             if (!input.isCurrent()) return;
             if (!nextInputs.session) {
+                if (!previousInputs.session) return;
                 terminalRunsBySession.delete(sessionId);
                 releaseWatch(subscriptionId);
                 input.deliver({

@@ -3,7 +3,8 @@ import * as React from 'react';
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import { SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { PluginUiSessionStateV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiReadSessionResultV1Schema, PluginUiSessionStateV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { TriageLinkedSessionProjectionV1Schema } from '@happier-dev/triage-protocol/v1';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
@@ -14,6 +15,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../../../../packages/plugins/triage/src/internalTasks/identity';
 import type { TaskList } from '../../../../../../packages/plugins/triage/src/internalTasks/source';
+import { TriageLinkedSessions } from '../../../../../../packages/plugins/triage/src/ui/detail/linkedSessions';
 import { TriageJobStory } from '../../../../../../packages/plugins/triage/src/ui/detail/job/useJobStory';
 import { useTriageJob } from '../../../../../../packages/plugins/triage/src/ui/detail/job/useTriageJob';
 import { useTriageTaskInventory } from '../../../../../../packages/plugins/triage/src/ui/detail/job/useTriageTaskInventory';
@@ -105,6 +107,58 @@ it('projects open App questions into the job header and updates it when a questi
         expect(header()).toContain('3 need you');
         await act(async () => { publish({ payment: ask('payment') }, false); });
         expect(header()).toContain('1 needs you');
+    } finally {
+        await act(async () => { await fixture?.dispose(); });
+        host.dispose();
+    }
+});
+
+it('updates the mounted Triage card when its already-read link gains a Session in the App store', async () => {
+    await homes.reset();
+    const accountId = 'nora';
+    const serverId = await homes.addHome({ name: 'New linked worker', serverUrl: 'https://plugin-linked-worker.test',
+        accountId, currentAccount: true });
+    const scope = { serverId, accountId };
+    const sessionId = 'new-linked-worker';
+    const links = [TriageLinkedSessionProjectionV1Schema.parse({ sessionId })];
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { status: 503, body: { error: 'server_unavailable' } });
+    const surface = defineUiSurface(() => <TriageLinkedSessions sessions={links} hasMore={false} />);
+    let fixture: PluginUiTestkit | undefined;
+    const host = createPluginSurfaceSessionHandlers({
+        accountScope: scope,
+        accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
+        isCurrent: () => true,
+        deliver: event => { if (event.kind === 'invalidated') fixture?.invalidateSession(sessionId, event.digest); },
+    });
+    try {
+        await act(async () => { fixture = await createPluginUiTestkit({
+            identity: { instanceId: 'linked-worker', mountNonce: 'app-linked-worker' },
+            authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+            surface: context => surface({ ...context, activity: { active: true } }),
+            surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+            handlers: {
+                async readSession({ sessionId, ...options }) {
+                    return PluginUiReadSessionResultV1Schema.parse(await host.readSession(sessionId, options));
+                },
+                async watchSession({ signal, ...payload }) {
+                    const result = await host.handlers.watchSession({
+                        version: 1, method: 'watchSession', requestId: 'linked-worker-watch',
+                        surface: createPluginSurfaceContextFixture({ target: { kind: 'app' } }),
+                        payload: { ...payload, subscriptionId: 'linked-worker-watch' },
+                    }, { signal });
+                    expect(result).toBeNull();
+                },
+            },
+        }); });
+        const card = () => document.querySelector(`[data-testid="triage-session-card-${sessionId}"]`)?.textContent;
+        await vi.waitFor(() => expect(card()).toMatch(/unavailable/i));
+        const title = 'Fix the checkout';
+        await act(async () => {
+            storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId,
+                metadata: { path: '/shop', host: 'shop', name: title }, access: createSessionAccessFixture('owner') })]);
+        });
+        await vi.waitFor(() => expect(card()).toContain(title));
     } finally {
         await act(async () => { await fixture?.dispose(); });
         host.dispose();

@@ -1111,6 +1111,26 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         mounted.dispose();
     });
 
+    it('rereads a link already open when its new Session first arrives in the App store', async () => {
+        const serverId = await homes.addHome({ name: 'New linked Session', serverUrl: 'https://new-linked-session.test', accountId: 'account-a' });
+        const sessionId = 'new-worker';
+        const path = `/v2/sessions/${sessionId}`;
+        homes.answer(serverId, path, { status: 503, body: { error: 'server_unavailable' } });
+        const mounted = mountSurface({ serverId, accountId: 'account-a' });
+        const events: ResourceSubscriptionEvent[] = [];
+        const read = () => mounted.api.readSession(sessionId, { includeActivity: false });
+        try {
+            await expect(read()).rejects.toMatchObject({ code: 'http_error', retryable: true });
+            const watch = await mounted.api.watchSession(sessionId, event => { events.push(event); }, { includeActivity: false })
+                .catch((error: unknown) => error);
+            storage.getState().applySessions([waitingSession({ id: 'unrelated-worker', serverId })]);
+            expect(events).toEqual([]);
+            storage.getState().applySessions([waitingSession({ id: sessionId, serverId })]);
+            expect(events, JSON.stringify(watch)).toMatchObject([{ kind: 'invalidated' }]);
+            await expect(read()).resolves.toMatchObject({ sessionId });
+        } finally { mounted.dispose(); }
+    });
+
     it.each([403, 404])('refuses to watch an inaccessible Session (HTTP %s)', async status => {
         const serverId = await homes.addHome({ name: 'Missing watched Session', serverUrl: 'https://missing-watched-session.test', accountId: 'account-a' });
         const body = status === 404 ? V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }) : { error: 'forbidden' };
