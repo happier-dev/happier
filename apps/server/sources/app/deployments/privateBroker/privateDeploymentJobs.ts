@@ -171,7 +171,9 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         if ('hostedPushRefusal' in authority) {
             const previous = await store.readOutcome(authority.operationId);
             if (previous?.digest === authority.digest) {
-                return retainedHostedPushEffect.safeParse(previous.result).data?.admission;
+                const admission = retainedHostedPushEffect.safeParse(previous.result).data?.admission;
+                if (admission) return { ...admission, trigger: authority.hostedPushRefusal.trigger };
+                return;
             }
             return { hostedPushRefusal: authority.hostedPushRefusal };
         }
@@ -219,10 +221,11 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         });
         if (!effect.success || !await platformTargetSupportsRole(effect.data.target, 'deploy')) return;
         // The Home records a receipt before running the admitted hosted trigger.
-        if (subject.trigger || subject.githubInstallationId !== undefined) {
+        const { trigger } = subject;
+        if (trigger || subject.githubInstallationId !== undefined) {
             const [entryDigest] = deploymentDigests;
             const { targetLinkId, environmentId, claim } = target.data;
-            if (deploymentDigests.length !== 1 || !entryDigest) return;
+            if (!trigger || deploymentDigests.length !== 1 || !entryDigest) return;
             const admission = { operationId, accountId: reference.accountId, environmentId, targetLinkId, claim,
                 source: { id: source.id }, branch: branch.data, commitSha, credential,
                 ...(subject.teamDeployment ? { teamId: subject.teamDeployment.teamId } : {}) };
@@ -232,11 +235,15 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             const consumed = await store.consumeJobEntries(digests, operationId, digest, {
                 permissionResourceId, sharePermissionResourceId, initialResult, recordReplacedCredentialRefusal: true,
             });
-            if (Array.isArray(consumed)) return admission;
+            if (Array.isArray(consumed)) return { ...admission, trigger };
             const previous = await store.readOutcome(operationId);
-            if (previous?.digest === digest) return retainedHostedPushEffect.safeParse(previous.result).data?.admission;
-            if (sharePermissionResourceId && subject.trigger && consumed?.errorCode === 'broker_credential_withdrawn') {
-                return { hostedPushRefusal: { trigger: subject.trigger, accountId: reference.accountId,
+            if (previous?.digest === digest) {
+                const retained = retainedHostedPushEffect.safeParse(previous.result).data?.admission;
+                if (retained) return { ...retained, trigger };
+                return;
+            }
+            if (sharePermissionResourceId && consumed?.errorCode === 'broker_credential_withdrawn') {
+                return { hostedPushRefusal: { trigger, accountId: reference.accountId,
                     endpointId: reference.endpoint.endpointId, failure: brokerFailure(consumed.errorCode) } };
             }
             return;

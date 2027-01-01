@@ -28,9 +28,11 @@ import { readDeploymentEnvironmentPrincipals, type DeploymentEnvironmentPrincipa
     type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 
 type DeploymentActionFailure = z.infer<typeof DeploymentActionFailureV1Schema>;
+export const deploymentSourceUnavailable = Symbol('deploymentSourceUnavailable');
 // Shared resource admission never executes an unavailable native operation.
 export type DeploymentFailure = DeploymentActionFailure & Readonly<{
     error: Exclude<DeploymentActionFailure['error'], 'unsupported_action'>;
+    [deploymentSourceUnavailable]?: true;
 }>;
 export type DeploymentAuthentication = Partial<TeamOperationAuthenticationContext>;
 
@@ -234,10 +236,16 @@ export function projectDeploymentSourceAdmissionRead(read: ProjectSourceAccessRe
         ok: false as const, error: 'team_authentication_required' as const,
         ...(read.failure.signInTeamId === undefined ? {} : { signInTeamId: read.failure.signInTeamId }),
     };
-    if (!read?.ok) return deploymentFailure('deployment_unavailable', {
-        phase: 'deployment.source.admission.read',
-        causeKind: read?.failure.error === 'source_invalid' ? 'incomplete' : 'not_found',
-    });
+    if (!read?.ok) {
+        const failure = deploymentFailure('deployment_unavailable', {
+            phase: 'deployment.source.admission.read',
+            causeKind: read?.failure.error === 'source_invalid' ? 'incomplete' : 'not_found',
+        });
+        // Preserve the Source owner's refusal for admitted pushes without exposing it through the public Action result.
+        return read?.failure.error === 'source_unavailable'
+            ? Object.assign(failure, { [deploymentSourceUnavailable]: true as const })
+            : failure;
+    }
     return { ok: true, admission: projectDeploymentSourceAdmission(read) };
 }
 

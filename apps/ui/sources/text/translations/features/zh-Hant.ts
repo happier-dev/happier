@@ -25916,6 +25916,8 @@ const zhHant: WorkflowTriggersCopy = {
             watcherErrorReason: "Happier 無法監視此資料夾。請確認它仍在那台電腦上，且 Happier 可以讀取它。",
             sharedKeyLost: "無法存取密鑰",
             sharedKeyLostReason: "團隊的共用密鑰已不能用於此觸發器，因此觸發器已關閉。可以使用該密鑰的團隊管理者可以重新設定推送時部署。",
+            deployAccessLost: "沒有部署權限",
+            deployAccessLostReason: "設定此觸發器的人已無法在此部署，因此觸發器已關閉。可以在此部署的人可以重新設定推送時部署。",
             openSourceMachine: "開啟正在監控的機器",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} 已離線，暫時無法監控新事件。`,
             mcpWatcherWebhook: "電腦離線時，Webhook 仍可接收事件。",

@@ -103,6 +103,11 @@ export const BrokerHostedPushAdmissionV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type BrokerHostedPushAdmissionV1 = z.output<typeof BrokerHostedPushAdmissionV1Schema>;
 
+const BrokerHostedPushEventAdmissionV1Schema = lazyZodSchema(() => z.extend(BrokerHostedPushAdmissionV1Schema, {
+    trigger: BrokerEventWorkflowTriggerV1Schema,
+}));
+export type BrokerHostedPushEventAdmissionV1 = z.output<typeof BrokerHostedPushEventAdmissionV1Schema>;
+
 export const BrokerHostedPushApprovalV1Schema = lazyZodSchema(() => z.strictObject({
     operationId: DeploymentIdentifierV1Schema,
     accountId: DeploymentIdentifierV1Schema,
@@ -146,7 +151,7 @@ export const BrokerWebhookEventResultV1Schema = lazyZodSchema(() => z.extend(Bro
     workflowTriggers: z.array(BrokerEventWorkflowTriggerV1Schema),
     rentalEvents: z.optional(z.array(BrokerRentalEventProofV1Schema)),
     filterRejectedTriggers: z.optional(z.array(BrokerWebhookFilterRejectedTriggerV1Schema)),
-    hostedPush: z.optional(z.array(BrokerHostedPushAdmissionV1Schema)),
+    hostedPush: z.optional(z.array(BrokerHostedPushEventAdmissionV1Schema)),
     hostedPushRefusals: z.optional(z.array(BrokerHostedPushRefusalV1Schema)),
     hostedPushApprovals: z.optional(z.array(BrokerHostedPushApprovalV1Schema)),
 }));

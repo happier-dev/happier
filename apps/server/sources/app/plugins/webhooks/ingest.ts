@@ -6,7 +6,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerRepositoryPushFactsV1Schema, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
     BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema,
-    type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+    type BrokerHostedPushEventAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
@@ -141,7 +141,7 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     brokerRentalEvents?: readonly BrokerRentalEventProofV1[];
     brokerFilterRejectedTriggers?: readonly BrokerWebhookFilterRejectedTriggerV1[];
-    brokerHostedPush?: readonly BrokerHostedPushAdmissionV1[];
+    brokerHostedPush?: readonly BrokerHostedPushEventAdmissionV1[];
     brokerHostedPushRefusals?: readonly BrokerHostedPushRefusalV1[];
     brokerHostedPushApprovals?: readonly BrokerHostedPushApprovalV1[];
     brokerRetryRequired?: true;
@@ -605,28 +605,34 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             const hostedPush = params.verification.brokerHostedPush;
             const broker = params.verification.sharedGithubVerifier ?? params.verification.privateCredential;
             let retry = params.verification.brokerRetryRequired === true;
-            if (hostedPush && broker) {
-                if (hostedPush.some(push => push.accountId !== endpoint.accountId)) {
+            if (broker) {
+                const refusals = params.verification.brokerHostedPushRefusals ?? [];
+                if (hostedPush?.some(push => push.accountId !== endpoint.accountId)
+                    || refusals.some(refusal => refusal.accountId !== endpoint.accountId || refusal.endpointId !== endpoint.endpointId)) {
                     return { kind: "rejected", statusCode: 401, code: "unauthorized" };
                 }
-                const { recordAdmittedBrokerHostedPush } = await import('@/app/deployments/deploymentService');
-                for (const push of hostedPush) {
-                    const recorded = await recordAdmittedBrokerHostedPush(push, broker.homeId);
-                    if (!recorded.ok && recorded.retryable) retry = true;
+                const triggerRefusal = (trigger: BrokerEventWorkflowTriggerV1, reasonCode: string) => ({
+                    accountId: endpoint.accountId, endpointId: endpoint.endpointId,
+                    automationId: trigger.automationId, triggerId: trigger.triggerId,
+                    refusal: { triggerRevision: trigger.triggerRevision, occurrenceKey: admitted.deliveryId, reasonCode },
+                });
+                const bindings = refusals.map(refusal => triggerRefusal(refusal.trigger, refusal.failure.errorCode));
+                if (hostedPush?.length) {
+                    const { recordAdmittedBrokerHostedPush } = await import('@/app/deployments/deploymentService');
+                    for (const { trigger, ...push } of hostedPush) {
+                        const recorded = await recordAdmittedBrokerHostedPush(push, broker.homeId);
+                        if (!recorded.ok && recorded.retryable) retry = true;
+                        if (!recorded.ok && recorded.triggerRefusal) {
+                            bindings.push(triggerRefusal(trigger, recorded.triggerRefusal));
+                        }
+                    }
                 }
-            }
-            const refusals = params.verification.brokerHostedPushRefusals;
-            if (refusals && broker) {
-                if (refusals.some(refusal => refusal.accountId !== endpoint.accountId || refusal.endpointId !== endpoint.endpointId)) {
-                    return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+                if (bindings.length) {
+                    const { inTx } = await import('@/storage/inTx');
+                    const { disableWebhookPermissionTriggersInTx } = await import('@/app/automations/automationEnabledTransition');
+                    await inTx(tx => disableWebhookPermissionTriggersInTx(tx, bindings), { isolationLevel: 'Serializable' })
+                        .catch(() => { retry = true; });
                 }
-                const { inTx } = await import('@/storage/inTx');
-                const { disableWebhookPermissionTriggersInTx } = await import('@/app/automations/automationEnabledTransition');
-                await inTx(tx => disableWebhookPermissionTriggersInTx(tx, refusals.map(refusal => ({
-                    accountId: refusal.accountId, endpointId: refusal.endpointId, ...refusal.trigger,
-                    refusal: { triggerRevision: refusal.trigger.triggerRevision,
-                        occurrenceKey: admitted.deliveryId, reasonCode: refusal.failure.errorCode },
-                }))), { isolationLevel: 'Serializable' }).catch(() => { retry = true; });
             }
             if (params.verification.brokerHostedPushApprovals && broker) {
                 const { writeHostedPushApproval } = await import('@/app/deployments/writeHostedPushApproval');

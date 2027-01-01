@@ -26096,6 +26096,8 @@ const fr: WorkflowTriggersCopy = {
             watcherErrorReason: "Happier n’a pas pu surveiller ce dossier. Vérifiez qu’il est toujours sur cet ordinateur et que Happier peut le lire.",
             sharedKeyLost: "Pas d’accès à la clé",
             sharedKeyLostReason: "La clé partagée de l’équipe ne peut plus être utilisée pour ce déclencheur. Il a donc été désactivé. Un responsable de l’équipe qui peut utiliser la clé peut configurer de nouveau le déploiement à chaque push.",
+            deployAccessLost: "Pas d’autorisation de déployer",
+            deployAccessLostReason: "La personne qui a configuré ce déclencheur ne peut plus déployer ici. Il a donc été désactivé. Une personne autorisée à déployer ici peut configurer de nouveau le déploiement à chaque push.",
             openSourceMachine: "Ouvrir la machine qui observe",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} est hors ligne. Les nouveaux événements ne sont plus surveillés pour le moment.`,
             mcpWatcherWebhook: "Un webhook peut recevoir des événements pendant que la machine est hors ligne.",

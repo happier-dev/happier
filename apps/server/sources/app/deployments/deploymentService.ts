@@ -31,7 +31,7 @@ import { readHostedDeploymentCredentialUseInTx } from '@/app/teams/credentials/p
 import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workflowPublicationAudience';
 import { storageSql } from '@/storage/storageSql';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedTeamDeployment, canAdmitHostedDeployment, isHostedDeploymentOwner, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachinesInTx, deploymentFailure, deploymentSourceUnavailable, canAdmitHostedTeamDeployment, canAdmitHostedDeployment, isHostedDeploymentOwner, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -375,9 +375,14 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const admittedTeam = admittedBrokerPush?.teamId;
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
-    if (!loaded.ok) return loaded;
-    if (!(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
-        : canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
+    if (!loaded.ok && (!admittedBrokerPush || !(deploymentSourceUnavailable in loaded) || !loaded[deploymentSourceUnavailable])) {
+        return loaded;
+    }
+    if (!loaded.ok || !(operation === 'teardown' ? canTeardownDeploymentEnvironment(loaded.admission, loaded.row)
+        : canDeployDeploymentEnvironment(loaded.admission, loaded.row))) {
+        const refusal = deploymentFailure('deployment_access_denied');
+        return admittedBrokerPush ? { ...refusal, triggerRefusal: refusal.error } : refusal;
+    }
     const hosted = loaded.row.controllerMachineId === null;
     const hostedCredential = 'hostedCredential' in input ? input.hostedCredential : undefined;
     const brokerEffect = 'brokerEffect' in input ? input.brokerEffect : undefined;
@@ -741,7 +746,7 @@ export async function recordAdmittedBrokerHostedPush(input: BrokerHostedPushAdmi
     try {
         const recorded = await inTx(async tx => {
             if (!await isServerFeatureEnabledForHome('deployments', { tx })) return deploymentFailure('deployment_unavailable');
-            return createDeploymentInTx(tx, input.accountId, {
+            const result = await createDeploymentInTx(tx, input.accountId, {
                 serverId: homeId,
                 environmentId: input.environmentId,
                 targetLinkId: input.targetLinkId,
@@ -751,10 +756,24 @@ export async function recordAdmittedBrokerHostedPush(input: BrokerHostedPushAdmi
                 whenBusy: 'supersede',
             }, 'deploy', { authenticationAuthority: 'account_automation' }, undefined, undefined, undefined, false,
             input);
+            if (!result.ok && 'triggerRefusal' in result && result.triggerRefusal) {
+                // A delivery already recorded by Home cannot turn off the trigger on replay.
+                const prior = await readDeploymentReceiptByRequestKeyInTx(tx, input.environmentId, input.operationId);
+                if (prior?.requestedByAccountId === input.accountId && prior.actionOperationId === input.operationId) {
+                    return deploymentFailure(result.triggerRefusal);
+                }
+            }
+            return result;
         }, { isolationLevel: deploymentWriteIsolationLevel(true) });
-        return recorded.ok ? recorded : { ...recorded, retryable: recorded.error === 'deployment_in_progress' || recorded.error === 'deployment_unavailable' };
+        if (recorded.ok) return recorded;
+        const triggerRefusal = 'triggerRefusal' in recorded ? recorded.triggerRefusal : undefined;
+        return {
+            ...recorded,
+            triggerRefusal: typeof triggerRefusal === 'string' ? triggerRefusal : undefined,
+            retryable: recorded.error === 'deployment_in_progress' || recorded.error === 'deployment_unavailable',
+        };
     } catch {
-        return { ...deploymentFailure('deployment_unavailable'), retryable: true };
+        return { ...deploymentFailure('deployment_unavailable'), triggerRefusal: undefined, retryable: true };
     }
 }
 

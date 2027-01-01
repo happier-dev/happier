@@ -309,6 +309,17 @@ it('says that the shared key can no longer be used and who can set the trigger u
   expect(screen.getTextContent()).not.toContain(t('workflows.triggers.activity.history.unavailable'));
 });
 
+it('explains why Deploy on push was turned off after the person lost deploy access', async () => {
+  answerDispositions([{ v: 1, id: 'deploy-access-lost', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
+    reasonCode: 'deployment_access_denied', observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const row = 'session-work-trigger-history:hourly-disposition:deploy-access-lost';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`${row}-toggle`)).not.toBeNull());
+  expect(screen.getTextContent()).toContain('No access to deploy');
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  expect(screen.getTextContent()).toContain('The person who set this up can no longer deploy here, so the trigger was turned off. Someone who can deploy here can set up Deploy on push again.');
+});
+
 it('opens the missed issue for a reader whose connection can read it, and keeps only the reason for one whose can’t', async () => {
   const fixture = createTriageSourceV1Fixture();
   const { entryRef } = fixture.detailInput.observation;

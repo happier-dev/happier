@@ -25527,6 +25527,8 @@ const de: WorkflowTriggersCopy = {
             watcherErrorReason: "Happier konnte diesen Ordner nicht überwachen. Prüfe, ob er noch auf dem Computer liegt und Happier ihn lesen darf.",
             sharedKeyLost: "Kein Zugriff auf den Schlüssel",
             sharedKeyLostReason: "Der geteilte Schlüssel des Teams kann für diesen Auslöser nicht mehr verwendet werden, deshalb wurde er ausgeschaltet. Ein Team-Manager, der den Schlüssel verwenden darf, kann Deployen bei Push erneut einrichten.",
+            deployAccessLost: "Keine Berechtigung zum Deployen",
+            deployAccessLostReason: "Die Person, die das eingerichtet hat, darf hier nicht mehr deployen. Deshalb wurde der Auslöser ausgeschaltet. Wer hier deployen darf, kann Deployen bei Push erneut einrichten.",
             openSourceMachine: "Beobachtenden Rechner öffnen",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} ist offline. Der Computer überwacht derzeit keine neuen Ereignisse.`,
             mcpWatcherWebhook: "Ein Webhook kann Ereignisse empfangen, während der Rechner offline ist.",

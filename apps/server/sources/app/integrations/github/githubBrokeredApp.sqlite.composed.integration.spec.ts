@@ -49,6 +49,7 @@ import { MANAGED_IDENTITY_PROVIDER_ACTION_PATHS_V1 } from '@happier-dev/protocol
 import {
     GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, GITHUB_HOME_APP_INSTALL_PATH_V1, HOME_CHANNEL_APP_RETURN_PARAMS_V1,
 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { GithubHomeAppInstallResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { expect, it, vi } from 'vitest';
 
@@ -347,6 +348,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
         const originalFetch = globalThis.fetch;
         const brokerRequests: string[] = [];
         const brokerAvailability = { signInRead: true, permissionWithdrawal: true };
+        let beforeNextWebhookResponse: (() => Promise<void>) | undefined;
         vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             const url = new URL(String(input));
             if (url.origin !== brokerOrigin) return originalFetch(input, init);
@@ -360,6 +362,11 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             }
             const answer = await broker.app.inject({ method: 'POST', url: url.pathname,
                 headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
+            if (url.pathname === PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 && beforeNextWebhookResponse && answer.json().hostedPush?.length) {
+                const beforeResponse = beforeNextWebhookResponse;
+                beforeNextWebhookResponse = undefined;
+                await beforeResponse();
+            }
             return new Response(answer.body, { status: answer.statusCode, headers: { 'cache-control': String(answer.headers['cache-control'] ?? '') } });
         });
 
@@ -536,6 +543,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
         return {
             close, hook, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, homeStatuses, brokerRequests, brokerAvailability, listApps, createManually,
             verifyInstallation, readAccess, replaceKeys, entriesOf, lies, expectNoKeys, openBrowser, returnFromGitHub, land, finishInItsOwnBrowser,
+            beforeNextAdmittedWebhookResponse(callback: () => Promise<void>) { beforeNextWebhookResponse = callback; },
             switchAdministrator, loseNextAppUpdateReply: () => { loseAppUpdateReply = true; },
             async signInOnSecondDevice() {
                 await connection.dispose();
@@ -709,6 +717,10 @@ it.each([
     ['plain', 'github', 'team', 'target changed'],
     ['plain', 'github', 'team', 'manager demoted'],
     ['plain', 'github', 'team', 'environment deleted'],
+    ['plain', 'github', 'team', 'deployment temporarily unavailable'],
+    ['plain', 'github', 'team', 'manager left before Broker withdrawal'],
+    ['plain', 'github', 'team', 'trigger edited before Home refusal'],
+    ['plain', 'github', 'personal', 'environment deleted'],
 ] as const)('runs offline Deploy on push with %s account credentials and %s webhook setup (%s) %s', async (accountMode, forge, ownership, change) => {
     const app = createGitHubApp(73, 'Acme');
     const deploymentRequests: unknown[] = [];
@@ -1085,14 +1097,79 @@ it.each([
             await deploymentWorker?.settled();
             expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40))]);
 
+            if (change === 'deployment temporarily unavailable') {
+                const triggerId = saved.set.triggers[0]!.id;
+                const previous = process.env.HAPPIER_FEATURE_DEPLOYMENTS__ENABLED;
+                try {
+                    vi.stubEnv('HAPPIER_FEATURE_DEPLOYMENTS__ENABLED', '0');
+                    const push = await deliver('deployments-unavailable', 'c'.repeat(40));
+                    expect(push.statusCode, push.body).toBe(503);
+                    await expect(db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                        .resolves.toMatchObject({ enabled: true });
+                    await expect(db.automationTriggerDisposition.count({ where: { triggerId } })).resolves.toBe(0);
+                    await expect(readOwnReceipts()).resolves.toEqual([terminalReceipt]);
+                } finally {
+                    vi.stubEnv('HAPPIER_FEATURE_DEPLOYMENTS__ENABLED', previous);
+                }
+                const retry = await deliver('deployments-unavailable', 'c'.repeat(40));
+                expect(retry.statusCode, retry.body).toBe(202);
+                await expect.poll(readOwnReceipts).toEqual([terminalReceipt, terminalReceipt]);
+                expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40)), expectDeployRequest('c'.repeat(40))]);
+                return;
+            }
+
+            if (change === 'manager demoted' || change === 'environment deleted' || change === 'manager left before Broker withdrawal'
+                || change === 'trigger edited before Home refusal') {
+                const savedTrigger = saved.set.triggers[0]!;
+                const triggerId = savedTrigger.id;
+                const newerRevision = change === 'trigger edited before Home refusal' ? savedTrigger.revision + 1 : undefined;
+                const demoteManager = async () => {
+                    if (!team) throw new Error('Expected the Team deployment');
+                    await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: other.id } }, data: { role: 'member' } });
+                };
+                if (newerRevision !== undefined) {
+                    journey.beforeNextAdmittedWebhookResponse(async () => {
+                        await db.automationTrigger.update({ where: { id: triggerId }, data: { revision: newerRevision } });
+                        await demoteManager();
+                    });
+                } else if (change === 'manager demoted') {
+                    await demoteManager();
+                    const replay = await deliver('shared-push-a', 'b'.repeat(40));
+                    expect(replay.statusCode, replay.body).toBe(202);
+                    await expect(db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                        .resolves.toMatchObject({ enabled: true });
+                    await expect(db.automationTriggerDisposition.count({ where: { triggerId } })).resolves.toBe(0);
+                } else if (change === 'manager left before Broker withdrawal') {
+                    if (!team) throw new Error('Expected the Team deployment');
+                    journey.brokerAvailability.permissionWithdrawal = false;
+                    expect(await post('/v1/teams/members/leave', { v: 1, teamId: team.id }, otherToken)).toMatchObject({ status: 'removed' });
+                    await expect(db.teamMembership.findUnique({ where: { teamId_accountId: { teamId: team.id, accountId: other.id } } }))
+                        .resolves.toBeNull();
+                } else {
+                    await db.deploymentEnvironment.update({ where: { id: env.environmentId }, data: { deletedAt: new Date() } });
+                }
+                const readHistory = () => db.automationTriggerDisposition.findMany({ where: { triggerId } });
+                const push = await deliver('after-deployment-access-change', 'c'.repeat(40));
+                expect(push.statusCode, push.body).toBe(202);
+                await expect.soft(db.automationTrigger.findUnique({ where: { id: triggerId } }))
+                    .resolves.toMatchObject(newerRevision === undefined ? { enabled: false } : { enabled: true, revision: newerRevision });
+                const history = await readHistory();
+                expect.soft(history).toEqual(newerRevision === undefined ? [expect.objectContaining({
+                    disposition: 'source_unavailable', reasonCode: 'deployment_access_denied',
+                })] : []);
+                const retry = await deliver('after-deployment-access-change', 'c'.repeat(40));
+                expect(retry.statusCode, retry.body).toBe(202);
+                expect(await readHistory()).toEqual(history);
+                await deploymentWorker?.settled();
+                await expect(readOwnReceipts()).resolves.toEqual([terminalReceipt]);
+                expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40))]);
+                return;
+            }
+
             if (team && teamCredentialResourceId && change) {
                 expect(await db.machine.count({ where: { accountId: { in: [journey.accountId, other.id] } } })).toBe(0);
                 if (change === 'manager left') {
                     await post('/v1/teams/members/leave', { v: 1, teamId: team.id }, otherToken);
-                } else if (change === 'manager demoted') {
-                    await db.teamMembership.update({ where: { teamId_accountId: { teamId: team.id, accountId: other.id } }, data: { role: 'member' } });
-                } else if (change === 'environment deleted') {
-                    await db.deploymentEnvironment.update({ where: { id: env.environmentId }, data: { deletedAt: new Date() } });
                 } else if (change === 'target changed') {
                     const { storePlainArtifactDbBytes } = await import('@/app/artifacts/artifactStoredContent');
                     const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
@@ -1143,7 +1220,7 @@ it.each([
                     })).toMatchObject([
                         { acceptedHostedOperation: { outcome: { error: 'broker_credential_replaced' } } },
                     ]);
-                } else if (change === 'target changed' || change === 'manager demoted' || change === 'environment deleted') {
+                } else if (change === 'target changed') {
                     await expect(db.deployment.count({ where: { environmentId: env.environmentId } })).resolves.toBe(1);
                 } else {
                     await expect(db.automationTrigger.findUnique({ where: { id: triggerId } }))

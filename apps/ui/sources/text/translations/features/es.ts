@@ -25958,6 +25958,8 @@ const es: WorkflowTriggersCopy = {
             watcherErrorReason: "Happier no pudo vigilar esta carpeta. Comprueba que siga en ese ordenador y que Happier pueda leerla.",
             sharedKeyLost: "Sin acceso a la clave",
             sharedKeyLostReason: "La clave compartida del equipo ya no se puede usar para este activador, así que se ha desactivado. Un gestor del equipo que pueda usar la clave puede volver a configurar el despliegue al hacer push.",
+            deployAccessLost: "Sin permiso para desplegar",
+            deployAccessLostReason: "La persona que lo configuró ya no puede desplegar aquí, así que el activador se ha desactivado. Alguien con permiso para desplegar aquí puede volver a configurar el despliegue al hacer push.",
             openSourceMachine: "Abrir la máquina que observa",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} está sin conexión. Ahora mismo no está detectando eventos nuevos.`,
             mcpWatcherWebhook: "Un webhook puede recibir eventos mientras el equipo está desconectado.",

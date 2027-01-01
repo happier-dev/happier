@@ -26019,6 +26019,8 @@ const it: WorkflowTriggersCopy = {
             watcherErrorReason: "Happier non è riuscito a monitorare questa cartella. Controlla che sia ancora su quel computer e che Happier possa leggerla.",
             sharedKeyLost: "Nessun accesso alla chiave",
             sharedKeyLostReason: "La chiave condivisa del team non può più essere usata per questo trigger, quindi è stato disattivato. Un gestore del team che può usare la chiave può configurare di nuovo la distribuzione al push.",
+            deployAccessLost: "Nessuna autorizzazione a distribuire",
+            deployAccessLostReason: "La persona che ha configurato il trigger non può più distribuire qui, quindi il trigger è stato disattivato. Chi può distribuire qui può configurare di nuovo la distribuzione al push.",
             openSourceMachine: "Apri la macchina che osserva",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} è offline. Al momento non monitora i nuovi eventi.`,
             mcpWatcherWebhook: "Un webhook può ricevere eventi mentre la macchina è offline.",

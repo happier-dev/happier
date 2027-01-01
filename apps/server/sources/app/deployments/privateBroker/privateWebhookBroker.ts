@@ -18,7 +18,7 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
     OperatorSlackWebhookVerificationV1Schema, PrivateWebhookVerificationV1Schema, createPrivateWebhookSigningInputV1, SignedPrivateWebhookCredentialV1Schema,
     BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerificationV1Schema, BrokerWebhookVerifierSettingsV1Schema,
     SharedGitHubWebhookVerificationV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
-    type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1,
+    type BrokerHostedPushEventAdmissionV1, type BrokerHostedPushApprovalV1, type BrokerHostedPushRefusalV1, type BrokerWebhookFilterRejectedTriggerV1,
     type BrokerWebhookVerifierReferenceV1, type PrivateWebhookBrokerPin,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
@@ -68,7 +68,7 @@ type SignedEvidence = NonNullable<ReturnType<typeof verifyPluginWebhookEvidenceV
 type WebhookEvent = VerifiedPluginWebhookEventV1 & Readonly<{ sep3415?: McpEventEnvelopeV1 }>;
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
     event: WebhookEvent, evidence: SignedEvidence & { homeApprovalOnly?: true }, now: number) =>
-        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | BrokerHostedPushApprovalV1
+        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushEventAdmissionV1 | BrokerHostedPushApprovalV1
             | BrokerRentalEventProofV1 | { filterRejectedTrigger: BrokerWebhookFilterRejectedTriggerV1 }
             | { hostedPushRefusal: BrokerHostedPushRefusalV1 } | ActionExecuteFailure | void>;
 
@@ -81,7 +81,7 @@ async function dispatchBrokerWebhookEvent(
     const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
     const rentalEvents: BrokerRentalEventProofV1[] = [];
     const filterRejectedTriggers: BrokerWebhookFilterRejectedTriggerV1[] = [];
-    const hostedPush: BrokerHostedPushAdmissionV1[] = [];
+    const hostedPush: BrokerHostedPushEventAdmissionV1[] = [];
     const hostedPushApprovals: BrokerHostedPushApprovalV1[] = [];
     const hostedPushRefusals: BrokerHostedPushRefusalV1[] = [];
     let retry: ActionExecuteFailure | undefined;

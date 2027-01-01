@@ -26047,6 +26047,8 @@ const pl: WorkflowTriggersCopy = {
             watcherErrorReason: "Happier nie mógł obserwować tego folderu. Sprawdź, czy nadal jest na tym komputerze i czy Happier może go odczytać.",
             sharedKeyLost: "Brak dostępu do klucza",
             sharedKeyLostReason: "Współdzielonego klucza zespołu nie można już używać w tym wyzwalaczu, więc został wyłączony. Menedżer zespołu, który może używać klucza, może ponownie skonfigurować wdrażanie po pushu.",
+            deployAccessLost: "Brak uprawnień do wdrażania",
+            deployAccessLostReason: "Osoba, która to skonfigurowała, nie może już tutaj wdrażać, dlatego wyzwalacz został wyłączony. Osoba z uprawnieniami do wdrażania tutaj może ponownie skonfigurować wdrażanie po pushu.",
             openSourceMachine: "Otwórz maszynę obserwującą",
             mcpWatcherOffline: ({ machine }: { machine: string }) => `${machine} jest offline. Obecnie nie monitoruje nowych zdarzeń.`,
             mcpWatcherWebhook: "Webhook może odbierać zdarzenia, gdy komputer jest offline.",
