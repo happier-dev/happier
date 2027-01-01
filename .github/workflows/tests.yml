@@ -1228,7 +1228,7 @@ jobs:
           SPECS: ${{ matrix.specs }}
         run: |
           IFS=',' read -r -a specs <<< "$SPECS"
-          pnpm run test:e2e:ui -- "${specs[@]}"
+          pnpm run test:e2e:ui "${specs[@]}"
       - name: Upload UI E2E artifacts (Playwright)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -1502,7 +1502,7 @@ jobs:
             echo "::error::ui_e2e_specs did not contain any spec paths" >&2
             exit 1
           fi
-          pnpm run test:e2e:ui -- "${specs[@]}"
+          pnpm run test:e2e:ui "${specs[@]}"
 
       - name: Run dedicated Voice UI E2E
         if: (inputs.select_jobs_explicitly || github.event_name == 'schedule' || steps.changes.outputs.ui_e2e == 'true') && matrix.shard == 1 && env.UI_E2E_SPECS == ''
