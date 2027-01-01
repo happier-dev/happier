@@ -527,9 +527,14 @@ export function runActiveTabCapture(mode, requestId) {
       }
 
       let outlined = null;
+      function pickTarget(event) {
+        if (event.target === host) return null;
+        return event.composedPath().find(node => node instanceof Element) ?? null;
+      }
+
       function onMove(event) {
-        const target = event.target;
-        if (!(target instanceof Element) || target === host) return;
+        const target = pickTarget(event);
+        if (!target) return;
         outlined = target;
         const rect = target.getBoundingClientRect();
         box.style.left = `${rect.left}px`;
@@ -542,7 +547,7 @@ export function runActiveTabCapture(mode, requestId) {
         if (event.target === host) return;
         event.preventDefault();
         event.stopPropagation();
-        const target = event.target instanceof Element ? event.target : null;
+        const target = pickTarget(event);
         // Outline any new target before sending, including the first one.
         if (target && target !== outlined) {
           onMove(event);

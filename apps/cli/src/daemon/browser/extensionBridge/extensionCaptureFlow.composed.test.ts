@@ -712,6 +712,7 @@ describe('toolbar element capture handoff', () => {
     browser?: 'chromium' | 'firefox';
     ack: { ok: boolean; errorCode?: string; error?: string; details?: unknown };
     repeat?: boolean;
+    openShadow?: 'confirm' | 'escape';
     activation?: 'Enter' | 'Space';
     dom?: { length: number; character: string; truncated: boolean; id?: string; selectorPath?: string; legacy?: boolean };
   }> = [
@@ -724,6 +725,9 @@ describe('toolbar element capture handoff', () => {
       { length: 8000, character: 'a', truncated: false, legacy: true },
     ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom } as const)),
     { injection: 'normal', browser: 'firefox', ack: { ok: true }, activation: 'Space' },
+    { injection: 'normal', browser: 'chromium', ack: { ok: true }, openShadow: 'confirm',
+      dom: { length: 240, character: 'x', truncated: false, selectorPath: 'read-only=button#inside-shadow' } },
+    { injection: 'normal', browser: 'chromium', ack: { ok: true }, openShadow: 'escape' },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
     { injection: 'normal', ack: {
       ok: false, errorCode: 'composer_attachment_limit', error: 'Attachment limit reached (64). Remove one first.',
@@ -732,7 +736,7 @@ describe('toolbar element capture handoff', () => {
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
   ];
-  it.each(cases)('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {
+  it.each(cases)('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation / $openShadow', async ({ ack, injection, browser, dom, repeat, activation, openShadow }) => {
     const mock = createMockChrome();
     const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
     mock.tabs.set(tab.id, tab);
@@ -754,8 +758,15 @@ describe('toolbar element capture handoff', () => {
     const pageDocument = pageWindow.document;
     pageDocument.body.innerHTML = '<button>Save changes</button>';
     const pageButton = pageDocument.querySelector('button')!;
+    const sibling = pageDocument.createElement('button');
+    if (openShadow) {
+      const host = pageDocument.createElement('shop-card');
+      pageDocument.body.append(host);
+      pageButton.id = 'inside-shadow';
+      host.attachShadow({ mode: 'open' }).append(sibling, pageButton);
+    }
     const clickHoveredPageButton = () => {
-      pageButton.dispatchEvent(new pageWindow.MouseEvent('mousemove', { bubbles: true }));
+      pageButton.dispatchEvent(new pageWindow.MouseEvent('mousemove', { bubbles: true, composed: true }));
       pageButton.click();
     };
     const activatePageButton = (key: 'Enter' | ' ') => {
@@ -834,13 +845,25 @@ describe('toolbar element capture handoff', () => {
         expect(outline?.style.left).toBe(`${pageButton.getBoundingClientRect().left}px`);
         expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
         activatePageButton(key);
+      } else if (openShadow) {
+        sibling.dispatchEvent(new pageWindow.MouseEvent('mousemove', { bubbles: true, composed: true }));
+        pageButton.click();
+        if (openShadow === 'escape') {
+          pageDocument.dispatchEvent(new pageWindow.KeyboardEvent('keydown', { key: 'Escape' }));
+          await vi.waitFor(() => expect(contentListeners.size).toBe(0));
+          expect(pageDocument.querySelector('[data-happier-element-picker]')).toBeNull();
+          expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+          return;
+        }
+        expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+        pageButton.click();
       } else {
         clickHoveredPageButton();
       }
       if (injection === 'normal') {
         await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
           kind: 'capture_submit', destination: 'active_session', url: location.href, title: 'Changed page',
-          payload: expect.objectContaining({ kind: 'element', text: 'Save changes' }),
+          payload: expect.objectContaining({ kind: 'element', text: 'Save changes', ...(openShadow ? { id: 'inside-shadow' } : {}) }),
         })));
         const submissions = mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'capture_submit') as { requestId: string }[];
         expect(submissions).toHaveLength(1);

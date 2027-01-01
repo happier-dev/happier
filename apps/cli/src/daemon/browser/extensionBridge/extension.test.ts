@@ -2240,13 +2240,14 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       title: string;
       url: string;
     }>;
-    listeners.get('mousemove')![0]!({ target: pickedContainer });
+    const eventTarget = { target: pickedContainer, composedPath: () => [pickedContainer] };
+    listeners.get('mousemove')![0]!(eventTarget);
     const clickHandlers = listeners.get('click') ?? [];
     expect(clickHandlers.length).toBeGreaterThan(0);
     clickHandlers[0]!({
+      ...eventTarget,
       preventDefault: () => {},
       stopPropagation: () => {},
-      target: pickedContainer,
     });
     const elemCapture = await elementPromise;
     expect(elemCapture.text).not.toContain('BOUNDARY_ELEM');
@@ -2470,12 +2471,13 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       outerHTML: string;
     }>;
     const elemPromise = runCapture('element');
-    listeners.get('mousemove')![0]!({ target: container });
+    const eventTarget = { target: container, composedPath: () => [container] };
+    listeners.get('mousemove')![0]!(eventTarget);
     const clickHandlers = listeners.get('click') ?? [];
     clickHandlers[0]!({
+      ...eventTarget,
       preventDefault: () => {},
       stopPropagation: () => {},
-      target: container,
     });
     const elemCapture = await elemPromise;
 
@@ -2739,11 +2741,12 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       outerHTML: string;
     }>;
     const elemPromise = runCapture('element');
-    listeners.get('mousemove')![0]!({ target: container });
+    const eventTarget = { target: container, composedPath: () => [container] };
+    listeners.get('mousemove')![0]!(eventTarget);
     (listeners.get('click') ?? [])[0]!({
+      ...eventTarget,
       preventDefault: () => {},
       stopPropagation: () => {},
-      target: container,
     });
     const elemCapture = await elemPromise;
 
