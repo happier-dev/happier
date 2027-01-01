@@ -123,8 +123,10 @@ export function BotTemplateSuggestedAutomationRows({ workflows, accounts, upkeep
         {workflows.map(workflow => {
             const followsSetting = workflow.kind === 'memoryUpkeep' && !upkeepStartsOff;
             const words = automationWords(workflow);
+            // The time leads, as it does for memory upkeep, and what it does then stands under it.
+            const timed = workflow.kind === 'inline' && words.when !== undefined;
             return <BotTemplateDisclosure key={workflow.key} testID={`bot-template-automation:${workflow.key}`}
-                title={words.title} description={words.when} picture={<AutomationPicture workflow={workflow} accounts={accounts} />} showCaret={followsSetting}
+                title={timed ? words.when! : words.title} description={timed ? words.title : words.when} picture={<AutomationPicture workflow={workflow} accounts={accounts} />} showCaret={followsSetting}
                 rightElement={followsSetting ? undefined
                     : <StatusPill variant="neutral" hideDot label={t('botTemplateRecipient.startsOff')} testID={`bot-template-automation:${workflow.key}:state`} />}>
                 <SectionContentRow showDivider={false}>

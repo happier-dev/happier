@@ -233,14 +233,17 @@ function SessionWorkStateBotHeader(props: Readonly<{ bot: SessionWorkStateBot }>
                             onPress={bot.onTogglePause}
                         />
                     ) : null}
-                    <TextLinkButton
-                        testID="session-work-state-bot-open-work"
-                        size="meta"
-                        // A destination, so it ends in the chevron (lab R6 `ph7`); the name is read without it.
-                        label={`${t('sessionWork.botControls.openWork')} ›`}
-                        accessibilityLabel={t('sessionWork.botControls.openWork')}
-                        onPress={bot.onOpenWork}
-                    />
+                    {/* Its own box, so the link stands level with the name and Pause. */}
+                    <View>
+                        <TextLinkButton
+                            testID="session-work-state-bot-open-work"
+                            size="meta"
+                            // A destination, so it ends in the chevron (lab R6 `ph7`); the name is read without it.
+                            label={`${t('sessionWork.botControls.openWork')} ›`}
+                            accessibilityLabel={t('sessionWork.botControls.openWork')}
+                            onPress={bot.onOpenWork}
+                        />
+                    </View>
                 </View>
                 {bot.purpose ? (
                     <Text variant="meta" numberOfLines={2} style={styles.botHeaderPurpose}>{bot.purpose}</Text>

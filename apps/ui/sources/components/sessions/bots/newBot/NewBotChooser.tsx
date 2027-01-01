@@ -168,6 +168,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
           testID="new-bot.blank"
           title={t('botTemplates.blankBot')}
           subtitle={t('botTemplates.blankBotHint')}
+          subtitleLines={2}
           icon={<Icon name="plus" color={theme.colors.text.secondary} />}
           onPress={blank}
         />
@@ -175,6 +176,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
           testID="new-bot.ask"
           title={t('bots.guide.offer')}
           subtitle={t(words ? 'botTemplates.askHappierWordsHint' : 'botTemplates.askHappierHint')}
+          subtitleLines={2}
           icon={<Icon name="sparkle" color={theme.colors.text.secondary} />}
           onPress={ask}
         />
@@ -494,7 +496,7 @@ const styles = StyleSheet.create((theme) => ({
   listTitle: { paddingTop: theme.space.s16, paddingBottom: theme.space.s4, paddingHorizontal: theme.space.s20, color: theme.colors.text.primary },
   // One list of 48 px rows, 54 alone on a phone, its headings on the rows' marks (lab story 5).
   row: { borderRadius: theme.borderRadius.lg },
-  rowInside: { minHeight: 48, paddingVertical: theme.space.s4, paddingRight: theme.space.s10 },
+  rowInside: { minHeight: 48, paddingVertical: theme.space.s4, paddingRight: theme.space.s6 },
   rowAlone: { minHeight: 54, paddingVertical: theme.space.s6 },
   groupHeader: { paddingHorizontal: theme.space.s10, paddingTop: theme.space.s14 },
   groupTitle: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.secondary },

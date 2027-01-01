@@ -10,8 +10,9 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
 import { OnlyYou } from '@/components/workflows/repeat/OnlyYou';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readDeviceTimeZone, readScheduleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
@@ -104,10 +105,10 @@ function MorningBriefSheet({ setChrome, onClose }: CustomModalInjectedProps) {
                 {leads.length ? leads.map(sessionId => <LeadRow key={sessionId} sessionId={sessionId} serverId={serverId} onRemove={() => change({ leads: leads.filter(id => id !== sessionId) })} />)
                     : <Item testID={`${TEST_ID}.choose`} title={t('morningBrief.choose')} subtitle={t('morningBrief.whichBody')} subtitleLines={0} onPress={choose} />}
             </ItemGroup>
-            <FieldCardRowsContext.Provider value>
+            <PageRowDensityProvider value="compact"><ItemGroup surface="none" constrainToContentWidth={false}>
                 <ScheduleRows testID={`${TEST_ID}.when`} when={when} recurringOnly fieldsBeside onChange={next => { if (next.kind === 'schedule') change({ when: next }); }} />
                 {leads.length ? <TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} accountLifetime={lifetime} target={project} onChange={next => change({ project: next })} scheduledRuns description={t('morningBrief.runsOn')} /> : null}
-            </FieldCardRowsContext.Provider>
+            </ItemGroup></PageRowDensityProvider>
         </View>
     </ListPresentationProvider>;
 }

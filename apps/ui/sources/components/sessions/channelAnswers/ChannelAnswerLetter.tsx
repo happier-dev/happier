@@ -9,6 +9,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import { ChannelMark } from './ChannelMark';
 import { useLeaving } from './useLeaving';
@@ -30,6 +31,7 @@ export const ChannelAnswerLetter = React.memo(function ChannelAnswerLetter(props
     foot?: React.ReactNode;
 }>) {
     const { theme } = useUnistyles();
+    const phone = useViewportClass() === 'compact';
     const leaving = useLeaving(props.sent !== undefined, props.sent?.at ?? null);
     const paper = useAnimatedStyle(() => ({
         transform: [{ translateX: 6 * leaving.value }, { translateY: -4 * leaving.value }, { rotate: `${1.4 * leaving.value}deg` }],
@@ -53,7 +55,7 @@ export const ChannelAnswerLetter = React.memo(function ChannelAnswerLetter(props
             ) : null}
             <View>
                 {props.sent ? <View style={styles.place} /> : null}
-                <Animated.View style={[styles.paper, props.onChangeText ? styles.paperOpen : null, paper]}>
+                <Animated.View style={[styles.paper, phone ? null : styles.paperWide, props.onChangeText ? styles.paperOpen : null, paper]}>
                     {props.sent ? (
                         <Animated.View style={[styles.stamp, hasGreeting(props.text) ? styles.stampBeside : null, stamp]}>
                             <Icon name="arrow-up" size={12} color={HAPPIER_PAPER.letter} />
@@ -133,6 +135,8 @@ const styles = StyleSheet.create((theme) => ({
         borderColor: HAPPIER_PAPER.edge,
         boxShadow: HAPPIER_PAPER.shadow,
     },
+    // Short and long answers lie beside each other as letters of one size.
+    paperWide: { minHeight: 176 },
     paperOpen: { borderColor: HAPPIER_PAPER.ink },
     words: { color: HAPPIER_PAPER.ink },
     input: {
