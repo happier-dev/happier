@@ -136,7 +136,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
       }),
       preloadTypedCommand: () => observeEventLoopOperation('typed_command_preload', async () => {
         const { preloadTypedCommand } = await import('@/terminal/lent/commandPreload');
-        await preloadTypedCommand();
+        await preloadTypedCommand('standby');
       }),
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);

@@ -42,6 +42,7 @@ it('opens and validates zero individual bundled declarations during a default pa
         fs.writeFileSync(join(uiRoot, WORKSPACE_PACKAGE_BUILD_INPUT_RECORD),
             JSON.stringify({ version: 2, manifest, manifestDigest: digestBuildInputRecordManifest(manifest) }));
 
+        const commandPreload = join(cliRoot, 'src/terminal/lent/commandPreload.ts');
         const producer = join(source, 'writePackagedRegistry.ts');
         const builder = join(source, '../createResolvedContributionRegistry.ts');
         const counters: string[] = [];
@@ -50,7 +51,7 @@ it('opens and validates zero individual bundled declarations during a default pa
         await build({
             absWorkingDir: cliRoot,
             entryPoints: { snapshot: join(source, 'snapshot.ts'), createResolvedContributionRegistry: builder,
-                locators: join(source, 'locators.ts'),
+                locators: join(source, 'locators.ts'), commandPreload,
                 processRoleCatalog: join(cliRoot, 'src/processes/classification/processRoleCatalog.ts'),
                 ...(fs.existsSync(producer) ? { writePackagedRegistry: producer } : {}) },
             outdir: output,
@@ -59,7 +60,8 @@ it('opens and validates zero individual bundled declarations during a default pa
             plugins: [{
                 name: 'defer-plugin-activation',
                 setup(build) {
-                    build.onResolve({ filter: /.*/ }, ({ kind, path }) => kind === 'dynamic-import' ? { path, external: true } : undefined);
+                    build.onResolve({ filter: /.*/ }, ({ kind, path, importer }) =>
+                        kind === 'dynamic-import' && importer !== commandPreload ? { path, external: true } : undefined);
                     // Count execution of the genuine builders in the compiled entry point.
                     build.onLoad({ filter: /[/\\](resolveBuiltInContributions|createResolvedContributionRegistry)\.ts$/ }, ({ path }) => {
                         const name = path.endsWith('resolveBuiltInContributions.ts')
@@ -130,6 +132,12 @@ it('opens and validates zero individual bundled declarations during a default pa
             expect(fieldsOpens).toBe(0);
             paths.length = 0;
             counters.length = 0;
+            const { preloadTypedCommand } = await importEntry('commandPreload.mjs') as typeof import('@/terminal/lent/commandPreload');
+            await preloadTypedCommand();
+            expect(graphOpens).toBe(0);
+            await preloadTypedCommand('standby');
+            expect(graphOpens).toBe(1);
+            expect(fieldsOpens).toBe(0);
             const roles = readProcessRoleCatalog();
             const bundled = loadCurrentBundledPluginLocatorResult();
             const registry = getResolvedContributionRegistry({ pluginEnablementById: {} });

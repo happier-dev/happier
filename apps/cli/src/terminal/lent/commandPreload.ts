@@ -3,7 +3,7 @@
  * settings before it, and what it opens next to the Agent. Loaded ahead, that start takes 2.1 instead of 2.4 s
  * and the waiting process 36 MB more (29 December 2026); only a host for the next typed start does it.
  */
-export async function preloadTypedCommand(): Promise<void> {
+export async function preloadTypedCommand(mode: 'cold' | 'standby' = 'cold'): Promise<void> {
   await Promise.all([
     import('@/terminal/lent/borrower'),
     import('@/cli/bootstrap'),
@@ -29,4 +29,8 @@ export async function preloadTypedCommand(): Promise<void> {
   ]);
   // Its first use builds the large settings schema, about 0.1 s of a typed start.
   (await import('@happier-dev/protocol/account/settings/accountSettings')).accountSettingsParse({});
+  if (mode === 'standby') {
+    // Open the immutable bundled declarations before this host takes a typed command.
+    (await import('@/plugins/projection/registry/builtIn/packagedRegistry')).readPackagedRegistryData();
+  }
 }
