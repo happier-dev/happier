@@ -125,6 +125,7 @@ export async function checkRegistryCopyUpdatesV1(ctx: RegistryFetchContextV1, in
   }
   const checkedAt = Date.now();
   const observed = await Promise.all([...groups].map(async ([source, copies]): Promise<readonly Result[]> => {
+    const withSourceTitle = (result: Result): Result => ({ ...result, sourceTitle: source.title });
     try {
       const operationCtx = await input.admitSource(source);
       const readDirect = async () => {
@@ -138,11 +139,11 @@ export async function checkRegistryCopyUpdatesV1(ctx: RegistryFetchContextV1, in
             ...(ref !== 'removed' ? { latest: ref } : {}) });
         }) };
       };
-      return (await input.read(source, copies, readDirect)).results;
+      return (await input.read(source, copies, readDirect)).results.map(withSourceTitle);
     } catch (error) {
       ctx.signal?.throwIfAborted();
       if (!(error instanceof RegistryFetchErrorV1)) throw error;
-      return copies.map(copy => row(copy, { state: 'unchecked', reason: error.status }));
+      return copies.map(copy => withSourceTitle(row(copy, { state: 'unchecked', reason: error.status })));
     }
   }));
   ctx.signal?.throwIfAborted();

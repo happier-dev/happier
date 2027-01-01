@@ -765,9 +765,9 @@ it('checks copied versions in one batch through the Machine carrier without read
     { ...demand, source: { ...demand.source, itemId: 'restricted' } },
   ];
   await expect(web.execute('registries.updates.check', { copies })).resolves.toMatchObject({ results: [
-    { key: registryCopyUpdateKeyV1(copies[0]!), upstream: { state: 'current' } },
+    { key: registryCopyUpdateKeyV1(copies[0]!), sourceTitle: source.title, upstream: { state: 'current' } },
     { key: registryCopyUpdateKeyV1(copies[1]!), upstream: { state: 'update_available', latest: { version: '2' } } },
-    { key: registryCopyUpdateKeyV1(copies[2]!), upstream: { state: 'unchecked', reason: { state: 'restricted' } } },
+    { key: registryCopyUpdateKeyV1(copies[2]!), sourceTitle: source.title, upstream: { state: 'unchecked', reason: { state: 'restricted' } } },
   ] });
   expect(selected).toEqual([['review', 'restricted']]);
   expect(browserReads).toBe(1);
@@ -776,7 +776,7 @@ it('checks copied versions in one batch through the Machine carrier without read
     failure = status;
     selected.length = 0;
     await expect(web.execute('registries.updates.check', demand)).resolves.toMatchObject({ results: [
-      { kind: 'workflow', key: 'review', upstream: { state: 'unchecked', reason: status } },
+      { kind: 'workflow', key: 'review', sourceTitle: source.title, upstream: { state: 'unchecked', reason: status } },
     ] });
     expect(selected).toEqual([['review']]);
   }
