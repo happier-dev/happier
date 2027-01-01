@@ -196,9 +196,9 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         backgroundColor: theme.colors.surface.base,
     }), [theme.colors.border.default, theme.colors.surface.base]);
 
-    const openFileTab = React.useCallback((path: string, intent: 'default' | 'pinned' = 'default') => {
-        if (intent === 'pinned') openFileInDetailsPinned(path);
-        else openFileInDetails(path);
+    const openFileTab = React.useCallback((path: string, intent: 'default' | 'pinned' = 'default', rootPath?: string) => {
+        if (intent === 'pinned') openFileInDetailsPinned(path, rootPath);
+        else openFileInDetails(path, rootPath);
     }, [openFileInDetails, openFileInDetailsPinned]);
 
     const openBrowserLaunchpadTab = React.useCallback(() => {

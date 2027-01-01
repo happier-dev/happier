@@ -27,15 +27,12 @@ export function useProjectSurfaceActions(params: Readonly<{
     ]), pane);
     const navigateToOpen = useNavigateToProjectOpen();
 
-    const openFileInDetails = React.useCallback((fullPath: string) => {
+    const openFile = React.useCallback((path: string, rootPath?: string, intent?: 'pinned') => {
         void openWorkspaceFile({ kind: 'project', workspaceRefId: params.workspaceRef.id, serverId: params.workspaceRef.serverId,
-            machineId: params.workspaceRef.machineId, rootPath: params.activeRootPath, path: fullPath });
+            machineId: params.workspaceRef.machineId, rootPath: params.activeRootPath, path }, { rootPath, intent });
     }, [openWorkspaceFile, params.activeRootPath, params.workspaceRef.id, params.workspaceRef.machineId, params.workspaceRef.serverId]);
-
-    const openFileInDetailsPinned = React.useCallback((fullPath: string) => {
-        void openWorkspaceFile({ kind: 'project', workspaceRefId: params.workspaceRef.id, serverId: params.workspaceRef.serverId,
-            machineId: params.workspaceRef.machineId, rootPath: params.activeRootPath, path: fullPath }, { intent: 'pinned' });
-    }, [openWorkspaceFile, params.activeRootPath, params.workspaceRef.id, params.workspaceRef.machineId, params.workspaceRef.serverId]);
+    const openFileInDetails = React.useCallback((path: string, rootPath?: string) => openFile(path, rootPath), [openFile]);
+    const openFileInDetailsPinned = React.useCallback((path: string, rootPath?: string) => openFile(path, rootPath, 'pinned'), [openFile]);
 
     const openReviewAllChanges = React.useCallback(() => {
         deferOnWeb(() => {

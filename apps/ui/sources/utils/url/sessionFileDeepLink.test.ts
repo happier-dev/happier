@@ -67,6 +67,13 @@ describe('sessionFileDeepLink', () => {
             if (target.kind === 'project') expect(url.searchParams.get('activeRootPath')).toBe('/repo/checkout');
         }
     });
+    it('keeps the Project checkout and repository-relative file address distinct', () => {
+        const href = buildWorkspaceFileLink({ target: { kind: 'project', workspaceRefId: 'project-a', serverId: 'home-a',
+            machineId: 'machine-a', rootPath: '/repo/subfolder' }, path: 'src/a.ts', rootPath: '/repo' });
+        const params = new URL(href, 'https://happier.test').searchParams;
+        expect(params.get('activeRootPath')).toBe('/repo/subfolder');
+        expect(parseSearchFileTarget(href)).toMatchObject({ workspaceRefId: 'project-a', rootPath: '/repo', path: 'src/a.ts' });
+    });
     it('reads file intent on canonical Project pages without admitting unpublished alias routes', () => {
         expect(parseSearchFileTarget('/projects/project-a/code?serverId=home-b&initialFile=src%2Fa.ts&source=file&anchor=fileLine&startLine=9'))
             .toEqual({ workspaceRefId: 'project-a', serverId: 'home-b', path: 'src/a.ts', anchor: { kind: 'fileLine', startLine: 9 } });

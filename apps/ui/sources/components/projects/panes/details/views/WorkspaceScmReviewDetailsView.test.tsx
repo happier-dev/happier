@@ -80,6 +80,29 @@ async function mountWithRows(kind: 'exact' | 'missing' | 'ambiguous') {
 }
 
 describe('WorkspaceScmReviewDetailsView', () => {
+    it('opens a live Review file with the snapshot root when a Project starts in a subfolder', async () => {
+        const path = 'src/a.ts';
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo/subfolder', rpc: request =>
+            request.method === 'scm.status.snapshot' ? { success: true,
+                snapshot: fileViewSnapshot({ rootPath: '/repo', entries: CHANGED_ENTRIES }) } : undefined });
+        fixture.storage.setState({ sessions: {} });
+        const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
+        const onOpenFile = vi.fn();
+        const onOpenFilePinned = vi.fn();
+        const screen = await renderMeasuredReview(<WorkspaceScmReviewDetailsView scopeId="project:subfolder"
+            serverId={fixture.home.id} machineId="m1" rootPath="/repo/subfolder"
+            onOpenFile={onOpenFile} onOpenFilePinned={onOpenFilePinned} />);
+        const review = screen.findByType(ChangedFilesReview).props;
+        const file = review.allRepositoryChangedFiles.find((entry: { fullPath: string }) => entry.fullPath === path);
+        expect(file).toBeDefined();
+        await act(async () => {
+            review.onFilePress(file);
+            review.onFilePressPinned(file);
+        });
+        expect(onOpenFile).toHaveBeenCalledWith(path, '/repo');
+        expect(onOpenFilePinned).toHaveBeenCalledWith(path, '/repo');
+    });
+
     it('opens a phone-picked workspace file on the exact captured comparison rather than the live checkout', async () => {
         const comparison = ScmComparisonCaptureOutputSchema.parse({ success: true, comparison: {
             id: 'e'.repeat(64), source: { kind: 'branch', base: 'main', head: 'feature' },

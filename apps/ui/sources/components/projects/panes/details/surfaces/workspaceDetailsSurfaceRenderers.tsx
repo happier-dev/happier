@@ -37,7 +37,7 @@ import {
     WorkspaceSyncConflictDetailsView,
 } from '@/components/workspaces/sync/WorkspaceSyncConflictDetailsView';
 
-type WorkspaceDetailsOpenFile = (path: string, intent?: 'default' | 'pinned') => void;
+type WorkspaceDetailsOpenFile = (path: string, intent?: 'default' | 'pinned', rootPath?: string) => void;
 
 export type WorkspaceDetailsSurfaceRendererOptions = Readonly<{
     scopeId: string;
@@ -263,8 +263,8 @@ export function createWorkspaceDetailsSurfaceRenderers(
                     onSelectTarget={input.callbacks.replaceTab ? (target) => input.callbacks.replaceTab?.(input.tab.key,
                         createSessionScmReviewDetailsTab(target), { intent: 'pinned' }) : undefined}
                     onShowInGit={options.onOpenChanges}
-                    onOpenFile={(path) => options.openFileTab(path, 'default')}
-                    onOpenFilePinned={(path) => options.openFileTab(path, 'pinned')}
+                    onOpenFile={(path, rootPath) => options.openFileTab(path, 'default', rootPath)}
+                    onOpenFilePinned={(path, rootPath) => options.openFileTab(path, 'pinned', rootPath)}
                 />
             ),
         },

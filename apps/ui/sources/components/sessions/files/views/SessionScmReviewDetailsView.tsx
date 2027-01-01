@@ -219,6 +219,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         : props.sessionId,
     });
     const effectiveSnapshot = snapshot ?? lastGoodSnapshot;
+    const repositoryRootPath = effectiveSnapshot?.repo.rootPath ?? undefined;
     useSessionRealtimeScmTranscriptConsumer(
       { serverId: props.serverId ?? null, sessionId: props.sessionId },
       effectiveSnapshot,
@@ -420,6 +421,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
         const constructed = createSessionPaneDetailsTab({
           kind: 'file',
           path: fullPath,
+          rootPath: repositoryRootPath,
           ...(changes ? { changes, view: 'changes' as const } : null),
         });
         if (!constructed) return;
@@ -428,7 +430,7 @@ const SessionWorkingScmReviewDetailsView = React.memo(
           openDetailsTab(tab, { intent });
         });
       },
-      [openDetailsTab, shownComparison],
+      [openDetailsTab, repositoryRootPath, shownComparison],
     );
 
     const openFileDefault = React.useCallback(

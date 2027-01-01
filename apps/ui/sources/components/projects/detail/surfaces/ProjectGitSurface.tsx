@@ -55,8 +55,8 @@ function ProjectReviewSurface(props: WorkspaceScmReviewDetailsViewProps) {
 
 export const ProjectGitSurface = React.memo((props: WorkspaceScopeBase & Readonly<{
     scopeId: string;
-    onOpenFile: (fullPath: string) => void;
-    onOpenFilePinned: (fullPath: string) => void;
+    onOpenFile: (fullPath: string, rootPath?: string) => void;
+    onOpenFilePinned: (fullPath: string, rootPath?: string) => void;
     onOpenReviewAllChanges: () => void;
     onOpenStashDetails: () => void;
     onOpenCommit: (sha: string) => void;

@@ -44,6 +44,81 @@ async function answerScmStatus(request: Readonly<{ payload: unknown }>, snapshot
 
 describe('SessionScmReviewDetailsView (exact Home)', () => {
     it.each([
+        { reviewPath: 'shared/a.txt', filesPath: null },
+        { reviewPath: 'nested/a.txt', filesPath: 'a.txt' },
+    ])('reads the file opened from a subfolder Session Review ($reviewPath)', async ({ reviewPath, filesPath }) => {
+        const snapshot = snapshotWithFile(reviewPath);
+        const { toTestIdSafeValue } = await import('@/utils/ui/toTestIdSafeValue');
+        const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+        const { transferMachine } = await import('../sessionFileTransferTestkit');
+        const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
+        const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+        const { createWorkspaceFileDetailsTab } = await import('@/components/appShell/panes/details/fileDetailsTab');
+        const { readFileTabChanges } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+        const { readWorkspaceFileLinkView } = await import('@/utils/url/sessionFileDeepLink');
+        const { createSessionFileNativeTransferBoundary, SESSION_FILE_MACHINE_CARRIER_ORIGIN } = await import('../sessionFileNativeTransferTestkit');
+        const transfer = createSessionFileNativeTransferBoundary({ bytes: new TextEncoder().encode('right file'), name: 'a.txt' });
+        fixture = await createSessionFilesViewFixture({
+            rootPath: '/tmp/repo/nested',
+            machine: transferMachine({ id: 'm1', storageMode: 'plain' }),
+            machineCarrierOrigin: SESSION_FILE_MACHINE_CARRIER_ORIGIN, request: transfer.request,
+            rpc: request => {
+                if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return answerScmStatus(request, snapshot);
+                if (request.method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', sizeBytes: 10 };
+                return transfer.rpc(request);
+            },
+        });
+        fixture.setSnapshot(snapshot);
+        const { id: sessionId } = fixture.session;
+        const { serverId } = fixture.scope;
+        const scopeId = createSessionPaneScopeId(sessionId, serverId);
+        let pane: ReturnType<typeof useAppPaneScope> | undefined;
+        function Host() {
+            pane = useAppPaneScope(scopeId);
+            const resource = pane.scopeState?.details.tabs.find(tab => tab.key === pane?.scopeState?.details.activeTabKey)?.resource;
+            const path = resource && typeof resource === 'object' && 'path' in resource && typeof resource.path === 'string'
+                ? resource.path : null;
+            return <>
+                <SessionScmReviewDetailsView sessionId={sessionId} serverId={serverId} scopeId={scopeId}
+                    target={{ comparison: { kind: 'workingTree' }, view: 'files' }} />
+                {path && <SessionFileDetailsView sessionId={sessionId} serverId={serverId} scopeId={scopeId}
+                    filePath={path} initialView={readWorkspaceFileLinkView(resource)} initialChanges={readFileTabChanges(resource)} />}
+            </>;
+        }
+        const screen = await fixture.render(<Host />);
+        const filesTab = filesPath ? createWorkspaceFileDetailsTab(filesPath) : null;
+        const draft = { accountId: 'alice', isEditingFile: true, editorOriginalHash: null, editorText: 'unsaved from Files' };
+        if (filesTab) await act(async () => {
+            pane!.openDetailsTab(filesTab, { intent: 'pinned', present: false });
+            pane!.setDetailsTabState(filesTab.key, draft);
+        });
+        const row = `scm-change-row-${toTestIdSafeValue(reviewPath)}`;
+        await vi.waitFor(() => expect(screen.findByTestId(row)).not.toBeNull());
+        await act(async () => invokeTestInstanceHandler(screen.findHostByTestId(row), 'onDoubleClick', {}));
+        const absolutePath = `/tmp/repo/${reviewPath}`;
+        await vi.waitFor(() => expect(fixture.requests.filter(request => request.method === RPC_METHODS.STAT_FILE)
+            .map(request => request.payload)).toContainEqual(expect.objectContaining({ path: absolutePath })));
+        await vi.waitFor(() => expect(pane?.scopeState?.details.tabs.find(tab => tab.key === pane?.scopeState?.details.activeTabKey)?.resource)
+            .toMatchObject({ fileView: 'changes' }));
+        expect(pane?.scopeState?.details.tabs.filter(tab => tab.kind === 'file')).toHaveLength(1);
+        expect(pane?.scopeState?.details.tabs.find(tab => tab.key === pane?.scopeState?.details.activeTabKey)?.resource)
+            .toMatchObject({ path: reviewPath, rootPath: '/tmp/repo' });
+        if (!filesTab) {
+            const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+            const method = getActionSpec('daemon.filesystem.readFile').bindings?.rpcMethod;
+            await act(async () => pane!.patchDetailsTabState(pane!.scopeState!.details.activeTabKey!, { view: { mode: 'file' } }));
+            await vi.waitFor(() => expect(fixture.requests.filter(request => request.method === method)
+                .map(request => request.payload)).toContainEqual(expect.objectContaining({ path: absolutePath })));
+        }
+        if (filesTab) {
+            expect(pane?.scopeState?.details.activeTabKey).toBe(filesTab.key);
+            expect(pane?.scopeState?.details.tabState[filesTab.key]).toMatchObject(draft);
+        }
+    });
+
+    it.each([
         { contentHeight: 769, expectedTop: 300, revealBeforeLoad: false },
         { contentHeight: 654, expectedTop: 250, revealBeforeLoad: false },
         { contentHeight: 769, expectedTop: 0, revealBeforeLoad: true },

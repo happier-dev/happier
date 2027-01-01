@@ -78,8 +78,8 @@ const hasSessionRecord = (session: unknown): boolean => Boolean(session);
 
 export type WorkspaceScmReviewDetailsViewProps = WorkspaceScopeBase & Readonly<{
     scopeId: string;
-    onOpenFile?: (path: string) => void;
-    onOpenFilePinned?: (path: string) => void;
+    onOpenFile?: (path: string, rootPath?: string) => void;
+    onOpenFilePinned?: (path: string, rootPath?: string) => void;
     comparison?: SessionScmReviewComparison;
     view?: SessionScmReviewView;
     explain?: boolean;
@@ -216,8 +216,12 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
     const hunkReview = useReviewListHunkReview({ scope, discard: scmWriteEnabled && snapshot?.capabilities?.writeDiscard === true,
         refresh, active: presented });
     const explain = props.explain === true;
-    const onFilePress = useEventCallback((file: ScmFileStatus) => props.onOpenFile?.(file.fullPath));
-    const onFilePressPinned = useEventCallback((file: ScmFileStatus) => props.onOpenFilePinned?.(file.fullPath));
+    const openReviewFile = (open: WorkspaceScmReviewDetailsViewProps['onOpenFile'], path: string, rootPath?: string | null) => {
+        if (rootPath && normalizeWorkspaceRootPath(rootPath) !== normalizeWorkspaceRootPath(props.rootPath)) open?.(path, rootPath);
+        else open?.(path);
+    };
+    const onFilePress = useEventCallback((file: ScmFileStatus) => openReviewFile(props.onOpenFile, file.fullPath, snapshot?.repo.rootPath));
+    const onFilePressPinned = useEventCallback((file: ScmFileStatus) => openReviewFile(props.onOpenFilePinned, file.fullPath, snapshot?.repo.rootPath));
     const selectTarget = useEventCallback((patch: Partial<WorkspaceReviewTarget>) => {
         const next = { comparison, view, explain, evidenceSessionId: props.evidenceSessionId, originRunId: props.originRunId, ...patch };
         if (next.originRunId && patch.comparison && !scmComparisonSourceMatches(
@@ -499,7 +503,8 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                         sessionId={props.host.sessionId} startedReviewRunIds={props.host.sessionId ? startedReviewRunIds : null}
                         comparison={comparison} scopeLabel={scopeLabel} scopeDetail={scopeDetail} layout={layout} initialStopId={initialStopId}
                         reviewedMarks={marks}
-                        renderBar={renderBar} onShowFiles={onShowFiles} onOpenFile={layout === 'phone' ? openCapturedFile : (path) => props.onOpenFile?.(path)}
+                        renderBar={renderBar} onShowFiles={onShowFiles}
+                        onOpenFile={layout === 'phone' ? openCapturedFile : (path) => openReviewFile(props.onOpenFile, path, displayedComparison?.repository.rootPath)}
                         onAskStop={bound.capturedComparison ? (stop, question) => {
                             if (!readingIsCurrent() || !bound.capturedComparison) return;
                             onAsk({ comparison: bound.capturedComparison, result: bound.viewModel?.savedResult ?? null, stop,
