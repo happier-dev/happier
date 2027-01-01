@@ -29,7 +29,7 @@ const unresolvedOnly = (sourceInstanceId: string): ProjectedObservationV1 => tes
 describe('selectObservationInstance', () => {
     it('admits an explicit unobserved open through the same active-instance ordering', () => {
         expect(selectObservationInstance([], [INSTANCE_B, INSTANCE_A], null, { allowUnobserved: true })).toEqual({
-            kind: 'selected', sourceInstanceId: INSTANCE_A, reason: 'deterministicTieBreak',
+            kind: 'selected', sourceInstanceId: INSTANCE_A, reason: 'deterministicTieBreak', unobservedAlternatives: [INSTANCE_B],
         });
         expect(selectObservationInstance([], [INSTANCE_B, INSTANCE_A], null, {
             allowUnobserved: true, overrideSourceInstanceId: INSTANCE_B,

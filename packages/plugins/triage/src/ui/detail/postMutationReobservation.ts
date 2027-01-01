@@ -1,6 +1,6 @@
 import { isPluginError, PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 
-import { classifyTriageReadRefusalV1, triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
+import { classifyTriageReadRefusalV1, TRIAGE_ENTRY_ABSENT_V1, triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import {
   foldTriagePostMutationObservation,
@@ -51,6 +51,8 @@ export async function reobserveTriagePostMutationRow(
     /** A mounted linked row borrows its opening read until it can hand it off to detail. */
     linkedRowLifetime?: AbortSignal;
     keepViewerFacts?: boolean;
+    /** An unbound open can try another connection on a qualified absence. */
+    unboundOpen?: boolean;
     sourceInstanceRowId?: string;
     /** The source declares a directory for this kind: the opened detail asks for it in this one read. */
     includeTaskFieldChoices?: boolean;
@@ -61,7 +63,7 @@ export async function reobserveTriagePostMutationRow(
     publishObservation?: (observation: CorpusQualifiedObservationV1, keepViewerFacts?: boolean) => TriageListRowV1 | null;
   }>,
 ): Promise<TriageListRowV1 | null> {
-  const { summaryOnly, keepViewerFacts, includeTaskFieldChoices, onReadFailure, onExactRead, publishObservation, sharedScope, linkedRowLifetime, sourceInstanceRowId, ...cancellation } = options;
+  const { summaryOnly, keepViewerFacts, unboundOpen, includeTaskFieldChoices, onReadFailure, onExactRead, publishObservation, sharedScope, linkedRowLifetime, sourceInstanceRowId, ...cancellation } = options;
   const signal = linkedRowLifetime ?? cancellation.signal;
   const previous = 'observations' in row ? row : null;
   const prior = previous?.observations.find(
@@ -130,7 +132,7 @@ export async function reobserveTriagePostMutationRow(
       : result.kind === 'observed' && result.observation.outcome.kind === 'unresolved'
         ? result.observation.outcome.failure : undefined;
     const refusal = classifyTriageReadRefusalV1(sourceFailure?.code, sourceFailure);
-    if (result.kind === 'observed' && !signal?.aborted && (prior?.outcome.kind !== 'present' || refusal !== undefined)) {
+    if (unboundOpen !== true && result.kind === 'observed' && !signal?.aborted && (prior?.outcome.kind !== 'present' || refusal !== undefined)) {
       publishObservation?.({ entryRef: result.entryRef, ...result.observation }, keepViewerFacts);
     }
     const failure = new PluginError({ code: sourceFailure?.code ?? (result.kind === 'rejected' ? 'denied' : result.kind),
@@ -138,6 +140,10 @@ export async function reobserveTriagePostMutationRow(
       ...(sourceFailure?.requestId === undefined ? {} : { details: { requestId: sourceFailure.requestId } }),
     });
     onReadFailure?.({ failure, sourceFailure, refusal });
+    return null;
+  }
+  if (unboundOpen === true && result.observation.outcome.kind === 'absent') {
+    onReadFailure?.({ failure: new PluginError(TRIAGE_ENTRY_ABSENT_V1), refusal: 'absent' });
     return null;
   }
   const observation: CorpusQualifiedObservationV1 = {

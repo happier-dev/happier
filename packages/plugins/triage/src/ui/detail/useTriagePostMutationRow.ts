@@ -44,8 +44,11 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
-  { includeTaskFieldChoices = true, observeTaskInventory = false, onReadWake, carryTaskInventory = false }: Readonly<{
+  { includeTaskFieldChoices = true, observeTaskInventory = false, onReadWake, carryTaskInventory = false,
+    readConnectionRowId, bindReadConnection }: Readonly<{
     includeTaskFieldChoices?: boolean; observeTaskInventory?: boolean; onReadWake?: () => void; carryTaskInventory?: boolean;
+    readConnectionRowId?: (sourceInstanceId: string) => string | undefined;
+    bindReadConnection?: (alternatives: readonly string[], sourceInstanceId: string) => void;
   }> = {},
 ) {
   const hostApi = usePluginHostApi();
@@ -62,6 +65,7 @@ export function useTriagePostMutationRow(
     && entryRef !== undefined && sameTriageEntryRefV1(selection.entryRef, entryRef)
     ? selection.sourceInstanceId : undefined;
   const sourceInstanceId = selectedByShell ?? selectedSource;
+  const alternatives = selectedByShell === undefined ? undefined : selection?.unobservedAlternatives;
   const ownerKey = entryRef === undefined || sourceInstanceId === undefined
     ? null
     : deriveTriageDetailMountInstanceKey(entryRef, sourceInstanceId);
@@ -108,41 +112,62 @@ export function useTriagePostMutationRow(
     let taskRead = false;
     const capabilities = includeTaskFieldChoices ? (requested?.observation.snapshot.taskCapabilities
       ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities) : undefined;
-    const next = await reobserveTriagePostMutationRow(hostApi, candidate ?? { entryRef }, lanes, sourceInstanceId, {
-      signal: controller.signal,
-      includeTaskFieldChoices: capabilities?.fieldChoices === true,
-      // Share compatible editor opening reads. A row-only companion can settle
-      // independently of the editor's directories, and an explicit refresh or
-      // completed write must observe after that action.
-      ...(shareOpeningRead && includeTaskFieldChoices ? { sharedScope } : {}),
-      keepViewerFacts,
-      sourceInstanceRowId,
-      onExactRead: (read, observation) => {
-        if (observation.outcome.kind === 'present') {
-          exactRead = read;
-          taskRead = internalTask || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
-          if (internalTask) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
-        }
-        // Record before publishing, so this read's own row cannot reopen it.
-        const prior = readObservation.current;
-        if (observation.outcome.kind === 'present'
-          && (prior?.sourceUpdatedAtMs === undefined || observation.outcome.sourceUpdatedAtMs === undefined
-            || observation.outcome.sourceUpdatedAtMs >= prior.sourceUpdatedAtMs)) {
-          readObservation.current = { ownerKey, observedAtMs: observation.observedAtMs,
-            sourceUpdatedAtMs: observation.outcome.sourceUpdatedAtMs, nativeRevision: observation.outcome.nativeRevision,
-            taskViewOnly: internalTask ? readTaskViewOnly(observation.outcome.snapshot) : undefined };
-        }
-      },
-      ...(publication == null ? {} : { publishObservation: (observation: CorpusQualifiedObservationV1, preserveViewerFacts?: boolean) =>
-        publication.publishObservation(observation, preserveViewerFacts) }),
-      onReadFailure: failure => { readFailure = failure; },
-    });
+    let next: TriageListRowV1 | null = null;
+    let answeredConnection: string | undefined;
+    let accessFailure: TriageExactEntryReadFailureV1 | undefined;
+    for (const connection of [sourceInstanceId, ...(alternatives ?? [])]) {
+      if (controller.signal.aborted) break;
+      const attempt: { failure?: TriageExactEntryReadFailureV1 } = {};
+      next = await reobserveTriagePostMutationRow(hostApi, candidate ?? { entryRef }, lanes, connection, {
+        signal: controller.signal,
+        includeTaskFieldChoices: capabilities?.fieldChoices === true,
+        // Share compatible editor opening reads. A row-only companion can settle
+        // independently of the editor's directories, and an explicit refresh or
+        // completed write must observe after that action.
+        ...(shareOpeningRead && includeTaskFieldChoices ? { sharedScope } : {}),
+        keepViewerFacts,
+        unboundOpen: alternatives !== undefined,
+        sourceInstanceRowId: connection === sourceInstanceId ? sourceInstanceRowId : readConnectionRowId?.(connection),
+        onExactRead: (read, observation) => {
+          if (observation.outcome.kind === 'present') {
+            exactRead = read;
+            if (alternatives !== undefined) answeredConnection = connection;
+            taskRead = internalTask || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
+            if (internalTask) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
+          }
+          // Record before publishing, so this read's own row cannot reopen it.
+          const prior = readObservation.current;
+          if (observation.outcome.kind === 'present'
+            && (connection !== sourceInstanceId || prior?.sourceUpdatedAtMs === undefined || observation.outcome.sourceUpdatedAtMs === undefined
+              || observation.outcome.sourceUpdatedAtMs >= prior.sourceUpdatedAtMs)) {
+            readObservation.current = { ownerKey: connection === sourceInstanceId ? ownerKey
+              : deriveTriageDetailMountInstanceKey(entryRef, connection), observedAtMs: observation.observedAtMs,
+              sourceUpdatedAtMs: observation.outcome.sourceUpdatedAtMs, nativeRevision: observation.outcome.nativeRevision,
+              taskViewOnly: internalTask ? readTaskViewOnly(observation.outcome.snapshot) : undefined };
+          }
+        },
+        ...(publication == null ? {} : { publishObservation: (observation: CorpusQualifiedObservationV1, preserveViewerFacts?: boolean) =>
+          publication.publishObservation(observation, preserveViewerFacts) }),
+        onReadFailure: failure => { attempt.failure = failure; },
+      });
+      readFailure = attempt.failure;
+      if (alternatives === undefined || (readFailure?.refusal !== 'access' && readFailure?.refusal !== 'absent')) break;
+      // Preserve a real access refusal if the remaining connections only report absence.
+      if (readFailure.refusal === 'access') accessFailure ??= readFailure;
+      readFailure = accessFailure ?? readFailure;
+    }
     if (!controller.signal.aborted && reobservation.current === controller) {
       if (taskRead && next !== null) observeTriageTaskRead(sharedScope, entryRef);
       const retained = next === null ? null : publication?.getRow(triageEntryRowKey(next.entryRef));
       // The retained owner is unfiltered. A selected entry outside the current
       // window still needs its exact result to open the subscribed detail.
       const publishedInWindow = windowRow !== null && next !== null && retained === next;
+      const answeredOwnerKey = answeredConnection === undefined ? ownerKey : deriveTriageDetailMountInstanceKey(entryRef, answeredConnection);
+      if (next !== null && alternatives !== undefined && answeredConnection !== undefined) {
+        // The carried exact answer is the opening read of the now-bound detail.
+        next = { ...next, selected: { kind: 'selected', sourceInstanceId: answeredConnection, reason: 'override' } };
+        bindReadConnection?.(alternatives, answeredConnection);
+      }
       setState((current) => current.ownerKey !== ownerKey || current.generation !== lifecycleGeneration
         ? current
         : next === null ? {
@@ -153,12 +178,13 @@ export function useTriagePostMutationRow(
           accessRefusal: readFailure?.refusal === 'access' && readFailure.sourceFailure !== undefined
             ? readFailure.sourceFailure : current.accessRefusal,
         } : {
-          ...current, row: publishedInWindow ? null : next, exactRead, taskRevision,
+          ...current, ownerKey: answeredOwnerKey, row: publishedInWindow ? null : next, exactRead, taskRevision,
           readFailure: undefined, accessRefusal: undefined,
         });
     }
     if (reobservation.current === controller) reobservation.current = null;
-  }, [entryRef, hostApi, includeTaskFieldChoices, internalTask, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
+  }, [alternatives, bindReadConnection, entryRef, hostApi, includeTaskFieldChoices, internalTask, lanes, ownerKey, publication,
+    readConnectionRowId, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
   const completePostMutation = React.useCallback<TriageDetailRefresh>(reason => {
     if (reason === 'notesSaved') {
       setState(current => current.ownerKey === ownerKey && current.generation === state.generation
@@ -166,10 +192,13 @@ export function useTriagePostMutationRow(
     }
     return reobserveRow(row === null ? row : publication?.getRow(triageEntryRowKey(row.entryRef)) ?? row);
   }, [ownerKey, publication, reobserveRow, row, state.generation]);
-  const reobserveSelection = React.useEffectEvent((opening: boolean) => reobserveRow(windowRow, true, opening));
+  const reobserveSelection = React.useEffectEvent((opening: boolean) => {
+    if (opening && state.ownerKey === ownerKey && state.exactRead !== null) return;
+    return reobserveRow(windowRow, true, opening);
+  });
   React.useEffect(() => {
     // A list publication replaces local row facts. Only the next exact read can clear an exact refusal.
-    setState((current) => current.ownerKey === ownerKey && current.row !== null && current.readFailure === undefined
+    setState((current) => windowRow !== null && current.ownerKey === ownerKey && current.row !== null && current.readFailure === undefined
       ? { ...current, row: null } : current);
   }, [ownerKey, windowRow]);
   React.useEffect(() => {
@@ -181,7 +210,7 @@ export function useTriagePostMutationRow(
       reobservation.current?.abort();
       reobservation.current = null;
     };
-  }, [ownerKey]);
+  }, [ownerKey, alternatives]);
   // A rebuilt page ends the read its predecessor carried. Only an unanswered opening is asked again.
   const readHost = React.useRef(hostApi);
   const reobserveUnanswered = (shareOpeningRead: boolean) => {

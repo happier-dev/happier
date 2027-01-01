@@ -1149,8 +1149,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * rendering pins performs no read.
    */
   const [entryOpenFailure, setEntryOpenFailure] = React.useState<(Extract<CorpusExplicitOpenSelectionV1, { kind: 'none' }> & { entryRef: TriageEntryRefV1; routed: boolean; failure?: TriageSourceFailureV1 }) | null>(null);
-  const openAdmission = React.useRef({ configuredSources: window.snapshot.configuredSources, selection: surface.selection, readOwner: window.readOwner, entryOpenFailure });
-  openAdmission.current = { configuredSources: window.snapshot.configuredSources, selection: surface.selection, readOwner: window.readOwner, entryOpenFailure };
+  const openAdmission = React.useRef({ configuredSources: window.snapshot.configuredSources, selection: surface.selection, readOwner: window.readOwner, entryOpenFailure, applyLensEdit });
+  openAdmission.current = { configuredSources: window.snapshot.configuredSources, selection: surface.selection, readOwner: window.readOwner, entryOpenFailure, applyLensEdit };
   // Read at press time through the ref: a callback rebuilt with every window/session update made the row
   // environment every row reads a new value each time, re-rendering every row for nothing.
   const readEntryActivation = React.useCallback((entryRef: TriageEntryRefV1, routeAdmission?: Readonly<{
@@ -1165,6 +1165,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       ? current.selection : null;
     let sourceInstanceId = hit?.row.sourceInstanceId
       ?? (existingSelection === null && retained?.selected.kind === 'selected' ? retained.selected.sourceInstanceId : null);
+    let unobservedAlternatives: readonly string[] | undefined;
     if (sourceInstanceId === null) {
       // The list owner already published source admission. A delayed local descriptor
       // catalog cannot withdraw that connection; the source owns entry-kind validation.
@@ -1191,6 +1192,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         return selected;
       }
       sourceInstanceId = selected.sourceInstanceId;
+      if (existingSelection === null) {
+        unobservedAlternatives = selected.unobservedAlternatives;
+      }
     }
     if (sourceInstanceId === null) return null;
     if (current.entryOpenFailure !== null) setEntryOpenFailure(null);
@@ -1199,6 +1203,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       sectionId: hit?.sectionId ?? null,
       entryRef,
       sourceInstanceId,
+      ...(unobservedAlternatives === undefined ? {} : { unobservedAlternatives }),
     };
   }, []);
   const readRowActivation = React.useCallback((key: string) => {
@@ -1512,6 +1517,14 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return summary ?? null;
   }, [effectiveConfiguredSources, surface.selection]);
   const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
+  const bindReadConnection = React.useCallback((alternatives: readonly string[], sourceInstanceId: string) => {
+    const { selection, applyLensEdit } = openAdmission.current;
+    if (selection?.unobservedAlternatives !== alternatives) return;
+    applyLensEdit({ kind: 'rowActivated', sectionId: selection.sectionId, entryRef: selection.entryRef, sourceInstanceId }, 'selection');
+  }, []);
+  const readConnectionRowId = React.useCallback((sourceInstanceId: string) =>
+    effectiveConfiguredSources.find(candidate => candidate.sourceInstanceId === sourceInstanceId)?.configurationRowId,
+  [effectiveConfiguredSources]);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
   const { row: selectedRow, completePostMutation, readFailed, accessRefusal, exactReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
@@ -1520,12 +1533,13 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     surface.selection,
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
-    { observeTaskInventory: true, carryTaskInventory: openInternalTask, onReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
+    { observeTaskInventory: true, carryTaskInventory: openInternalTask, readConnectionRowId, bindReadConnection,
+      onReadWake: () => setDetailRefreshGeneration(generation => generation + 1) },
   );
   // On direct detail open (before get-entry settles into selectedRow), overlap
   // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
   const detailPrefetchSelection = React.useMemo(
-    () => selectedRow === null && surface.selection !== null
+    () => selectedRow === null && surface.selection !== null && surface.selection.unobservedAlternatives === undefined
       ? {
           entryRef: surface.selection.entryRef,
           sourceInstanceId: surface.selection.sourceInstanceId,

@@ -18,7 +18,9 @@ export type CorpusSelectedInstanceV1 =
     | Readonly<{ kind: 'none'; reason: 'noPresentObservation' | 'allInstancesRetired' }>;
 
 /** Explicit-open admission is mount-local, not an additional list-wire selection state. */
-export type CorpusExplicitOpenSelectionV1 = CorpusSelectedInstanceV1
+export type CorpusExplicitOpenSelectionV1 =
+    | (Extract<CorpusSelectedInstanceV1, { kind: 'selected' }> & Readonly<{ unobservedAlternatives?: readonly string[] }>)
+    | Extract<CorpusSelectedInstanceV1, { kind: 'none' }>
     | Readonly<{ kind: 'none'; reason: 'noActiveInstance' }>;
 
 type CorpusSelectionOptionsV1 = Readonly<{
@@ -79,10 +81,11 @@ export function selectObservationInstance(
     // Never pass order, never insertion order, and never "the freshest": two
     // instances' observation times come from two machines' clocks and are not
     // comparable.
-    const smallest = [...eligible].sort()[0] as string;
+    eligible.sort();
     return {
         kind: 'selected',
-        sourceInstanceId: smallest,
+        sourceInstanceId: eligible[0]!,
         reason: eligible.length === 1 && !unobserved ? 'onlyPresent' : 'deterministicTieBreak',
+        ...(unobserved && eligible.length > 1 ? { unobservedAlternatives: eligible.slice(1) } : {}),
     };
 }
