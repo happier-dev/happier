@@ -128,7 +128,11 @@ describe('useMachineDoctorSnapshotCollection', () => {
         const { useMachineDoctorSnapshotCollection } = await import('./useMachineDoctorSnapshotCollection');
         const target = { machineId: 'machine_1', serverId: 'srv_a' } as const;
 
-        machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce(null);
+        machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'doctor_snapshot_unavailable',
+            error: 'doctor_snapshot_unavailable',
+        });
 
         const hook = await renderHook(() => useMachineDoctorSnapshotCollection({
             machineDoctorSnapshotTargets: [target],
