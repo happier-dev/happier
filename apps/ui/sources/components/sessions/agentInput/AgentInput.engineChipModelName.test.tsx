@@ -58,7 +58,7 @@ describe('AgentInput engine chip model name', () => {
             runtimeDescriptorV1: { v: 1 as const, agentId: 'cursor', agent: { source: 'cloud' as const, providerSessionId: 'cursor-session' } },
         };
         const { modelMode } = resolveSessionComposerState({
-            snapshot: { agentId: 'cursor', modelId: null, directory: '', permissionMode: 'default', profileId: null },
+            snapshot: { agentId: 'cursor', modelId: null, modelUpdatedAt: null, directory: '', permissionMode: 'default', profileId: null },
             session: createSessionFixture({ metadata }),
         });
         expect(await chipName({

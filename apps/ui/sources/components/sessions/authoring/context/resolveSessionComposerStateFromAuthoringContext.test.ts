@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { deriveSessionAuthoringSnapshot } from '@/sync/domains/sessionAuthoring/deriveSessionAuthoringSnapshot';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveSessionInputModes } from '@/sync/store/domains/resolveSessionInputModes';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
@@ -34,7 +35,7 @@ const BASE_SESSION = {
 
 describe('resolveSessionComposerStateFromAuthoringContext', () => {
     it('displays Automatic after opening an App-authored Gemini Session', () => {
-        const session = {
+        const session = createSessionFixture({
             ...BASE_SESSION,
             metadata: {
                 ...BASE_SESSION.metadata,
@@ -42,7 +43,7 @@ describe('resolveSessionComposerStateFromAuthoringContext', () => {
                 modelOverrideV1: { v: 1, updatedAt: 42, modelId: 'auto' },
             },
             modelMode: 'auto',
-        } as Session;
+        });
         const modes = resolveSessionInputModes({ session, nowMs: 43 });
         expect(resolveSessionComposerStateFromAuthoringContext({
             kind: 'liveSession', session,
@@ -56,7 +57,7 @@ describe('resolveSessionComposerStateFromAuthoringContext', () => {
             session: {
                 ...BASE_SESSION,
                 metadataLayoutVersion: 1,
-                metadata: { v: 1, agentPresentation: { agentId: 'gemini' } },
+                metadata: { v: 1, agentPresentation: { agentId: 'gemini' } } as unknown as Session['metadata'],
                 ownerMetadataView: null,
                 composerOptionsInput: { modelOverrideV1: { v: 1, updatedAt: 42, modelId: 'auto' } },
             },
