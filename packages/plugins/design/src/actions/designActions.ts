@@ -226,13 +226,12 @@ function openSelectedWork(context: PluginAccountActionContext, target: DesignWor
 
 export async function openDesignExportSource(context: PluginAccountActionContext, target: DesignWorkRefV1,
     selected?: z.infer<typeof revision>, repoSaveBasis?: DesignRepoSaveBasis) {
-    if (target.kind === 'repo' || selected) {
+    if (target.kind === 'repo') {
         const opened = await openSelectedWork(context, target, selected, { includeAssets: false, repoSaveBasis });
         return { kind: 'work' as const, tokenModes: projectDesignSceneTokenModes(opened.work,
             'repoSaveBasis' in opened ? opened.repoTokenModes : undefined) };
     }
-    if (target.serverId !== context.accountScope?.serverId) fail('design_content_unavailable', 'Select a Design Artifact on this Home.');
-    const { artifact, bytes } = await openDesignArtifact(context, target.artifactId);
+    const { artifact, bytes } = await openDesignArtifactRef(context, target, selected);
     if (artifact.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
         return { kind: 'system' as const, artifact, system: decodeDesignSystemContent(artifact.body, bytes) };
     }
