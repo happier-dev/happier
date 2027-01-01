@@ -26,7 +26,9 @@ import { t } from '@/text';
 
 import { findExperimentStarter } from '@/components/experiments/experimentStarter';
 
-import { CHECK_LOOK_STEP_ID, readCheckSavedResponse, readCheckWorkflowInputs, splitCheckLookStep, writeCheckSavedResponse, writeCheckWorkflowInputs,
+import type { NotificationSendTo } from '../triggers/sessionTriggerForm';
+import { CHECK_LOOK_STEP_ID, readCheckSavedResponse, readCheckWorkflowInputs, readHomeCheckChannelDelivery, splitCheckLookStep,
+    writeCheckSavedResponse, writeCheckWorkflowInputs, writeHomeCheckChannelDelivery,
     type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type ViewCheckSource } from './viewCheck';
 
 type HomeCheckIdentity = Readonly<z.input<typeof AutomationTriggerReferenceV1Schema>>;
@@ -52,11 +54,12 @@ export async function readCheckImproveCompanion(improve: HomeCheckImprove, defin
     return { ...improve, roles: definition.roles, inputs: { ...improve.inputs, ...readSavedExperimentCommandsV1(definition) } };
 }
 
-type HomeCheckOwnWorkflow = Readonly<{ ownWorkflow?: CheckOwnWorkflow; savedResponse?: CheckSavedResponse; homeThreshold?: WorkflowHomeMetricThresholdV1 }>;
+type HomeCheckOwnWorkflow = Readonly<{ ownWorkflow?: CheckOwnWorkflow; savedResponse?: CheckSavedResponse; homeThreshold?: WorkflowHomeMetricThresholdV1;
+    sendTo?: readonly NotificationSendTo[] }>;
 
 /** The Workflow that looks into what a check of the Home told, as it was saved. */
 export type HomeCheckLook = Readonly<{ saved: SavedWorkflow; step: CheckLookStep | null; machineId: string; set: WorkflowTriggerSetV1; improve?: HomeCheckImprove }> & HomeCheckOwnWorkflow;
-/** What a save makes of it. With neither a step nor an experiment, it is removed. */
+/** What a save makes of it, including any channels that need the companion. */
 export type HomeCheckLookEdit = Readonly<{
     stored: HomeCheckLook | null;
     step: CheckLookStep | null;
@@ -98,12 +101,12 @@ export function readHomeLookSource(source: ViewCheckSource): HomeCheckLookEdit['
 }
 
 export const readHomeCheckLookEdit = (edit: HomeCheckLookEdit) => {
-    const { stored, step, improve, ownWorkflow, savedResponse, homeThreshold } = edit;
-    if (!step && !improve && !ownWorkflow && !savedResponse) return stored ? 'remove' : null;
+    const { stored, step, improve, ownWorkflow, savedResponse, homeThreshold, sendTo } = edit;
+    if (!step && !improve && !ownWorkflow && !savedResponse && !sendTo?.length) return stored ? 'remove' : null;
     if (!stored) return 'add';
     return sameStrictJsonValue({ step: stored.step, improve: stored.improve, ownWorkflow: stored.ownWorkflow, savedResponse: stored.savedResponse,
-        homeThreshold: stored.homeThreshold, source: stored.saved.definition.homeViewCheck?.viewRef },
-        { step, improve, ownWorkflow, savedResponse, homeThreshold, source: edit.source.viewRef }, { omitUndefinedObjectMembers: true })
+        homeThreshold: stored.homeThreshold, sendTo: stored.sendTo, source: stored.saved.definition.homeViewCheck?.viewRef },
+        { step, improve, ownWorkflow, savedResponse, homeThreshold, sendTo, source: edit.source.viewRef }, { omitUndefinedObjectMembers: true })
         ? null : 'change';
 };
 
@@ -138,13 +141,14 @@ export function useHomeCheckLook(check: HomeCheckIdentity | null, lifetime: Serv
             const selected = bound && nested ? readCheckWorkflowInputs(nested) : undefined;
             const ownWorkflow = selected && bound?.crossingInputs ? { ...selected, crossingInputs: bound.crossingInputs } : undefined;
             const savedResponse = bound && (reply?.kind === 'step' || reply?.kind === 'action') ? readCheckSavedResponse(reply) : undefined;
+            const delivery = saved.definition.blocks.map(readHomeCheckChannelDelivery).find(Boolean);
             const step = experiment || bound ? null : saved.definition.blocks.find(block => block.kind === 'step') ?? null;
             const inputs = set.context?.inputs;
             const checkout = WorkflowProjectTargetV1Schema.safeParse(project);
             const improve = experiment && inputs && checkout.success
                 ? { project: checkout.data, roles: saved.definition.roles, inputs: { ...inputs, ...readSavedExperimentCommandsV1(saved.definition) } } : undefined;
-            if (!controller.signal.aborted) setRead(step || improve || ownWorkflow || savedResponse
-                ? { kind: 'ready', look: { saved, step, machineId, set, ...(improve ? { improve } : {}),
+            if (!controller.signal.aborted) setRead(step || improve || ownWorkflow || savedResponse || delivery
+                ? { kind: 'ready', look: { saved, step, machineId, set, ...delivery, ...(improve ? { improve } : {}),
                     ...(ownWorkflow ? { ownWorkflow } : {}), ...(savedResponse ? { savedResponse } : {}),
                     ...(bound ? { homeThreshold: bound.homeThreshold } : {}) } } : CLOSED);
         }, () => { if (!controller.signal.aborted) setRead(CLOSED); });
@@ -195,13 +199,15 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
         || locator.viewRevision !== source.viewRef.revision.bodyVersion);
     if (!viewChanged && readHomeCheckLookEdit(edit) === null) return;
     if (!step && !improve && !ownWorkflow && !savedResponse) {
-        if (stored) await removeHomeCheckLook(stored.set, trigger ?? undefined, stored.saved, accountLifetime);
-        return;
+        if (!edit.sendTo?.length) {
+            if (stored) await removeHomeCheckLook(stored.set, trigger ?? undefined, stored.saved, accountLifetime);
+            return;
+        }
     }
     const binding = bindHomeCheckLook(check, source);
     const recipe = improve ? checkImproveRecipe() : undefined;
     const prepared = improve && recipe ? bindReviewedExperimentCommandsV1({ ...recipe, roles: improve.roles ?? recipe.roles }, improve.inputs) : undefined;
-    if ((ownWorkflow || savedResponse) && !homeThreshold) throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
+    if ((ownWorkflow || savedResponse || edit.sendTo?.length) && !homeThreshold) throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
     const nested: WorkflowNestedLeafV1 | undefined = ownWorkflow && homeThreshold ? {
         kind: 'workflow', id: CHECK_LOOK_STEP_ID, ...writeCheckWorkflowInputs(ownWorkflow),
         metricReaction: { name: edit.name, homeThreshold, crossingInputs: ownWorkflow.crossingInputs },
@@ -211,9 +217,15 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
     const response = savedResponse && homeThreshold ? writeCheckSavedResponse(savedResponse, { name: edit.name, homeThreshold }) : undefined;
     const followup = nested ?? response ?? (step && owned?.kind === 'step' && !owned.promptArtifactId ? { ...splitCheckLookStep(owned).checkFields, ...step } : step);
     const existing = stored && !stored.improve ? stored.saved.definition : { version: 1 as const, inputs: [], defaults: {} };
-    const definition = prepared ? { ...prepared.definition, homeViewCheck: binding }
-        : { ...existing, homeViewCheck: binding, blocks: !followup ? blocks
-            : owned ? blocks.map(block => block === owned ? followup : block) : [...blocks, followup] };
+    const otherBlocks = (prepared?.definition.blocks ?? blocks).flatMap(block => {
+        if (readHomeCheckChannelDelivery(block)) return [];
+        return block === owned ? (followup ? [followup] : []) : [block];
+    });
+    if (followup && !owned && !prepared) otherBlocks.push(followup);
+    const notice = homeThreshold && edit.sendTo?.length
+        ? writeHomeCheckChannelDelivery(edit.name, edit.sendTo, homeThreshold, otherBlocks.length > 0) : undefined;
+    const definition = { ...(prepared?.definition ?? existing), homeViewCheck: binding,
+        blocks: notice ? [notice, ...otherBlocks] : otherBlocks };
     const fixed = improve && prepared ? { project: improve.project, inputs: prepared.inputs } : undefined;
     const metadata = stored?.saved.metadata ?? { title: `${edit.name}: ${t('viewChecks.lookInto')}` };
     if (!stored) {
@@ -240,6 +252,9 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
         && sameStrictJsonValue(saved.definition.roles ?? [], prepared.definition.roles ?? [])
         && sameStrictJsonValue(readSavedExperimentCommandsV1(saved.definition), readSavedExperimentCommandsV1(prepared.definition));
     if (sameRecipe) {
+        if (!sameStrictJsonValue(stored.sendTo, edit.sendTo) || !sameStrictJsonValue(stored.homeThreshold, homeThreshold)) {
+            await updateWorkflowDefinition({ definitionId: saved.definitionId, expectedRevision: saved.revision, metadata, accountLifetime, definition });
+        }
         await updateWorkflowTrigger({ automationId: set.automationId, expectedRevision: set.revision,
             patch: { project: improve?.project, inputs: fixed?.inputs ?? {} } }, { accountLifetime, previousSet: set });
         return;

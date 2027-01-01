@@ -84,7 +84,7 @@ import { createHash } from 'node:crypto';
 import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries,
   foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
   observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
-  retainWorkflowMetricCrossingV1, type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+  retainWorkflowMetricCrossingV1, workflowCheckNumberFormatOptions, type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, WorkflowReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget, workflowSequenceKeyV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -5683,6 +5683,17 @@ async function executeActionBlock(
       } else if (actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) {
         input.idempotencyKey ??= actionRequestId;
       }
+    }
+    if (!heldInput && crossing && leaf.metricReaction && 'homeThreshold' in leaf.metricReaction
+      && actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID) {
+      const limit = crossing.limit ?? leaf.metricReaction.homeThreshold.threshold;
+      input.message = formatWorkflowMetricNotice({
+        kind: 'threshold', clock: 'utc',
+        latest: { value: String(crossing.value), periodStart: crossing.period.from, periodEnd: crossing.period.to },
+        threshold: { side: leaf.metricReaction.homeThreshold.direction,
+          limit: new Intl.NumberFormat('en', workflowCheckNumberFormatOptions(limit)).format(limit) },
+      }).body;
+      input.open = crossing.link;
     }
     const noticeCopy = alertNotice?.copy;
     if (noticeCopy && !heldInput) {

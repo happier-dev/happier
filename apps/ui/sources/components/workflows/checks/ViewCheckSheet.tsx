@@ -252,8 +252,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     }, t('viewChecks.saveFailed'));
     const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
-    // A saved check of the Home stays with it, and without a computer nobody else can look: then only the place the Home reaches is offered.
-    const sendsFurther = !home || (!record && machineId !== null);
+    const sendsFurther = edit.canSendFurther;
     const everyPlace = channels.result?.kind === 'ready' ? channels.result.options : [];
     const channelOptions = withHomeChannel(sendsFurther ? everyPlace : everyPlace.filter(({ value }) => value === HOME_CHANNEL && read.homeCanLook), sendTo);
     // Every check tells the phone and the Inbox; the chosen places come on top.

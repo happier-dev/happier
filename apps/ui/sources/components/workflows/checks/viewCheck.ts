@@ -17,7 +17,7 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
+import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1, WorkflowBlock, WorkflowHomeMetricThresholdV1, WorkflowNestedLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows';
 import type { WorkflowResolvedInputsV1, WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowMetricCrossingInputsV1, WorkflowMetricReactionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowReadingBindingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -197,6 +197,7 @@ const SERIES_ACTION_ID = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PL
 const SERIES_STEP_ID = 'numbers';
 const DISCUSSION_LIST_STEP_ID = 'requests';
 const NOTICE_STEP_ID = 'notify';
+const HOME_CHANNEL_DELIVERY_STEP_ID = 'send-to-channels';
 const PREVIEW_DAYS = 30;
 /** Tells once per breach: only a normal reading starts it again. */
 const ONCE_PER_BREACH_MS = Number.MAX_SAFE_INTEGER;
@@ -299,11 +300,36 @@ function buildCheckOpenBinding(source: ViewCheckSource) {
     return { kind: 'literal', value: { kind: 'data_view', artifactId, revision: revision.bodyVersion } } as const;
 }
 
+function writeCheckNoticeDestinations(sendTo: readonly NotificationSendTo[]) {
+    return Object.fromEntries(Object.entries(writeNotificationSendTo(sendTo)).map(([key, value]) => [key, { kind: 'literal' as const, value }]));
+}
+
+function readCheckNoticeDestinations(input: WorkflowActionLeafV1['input']) {
+    return readNotificationSendTo(Object.fromEntries(Object.entries(input)
+        .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : [])));
+}
+
+export function readHomeCheckChannelDelivery(block: WorkflowBlock) {
+    return block.id === HOME_CHANNEL_DELIVERY_STEP_ID && block.kind === 'action'
+        && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && block.metricReaction && 'homeThreshold' in block.metricReaction
+        ? { sendTo: readCheckNoticeDestinations(block.input), homeThreshold: block.metricReaction.homeThreshold }
+        : undefined;
+}
+
+export function writeHomeCheckChannelDelivery(
+    name: string, sendTo: readonly NotificationSendTo[], homeThreshold: WorkflowHomeMetricThresholdV1, hasOtherBlocks: boolean,
+): WorkflowActionLeafV1 {
+    return { kind: 'action', id: HOME_CHANNEL_DELIVERY_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+        metricReaction: { name, homeThreshold },
+        ...(hasOtherBlocks ? { onFailure: { then: 'continue' as const } } : {}),
+        input: { title: { kind: 'literal', value: name }, message: { kind: 'literal', value: name }, ...writeCheckNoticeDestinations(sendTo) } };
+}
+
 function buildNoticeStep(value: CheckDraftValue, onlyWhen: WorkflowCondition, open?: ReturnType<typeof buildCheckOpenBinding>) {
     return { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
         title: { kind: 'literal', value: value.title }, message: value.message,
         ...(open && { open }),
-        ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
+        ...writeCheckNoticeDestinations(value.sendTo),
     }, onlyWhen };
 }
 
@@ -468,8 +494,7 @@ function readWindowRecord(set: WorkflowTriggerSetV1, source: NumericCheckSource)
             : followup?.kind === 'workflow' ? readViewCheckWorkflowInvestigation(followup, notice.id, set.project) : undefined;
     const value: ViewCheckValue = { side: direction, limit: threshold, title: title.value, message, when, care, notifyOnMissingUpdates,
         ...(investigation ? { investigation } : {}),
-        sendTo: readNotificationSendTo(Object.fromEntries(Object.entries(notice.input)
-            .flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []))) };
+        sendTo: readCheckNoticeDestinations(notice.input) };
     // Anything this window can't show would be lost by its Save, so only an exact round trip opens here.
     // One saved before it could wait has no count of readings; that means one, and its Save writes it.
     const rebuilt = buildViewCheckWrite(source, value, machineId, cooldownMs);

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/notifications/notifyMeV1';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1 } from '@happier-dev/channels-protocol/v1';
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -32,8 +34,7 @@ export const withHomeChannel = <T extends Readonly<{ value: string; label: strin
     sendTo.some(({ channelId }) => channelId === HOME_CHANNEL) && !options.some(({ value }) => value === HOME_CHANNEL) ? [...options, { value: HOME_CHANNEL, label: 'Telegram' }] : options;
 
 function readHomeChannelDestination(sendTo: readonly NotificationSendTo[]) {
-    const [selected] = sendTo;
-    return sendTo.length === 1 && selected?.channelId === HOME_CHANNEL ? selected.destination ?? null : null;
+    return sendTo.find(({ channelId }) => channelId === HOME_CHANNEL)?.destination ?? null;
 }
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
@@ -127,7 +128,7 @@ export function useCheckEdit(props: Readonly<{
     const homeRecord = record?.looker === 'home' ? record : null;
     const savedTelegram = homeRecord?.value.telegram;
     const [sendTo, setSendToSelection] = React.useState<readonly NotificationSendTo[]>(() => record?.looker === 'computer' ? record.value.sendTo
-        : readHomeSendTo(savedTelegram));
+        : [...readHomeSendTo(savedTelegram), ...(homeLook?.sendTo ?? [])]);
     const [telegram, setTelegram] = React.useState<HomeCheckTelegramDelivery | undefined>(savedTelegram);
     const homeDestination = readHomeChannelDestination(sendTo);
     const setSendTo = React.useCallback((next: readonly NotificationSendTo[]) => {
@@ -146,7 +147,7 @@ export function useCheckEdit(props: Readonly<{
     const granularity = source ? readCheckGranularity(source) : 'day';
     const defaultWhen = React.useMemo(() => defaultCheckSchedule(granularity), [granularity]);
     const machineId = homeLook?.machineId ?? read.machineId ?? (record?.looker === 'computer' ? record.machineId : null);
-    const homeCanLook = read.homeCanLook && (sendTo.length === 0 || homeDestination !== null);
+    const homeCanLook = read.homeCanLook;
     const [computerInstead, setComputerInstead] = React.useState(false);
     // A saved check stays with who looks for it.
     const home = record ? record.looker === 'home' : homeCanLook && !(computerInstead && machineId !== null);
@@ -162,6 +163,10 @@ export function useCheckEdit(props: Readonly<{
         return readCheckImproveCompanion(selectedImprove, storedWorkflow.workflowRef, owner);
     };
     const canLookInto = machineId !== null && (home ? homeLook !== undefined && homeSource !== null : source !== null && 'viewRef' in source);
+    const canSendFurther = !home || canLookInto;
+    const computerSendTo = React.useMemo(() => home ? sendTo.filter(({ channelId }) =>
+        channelId !== HOME_CHANNEL && channelId !== BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID && channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID)
+        : sendTo, [home, sendTo]);
     const canRunOwn = canLookInto;
     const ownWorkflowProblem = then !== 'run_own' ? null : !canRunOwn ? (home ? 'home_unavailable' : 'computer_view_required')
         : ownWorkflow === null && savedResponse === null ? 'workflow_required' : null;
@@ -206,7 +211,7 @@ export function useCheckEdit(props: Readonly<{
     const homeViewRef = source && 'viewRef' in source ? source.viewRef : null;
     const homeChannel = home && homeDestination ? { destination: homeDestination, credential: telegram?.credential ?? null,
         onCredentialChange: setHomeChannelCredential } : null;
-    const canBuildHome = home && (sendTo.length === 0 || (homeDestination !== null && telegram !== undefined));
+    const canBuildHome = home && (homeDestination === null || telegram !== undefined);
     const byHome = React.useMemo(() => canBuildHome && homeViewRef !== null
         ? buildHomeCheckWrite({ ...homeRecord?.value, side, limit, when, care, notifyOnMissingUpdates, telegram }, homeViewRef) : null,
     [canBuildHome, homeViewRef, homeRecord, side, limit, when, care, notifyOnMissingUpdates, telegram]);
@@ -214,17 +219,23 @@ export function useCheckEdit(props: Readonly<{
     const needsAgent = investigation !== undefined && 'step' in investigation && execution?.agentTarget === undefined && execution?.participant === undefined;
     const ready = home ? byHome : byComputer;
     const needsExperiment = then === 'improve' && !selectedImprove;
-    const built = ready?.ready && (needsAgent || needsExperiment) ? { ready: false, missing: needsAgent ? 'agent' : 'experiment' } as const : ready;
+    const needsChannelComputer = home && computerSendTo.length > 0 && !canSendFurther;
+    const incomplete = needsAgent ? 'agent' : needsExperiment ? 'experiment' : needsChannelComputer ? 'machine' : null;
+    const built = ready?.ready && incomplete ? { ready: false, missing: incomplete } as const : ready;
     const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
     const look = React.useMemo((): HomeCheckLookEdit | undefined => {
         if (!canLookInto || !homeSource || homeLook === undefined || machineId === null) return undefined;
         const condition = byHome?.ready && byHome.delivery.kind === 'alert' ? byHome.delivery.condition : undefined;
-        const nested = then === 'run_own' && (ownWorkflow || savedResponse) && condition?.kind === 'threshold'
-            ? { ...(ownWorkflow ? { ownWorkflow } : {}), ...(savedResponse ? { savedResponse } : {}), homeThreshold: { direction: condition.direction, threshold: condition.threshold,
-                ...(condition.severeThreshold === undefined ? {} : { severeThreshold: condition.severeThreshold }) } } : {};
+        const runsOwn = then === 'run_own' && (ownWorkflow || savedResponse);
+        const sendTo = computerSendTo.length > 0 ? computerSendTo : undefined;
+        const homeThreshold = (runsOwn || sendTo) && condition?.kind === 'threshold'
+            ? { direction: condition.direction, threshold: condition.threshold,
+                ...(condition.severeThreshold === undefined ? {} : { severeThreshold: condition.severeThreshold }) }
+            : undefined;
         return { stored: homeLook, step: investigation && 'step' in investigation ? investigation.step : null,
-            name, machineId, source: homeSource, improve: selectedImprove, ...nested };
-    }, [canLookInto, homeSource, homeLook, machineId, byHome, then, ownWorkflow, savedResponse, investigation, name, selectedImprove]);
+            name, machineId, source: homeSource, improve: selectedImprove, homeThreshold, sendTo,
+            ...(runsOwn && homeThreshold ? { ownWorkflow: ownWorkflow ?? undefined, savedResponse: savedResponse ?? undefined } : {}) };
+    }, [canLookInto, homeSource, homeLook, machineId, byHome, then, ownWorkflow, savedResponse, investigation, name, selectedImprove, computerSendTo]);
     const changes = homeRecord && byHome?.ready && homeViewRef ? readHomeCheckChange(homeRecord, byHome, enabled, look, homeViewRef) : null;
     // What the Home does is what the person approved, and the old rule counts until they approve the new one.
     const asks = !changes?.needsApproval ? null : !changes.rule || !changes.on || !enabled ? t('viewChecks.approve')
@@ -232,8 +243,8 @@ export function useCheckEdit(props: Readonly<{
     const locked = homeRecord !== null && !canApprove;
     const missing = built && !built.ready && built.missing !== 'too_often' ? t(MISSING[built.missing]) : null;
     // What was last saved, so that a page showing the check in place knows whether there is something to save.
-    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement: null as HomeCheckImprove | null, keepsExperiment }));
-    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement: keepsExperiment ? improvement : null, keepsExperiment }, { omitUndefinedObjectMembers: true });
+    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, sendTo, improvement: null as HomeCheckImprove | null, keepsExperiment }));
+    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, sendTo, improvement: keepsExperiment ? improvement : null, keepsExperiment }, { omitUndefinedObjectMembers: true });
     const edit = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
     const onSideChange = React.useMemo(() => edit(setSide), [edit]);
     const onCareChange = React.useMemo(() => edit(setCare), [edit]);
@@ -292,11 +303,11 @@ export function useCheckEdit(props: Readonly<{
                 }
             };
         if (!run || !await act('save', run, t('viewChecks.saveFailed'))) return false;
-        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement: keepsExperiment ? improvement : null, keepsExperiment });
+        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, sendTo, improvement: keepsExperiment ? improvement : null, keepsExperiment });
         return true;
     }, [ownWorkflowProblem, home, byHome, byComputer, built, homeRecord, addHome, changeHome, look, act, record, name, enabled, accountLifetime, lifetime,
-        side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement, keepsExperiment, storedWorkflow, selectedImprove, source, value]);
-    return { side, limit, texts, own, setOwn, sendTo, setSendTo, homeChannel, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
+        side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, sendTo, improvement, keepsExperiment, storedWorkflow, selectedImprove, source, value]);
+    return { side, limit, texts, own, setOwn, sendTo, setSendTo, canSendFurther, computerSendTo, homeChannel, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
         value, byComputer, built, asks, locked, missing, changed, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange,
         notifyOnMissingUpdates, onNoNumberChange, canLookInto, onThenChange, onLookStepChange, improveSetup, readImproveForEdit, configureImprove, then, selectedImprove: selectedImprove ?? null,
         canRunOwn, ownWorkflow, configureOwnWorkflow, ownWorkflowProblem, savedResponse, configureSavedResponse,

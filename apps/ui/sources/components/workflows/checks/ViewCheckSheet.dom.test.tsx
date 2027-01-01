@@ -395,12 +395,11 @@ it('shows the notice as it arrives, and names where it goes as chosen under Send
         await act(async () => states.render(<ViewCheckSpecimen scene={scene} name="Orders" />));
         await app.until(() => app.find('view-check-look') && app.text().includes('in the same entry') === !scene.endsWith('sealed'));
     }
-    // The Home tells the phone and the Inbox itself, and a saved check of its has no other place.
+    // A saved Home check still tells the phone and the Inbox and offers additional channels.
     await act(async () => states.render(<ViewCheckSpecimen scene="home-saved" name="Orders" />));
-    // The window before this one also offers other places; it has to be closed first.
-    await app.until(() => app.text().includes('Your Home tells you') && !app.text().includes('Also send to'));
+    await app.until(() => app.find('view-check.to:email')?.getAttribute('aria-checked') === 'false');
+    expect(app.text()).toContain('Your Home tells you');
     expect(app.find('view-check.to:phone')?.getAttribute('aria-checked')).toBe('true');
-    expect(app.text()).not.toContain('Also send to');
     await act(async () => states.unmount());
     await app.until(() => !app.find('view-check.message'));
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
@@ -454,7 +453,8 @@ it('keeps the Home as the reader when the Channels picker returns a Telegram rec
         await act(async () => { hook.getCurrent().check.homeChannel?.onCredentialChange(credential); });
         expect(hook.getCurrent().check.built).toMatchObject({ ready: true, delivery: { kind: 'alert', destination, credential } });
         await act(async () => { await hook.getCurrent().choice.toggle('email'); });
-        expect(hook.getCurrent().check.home).toBe(false);
+        expect(hook.getCurrent().check.home).toBe(true);
+        expect(hook.getCurrent().check.homeChannel).toMatchObject({ destination, credential });
     } finally {
         await hook.unmount();
         show.mockRestore();
@@ -476,7 +476,7 @@ async function openHomeWindow(secrets: readonly Readonly<{ name: string; ref: st
             provenance: { queryRef: { rowId: 'orders' }, completeness: { complete: true } } } } };
     const app = await openApp();
     const Window = (modal: CustomModalInjectedProps) => <CheckForm {...modal}
-        artifactId={ARTIFACT} name="Orders" record={record} lifetime={lifetime} read={read} retry={() => {}} sealed={false} canApprove />;
+        artifactId={ARTIFACT} name="Orders" record={record} lifetime={lifetime} read={read} homeLook={null} retry={() => {}} sealed={false} canApprove />;
     await act(async () => { Modal.show({ component: Window, ...VIEW_CHECK_SHEET }); });
     await app.until(() => app.find(`view-check.to:${HOME_CHANNEL}`));
     return { ...app, status: () => app.find('view-check.status')?.textContent ?? null, canSave: () => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true' && !(app.find('view-check.submit') as HTMLButtonElement).disabled,
@@ -514,15 +514,12 @@ it('lets the Home write to one Telegram chat once its saved secret is chosen, an
     expect(app.status()).toBeNull();
     expect(app.find('view-check.where')?.textContent).toContain('Telegram');
     expect(app.find('view-check.computer-sends')).toBeNull();
-    // Email is a place the Home doesn't reach: the computer takes over, and it is said there.
     await app.press('view-check.to:email');
-    await app.until(() => app.find('view-check.computer-sends'));
-    expect(app.find('view-check.computer-sends')?.textContent).toMatch(/looks and sends instead of your Home, only while it’s on/);
-    expect(app.find('view-check.secret')).toBeNull();
-    expect(app.find('view-check.when')?.textContent).toContain('looks, while it is on');
+    await app.until(() => app.find('view-check.to:email')?.getAttribute('aria-checked') === 'true');
+    expect(app.find('view-check.computer-sends')).toBeNull();
+    expect(app.find('view-check.secret')).not.toBeNull();
+    expect(app.find('view-check.when')?.textContent).toContain('your\u00a0Home\u00a0looks');
     expect(app.canSave()).toBe(true);
-    await app.press('view-check.to:email');
-    await app.until(() => !app.find('view-check.computer-sends') && app.find('view-check.secret'));
 });
 
 it('offers the computer where no token is saved for the Home', async () => {
@@ -536,7 +533,7 @@ it('offers the computer where no token is saved for the Home', async () => {
     expect(app.find('view-check.secret.token')).toBeNull();
 });
 
-it('opens a check of the Home with its Telegram chat and secret, both to change, and offers no place it can\'t reach', async () => {
+it('opens a check of the Home with its Telegram chat and secret, both to change, alongside further channels', async () => {
     const pin = HostedWorkerSecretPinV1Schema.parse({ resourceId: '4aba6c97-0885-4efe-a3ab-588ca6768cf2', resourceRevision: 3 });
     const triggerId = '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' as WindowCheckRecord['triggerId'];
     const record = { kind: 'window', looker: 'home', triggerId, set: { automationId: 'home-check', revision: 1, enabled: true, triggers: [{ id: triggerId, enabled: true }] },
@@ -544,7 +541,7 @@ it('opens a check of the Home with its Telegram chat and secret, both to change,
     const app = await openHomeWindow([ORDERS_BOT, TEAM_BOT], record);
     expect(app.find(`view-check.to:${HOME_CHANNEL}`)?.getAttribute('aria-checked')).toBe('true');
     expect(app.find(`view-check.to:${HOME_CHANNEL}`)?.textContent).toContain('Mia');
-    expect(app.find('view-check.to:email')).toBeNull();
+    expect(app.find('view-check.to:email')).not.toBeNull();
     await app.until(() => app.find('view-check.secret')?.textContent?.includes('Orders bot'));
     expect(app.find('view-check.asks')).toBeNull();
     // Without the chat, and with it again: the Home asks for the approval, and the chat for its secret.
@@ -1319,6 +1316,58 @@ it('keeps what looks into a check of the Home in a Workflow of its own, and find
     const changed = await getWorkflowDefinition({ definitionId: stored.saved.definitionId, accountLifetime: lifetime });
     expect(changed.definition).toMatchObject({ homeViewCheck: check, blocks: [{ document: { text: 'Say what changed.' } }] });
     await read.unmount();
+});
+
+it('saves Slack alone on a Home companion and deletes it when Slack is removed', async () => {
+    const orders = await restoreOrders([60, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } = await import('@happier-dev/protocol/account/notifications/notifyMeV1');
+    const { findHomeCheckLookSet, saveHomeCheckLook, useHomeCheckLook } = await import('./homeCheckLook');
+    const { useCheckEdit } = await import('./useCheckEdit');
+    const check = { automationId: 'home-check', triggerId: '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' };
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    const slack = { channelId: 'fixture.alerts/slack' };
+    const inbox = { channelId: BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID };
+    const read = { homeCanLook: true, machineId: MACHINE, source };
+    const props = { artifactId: ARTIFACT, name: 'Orders', lifetime, canApprove: true, periods: null, read };
+    const edit = await renderHook(() => useCheckEdit({ ...props, record: null, homeLook: null }));
+    try {
+        await act(async () => {
+            edit.getCurrent().onLimitChange(50);
+            edit.getCurrent().setSendTo([slack, inbox]);
+        });
+        expect(edit.getCurrent().home).toBe(true);
+        const { computerSendTo } = edit.getCurrent();
+        expect(computerSendTo).toEqual([slack]);
+        await saveHomeCheckLook(check, { stored: null, step: null, name: props.name, machineId: MACHINE, source,
+            homeThreshold: { direction: 'below', threshold: 50 }, sendTo: computerSendTo }, lifetime);
+    } finally { await edit.unmount(); }
+
+    for (const id of automations.rows.keys()) orders.answerSet(id);
+    const open = await renderHook(() => useHomeCheckLook(check, lifetime));
+    try {
+        await vi.waitFor(async () => { await act(async () => {}); expect(open.getCurrent()).toMatchObject({ kind: 'ready' }); });
+        const opened = open.getCurrent();
+        if (opened.kind !== 'ready' || !opened.look) throw new Error('Expected the notification companion to reopen');
+        const { look } = opened;
+        expect(look.sendTo).toEqual([slack]);
+        expect(look.saved.definition.blocks).toMatchObject([{
+            kind: 'action', input: { channels: { kind: 'literal', value: [slack.channelId] } },
+        }]);
+        const record = { kind: 'window', looker: 'home', triggerId: check.triggerId,
+            set: { automationId: check.automationId, revision: 1, enabled: true, triggers: [{ id: check.triggerId, enabled: true }] },
+            value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } as unknown as WindowCheckRecord;
+        const reopen = await renderHook(() => useCheckEdit({ ...props, record, homeLook: look }));
+        try {
+            expect(reopen.getCurrent().sendTo).toEqual([slack]);
+            await act(async () => { reopen.getCurrent().setSendTo([inbox]); });
+            expect(reopen.getCurrent().home).toBe(true);
+            expect(reopen.getCurrent().changed).toBe(true);
+            await act(async () => { await expect(reopen.getCurrent().save()).resolves.toBe(true); });
+        } finally { await reopen.unmount(); }
+        expect(findHomeCheckLookSet(await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime }), check)).toBeUndefined();
+        await expect(getWorkflowDefinition({ definitionId: look.saved.definitionId, accountLifetime: lifetime })).rejects.toThrow();
+    } finally { await open.unmount(); }
 });
 
 it('reopens and changes the saved Workflow of a Home check, then removes only the companion', async () => {

@@ -1660,6 +1660,8 @@ it.each([
   { name: 'encrypted late Start after editing the Chart, duration and Workflow limit', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, edited: true, own: true },
   { name: 'encrypted crossing moved to another Chart revision', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, tampered: true },
   { name: 'delayed hourly start', mode: 'plain', granularity: 'hour', delay: 1, unavailable: false },
+  { name: 'delayed Slack delivery', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'notify' },
+  { name: 'encrypted delayed Slack delivery', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, reply: 'notify' },
   { name: 'delayed weekly start', mode: 'plain', granularity: 'week', delay: 1, unavailable: false },
   { name: 'delayed custom-duration start', mode: 'plain', granularity: 900_000, delay: 1, unavailable: false },
   { name: 'plain saved Workflow', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, own: true },
@@ -1904,6 +1906,36 @@ it.each([
         replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1 } };
     },
   });
+  const slack = { channelId: 'fixture.alerts/slack', destination: { roomId: 'orders' } };
+  const deliveries = vi.fn(async ({ deliveryId, channelId }: { deliveryId: string; channelId: string }) =>
+    ({ deliveryId, channelId, status: 'accepted' as const, evidence: 'provider' as const }));
+  const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+  const notificationReceipts: unknown[] = [];
+  let notifyExecutor = replyExecutor;
+  if (reply === 'notify') {
+    const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
+    const { notificationSettingsFixture } = await import('@/notifications/activity/activityNotification.testkit');
+    const settings = notificationSettingsFixture({});
+    const serverHttpBaseUrl = 'https://home.example.test';
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey: runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials)),
+      notificationChannelCatalog: notificationCatalogFixture(settings).notificationChannelCatalog });
+    const pluginNotifications = createStablePluginNotificationsOwner({ categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'fixture.alerts',
+        definition: { id: 'slack', kind: 'plugin', title: 'Slack', defaultEnabled: true } }],
+      activateChannel: async () => {},
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true, send: deliveries }),
+    });
+    const deps = createCliNotificationActionDeps({ credentials, serverHttpBaseUrl, resolvePluginNotifications: () => pluginNotifications });
+    notifyExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+      notificationsNotifyMe: async (...args) => {
+        const receipt = await deps.notificationsNotifyMe(...args);
+        notificationReceipts.push(receipt);
+        return receipt;
+      },
+    });
+  }
   const promptExecutor = promptReadStatus !== undefined ? createActionExecutor(createCliActionDeps({
     token, credentials, sessionId: '', mode: 'plain', ctx: null,
     serverId: 'server-1', serverHttpBaseUrl: 'https://home.example.test',
@@ -1920,7 +1952,7 @@ it.each([
     },
     prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
     execution: { ...execution, credentials,
-      ...(reply ? { action: { executor: replyExecutor,
+      ...(reply ? { action: { executor: notifyExecutor,
         buildContext: async (source: Parameters<typeof buildWorkflowActionContext>[0]) => ({
           ...buildWorkflowActionContext(source), runtimeAccountId: accountId, serverId: 'server-1', serverIdentityId: 'srv_home',
           ...(reply === 'script' && !interruption ? {
@@ -1955,6 +1987,10 @@ it.each([
         workspace: { kind: 'literal', value: { serverId: 'server-1', workspaceId: 'orders-workspace', machineId, rootPath: '/repo' } },
         selection: { kind: 'literal', value: { kind: 'named', name: 'orders' } },
       } }
+    : reply === 'notify' ? { kind: 'action', id: 'notify',
+      metricReaction: { name: 'Orders', homeThreshold: reaction.homeThreshold },
+      actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: { title: { kind: 'literal', value: 'Orders' },
+        message: { kind: 'literal', value: 'Orders' }, channelDestinations: { kind: 'literal', value: [slack] } } }
     : reply === 'automation' ? { kind: 'action', id: 'investigate',
       metricReaction: { name: reaction.name, homeThreshold: reaction.homeThreshold },
       actionId: WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, input: { automationId: { kind: 'literal', value: chosenAutomationId } } }
@@ -1986,6 +2022,7 @@ it.each([
   }
   await expect(coordinate()(claim)).rejects.toBe(lostSnapshotAcknowledgement);
   expect(sent).toEqual([]);
+  expect(deliveries).not.toHaveBeenCalled();
   const acceptedEnvelope = stored.acceptedEnvelope();
   if (!acceptedEnvelope) throw new Error('Expected the Home Workflow admission to survive');
   if (mode === 'e2ee') expect(acceptedEnvelope).not.toContain('homeViewCheckCrossing');
@@ -2045,6 +2082,11 @@ it.each([
   expect(completion.state, JSON.stringify(completion)).toBe('succeeded');
   const chart = { kind: 'data_view', artifactId: viewRef.artifactId, revision: viewRef.revision.bodyVersion, chart: crossing.chart };
   const reading = { observed: 4, allowed: 4.5, when: range, chart };
+  if (reply === 'notify') {
+    expect(deliveries.mock.calls.map(([delivery]) => delivery)).toEqual([expect.objectContaining({ ...slack, body: '4 on Wednesday. You wanted to know below 4.5.' })]);
+    expect(notificationReceipts).toEqual([{ attemptedChannels: 1, deliveredChannels: 1, reached: [slack] }]);
+    return;
+  }
   if (reply) {
     expect(starts).toEqual([reply === 'script' ? reading
       : { automationId: chosenAutomationId, idempotencyKey: expect.any(String) }]);

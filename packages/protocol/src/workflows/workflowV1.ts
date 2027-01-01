@@ -7,6 +7,7 @@ import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportAction
   omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../actions/notificationConfigurationActionIds.js';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/invokeActionIdV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import * as zMini from '../zodRuntimePolicy.js';
@@ -641,7 +642,9 @@ export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   timeoutMs: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   pauseForReview: z.optional(z.boolean()),
-}).check(z.refine((leaf) => leaf.metricReaction === undefined || leaf.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+}).check(z.refine((leaf) => leaf.metricReaction === undefined
+  || (leaf.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && 'homeThreshold' in leaf.metricReaction && leaf.metricReaction.crossingInputs === undefined)
+  || leaf.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
   || (leaf.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && leaf.metricReaction.crossingInputs === undefined),
   { path: ['metricReaction'], message: 'This Action does not support the check response bindings' }),
 z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
