@@ -15,6 +15,7 @@ import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHapp
 import { readTranscriptBrowserActionIdentity } from './transcriptBrowserActionReference';
 import { resolveTranscriptComputerActionReference } from './transcriptComputerActionReference';
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
+import { readArtifactBodyVersionRouteParam } from '@/components/artifacts/artifactViewRoute';
 import { isChannelAnswerCall } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { isTranscriptDeploySuggestionCheckCall } from './transcriptDeploySuggestionReference';
 import { OFFICE_ACTION_REFS, OfficeEditResultSchema } from '@happier-dev/plugins-document-previews/office-action-contract';
@@ -53,7 +54,7 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
     return null;
 }
 
-/** A working-file edit points back to its checkout and its first changed place. */
+/** An edit points back to its file and its first changed place: a kept file at the version the edit made, a checkout's file as it is now. */
 export function readTranscriptOfficeEditReference(tool: ToolCall) {
     return readOfficeEditReference(tool, readContributedActionCall(tool.name, tool.input)?.action);
 }
@@ -67,7 +68,14 @@ function readOfficeEditReference(tool: ToolCall, action: PluginContributionIdent
         if (!result.success || result.data.kind !== 'edited') continue;
         const { source, changes, after } = result.data.change;
         const place = changes[0]?.place;
-        if (source.kind !== 'workspaceFile' || !place) return null;
+        if (!place) return null;
+        // The page compares the version it opens with this one, so an older row doesn't pass off a later file as its own result.
+        const filePosition = { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: { place, sha256: after.sha256 } };
+        if (source.kind === 'artifact') {
+            const bodyVersion = readArtifactBodyVersionRouteParam(after.revision);
+            return bodyVersion === undefined ? null
+                : { name: null, format: place.format, sha256: after.sha256, resource: { kind: 'artifact' as const, artifactId: source.artifactId, bodyVersion, filePosition } };
+        }
         return {
             name: source.path.split(/[\\/]/).at(-1) || source.path,
             format: place.format,
@@ -77,7 +85,7 @@ function readOfficeEditReference(tool: ToolCall, action: PluginContributionIdent
                 workspaceId: source.workspaceId,
                 machineId: source.machineId,
                 path: source.path,
-                filePosition: { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: place },
+                filePosition,
             },
         };
     }

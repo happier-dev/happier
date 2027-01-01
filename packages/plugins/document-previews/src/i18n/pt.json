@@ -81,6 +81,7 @@
   "plugins.documentPreviews.officePage.notAdded": "Não foi possível adicionar isto à sua mensagem.",
   "plugins.documentPreviews.officePage.isOriginal": "O arquivo está como antes. A alteração não está nele.",
   "plugins.documentPreviews.officePage.isChanged": "Alguém alterou este arquivo desde então. A alteração não pode ser desfeita daqui.",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Este arquivo foi alterado depois desta edição. Você o vê como está agora.",
   "plugins.documentPreviews.officePage.isPrepared": "A alteração está no arquivo.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Não foi possível verificar se a alteração está no arquivo.",
   "plugins.documentPreviews.officePage.leaveIt": "Deixar assim",

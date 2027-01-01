@@ -305,8 +305,15 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
             expect(screen.findByTestId('office-computer-off')).toBeNull();
         } finally { await screen.unmount(); }
     }
+    const place = {
+        docx: { format: 'docx', paragraph: 1, text: '' },
+        xlsx: { format: 'xlsx', sheet: 'Prices', range: 'B6' },
+        pptx: { format: 'pptx', slide: 0 },
+    }[format];
+    const editedPlace = { place, sha256: hashArtifactBinaryContent(older.bytes) };
     for (const edition of [older, current]) {
-        navigation.params = { id: artifactId, ...(edition === older ? { bodyVersion: String(older.bodyVersion) } : {}) };
+        navigation.params = { id: artifactId, ...(edition === older ? { bodyVersion: String(older.bodyVersion) } : {}),
+            filePosition: JSON.stringify({ pluginId: 'happier.document-previews', position: editedPlace }) };
         const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><ArtifactDetailScreen /></ModalProvider></AppShellPluginUiProjectionProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-preview-page'),
@@ -315,6 +322,9 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
             expect(launchInput).toMatchObject({
                 source: { kind: 'artifact', artifactId, revision: String(edition.bodyVersion) },
             });
+            // At the version the edit made its place is the edit's own; any other version says that it was changed since.
+            expect(launchInput).toHaveProperty('fileViewerPosition', editedPlace);
+            expect(screen.findByTestId('document-preview-changed-since-edit') !== null).toBe(edition === current);
             expect(await binding?.openableContent?.stat()).toMatchObject({
                 status: 'ready', revision: `artifact:${edition.bodyVersion}:${hashArtifactBinaryContent(edition.bytes)}`,
             });

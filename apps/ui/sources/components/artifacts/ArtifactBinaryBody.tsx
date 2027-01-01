@@ -25,6 +25,7 @@ import type { PdfPageInfo } from '@/components/ui/media/pdf/PdfViewerStates';
 import type { PdfZoom } from '@/components/ui/media/pdf/pdfZoom';
 import { usePublishArtifactBodyActions, type ArtifactBodyActions } from './artifactBodyActions';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces/LazyPluginSurfaceHost';
+import type { ArtifactFilePosition } from './artifactDetailsTab';
 import { resolveArtifactFileViewer } from './artifactFileViewer';
 import { HomePluginUi } from '@/components/plugins/projection/HomePluginUi';
 import { resolvePluginUiClientExecutablePlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -101,6 +102,7 @@ type ArtifactBinaryBodyProps = Readonly<{ artifactId: string; name: string; refe
     writableRevision?: ArtifactRevisionV1;
     officeWordReview?: unknown;
     previousPictureMayRemain?: true;
+    filePosition?: ArtifactFilePosition;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
     /** Bytes opened by the parent view's completed finite Account operation. */
     initialBytes?: Uint8Array;
@@ -137,9 +139,9 @@ function ArtifactBinaryContent({ projection, ...props }: ArtifactBinaryBodyProps
         return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
             name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
             scope, projection, platform, formFactor, writableRevision: props.writableRevision, officeWordReview: props.officeWordReview,
-            previousPictureMayRemain: props.previousPictureMayRemain });
+            previousPictureMayRemain: props.previousPictureMayRemain, filePosition: props.filePosition });
     }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
-        props.initialBytes, reference, platform, formFactor, props.officeWordReview, props.previousPictureMayRemain]);
+        props.initialBytes, reference, platform, formFactor, props.officeWordReview, props.previousPictureMayRemain, props.filePosition]);
     const wordAuthor = useShareViewerProfile(pluginViewer?.keptWord ? scope : null);
     const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });

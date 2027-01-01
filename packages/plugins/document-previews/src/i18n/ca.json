@@ -81,6 +81,7 @@
   "plugins.documentPreviews.officePage.notAdded": "No s’ha pogut afegir això al missatge.",
   "plugins.documentPreviews.officePage.isOriginal": "El fitxer és com abans. El canvi no hi és.",
   "plugins.documentPreviews.officePage.isChanged": "Algú ha canviat aquest fitxer des d’aleshores. El canvi no es pot desfer des d’aquí.",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Aquest fitxer s’ha canviat després d’aquesta edició. El veus tal com és ara.",
   "plugins.documentPreviews.officePage.isPrepared": "El canvi és al fitxer.",
   "plugins.documentPreviews.officePage.couldNotCheck": "No s’ha pogut comprovar si el canvi és al fitxer.",
   "plugins.documentPreviews.officePage.leaveIt": "Deixa-ho així",

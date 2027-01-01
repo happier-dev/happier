@@ -106,6 +106,7 @@
   "plugins.documentPreviews.officePage.notAdded": "Couldn’t add this to your message.",
   "plugins.documentPreviews.officePage.isOriginal": "The file is as it was. The change isn’t in it.",
   "plugins.documentPreviews.officePage.isChanged": "Somebody changed this file since. The change can’t be undone from here.",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "This file was changed after this edit. You see it as it is now.",
   "plugins.documentPreviews.officePage.isPrepared": "The change is in the file.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Couldn’t check whether the change is in the file.",
   "plugins.documentPreviews.officePage.leaveIt": "Leave it",

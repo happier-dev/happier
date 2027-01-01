@@ -17,6 +17,7 @@ import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactWidgetBody } from './ArtifactWidgetBody';
 import { ArtifactPassageSelection, type ArtifactPassageMargin } from './ArtifactPassageSelection';
 import { showArtifactPassageRefineSheet } from './ArtifactPassageRefineSheet';
+import type { ArtifactFilePosition } from './artifactDetailsTab';
 import { ArtifactProseBody } from './ArtifactProseBody';
 import { ArtifactTableBody } from './ArtifactTableBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
@@ -30,6 +31,7 @@ type ArtifactBodyProps = Readonly<{
     margin?: ArtifactPassageMargin;
     /** The Home this document was opened on, when its link names one. */
     lifetime?: ServerAccountScopeLifetime;
+    filePosition?: ArtifactFilePosition;
 }>;
 
 export function ArtifactBody(props: ArtifactBodyProps) {
@@ -61,7 +63,7 @@ function ArtifactBodyFallback(props: ArtifactBodyProps) {
         officeWordReview={artifact.rawHeader?.officeWordReview}
         previousPictureMayRemain={artifact.provenance?.previousPictureMayRemain}
         artifactId={artifact.id} reference={artifact.body} bodyVersion={artifact.bodyVersion} name={artifact.title || t('artifacts.untitled')} readBytes={readBytes}
-        initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} writableRevision={writableRevision} />;
+        initialBytes={props.prepared?.binaryBytes} onRetry={props.onRetry} scope={props.lifetime?.scope} writableRevision={writableRevision} filePosition={props.filePosition} />;
     const body = typeof artifact.body === 'string' ? artifact.body : '';
     const text = readArtifactBodyText(artifact, body);
     if (isArtifactTable(artifact) && isArtifactTextDocument(artifact)) return <ArtifactTableBody text={text} />;

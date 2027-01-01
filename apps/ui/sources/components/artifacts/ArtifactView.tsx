@@ -63,6 +63,7 @@ import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
 import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
+import type { ArtifactFilePosition } from './artifactDetailsTab';
 import { useArtifactVersion, type ArtifactVersionRead } from './useArtifactVersion';
 import { ArtifactVersionChoice } from './ArtifactVersionChoice';
 import { useAskForChange } from './useAskForChange';
@@ -106,6 +107,8 @@ export function ArtifactView(props: Readonly<{
     /** Opened at exactly this version (`artifactViewRoute(…, { bodyVersion })`); without it, the newest. */
     bodyVersion?: number;
     owningTask?: TaskResourceAddressV1;
+    /** The place in that version to open at, for a file whose viewer reads places. */
+    filePosition?: ArtifactFilePosition;
     /** Shows another version of an opened one in the same place. A pane's own head carries the choice (`ArtifactVersionChoice`). */
     onChooseVersion?: (bodyVersion: number) => void;
     /** Told the entry as it stands now once it is read, for a head outside the view. */
@@ -416,7 +419,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     ) : (
         <ArtifactBodyActionsProvider value={publishBodyActions}>
             <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={readMargin} lifetime={props.lifetime}
-                canEdit={operations.canEdit && !props.earlier} />
+                canEdit={operations.canEdit && !props.earlier} filePosition={props.filePosition} />
         </ArtifactBodyActionsProvider>
     ));
 

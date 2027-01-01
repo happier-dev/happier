@@ -71,7 +71,7 @@ export function readCapturedFileWorkspace(value: unknown): Extract<WorkspaceAddr
     }
 }
 
-function readFilePositionParam(value: unknown): WorkspaceFileOpenInput['filePosition'] {
+export function readFilePositionParam(value: unknown): WorkspaceFileOpenInput['filePosition'] {
     const encoded = firstString(value);
     if (!encoded) return undefined;
     try {

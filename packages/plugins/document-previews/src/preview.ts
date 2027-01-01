@@ -2,7 +2,7 @@ import {
     HARD_OPENABLE_CONTENT_MAX_BYTES_V1,
     type ArtifactHtmlBundleV1, type OpenableContentRef, type PluginUiHostApi,
 } from '@happier-dev/plugin-sdk/ui';
-import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import { computeSha256HexDigest, decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 
 import { DocumentArchive } from './archive.js';
 
@@ -21,7 +21,7 @@ export type Preview = Readonly<{
 }>;
 export type PreparePreview = (archive: DocumentArchive, signal?: AbortSignal) => Preview | Promise<Preview>;
 export type PreviewResult =
-    | Readonly<{ status: 'ready'; preview: Preview; revision: string }>
+    | Readonly<{ status: 'ready'; preview: Preview; revision: string; changedSince?: true }>
     | Readonly<{ status: 'tooLarge'; sizeBytes: number }>
     | Readonly<{ status: 'cancelled' | 'changed' | 'unavailable' | 'unsupported' }>;
 
@@ -74,6 +74,8 @@ export async function readDocumentPreview(
     prepare: PreparePreview,
     signal?: AbortSignal,
     currentRevision?: Parameters<typeof readDocumentBytes>[3],
+    /** The version the opener meant; the answer says when the file is another one by now. */
+    meant?: string,
 ): Promise<PreviewResult | { status: 'unchanged' }> {
     const read = await readDocumentBytes(host, ref, signal, currentRevision);
     if (read.status !== 'ready') {
@@ -82,7 +84,8 @@ export async function readDocumentPreview(
     }
     try {
         const preview = await previewDocumentBytes(read.bytes, prepare, signal);
-        return signal?.aborted ? { status: 'cancelled' } : { status: 'ready', preview, revision: read.revision };
+        return signal?.aborted ? { status: 'cancelled' } : { status: 'ready', preview, revision: read.revision,
+            ...(meant !== undefined && computeSha256HexDigest(read.bytes) !== meant ? { changedSince: true as const } : {}) };
     } catch {
         return { status: signal?.aborted ? 'cancelled' : 'unsupported' };
     }

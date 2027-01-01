@@ -1,3 +1,4 @@
+import type { ArtifactFilePosition } from './artifactDetailsTab';
 import { TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 
 export function readArtifactTaskRouteParam(value: unknown): TaskResourceAddressV1 | undefined {
@@ -30,9 +31,9 @@ export function readArtifactBodyVersionRouteParam(value: unknown): number | unde
     return Number.isSafeInteger(version) ? version : undefined;
 }
 
-type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number; owningTask?: TaskResourceAddressV1 }>;
+type ArtifactViewAnchor = Readonly<{ thread?: string; serverId?: string; bodyVersion?: number; owningTask?: TaskResourceAddressV1; filePosition?: ArtifactFilePosition }>;
 
-type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion' | 'owningTask'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
+type ReviewViewAnchor = Omit<ArtifactViewAnchor, 'bodyVersion' | 'owningTask' | 'filePosition'> & Readonly<{ roundOrdinal?: number; step?: string; compare?: boolean; oneByOne?: boolean; task?: TaskResourceAddressV1 }>;
 
 function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & ReviewViewAnchor) | undefined): P {
     const params = [
@@ -40,6 +41,7 @@ function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & Rev
         anchor?.serverId === undefined ? null : `serverId=${encodeURIComponent(anchor.serverId)}`,
         anchor?.bodyVersion === undefined ? null : `bodyVersion=${anchor.bodyVersion}`,
         anchor?.owningTask === undefined ? null : `owningTask=${encodeURIComponent(JSON.stringify(anchor.owningTask))}`,
+        anchor?.filePosition === undefined ? null : `filePosition=${encodeURIComponent(JSON.stringify(anchor.filePosition))}`,
         anchor?.roundOrdinal === undefined ? null : `roundOrdinal=${anchor.roundOrdinal}`,
         anchor?.step === undefined ? null : `step=${encodeURIComponent(anchor.step)}`,
         anchor?.compare ? 'compare=1' : null,
@@ -50,7 +52,7 @@ function withAnchor<P extends string>(path: P, anchor: (ArtifactViewAnchor & Rev
     return (params.length ? `${path}?${params.join('&')}` : path) as P;
 }
 
-/** A Doc's view; `thread` opens it at that passage thread, `bodyVersion` at exactly that version. */
+/** A Doc's view; `thread` opens it at that passage thread, `bodyVersion` at exactly that version, `filePosition` at a place in it. */
 export function artifactViewRoute(artifactId: string, anchor?: ArtifactViewAnchor): `/artifacts/${string}` {
     return withAnchor(`${DOC_VIEW_PREFIX}${encodeURIComponent(artifactId)}` as const, anchor);
 }

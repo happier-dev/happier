@@ -36,9 +36,21 @@ export const OfficeReadAddressSchema = object({
     v: literal(1), source: OfficeSourceSchema, sha256: OfficeHashSchema.optional(), place: OfficePlaceSchema, label: nonempty,
 }, closed);
 
+/** Where the row of an edit opens the file: the changed place, and the version the edit made. */
+const OfficeEditedPlaceSchema = object({ place: OfficePlaceSchema, sha256: OfficeHashSchema }, closed);
+
 export type OfficeSource = ReturnType<typeof OfficeSourceSchema.parse>;
 export type OfficePlace = ReturnType<typeof OfficePlaceSchema.parse>;
 export type OfficeAddress = ReturnType<typeof OfficeAddressSchema.parse>;
+
+/** The place a file was opened at; `sha256` names the one version in which that place is what the opener meant. */
+export function readOfficeOpening(launchInput: unknown): Readonly<{ place: OfficePlace; sha256?: string }> | null {
+    if (!launchInput || typeof launchInput !== 'object' || !('fileViewerPosition' in launchInput)) return null;
+    const edited = OfficeEditedPlaceSchema.safeParse(launchInput.fileViewerPosition);
+    if (edited.success) return edited.data;
+    const place = OfficePlaceSchema.safeParse(launchInput.fileViewerPosition);
+    return place.success ? { place: place.data } : null;
+}
 
 /** Which place this is, whatever its words say by now. */
 export function officePlaceKey(place: OfficePlace): string {

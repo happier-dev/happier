@@ -9,6 +9,7 @@ import {
     readDocumentPreview, type DocumentFormat, type PreparePreview, type Preview,
     type PreviewPage, type PreviewPart, type PreviewResult,
 } from '../preview.js';
+import { readOfficeOpening } from '../office/address.js';
 import { watchWorkspaceDocument } from '../watchWorkspaceDocument.js';
 import { previewPartLabel, useDocumentPreviewCopy } from './copy.js';
 
@@ -117,6 +118,7 @@ function DocumentPreview({
     const [attempt, setAttempt] = useState(0);
     const [state, setState] = useState<OpenState>({ status: 'loading' });
     const running = useRef<AbortController | null>(null);
+    const [changedSince, setChangedSince] = useState(false);
     useEffect(() => {
         if (ref === undefined || signal.aborted) return;
         const file = ref;
@@ -126,6 +128,8 @@ function DocumentPreview({
         setState({ status: 'loading' });
         signal.addEventListener('abort', cancel, { once: true });
         let revision: string | undefined;
+        // Asked once, of the version that opens.
+        let meant = readOfficeOpening(context.launchInput)?.sha256;
         let dirty = false;
         let opening = false;
         async function refresh() {
@@ -143,9 +147,13 @@ function DocumentPreview({
                             setState({ status: 'loading' });
                         }
                         return false;
-                    });
+                    }, meant);
                     if (controller.signal.aborted || result.status === 'unchanged' || dirty) continue;
                     revision = result.status === 'ready' ? result.revision : undefined;
+                    if (result.status === 'ready' && meant !== undefined) {
+                        meant = undefined;
+                        setChangedSince(result.changedSince === true);
+                    }
                     setState(result);
                 }
             } finally {
@@ -161,10 +169,11 @@ function DocumentPreview({
             signal.removeEventListener('abort', cancel);
             cancel();
         };
-    }, [attempt, ref, readOnlySnapshot, hostApi, prepare, signal]);
+    }, [attempt, context.launchInput, ref, readOnlySnapshot, hostApi, prepare, signal]);
     if (ref === undefined) return <EmptyState title={copy('chooseFile')} />;
     if (state.status === 'ready') {
         return <ScrollArea testID="document-preview">
+            {changedSince ? <Text tone="secondary" value={copy('officePage.changedSinceEdit')} testID="document-preview-changed-since-edit" /> : null}
             <DocumentPreviewContents key={state.revision} preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
         </ScrollArea>;
     }

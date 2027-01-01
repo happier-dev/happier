@@ -34,7 +34,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
-import { FILE_TARGET_ANCHOR_PARAM_KEYS, parseSessionFileDeepLinkAnchor, readFileTargetAnchorResource, readWorkspaceFileLinkView, serializeFileTargetAnchor, type FileTargetAnchor, type WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
+import { FILE_TARGET_ANCHOR_PARAM_KEYS, parseSessionFileDeepLinkAnchor, readFileTargetAnchorResource, readFilePositionParam, readWorkspaceFileLinkView, serializeFileTargetAnchor, type FileTargetAnchor, type WorkspaceFileLinkView } from '@/utils/url/sessionFileDeepLink';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { readWorkspaceFileView } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileView';
 import { fileChangesComparisonOfScope, resolveFileChangesScope } from '@/components/workspaces/files/file/changes/fileChangesScope';
@@ -210,7 +210,7 @@ export function parseSessionPaneUrlState(params: Readonly<Record<string, unknown
     }
     if (detailsRaw === 'artifact') {
         details = readArtifactDetailsResource({ kind: 'artifact', artifactId: readSingleStringParam(params, 'artifactId'),
-            bodyVersion: readArtifactBodyVersionRouteParam(readSingleStringParam(params, 'bodyVersion')) });
+            bodyVersion: readArtifactBodyVersionRouteParam(readSingleStringParam(params, 'bodyVersion')), filePosition: readFilePositionParam(params.filePosition) });
     }
     if (detailsRaw === 'commit' && shaRaw) {
         details = { kind: 'commit', sha: shaRaw };
@@ -274,6 +274,7 @@ export function serializeSessionPaneUrlState(state: SessionPaneUrlState): Record
         out.details = 'artifact';
         out.artifactId = state.details.artifactId;
         if (state.details.bodyVersion !== undefined) out.bodyVersion = String(state.details.bodyVersion);
+        if (state.details.filePosition) out.filePosition = JSON.stringify(state.details.filePosition);
     }
     if (state.details?.kind === 'gallery') {
         out.details = 'gallery';
@@ -454,7 +455,8 @@ export function createSessionPaneDetailsTab(
             tab = createWorkspaceGalleryDetailsTab(target);
             break;
         case 'artifact':
-            tab = createArtifactDetailsTab({ artifactId: target.artifactId, ...(target.bodyVersion === undefined ? {} : { bodyVersion: target.bodyVersion }) });
+            tab = createArtifactDetailsTab({ artifactId: target.artifactId, ...(target.bodyVersion === undefined ? {} : { bodyVersion: target.bodyVersion }),
+                ...(target.filePosition ? { filePosition: target.filePosition } : {}) });
             break;
         case 'file': {
             const path = target.path;

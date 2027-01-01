@@ -81,6 +81,7 @@
   "plugins.documentPreviews.officePage.notAdded": "Impossible d’ajouter ceci à votre message.",
   "plugins.documentPreviews.officePage.isOriginal": "Le fichier est comme avant. La modification n’y est pas.",
   "plugins.documentPreviews.officePage.isChanged": "Quelqu’un a modifié ce fichier depuis. La modification ne peut pas être annulée d’ici.",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Ce fichier a été modifié après cette modification-ci. Il s’affiche tel qu’il est maintenant.",
   "plugins.documentPreviews.officePage.isPrepared": "La modification est dans le fichier.",
   "plugins.documentPreviews.officePage.couldNotCheck": "Impossible de vérifier si la modification est dans le fichier.",
   "plugins.documentPreviews.officePage.leaveIt": "Laisser ainsi",

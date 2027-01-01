@@ -28,9 +28,20 @@ describe('Office edit transcript result', () => {
             name: 'prices.xlsx', format: 'xlsx', sha256: change.after.sha256,
             resource: {
                 kind: 'workspace_file', workspaceId: source.workspaceId, machineId: source.machineId, path: source.path,
-                filePosition: { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: place },
+                filePosition: { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: { place, sha256: change.after.sha256 } },
             },
         });
+    });
+
+    it('opens an edit of a kept file at the version it made, and shows none when the answer names no version', () => {
+        const kept = (revision?: string) => ({ ...call, result: { ok: true, result: { kind: 'edited', change: { ...change,
+            source: { kind: 'artifact', artifactId: 'letter', revision: '3' }, after: { sha256: change.after.sha256, ...(revision ? { revision } : {}) },
+            changes: [{ place: { format: 'docx', paragraph: 4, text: 'New words' }, label: 'Paragraph', before: 'Old', after: 'New words' }] } } } });
+        expect(readTranscriptToolResultCardKind(kept('3'))).toBe('office-edit');
+        expect(readTranscriptOfficeEditReference(kept('3'))?.resource).toEqual({ kind: 'artifact', artifactId: 'letter', bodyVersion: 3,
+            filePosition: { pluginId: OFFICE_ACTION_REFS.edit.pluginId,
+                position: { place: { format: 'docx', paragraph: 4, text: 'New words' }, sha256: change.after.sha256 } } });
+        expect(readTranscriptToolResultCardKind(kept())).toBeNull();
     });
 
     it('keeps a running call, a refusal, and a different action in their original tool rows', () => {

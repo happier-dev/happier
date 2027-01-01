@@ -7,7 +7,7 @@ import { useOfficeDocument, type OfficeDocumentOptions } from '../../office/page
 import { hasTypingSeat, useOfficeTypingState } from '../../office/typing/useOfficeTyping.js';
 import type { OfficeRect, OfficeSelection } from '../../office/viewer/adapter.js';
 import { DocumentPreviewContents } from '../DocumentPreview.js';
-import { officePlaceKey, OfficePlaceSchema } from '../../office/address.js';
+import { officePlaceKey, readOfficeOpening } from '../../office/address.js';
 import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeChangeCard } from './OfficeChangeCard.js';
 import { OfficeParagraphFrame } from './OfficeWord.js';
@@ -117,13 +117,20 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const paragraphNamed = paragraph?.place.format === 'docx' && office.changedParagraph?.paragraph === paragraph.place.paragraph
         ? paragraphWords(copy, office.changedParagraph.name) : undefined;
     const ready = viewer.status === 'ready';
-    const initialPlace = useMemo(() => {
-        const input = context.launchInput;
-        if (!input || typeof input !== 'object' || Array.isArray(input) || !('fileViewerPosition' in input)) return null;
-        const parsed = OfficePlaceSchema.safeParse(input.fileViewerPosition);
-        return parsed.success && parsed.data.format === file.format ? parsed.data : null;
+    const opening = useMemo(() => {
+        const read = readOfficeOpening(context.launchInput);
+        return read?.place.format === file.format ? read : null;
     }, [context.launchInput, file.format]);
-    const openedPlace = useRef<typeof initialPlace>(null);
+    const openedPlace = useRef<typeof opening>(null);
+    // Whether the file is still what the edit made is asked once, of the version that opens: what is changed here afterwards doesn't count.
+    const [compared, setCompared] = useState<Readonly<{ opening: typeof opening; changedSince: boolean }> | null>(null);
+    const openedSha256 = content.status === 'ready' ? content.sha256 : null;
+    useEffect(() => {
+        if (!opening || openedSha256 === null) return;
+        setCompared(last => last?.opening === opening ? last
+            : { opening, changedSince: opening.sha256 !== undefined && opening.sha256 !== openedSha256 });
+    }, [opening, openedSha256]);
+    const changedSince = opening !== null && compared?.opening === opening && compared.changedSince;
     const goTo = office.goTo;
     // The card goes once the answer is in; a short word says so where it stood.
     const answered = useRef<'keep' | 'undo' | null>(null);
@@ -134,10 +141,11 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         else if (answered.current) { setSaid({ text: copy(answered.current === 'keep' ? 'officePage.kept' : 'officePage.undone'), turn: 0, kept: true }); answered.current = null; }
     }, [copy, review]);
     useEffect(() => {
-        if (!ready || !initialPlace || initialPlace === openedPlace.current) return;
-        openedPlace.current = initialPlace;
-        void goTo(initialPlace).catch(() => undefined);
-    }, [goTo, initialPlace, ready]);
+        if (!ready || !opening || compared?.opening !== opening || opening === openedPlace.current) return;
+        openedPlace.current = opening;
+        // The same cell or paragraph of a later version isn't what this edit made.
+        if (!compared.changedSince) void goTo(opening.place).catch(() => undefined);
+    }, [compared, goTo, opening, ready]);
     const deck = ready && file.format === 'pptx' ? parts : null;
     const slideBefore = deck && delta?.place.format === 'pptx' && delta.place.slide === deck.current && typeof delta.before === 'string' ? delta.before : null;
     const pictures = useDeckPictures({
@@ -323,6 +331,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             onAnimationEnd={() => { if (!said.stays) setSaid(null); }}>{said.text}</p> : null}</div>
         {/* A kept file's own page says it beside Download. */}
         {office.previousPictureMayRemain && !pictureDelta && file.source?.kind !== 'artifact' ? <p className="office-note" data-testid="office-previous-picture">{copy('officePage.mayRemain')}</p> : null}
+        {/* The card of a change says it too, where the change can no longer be undone. */}
+        {changedSince && review?.state !== 'changed' ? <p role="status" className="office-note" data-testid="office-changed-since-edit">{copy('officePage.changedSinceEdit')}</p> : null}
         {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
             notes={paragraph ? [
                 ...notices.includes('table_of_contents_present') ? [copy('word.contents')]

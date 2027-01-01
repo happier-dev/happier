@@ -357,6 +357,40 @@ it('keeps the workbook cells readable in the hosted quick preview when the inter
     });
 });
 
+it.each(['ready', 'failed'] as const)('opens the row of an edit at its place, and says when the file was changed after it, with the viewer %s', async viewer => {
+    const editions = { first: workbookWithValue('13'), second: workbookWithValue('14') };
+    for (const now of ['first', 'second'] as const) {
+        const page = await setup();
+        window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+        page.setBytes(editions[now]);
+        if (viewer === 'failed') page.open.mockRejectedValueOnce(Object.assign(new Error(), { code: 'worker_unavailable' }));
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        const surface = createSurfaceContextFixture({ colorScheme: 'light' });
+        const launchInput = { fileViewerPosition: { place: places[0], sha256: computeSha256HexDigest(editions.first) } };
+        const hostApi = { ...page.options.host,
+            async readResource() { throw new Error('Unexpected Resource read'); },
+            async watchContext() { return { async dispose() {} }; },
+        } as RenderContext['hostApi'];
+        await act(async () => root.render(officeSurface({ file, loadAdapter: page.loadAdapter, watchFile: page.options.watchFile })({
+            surface, launchInput, plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal, hostApi,
+        })));
+        await settle(() => expect(container.querySelector('.office-page')?.getAttribute('data-viewer')).toBe(viewer));
+        const said = () => container.querySelector('[data-testid="office-changed-since-edit"]')?.textContent ?? null;
+        expect(said()).toBe(now === 'first' ? null : 'This file was changed after this edit. You see it as it is now.');
+        expect(page.goTo.mock.calls).toEqual(viewer === 'ready' && now === 'first' ? [[places[0]]] : []);
+        if (viewer === 'ready' && now === 'first') {
+            // The file changes while it stays open: the person sees that happen, and the row they pressed was right.
+            page.setBytes(editions.second);
+            await page.changeFile();
+            await settle(() => expect(page.open).toHaveBeenCalledTimes(2));
+            expect(said()).toBeNull();
+            expect(page.goTo).toHaveBeenCalledTimes(1);
+        }
+    }
+});
+
 it('shows the picture before once while a change waits, and takes it away with the change', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
