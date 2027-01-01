@@ -3349,14 +3349,11 @@ describe('createPublicAcpSession', () => {
 
   it.each([
     { agentId: 'auggie', manifest: AUGGIE_PLUGIN_MANIFEST, factory: createAuggieAgentRuntime,
-      permissionMode: 'read_only', launchIntent: 'read-only', differentIntent: 'plan', nativeChoice: 'reject-once',
       tool: { kind: 'edit', toolName: 'Edit', title: 'str-replace-editor', rawInput: { filePath: 'notes.txt', oldText: 'old', newText: 'new' } } },
     { agentId: 'copilot', manifest: COPILOT_PLUGIN_MANIFEST, factory: createCopilotAgentRuntime,
-      permissionMode: 'read_only', launchIntent: 'read-only', differentIntent: 'plan', nativeChoice: 'reject-once',
       tool: { kind: 'edit', toolName: 'Write', title: 'Write', rawInput: { path: 'scratch.txt', content: 'fixture' } } },
-  ] as const)('preserves the Run permission across retained $agentId ACP prompts', async ({
-    agentId, manifest, factory, permissionMode, launchIntent, differentIntent, nativeChoice, tool,
-  }) => {
+  ].flatMap(agent => (['read_only', 'workspace_write'] as const).map(permissionMode => ({ ...agent, permissionMode }))))(
+    'holds a retained $agentId ACP Run to its $permissionMode permission', async ({ agentId, manifest, factory, permissionMode, tool }) => {
     await withTempDir('happier-retained-acp-permission-', async dir => {
       const pluginId = manifest.id;
       const runId = `${agentId}-retained-permission`;
@@ -3399,10 +3396,29 @@ describe('createPublicAcpSession', () => {
       const replyPath = auditPath + '.permissions';
       try {
         await host.provisionRuntime();
-        for (const [index, text] of ['first input', 'second input'].entries()) {
+        if (permissionMode === 'workspace_write') {
+          await expect(host.deliverInput(runId, { text: 'first input' }, {
+            localId: 'message-0',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
+          })).resolves.toMatchObject({ status: 'admitted' });
+          // The stand-in ends this turn without an answer; only the next message matters here.
+          await host.waitForTurnCompletion!().catch(() => undefined);
+          // This Agent can't narrow an open conversation, so the message never reaches it.
+          await expect(host.deliverInput(runId, { text: 'refused input' }, {
+            localId: 'refused',
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+          })).resolves.toMatchObject({
+            status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
+          });
+          expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(['first input']);
+          return;
+        }
+        // Plan is as narrow as read-only: the Run keeps its own permission and the write is still refused.
+        const inputs = [['first input', 'read-only'], ['second input', 'read-only'], ['third input', 'plan']] as const;
+        for (const [index, [text, ceiling]] of inputs.entries()) {
           await expect(host.deliverInput(runId, { text }, {
             localId: 'message-' + index,
-            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: launchIntent },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: ceiling },
           })).resolves.toMatchObject({ status: 'admitted' });
           // A denied write is refused to the Agent, which then ends the turn itself without a word.
           const completion = host.waitForTurnCompletion!().then(
@@ -3411,20 +3427,13 @@ describe('createPublicAcpSession', () => {
           await vi.waitFor(() => {
             const answers = readFileSync(replyPath, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
             expect(answers).toHaveLength(index + 1);
-            expect(answers[index]).toMatchObject({ outcome: { outcome: 'selected', optionId: nativeChoice } });
+            expect(answers[index]).toMatchObject({ outcome: { outcome: 'selected', optionId: 'reject-once' } });
           });
           await expect(completion).resolves.toMatchObject({ status: 'cancelled',
             error: { executionRunErrorCode: 'execution_run_tool_refused', refusedTool: { name: tool.kind, readOnly: true } } });
-          // Both attempts still reached the same retained ACP child.
-
         }
-        await expect(host.deliverInput(runId, { text: 'refused input' }, {
-          localId: 'refused',
-          causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: differentIntent },
-        })).resolves.toMatchObject({
-          status: 'unsupported', diagnostic: { code: 'execution_run_permission_intent_unsupported' },
-        });
-        expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(['first input', 'second input']);
+        // All of them reached the same retained ACP child.
+        expect(readFileSync(auditPath, 'utf8').trimEnd().split('\n')).toEqual(inputs.map(([text]) => text));
       } finally { await host.dispose(); }
     });
   });
