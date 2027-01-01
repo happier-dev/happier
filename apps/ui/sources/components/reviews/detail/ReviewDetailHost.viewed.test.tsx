@@ -361,7 +361,8 @@ it.each(['owner', 'view'] as const)('opens publication with the chosen finding f
     await act(async () => { await requestChanges.onSelect(); });
     expect(openSurface.mock.calls.map(([request, scope]) => ({ input: request.input, scope }))).toEqual([{
       input: { resource: { kind: 'pullRequest', url: PULL_REQUEST_URL,
-        publishReview: { reviewId: REVIEW_ID, commentIds: [FINDINGS[0].id] } } },
+        publishReview: { reviewId: REVIEW_ID, commentIds: [FINDINGS[0].id] } },
+        reviewPublication: { roundOrdinal: 1, verdict: 'requestChanges' } },
       scope: { serverId: fixture?.scope.serverId, accountId: 'alice' },
     }]);
   } finally {

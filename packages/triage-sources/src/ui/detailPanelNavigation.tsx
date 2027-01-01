@@ -75,6 +75,8 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
     initialCommentIds?: readonly string[];
     /** Review id carried by the host seed, used to reject a changed pull-request Review. */
     initialReviewId?: string;
+    initialRoundOrdinal?: number;
+    initialVerdict?: 'requestChanges';
     onOpenChange(open: boolean, change?: Readonly<{ fromOverview?: boolean; published?: TriageReviewPublicationReportV1 }>): void;
   }>;
 }>;
@@ -168,13 +170,9 @@ export function useTriageReviewPublicationReportV1(): TriageReviewPublicationRep
   return React.useContext(TriageDetailPanelNavigationContext)?.publication?.published;
 }
 
-/** Findings seeded by a host Review route, consumed once by the existing publication selection owner. */
-export function useTriageReviewPublicationInitialCommentIdsV1(): readonly string[] | undefined {
-  return React.useContext(TriageDetailPanelNavigationContext)?.publication?.initialCommentIds;
-}
-
-export function useTriageReviewPublicationInitialReviewIdV1(): string | undefined {
-  return React.useContext(TriageDetailPanelNavigationContext)?.publication?.initialReviewId;
+/** The choices from a host Review route are consumed by the existing publication form. */
+export function useTriageReviewPublicationLaunchV1() {
+  return React.useContext(TriageDetailPanelNavigationContext)?.publication;
 }
 
 /** Goes to the panel that holds the Publish step with the step open, or `undefined` when the frame cannot. */

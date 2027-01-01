@@ -26,12 +26,17 @@ export function readTriageReviewPublicationLaunch(input: unknown) {
   if (typeof input !== 'object' || input === null || !('resource' in input)) return undefined;
   const intent = parsePluginUiOpenResourceRequestV1(input.resource)?.resource;
   if (intent?.kind !== 'pullRequest' || !('publishReview' in intent)) return undefined;
+  const hints = 'reviewPublication' in input ? input.reviewPublication : undefined;
+  const round = typeof hints === 'object' && hints !== null && 'roundOrdinal' in hints ? hints.roundOrdinal : undefined;
+  const verdict = typeof hints === 'object' && hints !== null && 'verdict' in hints ? hints.verdict : undefined;
   return {
     resource: { kind: intent.kind, url: intent.url },
     publication: {
       open: true,
       initialReviewId: intent.publishReview.reviewId,
       initialCommentIds: intent.publishReview.commentIds,
+      ...(typeof round === 'number' && Number.isSafeInteger(round) && round > 0 ? { initialRoundOrdinal: round } : {}),
+      ...(verdict === 'requestChanges' ? { initialVerdict: 'requestChanges' as const } : {}),
     },
   } as const;
 }

@@ -84,7 +84,7 @@ export function resolveWorkspaceFileResource(resource: Extract<PluginUiHostOpenR
 type PullRequestPublicationRouteV1 = Extract<
   PluginUiHostOpenResourceIntentV1,
   { kind: 'pullRequest'; publishReview: unknown }
->;
+> & Readonly<{ publishReview: Readonly<{ roundOrdinal?: number; verdict?: 'requestChanges' }> }>;
 type ReviewTaskRouteV1 = Extract<PluginUiHostOpenResourceIntentV1, { kind: 'artifact'; task: unknown }>;
 
 async function openResourceUrl(
@@ -243,10 +243,18 @@ export async function requestOpenResourceOutcome(
   }
   if (resource.kind === 'pullRequest' && 'publishReview' in resource) {
     // The publication form is a specific App destination, independent of the preference for ordinary PR links.
+    const { reviewId, commentIds, roundOrdinal, verdict } = resource.publishReview;
+    // Keep the strictly parsed resource compatible with existing Triage builds.
     const opened = await context?.navigation?.openSurface({
       destination: TRIAGE_APP_PAGE_DESTINATION_V1,
       subPath: buildTriageResourceSubPathV1({ kind: resource.kind, url: resource.url }),
-      input: { resource },
+      input: {
+        resource: { ...resource, publishReview: { reviewId, commentIds } },
+        ...(roundOrdinal === undefined && verdict === undefined ? {} : { reviewPublication: {
+          ...(roundOrdinal === undefined ? {} : { roundOrdinal }),
+          ...(verdict === undefined ? {} : { verdict }),
+        } }),
+      },
     }, context.accountScope);
     return { status: opened?.ok ? 'inApp' : 'unavailable' };
   }

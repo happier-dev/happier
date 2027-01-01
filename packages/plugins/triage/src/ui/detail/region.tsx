@@ -231,6 +231,9 @@ import type { TriageListWindowErrorV1 } from '../../projection/listWindowStore.j
  * loading state or an empty detail.
  */
 
+type PublicationLaunch = Pick<NonNullable<TriageDetailPanelNavigationV1['publication']>,
+  'open' | 'initialReviewId' | 'initialCommentIds' | 'initialRoundOrdinal' | 'initialVerdict'>;
+
 export type TriageDetailRegionProps = Readonly<{
   returnedTask?: TriageEntryRefV1;
   takeReturnedReview?: () => boolean;
@@ -321,7 +324,7 @@ export type TriageDetailRegionProps = Readonly<{
   /** Opens the list page's one actions editor on an action; a detail outside that page offers no "Edit action…". */
   onEditAction?: (actionId: string) => void;
   /** Findings selected by a host Review route when it opens this PR detail. */
-  publicationLaunch?: Required<Pick<NonNullable<TriageDetailPanelNavigationV1['publication']>, 'open' | 'initialReviewId' | 'initialCommentIds'>>;
+  publicationLaunch?: PublicationLaunch;
   /** Clears the selection; the stacked composition returns to the list. */
   onClose?: (() => void) | undefined;
 }>;
@@ -1644,8 +1647,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   ))[0] : undefined;
   const primaryWriteKey = selected === null ? null : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId);
   const initialSourceChanges = React.useMemo<Readonly<{
-    key: string | null; open: boolean; publishing: boolean; fromOverview?: boolean | undefined; published?: PublicationReport; initialCommentIds?: readonly string[]; initialReviewId?: string;
-  }>>(() => ({
+    key: string | null; publishing: boolean; fromOverview?: boolean | undefined; published?: PublicationReport;
+  }> & PublicationLaunch>(() => ({
     key: primaryWriteKey, open: false, publishing: false,
     ...(props.publicationLaunch === undefined ? {} : {
       ...props.publicationLaunch, publishing: props.publicationLaunch.open, fromOverview: true,
@@ -1661,15 +1664,17 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // The Review card on Overview opens the Publish step that another panel holds and shows what it published,
   // so the frame keeps both.
   const publishing = sourceChanges.key === primaryWriteKey && sourceChanges.publishing;
-  const { fromOverview, published, initialCommentIds, initialReviewId } = sourceChanges;
+  const { fromOverview, published, initialCommentIds, initialReviewId, initialRoundOrdinal, initialVerdict } = sourceChanges;
   const publication = React.useMemo<NonNullable<TriageDetailPanelNavigationV1['publication']>>(() => ({
     open: publishing, fromOverview, published,
     ...(initialCommentIds === undefined ? {} : { initialCommentIds }),
     ...(initialReviewId === undefined ? {} : { initialReviewId }),
+    ...(initialRoundOrdinal === undefined ? {} : { initialRoundOrdinal }),
+    ...(initialVerdict === undefined ? {} : { initialVerdict }),
     onOpenChange: (next, change) => {
       setSourceChanges(({ open }) => ({ key: primaryWriteKey, open, publishing: next, ...change }));
     },
-  }), [fromOverview, initialCommentIds, initialReviewId, primaryWriteKey, published, publishing]);
+  }), [fromOverview, initialCommentIds, initialReviewId, initialRoundOrdinal, initialVerdict, primaryWriteKey, published, publishing]);
   const actionsPanelNavigation = React.useMemo<TriageDetailPanelNavigationV1>(() => ({
     panels: ['overview'], select: actionsNavigation.close, publication,
   }), [actionsNavigation, publication]);

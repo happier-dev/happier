@@ -1797,7 +1797,7 @@ it('holds the composer menu while history loads and retries that same history on
     }
 });
 
-it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chosen with %s into the existing publication form and excludes a finding published meanwhile', async access => {
+it.each(['Can edit', 'Can comment'] as const)('carries exactly the round 2 findings chosen with %s into the existing publication form and excludes a finding published meanwhile', async access => {
     const { createTodoItemV1 } = await import('@happier-dev/protocol/todos/todoSessionLinkV1');
     const { ReviewDetailView } = await import('./ReviewDetailView');
     const { ReviewPublicationSheet, Tabs } = await import('@happier-dev/plugin-ui/components');
@@ -1814,13 +1814,16 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
     const sender = access === 'Can edit' ? 'correction-pr-sender' : 'correction-pr-commenter';
     const task = { ownerAccountId: 'task-owner', taskId: 'linked-pr-task' };
     const home = await addReviewHome(id, sender, 'Pull request correction review', true, Promise.resolve(), undefined, undefined, undefined, false,
-        { requestedBy: { actorKind: 'person', accountId: 'forge-author' }, findings: 3, subjectKind: 'pull_request',
+        { requestedBy: { actorKind: 'person', accountId: 'forge-author' }, findings: 3, roundCount: 2, subjectKind: 'pull_request',
             ...(access === 'Can comment' ? { sharedBy: 'review-owner' } : {}) });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(home.serverId, 'GET /v1/features', { body: features });
     homes.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+    const appearance = (roundOrdinal: number) => ({ roundOrdinal, reviewerId: 'reviewer', runId: `reviewer-run-${roundOrdinal}` });
     const finding = (index: number) => buildReviewCommentFixture({
-        id: `pr-correction-finding-${index}`, reviewId: id, accountId: sender, roundOrdinal: 1,
+        id: `pr-correction-finding-${index}`, reviewId: id, accountId: sender,
+        ...(index === 0 ? {} : { roundOrdinal: index }),
+        appearances: index === 1 ? [appearance(1), appearance(2)] : [appearance(2)],
         findingIdentity: (index + 10).toString(16).padStart(64, '0'),
         author: { kind: 'workflow', runId: 'review-workflow' }, reviewTriageStatus: 'accept', body: 'Correction',
         finding: { id: `pr-finding-${index}`, title: `PR Finding ${index}`, summary: `PR correction detail [${index}]`,
@@ -1861,7 +1864,7 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
         request: createSessionReadBatchFetchBoundary(homes.request),
     });
     storage.setState(state => ({ settings: { ...state.settings, scmResourceOpenLocation: 'happier' } }));
-    const url = new URL(reviewViewRoute(id, { serverId: home.serverId, task }), 'https://app.test');
+    const url = new URL(reviewViewRoute(id, { serverId: home.serverId, task, roundOrdinal: 2 }), 'https://app.test');
     navigator.params = { id, ...Object.fromEntries(url.searchParams) };
     const screen = await renderScreenWithHappierUi(
         <PluginSurfaceDestinationNavigationBindingProvider binding={navigation}>
@@ -1890,8 +1893,13 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
         const intent = readTriageReviewPublicationLaunch(launch);
         if (!intent) throw new Error('Review publication launch required');
         expect(readTriageResourceSubPathV1(launchPaths[0])).toEqual(intent.resource);
-        expect(launch).toEqual({ resource: { kind: 'pullRequest', url: pullRequestUrl,
-            publishReview: { reviewId: id, commentIds: [findings[0]!.id, findings[1]!.id] } } });
+        const oldLaunch = { resource: { kind: 'pullRequest', url: pullRequestUrl,
+            publishReview: { reviewId: id, commentIds: [findings[0]!.id, findings[1]!.id] } } };
+        expect(launch).toMatchObject(oldLaunch);
+        expect.soft(launch).toMatchObject({ reviewPublication: { roundOrdinal: 2, verdict: 'requestChanges' } });
+        expect(readTriageReviewPublicationLaunch({
+            ...oldLaunch, reviewPublication: { roundOrdinal: 'unknown', verdict: 'future', extra: true },
+        })).toEqual(readTriageReviewPublicationLaunch(oldLaunch));
 
         const source = { pluginId: 'test.forge', localId: 'forge' };
         const head = 'a'.repeat(40);
@@ -1906,13 +1914,13 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
         };
         const context = createSurfaceContext();
         const hostApi = createHostApiStub(context);
-        const showForm = (currentReview: string, published?: string) => {
+        const showForm = (currentReview: string, published?: string, roundOrdinal = 2) => {
             const detail = TriageDetailSurfaceInputV1Schema.safeParse({
                 v: 1, observation: currentObservation,
                 instance: { v: 1, instance: { source, sourceInstanceId: '9d2a6b1e-6c1a-4b7d-9f31-1d4a6c8b2e70' },
                     binding: { purpose: 'forge', account: { service: source, accountId: 'forge-account' } },
                     localInstanceKey: 'forge.example', configuration: { v: 1, token: 'forge-test' } },
-                linkedSessions: [], admittedReview: { reviewId: currentReview, roundOrdinal: 1 },
+                linkedSessions: [], admittedReview: { reviewId: currentReview, roundOrdinal },
             });
             if (!detail.success) throw new Error(JSON.stringify(detail.error.issues));
             const input = detail.data;
@@ -1941,9 +1949,21 @@ it.each(['Can edit', 'Can comment'] as const)('carries exactly the findings chos
         };
         const formScreen = await renderScreenWithHappierUi(showForm(id));
         try {
-            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[0]!.id, findings[1]!.id]);
+            expect.soft(formScreen.findByType(ReviewPublicationSheet).props.verdict.value).toBe('requestChanges');
+            await act(async () => { formScreen.findByType(ReviewPublicationSheet).props.verdict.onChange('comment'); });
+            expect(formScreen.findByType(ReviewPublicationSheet).props.verdict.value).toBe('comment');
+            expect.soft(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[0]!.id, findings[1]!.id]);
+            expect(formScreen.findByType(ReviewPublicationSheet).props.proposals.map((proposal: { id: string }) => proposal.id))
+                .toEqual(findings.map(finding => finding.id));
             await formScreen.update(showForm(id, findings[0]!.id));
             expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([findings[1]!.id]);
+            await act(async () => { formScreen.findByType(ReviewPublicationSheet).props.verdict.onChange('none'); });
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBeNull();
+            await formScreen.update(showForm(id, undefined, 3));
+            expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewReplaced');
+            expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([]);
+            expect(formScreen.findByType(ReviewPublicationSheet).props.proposals.map((proposal: { id: string }) => proposal.id))
+                .toEqual(findings.map(finding => finding.id));
             await formScreen.update(showForm('newer-review'));
             expect(formScreen.findByType(ReviewPublicationSheet).props.blocked).toBe('reviewReplaced');
             expect(formScreen.findByType(ReviewPublicationSheet).props.selectedIds).toEqual([]);

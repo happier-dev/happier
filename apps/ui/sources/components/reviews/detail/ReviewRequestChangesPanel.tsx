@@ -48,7 +48,7 @@ export function ReviewRequestChangesPanel({ lifetime, reviewId, roundOrdinal, ta
         })}
         onOpenPullRequest={pullRequestUrl ? () => {
             if (lifetime.isCurrent()) void openResource({ kind: 'pullRequest', url: pullRequestUrl,
-                publishReview: { reviewId, commentIds: Array.from(selectedKeys) } });
+                publishReview: { reviewId, commentIds: Array.from(selectedKeys), roundOrdinal, verdict: 'requestChanges' } });
         } : undefined} />;
 }
 

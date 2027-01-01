@@ -860,7 +860,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         return;
       }
       const url = result.comparison.pullRequest?.url;
-      if (!url || !await openResource({ kind: 'pullRequest', url, publishReview: { reviewId: artifact.id, commentIds } })) {
+      if (!url || !await openResource({ kind: 'pullRequest', url,
+        publishReview: { reviewId: artifact.id, commentIds, roundOrdinal: selectedRound, verdict: 'requestChanges' } })) {
         alertActionExecutionFailure({ ok: false, errorCode: 'result_unavailable' });
       }
     } : undefined;

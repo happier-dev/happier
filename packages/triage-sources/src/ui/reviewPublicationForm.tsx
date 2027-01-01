@@ -27,7 +27,7 @@ import {
 import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
 
 import { readTriageReviewPublicationPlacementV1 } from '../projection/reviewPublicationHeadAnchor.js';
-import { useTriageReviewPublicationInitialCommentIdsV1, useTriageReviewPublicationInitialReviewIdV1 } from './detailPanelNavigation.js';
+import { useTriageReviewPublicationLaunchV1 } from './detailPanelNavigation.js';
 import type { TriageReviewPublicationOpenChangeV1 } from './detailPanelNavigation.js';
 import type { TriageReviewPublicationActionV1, TriageReviewPublishedV1 } from './reviewPublicationResult.js';
 import { useTriageReviewPublicationDraftV1 } from './sourcePanelActions.js';
@@ -132,13 +132,11 @@ export function useTriageReviewPublicationFormV1({
   const text = usePluginTranslation();
   const { proposals } = read;
   const revision = input.observation.snapshot.reviewRevision;
-  const initialCommentIds = useTriageReviewPublicationInitialCommentIdsV1();
-  const initialReviewId = useTriageReviewPublicationInitialReviewIdV1();
-  const reviewMismatch = initialReviewId !== undefined && initialReviewId !== input.admittedReview?.reviewId;
-  const review = reviewMismatch ? undefined : input.admittedReview;
+  const { initialCommentIds, initialReviewId, initialRoundOrdinal, initialVerdict } = useTriageReviewPublicationLaunchV1() ?? {};
+  const reviewIdMismatch = initialReviewId !== undefined && initialReviewId !== input.admittedReview?.reviewId;
+  const review = reviewIdMismatch ? undefined : input.admittedReview;
   const [checkedIds, setSelectedIds, uncheck] = useReviewPublicationSelection(proposals, initialCommentIds);
-  const selectedIds = reviewMismatch ? NO_SELECTED_FINDINGS : checkedIds;
-  const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>(verdictRequired ? 'comment' : 'none');
+  const [requestedVerdict, setVerdict] = React.useState<VerdictChoice>(initialVerdict ?? (verdictRequired ? 'comment' : 'none'));
   const [summary, setSummary] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
   const evidence = useHappierReviewPublicationPreview(
@@ -146,8 +144,11 @@ export function useTriageReviewPublicationFormV1({
     open ? review?.roundOrdinal : undefined,
     revision?.headSha,
     input.observation.locator.webUrl,
-    selectedIds,
+    checkedIds,
   );
+  const publishableRound = evidence.status === 'current' ? evidence.roundOrdinal : review?.roundOrdinal;
+  const reviewMismatch = reviewIdMismatch || (initialRoundOrdinal !== undefined && initialRoundOrdinal !== publishableRound);
+  const selectedIds = reviewMismatch ? NO_SELECTED_FINDINGS : checkedIds;
   const { quality, range, walkthrough, findings, supportedVerdicts } = evidence;
   const verdictOptions = React.useMemo(() => {
     const labels: Record<VerdictChoice, string> = {
