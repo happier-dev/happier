@@ -6,7 +6,8 @@ import { afterTx, inTx } from "@/storage/inTx";
 import { reopenVoiceDayInTx } from "@/app/economics/operatorVoiceSettlementCoverage";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
 import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, hostedVoiceImageInputBindingRef,
-    hasProvisionalHostedVoiceProviderUsage, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
+    mergeHostedVoiceProviderUsage, readSettledHostedVoiceProviderUsage, storeHostedVoiceProviderUsage,
+    voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Fastify } from "../../types";
@@ -86,8 +87,10 @@ export function registerVoiceBridgeLeaseRoutes(
                 data: {
                     providerConversationId: sessionId, claimedAt,
                     attestedDurationSeconds, endedAt: null, lastHeartbeatAt: now,
-                    // The claim starts a new socket, with its own billable time.
-                    ...(lease.providerUsage === null ? {} : { providerUsage: { ...accumulatedUsage, billableThroughMs: null } }),
+                    ...(lease.providerUsage === null ? {} : {
+                        // A new socket has its own billable time.
+                        providerUsage: storeHostedVoiceProviderUsage(lease.providerUsage, accumulatedUsage, { type: "claim" }),
+                    }),
                 },
             });
             if (claim.count === 0) return conflict;
@@ -123,10 +126,10 @@ export function registerVoiceBridgeLeaseRoutes(
                 where: admitted(leaseId, sessionId),
                 data: { attestedDurationSeconds: durationSeconds,
                     lastHeartbeatAt: now,
-                    providerUsage: {
-                        ...mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
-                        billableThroughMs: billableForMs === undefined ? null : now.getTime() + billableForMs,
-                    },
+                    providerUsage: storeHostedVoiceProviderUsage(
+                        lease.providerUsage, mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
+                        { type: "heartbeat", billableThroughMs: billableForMs === undefined ? null : now.getTime() + billableForMs },
+                    ),
                 },
             });
             return true;
@@ -151,15 +154,17 @@ export function registerVoiceBridgeLeaseRoutes(
             if (lease.endedAt) {
                 // The Home ended this call first, from the last report. Its seconds stand; what it used since then is still a cost.
                 if (providerUsage) {
-                    const merged = mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage);
-                    if (lease.providerUsage !== null && !hasProvisionalHostedVoiceProviderUsage(lease.providerUsage)
-                        && isDeepStrictEqual(mergeHostedVoiceProviderUsage(lease.providerUsage), merged)) return true;
-                    const data = { providerUsage: merged };
-                    await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId }, data });
+                    const stored = storeHostedVoiceProviderUsage(
+                        lease.providerUsage, mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage), { type: "close" },
+                    );
+                    if (isDeepStrictEqual(lease.providerUsage, stored)) return true;
+                    await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId },
+                        data: { providerUsage: stored } });
                     const settled = await tx.voiceConversation.findFirst({ where: { leaseId, providerConversationId: sessionId },
                         select: { id: true, accountId: true, createdAt: true } });
                     if (settled) {
-                        await tx.voiceConversation.updateMany({ where: { id: settled.id }, data });
+                        await tx.voiceConversation.updateMany({ where: { id: settled.id },
+                            data: { providerUsage: readSettledHostedVoiceProviderUsage(stored) } });
                         await reopenVoiceDayInTx(tx, settled.accountId, settled.createdAt);
                     }
                 }
@@ -170,7 +175,11 @@ export function registerVoiceBridgeLeaseRoutes(
                 where: admitted(leaseId, sessionId),
                 data: {
                     attestedDurationSeconds: Math.min(lease.reservedSeconds, Math.max(lease.attestedDurationSeconds ?? 0, durationSeconds)),
-                    ...(providerUsage === undefined ? {} : { providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) }),
+                    ...(providerUsage === undefined ? {} : {
+                        providerUsage: storeHostedVoiceProviderUsage(
+                            lease.providerUsage, mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage), { type: "close" },
+                        ),
+                    }),
                     endedAt,
                 },
             });

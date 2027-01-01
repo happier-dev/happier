@@ -85,9 +85,7 @@ export function endRunningHostedVoiceLease(
 ): Readonly<{ endedAt: Date; attestedDurationSeconds: number }> {
     const lastContactMs = (lease.lastHeartbeatAt ?? lease.claimedAt).getTime();
     const endedAtMs = Math.min(now.getTime(), lease.expiresAt.getTime(), lastContactMs + voiceHeartbeatGraceMs);
-    const report = lease.providerUsage;
-    const billableThroughMs = report && typeof report === "object" && "billableThroughMs" in report
-        && typeof report.billableThroughMs === "number" ? report.billableThroughMs : endedAtMs;
+    const billableThroughMs = readHostedVoiceUsageCoverage(lease.providerUsage).billableThroughMs ?? endedAtMs;
     const unreportedSeconds = now.getTime() - lastContactMs <= voiceHeartbeatIntervalMs
         ? Math.max(0, Math.floor((Math.min(endedAtMs, billableThroughMs) - lastContactMs) / 1_000))
         : 0;
@@ -149,16 +147,40 @@ function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
     return { ...usage, llmUsageIncomplete: true };
 }
 
-/** Only interim socket reports carry a billable deadline, including an unspecified one. */
-export function hasProvisionalHostedVoiceProviderUsage(stored: unknown): boolean {
-    return stored !== null && typeof stored === "object" && "billableThroughMs" in stored;
+function readHostedVoiceUsageCoverage(stored: unknown): {
+    billableThroughMs?: number | null;
+    earlierSocketUnreported?: true;
+} {
+    if (stored === null || typeof stored !== "object") return {};
+    return {
+        ...("billableThroughMs" in stored ? {
+            billableThroughMs: typeof stored.billableThroughMs === "number" ? stored.billableThroughMs : null,
+        } : {}),
+        ...("earlierSocketUnreported" in stored ? { earlierSocketUnreported: true } : {}),
+    };
 }
 
-/** Keep observed spend as an estimate until the current socket supplies its final report. */
+export function storeHostedVoiceProviderUsage(
+    stored: unknown,
+    usage: HostedVoiceProviderUsage,
+    report: { type: "claim" } | { type: "heartbeat"; billableThroughMs: number | null } | { type: "close" },
+) {
+    const coverage = readHostedVoiceUsageCoverage(stored);
+    // A replaced socket can no longer report what it used, so the mark stays until the call is settled.
+    const earlierSocketUnreported = coverage.earlierSocketUnreported
+        || (report.type === "claim" && coverage.billableThroughMs !== undefined);
+    return {
+        ...usage,
+        ...(earlierSocketUnreported ? { earlierSocketUnreported } : {}),
+        ...(report.type === "close" ? {} : { billableThroughMs: report.type === "heartbeat" ? report.billableThroughMs : null }),
+    };
+}
+
 export function readSettledHostedVoiceProviderUsage(stored: unknown): HostedVoiceProviderUsage | undefined {
     if (stored === null) return undefined;
     const usage = readStoredProviderUsage(stored);
-    return hasProvisionalHostedVoiceProviderUsage(stored) ? { ...usage, llmUsageIncomplete: true } : usage;
+    const { billableThroughMs, earlierSocketUnreported } = readHostedVoiceUsageCoverage(stored);
+    return billableThroughMs !== undefined || earlierSocketUnreported ? { ...usage, llmUsageIncomplete: true } : usage;
 }
 
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */
