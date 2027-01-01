@@ -670,12 +670,12 @@ describe("Home billing mutations", () => {
         let overlapRetries = false;
         let retryReads = 0;
         let boughtAgain = false;
-        let originalScheduled = false;
+        let originalScheduled = naturalEnd;
         let replacementScheduled = false;
         let failNextSubscriptionRead = false;
         let endedElsewhere = false;
         let endedAt: string | null = null;
-        let canceledAt: string | null = null;
+        let canceledAt: string | null = naturalEnd ? "2026-12-01T00:00:00Z" : null;
         vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
             const path = new URL(String(input)).pathname;
             if (path === "/v1/subscriptions/") {
@@ -712,14 +712,15 @@ describe("Home billing mutations", () => {
                 failNextSubscriptionRead = readbackUnavailable && firstRevoke;
                 if (revokeNotApplied && firstRevoke) throw new DOMException("Timed out", "TimeoutError");
                 if (naturalEnd) {
-                    endedElsewhere = true;
-                    canceledAt = "2026-12-01T00:00:00Z";
-                    endedAt = "2026-12-31T00:00:00Z";
+                    if (!readbackUnavailable) {
+                        endedElsewhere = true;
+                        endedAt = "2026-12-31T00:00:00Z";
+                    }
                     throw new DOMException("Timed out", "TimeoutError");
                 }
                 cancelled.push(path.split("/").at(-1)!);
+                canceledAt = endedAt = new Date().toISOString();
                 if (revokeReplyLost) {
-                    canceledAt = endedAt = new Date().toISOString();
                     boughtAgain = failure === "lost-revoke-with-replacement" || readbackUnavailable;
                     throw new DOMException("Timed out", "TimeoutError");
                 }
@@ -876,6 +877,10 @@ describe("Home billing mutations", () => {
                 expect(unverified.json()).toMatchObject({ providerFactsVerified: false });
                 expect(unverified.json().polarRefundRetrySubscriptionId).toBeUndefined();
                 failNextSubscriptionRead = false;
+                if (naturalEnd) {
+                    endedElsewhere = true;
+                    endedAt = "2026-12-31T00:00:00Z";
+                }
                 const recovered = await post("/v1/home/billing/resync", {});
                 expect(recovered.statusCode, recovered.body).toBe(200);
                 const secondOwner = await db.account.create({ data: {
@@ -910,7 +915,11 @@ describe("Home billing mutations", () => {
                     const refused = await cancel({ subscriptionId, timing: "now" });
                     expect(refused.statusCode, refused.body).toBe(409);
                     expect(refused.json()).toEqual({ error: "home_billing_plan_changed" });
-                    if (!naturalEnd) expect((await retry(subscriptionId)).statusCode).toBe(409);
+                    const reopened = await secondPost("/v1/home/billing/people/get", {});
+                    expect(reopened.statusCode, reopened.body).toBe(200);
+                    if (naturalEnd) expect(reopened.json().polarRefundRetrySubscriptionId).toBe(subscriptionId);
+                    const retried = await retry(reopened.json().polarRefundRetrySubscriptionId ?? subscriptionId);
+                    expect(retried.statusCode, retried.body).toBe(409);
                     expect(await history()).toMatchObject(observedHistory);
                     expect(refunds).toEqual([]);
                     expect(revokeRequests).toBe(1);

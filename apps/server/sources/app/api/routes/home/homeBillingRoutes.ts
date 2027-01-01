@@ -5,7 +5,7 @@ import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresen
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, grantHomeBillingResetInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, prepareHomeBillingPlanSetInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx } from '@/app/home/governance/homeGovernanceService';
-import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, readEndedPolarAccountSubscription } from '@/app/billing/accountPlanSubscription';
+import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, readPolarAccountPlanRevocation } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, PolarChangeUnconfirmedError, PolarRequestError } from '@/app/billing/polarClient';
 import { createRevenueCatClient, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
 import { readBillingConfig } from '@/app/billing/readBillingConfig';
@@ -219,9 +219,11 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             let revocationObserved = false;
             try {
                 if (retrySubscriptionId) {
-                    const ended = await readEndedPolarAccountSubscription(polar, accountId, retrySubscriptionId, config.config, env);
-                    if (!ended) return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
-                    subscription = { subscriptionId: ended.id, customerId: ended.customer_id ?? null };
+                    const observed = await readPolarAccountPlanRevocation(polar, accountId, retrySubscriptionId, config.config, env);
+                    if (observed?.status !== 'revocation_observed') {
+                        return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
+                    }
+                    subscription = observed;
                 } else {
                     const mutation = await cancelPolarAccountPlanSubscription(polar, accountId,
                         config.config, timing, env, { subscriptionId: request.body.subscriptionId });

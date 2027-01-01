@@ -222,21 +222,19 @@ export async function changePolarAccountPlanSubscription(
     return { status: 'changed', subscriptionId: subscription.id };
 }
 
-export async function readEndedPolarAccountSubscription(
+export async function readPolarAccountPlanRevocation(
     polar: Pick<PolarClient, 'listSubscriptionsForRef'>,
     accountId: string,
     subscriptionId: string,
     config: PlansConfigV1,
     env: NodeJS.ProcessEnv,
+    previousCustomerId?: string | null,
 ) {
     const ended = (await polar.listSubscriptionsForRef(accountId)).find(item =>
         item.id === subscriptionId && item.status === 'canceled'
         && item.metadata?.reference_id === accountId && item.metadata.team_id == null);
-    if (ended && selectPolarAccountPlanSubscription([ended], config, env, readVoicePacksConfig(env), 'canceled').status === 'single') return ended;
-}
-
-function readPolarRevocation(ended: PolarSubscription | undefined, previousCustomerId?: string | null) {
-    if (!ended || (previousCustomerId !== undefined && (ended.customer_id ?? null) !== previousCustomerId)) return;
+    if (!ended || (previousCustomerId !== undefined && (ended.customer_id ?? null) !== previousCustomerId)
+        || selectPolarAccountPlanSubscription([ended], config, env, readVoicePacksConfig(env), 'canceled').status !== 'single') return;
     const canceledAt = Date.parse(ended.canceled_at ?? '');
     const endedAt = Date.parse(ended.ended_at ?? '');
     if (!Number.isFinite(canceledAt) || !Number.isFinite(endedAt)) return;
@@ -276,11 +274,10 @@ export async function cancelPolarAccountPlanSubscription(
         await writePolarSubscriptionChange(() => polar.revokeSubscription(subscriptionId));
     } catch (error) {
         if (!(error instanceof PolarChangeUnconfirmedError)) throw error;
-        const ended = await readEndedPolarAccountSubscription(polar, accountId, subscriptionId, config, env).catch(readError => {
+        const observed = await readPolarAccountPlanRevocation(polar, accountId, subscriptionId, config, env, customerId).catch(readError => {
             if (readError instanceof PolarRequestError) throw error;
             throw readError;
         });
-        const observed = readPolarRevocation(ended, customerId);
         if (!observed) throw error;
         return observed;
     }
