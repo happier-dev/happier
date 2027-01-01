@@ -5270,8 +5270,8 @@ it.each(['owner', 'Discussion-only invitee', 'inline item reader', 'deleted item
             if (inline) await act(async () => { pane.current!.openRight({ tabId: 'discussionParticipants' }); });
             else await screen.pressByTestIdAsync('discussion-participants-toggle');
             const panel = () => screen.findByTestId(inline ? 'discussion-participants-tab' : 'discussion-participants-panel')!;
-            const note = itemComment ? 'shareSheet.documents.summary.commentReaders'
-                : viewer === 'public review' ? 'shareSheet.documents.summary.reviewReaders'
+            const note = itemComment ? t('shareSheet.documents.summary.commentReaders')
+                : viewer === 'public review' ? t('shareSheet.documents.summary.reviewReaders')
                 : t('session.collaboration.discussion.participants.privateNote');
             await vi.waitFor(() => expect(screen.getTextContent(panel())).toContain(note));
             if (grants.length > 0) {
