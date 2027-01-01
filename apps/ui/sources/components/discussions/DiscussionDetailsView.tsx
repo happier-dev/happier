@@ -1327,7 +1327,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={size} />;
     }, [isSessionVisible, participantAccounts, props.scope, roster?.participants, rosterPresentations]);
-    const personFace = React.useCallback((accountId: string) => recipientIcon({ kind: 'account', accountId }), [recipientIcon]);
+    const personFace = React.useCallback((accountId: string, size?: number) => recipientIcon({ kind: 'account', accountId }, size), [recipientIcon]);
     // In To a person's face is an identity mark, larger than a row's glyph; the row resizes a bare mark, not a wrapped one.
     const recipientRowIcon = React.useCallback((participant: DiscussionDraftRecipientV2) => participant.kind === 'account'
         ? <View>{recipientIcon(participant, MENU_ROW_METRICS.identityMarkPx)}</View> : recipientIcon(participant), [recipientIcon]);

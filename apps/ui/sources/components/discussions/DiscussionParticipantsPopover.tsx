@@ -240,12 +240,21 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
 /**
  * A participant's Agent mark (lab T2-S): its Session's Agent, or the Agent a model slot's launch names, through
  * the catalog owner; a participant whose Agent this device cannot see keeps the catalog's neutral mark.
+ * `face`: it stands where a person's face would (who leads linked work, lab agents-at-work-1227 11-9), in a ringed
+ * disc `size` across.
  */
-export function ParticipantAgentMark(props: Readonly<{ agentId: string | null | undefined; machineId: string | null; serverId: string | null; size: number }>) {
-  return props.agentId
-    ? <SessionAgentCatalogIdentityIcon agentId={props.agentId} machineId={props.machineId} serverId={props.serverId} size={props.size} />
-    : <AgentIcon agentId={null} size={props.size} />;
+export function ParticipantAgentMark(props: Readonly<{ agentId: string | null | undefined; machineId: string | null; serverId: string | null; size: number; face?: boolean }>) {
+  const size = props.face ? Math.round(props.size * FACE_MARK_SHARE) : props.size;
+  const mark = props.agentId
+    ? <SessionAgentCatalogIdentityIcon agentId={props.agentId} machineId={props.machineId} serverId={props.serverId} size={size} />
+    : <AgentIcon agentId={null} size={size} />;
+  return props.face
+    ? <View style={[rosterFaceStyles.face, { width: props.size, height: props.size, borderRadius: props.size / 2 }]}>{mark}</View>
+    : mark;
 }
+
+/** An Agent's mark inside its face: it clears the ring as a person's initial does. */
+const FACE_MARK_SHARE = 0.56;
 
 const rosterFaceStyles = StyleSheet.create((theme) => ({
   agentMark: {
@@ -254,6 +263,13 @@ const rosterFaceStyles = StyleSheet.create((theme) => ({
     borderRadius: (ROSTER_FACE_PX + 4) / 2,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: theme.colors.surface.base,
+  },
+  face: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: theme.colors.edge.default,
     backgroundColor: theme.colors.surface.base,
   },
 }));

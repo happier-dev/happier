@@ -11,11 +11,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
-import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { Item } from '@/components/ui/lists/Item';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
 import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { Typography } from '@/constants/Typography';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -39,6 +41,9 @@ import type { DiscussionTaskSource } from './useDiscussionTaskSources';
 
 type Work = ReturnType<typeof useDiscussionWork>;
 
+/** Who leads a piece of linked work, at its row's end (lab agents-at-work-1227, 11-9). */
+const LEADER_FACE_PX = 22;
+
 /** What agents brought back here, and the work linked to this Discussion that this viewer may open. Empty groups aren't drawn. */
 export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(props: Readonly<{
     serverId: string;
@@ -52,7 +57,7 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     onOpenTaskSource: (entry: TriageEntryRefV1) => void;
     onOpenMessage: (messageId: string) => void;
     /** The face of a person of this Discussion, where a person and not an agent has the work. */
-    personFace?: (accountId: string) => React.ReactNode;
+    personFace?: (accountId: string, size?: number) => React.ReactNode;
     resolveAccountLabel?: (accountId: string) => string | null;
     /** The replies each Run published here. */
     publishedByRun?: ReadonlyMap<string, readonly string[]>;
@@ -60,7 +65,8 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     const { work, serverId, discussionId } = props;
     const { theme } = useUnistyles();
     // On its own phone page a group's name is a heading; in the pane it stays a quiet label.
-    const titleStyle = useSurfaceStateSize() === 'phone' ? styles.phoneTitle : undefined;
+    const phone = useSurfaceStateSize() === 'phone';
+    const titleStyle = phone ? styles.phoneTitle : undefined;
     const router = useRouter();
     const results = React.useMemo(() => props.messages.flatMap(message => {
         const task = readDiscussionReturnedTask(message);
@@ -94,7 +100,8 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     });
     const methodsFailed = methods.status === 'failed' || methods.loadMoreFailed;
     const linked = work.tasks.length + work.workflowRuns.length + methods.rows.length;
-    return <>
+    // Records, not settings: compact rows, and in the pane each group's name close to its rows (lab agents-at-work-1227, 11-9).
+    return <ListPresentationProvider value="page" sectionRhythm={phone ? 'page' : 'column'}><PageRowDensityProvider value="compact">
         {results.length > 0 ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.results')}>
             <View style={styles.results}>{results.map(result => <SurfaceCard key={result.id} testID={`discussion-details-result-${result.id}`}
                 style={styles.result} onPress={() => props.onOpenMessage(result.id)}>
@@ -112,14 +119,15 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
                 const leader = agentId ? resolveAgentCatalogTitle(agentId) : personId ? props.resolveAccountLabel?.(personId) : null;
                 const subtitle = returned ? t('session.collaboration.discussion.work.resultThere') : group === null ? undefined : describePieceGroup(group);
                 const questions = taskSessions[index]!.filter(({ sessionId }) => asking.get(sessionId) === 'needs_you');
-                return <Item key={task.entry.entryId} testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2}
+                return <React.Fragment key={task.entry.entryId}><Item testID={`discussion-details-task-${task.entry.entryId}`} title={task.title} titleLines={2} contentAlign="center"
                     subtitle={subtitle} accessibilityLabel={[task.title, subtitle, leader].filter(Boolean).join(', ')}
                     icon={returned ? <Icon name="check-circle" color={theme.colors.state.success.foreground} /> : mark('check-square')}
-                    rightElement={agentId ? <ParticipantAgentMark agentId={agentId} machineId={null} serverId={serverId} size={ICON_SIZE.sm} />
-                        : personId ? props.personFace?.(personId) : undefined}
-                    {...(questions.length > 0 ? { bottomElement: questions.map(address => <DiscussionLinkedQuestions key={address.sessionId}
-                        address={address} accountId={viewerId} namesSession={questions.length > 1} />), bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
-                    onPress={canOpen ? () => props.onOpenTaskSource(task.entry) : undefined} showChevron={false} />;
+                    rightElement={agentId ? <ParticipantAgentMark agentId={agentId} machineId={null} serverId={serverId} size={LEADER_FACE_PX} face />
+                        : personId ? props.personFace?.(personId, LEADER_FACE_PX) : undefined}
+                    onPress={canOpen ? () => props.onOpenTaskSource(task.entry) : undefined} showChevron={false} />
+                    {questions.map(address => <DiscussionLinkedQuestions key={address.sessionId}
+                        address={address} accountId={viewerId} namesSession={questions.length > 1} />)}
+                </React.Fragment>;
             })}
             {methods.rows.map(method => <DiscussionSavedMethodRow key={method.definitionId} saved={method} icon={mark('tree-structure')}
                 accountLifetime={props.accountLifetime} retryListing={methods.retry} />)}
@@ -128,10 +136,10 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
                 const subtitle = joinHappierFacts(...describeDiscussionWorkflowRun(run, props.publishedByRun?.get(run.id)?.length ?? 0).details);
                 // A Run's question is this person's only where they may act on the Run.
                 const waits = managedRuns.callerAccessByRunId?.[run.id]?.canEdit ?? run.ownerAccountId === viewerId ? waitsByRun.get(run.id) ?? [] : [];
-                return <Item key={run.id} testID={`discussion-details-run-${run.id}`} title={title} titleLines={2}
+                return <Item key={run.id} testID={`discussion-details-run-${run.id}`} title={title} titleLines={2} contentAlign="center"
                     subtitle={subtitle} icon={mark('tree-structure')}
                     accessibilityLabel={[title, subtitle, props.resolveAccountLabel?.(run.ownerAccountId)].filter(Boolean).join(', ')}
-                    rightElement={props.personFace?.(run.ownerAccountId)}
+                    rightElement={props.personFace?.(run.ownerAccountId, LEADER_FACE_PX)}
                     {...(waits.length > 0 ? { bottomElement: waits.map(wait => <WorkflowWaitSummary key={wait.invocationId} wait={wait} theme={waitTheme}
                         actionLabel={t('workflows.run.review')} onOpen={() => router.push(createWorkflowInvocationRoute(run.id, wait.invocationId, serverId) as Href)} />),
                         bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
@@ -144,12 +152,12 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
             {methodsFailed ? <Item testID="discussion-details-methods-unavailable" title={methods.failure?.title ?? t('workflows.loadFailedTitle')}
                 subtitle={t('workflows.retry')} onPress={methods.retry} showChevron={false} /> : null}
         </ItemGroup> : null}
-    </>;
+    </PageRowDensityProvider></ListPresentationProvider>;
 });
 
 const styles = StyleSheet.create((theme) => ({
     results: { gap: theme.space.s8, paddingHorizontal: theme.space.s16 },
     result: { gap: theme.space.s4 },
-    phoneTitle: { ...Typography.default('semiBold'), color: theme.colors.text.primary },
+    phoneTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
 }));

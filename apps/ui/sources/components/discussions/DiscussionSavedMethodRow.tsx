@@ -62,7 +62,7 @@ export const DiscussionSavedMethodRow = React.memo(function DiscussionSavedMetho
             reason={failure.reason} action={{ label: t('common.retry'), onPress: failure.retry }} />)}
     </View> : null;
     return <Item testID={testID} title={title} titleLines={2}
-        subtitle={method.describe(nowMs)} subtitleLines={2} icon={icon}
+        subtitle={method.describe(nowMs)} subtitleLines={2} icon={icon} contentAlign="center"
         onPress={() => router.push(method.href as Href)} showChevron={false}
         {...(below ? { bottomElement: below, bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
         {...(actions.length > 0 ? { rightElementOutsidePressable: true, rightElement: <ItemRowActions title={title} actions={actions} overflowOnly
