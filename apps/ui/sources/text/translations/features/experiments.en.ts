@@ -167,7 +167,7 @@ export const experiments = {
   reviewState: { running: "Being reviewed", completed: "Reviewed", partial: "Partly reviewed", failed: "Review couldn’t finish", cancelled: "Review stopped" },
   keepAnyway: "Keep it anyway",
   keepThis: "Keep this one",
-  keepValue: ({ value }: Readonly<{ value: string }>) => `Keep ${value}`,
+  keepValue: ({ value }: Readonly<{ value: string }>) => `Keep the ${value}`,
   goOnFrom: ({ value }: Readonly<{ value: string }>) => `Go on from ${value}`,
   measureAgain: "Measure again",
   repair: "Have it repaired",

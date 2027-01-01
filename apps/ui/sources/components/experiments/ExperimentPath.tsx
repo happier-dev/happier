@@ -21,7 +21,9 @@ const CAPTION_OVERHANG_PX = 8;
 const WEB_WHOLE_WORDS: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal'; textOverflow: 'clip' } = { overflowWrap: 'normal', wordBreak: 'normal', textOverflow: 'clip', maxWidth: '200%' };
 const WHOLE_WORDS = Platform.OS === 'web' ? WEB_WHOLE_WORDS : null;
 /** What came of it stands in a row where every neighbour may be long, so a word too long for its column ends in "…". */
-const WEB_OWN_COLUMN: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal' } = { overflowWrap: 'normal', wordBreak: 'normal' };
+const WEB_OWN_COLUMN: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal' } = { overflowWrap: 'normal', wordBreak: 'normal', maxWidth: '200%' };
+/** Its lines stay as wide as the column; only the "…" may reach past the edge instead of being cut. */
+const ELLIPSIS_ROOM_PX = 4;
 const OWN_COLUMN = Platform.OS === 'web' ? WEB_OWN_COLUMN : null;
 /** In a list a narrower step carries only its number; its name would be two letters. */
 const SMALL_NAME_MIN_PX = 96;
@@ -267,7 +269,7 @@ const styles = StyleSheet.create((theme) => ({
      * It keeps off its neighbours. A long word is never broken: it may stand out a little, and so may the three dots of a
      * name that is cut, so the box is wider than its lines.
      */
-    ownColumn: { textAlign: 'center' },
+    ownColumn: { textAlign: 'center', marginHorizontal: -ELLIPSIS_ROOM_PX, paddingHorizontal: ELLIPSIS_ROOM_PX },
     centered: { textAlign: 'center', marginHorizontal: -CAPTION_OVERHANG_PX, paddingHorizontal: CAPTION_OVERHANG_PX + 1 },
     underlined: { textDecorationLine: 'underline' },
 }));

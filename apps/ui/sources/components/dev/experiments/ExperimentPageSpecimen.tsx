@@ -235,7 +235,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
             messageField={<View style={{ gap: 8 }}>{props.scene === 'not_taken' ? <FieldErrorText>{describeWorkflowReviewUpdateRefusal({ code: 'stale_revision', reviewUpdateRefused: true })}</FieldErrorText> : null}{problem !== null && words !== '' ? <FieldErrorText>{problem}</FieldErrorText> : null}<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={describeExperimentMessagePlaceholder(view, 'claude', onlooker)} agentId="claude" onSend={send} /></View>} onOpenSession={props.scene === 'alone' ? undefined : () => {}}
             note={view.moved && view.endReason === undefined ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
-            reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
+            reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
             initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}
             {...(ended ? {} : { onPause: () => {}, onResume: () => {}, onStop: () => {} })} />
     );

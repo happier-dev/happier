@@ -156,7 +156,7 @@ export const experiments: ExperimentsCopy = {
   reviewState: { running: "Relecture en cours", completed: "Relu", partial: "Relu en partie", failed: "Relecture inachevée", cancelled: "Relecture arrêtée" },
   keepAnyway: "Garder quand même",
   keepThis: "Garder celui-ci",
-  keepValue: ({ value }) => `Garder ${value}`,
+  keepValue: ({ value }) => `Garder les ${value}`,
   goOnFrom: ({ value }) => `Continuer à partir de ${value}`,
   measureAgain: "Mesurer à nouveau",
   repair: "Faire réparer",

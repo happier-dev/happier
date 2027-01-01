@@ -223,7 +223,6 @@ export function ExperimentRunPage(props: Readonly<{
         send(t('experiments.messages.keepNotHeld', { title, version: t('experiments.messageVersion', { name: item!.name, revision: item!.revision ?? null }),
             first: view!.measure.format(fell.first), again: view!.measure.format(fell.again) }));
     };
-    const fellId = view?.tries.find((item) => item.outcome === 'not_confirmed')?.id ?? null;
 
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
@@ -249,7 +248,7 @@ export function ExperimentRunPage(props: Readonly<{
                 ...(limits ? { limits: { tries: limits.maxIterations, done: view.tries.length, begun: tries.length, endsAtMs: limits.maxElapsedMs === undefined ? null : triesUntilMs,
                     typed: refused?.limits && { tries: refused.limits.maxIterations, endsAtMs: triesBeganAtMs === undefined || refused.limits.maxElapsedMs === undefined ? null : triesBeganAtMs + refused.limits.maxElapsedMs } } } : {}),
             } : undefined}
-            {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
+            {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             messageField={startStatus || refusal || mayTell ? <>{startStatus}{refusal ? <FieldErrorText testID="experiment-change-refused">{describeWorkflowReviewUpdateRefusal(refusal.refused)!}</FieldErrorText> : null}{mayTell ? <ExperimentMessageField ref={attachField} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime} view={view}
                     sessionOnly={nextOrder !== null && updating?.editor === 'not_the_starter'} onSay={mayChange ? say : undefined}

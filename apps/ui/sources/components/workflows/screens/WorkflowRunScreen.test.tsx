@@ -3017,8 +3017,6 @@ describe('WorkflowRunScreen', () => {
             }
         };
         const held = (letter: string) => expect.objectContaining({ revision: letter.repeat(40) });
-        // Measured once more: today, the version it was built on, and the one that didn't hold, which is the one to keep.
-        expect((await press('experiment-measure-again')).inputs).toMatchObject({ mode: 'compare', keepVersion: 'c'.repeat(40), versions: [held('a'), held('b'), held('c')] });
         // The version that is left, against today.
         const kept = (await press('experiment-keep-remaining')).inputs as { versions: unknown[] };
         expect(kept).toMatchObject({ mode: 'compare', keepVersion: 'b'.repeat(40), versions: [held('a'), held('b')] });

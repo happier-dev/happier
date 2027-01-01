@@ -68,7 +68,6 @@ export function ExperimentPage(props: Readonly<{
     onReview?: () => void;
     reviewByTry?: ExperimentReviewByTry;
     onOpenReviewHref?: (href: ExperimentReviewHref, tryId: string) => void;
-    onMeasureAgain?: () => void;
     /** Offered where a limit came before it was good enough: another round with the same agreement. */
     more?: Readonly<{ tries: number; time: string; onStart: () => void }>;
     /** Said once above it: this round runs on another computer. */
@@ -163,20 +162,15 @@ export function ExperimentPage(props: Readonly<{
     const comparison = openId === null || !view.compared ? undefined : props.reviewByTry?.get(openId)?.comparisonHref;
     const openReview = readReview(openId) ?? (comparison && props.onOpenReviewHref && !(bestReview && openId === view.bestId)
         ? { state: null, onPress: () => props.onOpenReviewHref!(comparison, openId!) } : undefined);
-    /** The main way on: on a phone it has a line of its own over the two others. */
-    const goOnFrom = goOn && best !== null ? <RoundButton testID="experiment-go-on" size="normal" style={beside ? undefined : styles.ownLine} title={t('experiments.goOnFrom', { value: view.measure.format(best) })} onPress={goOn.onStart} /> : null;
+    const goOnFrom = goOn && best !== null ? <RoundButton testID="experiment-go-on" size="normal" style={grow} title={t('experiments.goOnFrom', { value: view.measure.format(best) })} onPress={goOn.onStart} /> : null;
+    const keepRemaining = view.confirmed === 'did_not_hold' && view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion
+        ? <RoundButton testID="experiment-keep-remaining" size="normal" style={grow} {...(goOn ? { display: 'secondary' as const } : {})} title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null;
     const ended = view.end === null ? null : view.before.problem !== undefined
         ? <View style={styles.controls}>
             {props.onMeasureToday ? <RoundButton testID="experiment-measure-today" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureToday} /> : null}
             {props.onRepair ? <RoundButton testID="experiment-repair" size="normal" title={t('experiments.repair')} onPress={props.onRepair} /> : null}
         </View>
-        : view.confirmed === 'did_not_hold'
-        ? <View style={grow ? [styles.controls, styles.share] : styles.controls}>
-            {beside ? null : goOnFrom}
-            {props.onMeasureAgain ? <RoundButton testID="experiment-measure-again" size="normal" style={grow} display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureAgain} /> : null}
-            {view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" style={grow} {...(goOn ? { display: 'secondary' as const } : {})} title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
-            {beside ? goOnFrom : null}
-        </View>
+        : view.confirmed === 'did_not_hold' ? goOnFrom || keepRemaining ? <>{goOnFrom}{keepRemaining}</> : null
         : view.bestId === null ? null
         : view.confirmed === 'held' ? bestReview ? <ExperimentReviewButton action={bestReview} size="normal" style={grow} /> : null
         : props.onKeep && !view.chosen ? <RoundButton testID="experiment-keep" size="normal" style={grow} title={t('experiments.keep')} onPress={props.onKeep} /> : null;
@@ -319,7 +313,6 @@ const styles = StyleSheet.create((theme) => ({
     limitNear: { marginLeft: 0, marginTop: theme.space.s12 },
     share: { flexGrow: 1, flexShrink: 1, flexWrap: 'wrap' },
     grow: { flexGrow: 1 },
-    ownLine: { flexGrow: 1, flexBasis: '100%' },
     limitWords: { flexShrink: 1 },
     phoneEnding: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: theme.space.s12 },
     phoneLead: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, gap: theme.space.s16 },

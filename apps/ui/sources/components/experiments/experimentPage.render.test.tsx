@@ -230,8 +230,26 @@ describe('the page of one experiment', () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="kept_anyway" open="try-2" /></AppPaneProvider>);
         expect(screen.getTextContent()).toContain('You chose');
-        expect(screen.findByTestId('experiment-measure-again')).not.toBeNull();
-        for (const id of ['experiment-keep-remaining', 'experiment-keep-anyway']) expect(screen.findAllByTestId(id), id).toHaveLength(0);
+        for (const id of ['experiment-measure-again', 'experiment-keep-remaining', 'experiment-keep-anyway']) expect(screen.findAllByTestId(id), id).toHaveLength(0);
+    });
+
+    it.each([1440, 390])('offers two ways on after the best one did not hold, going on first, at %i', async (width) => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
+        try {
+            const ways = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).findAllByType(RoundButton)
+                .filter(({ props }) => /^experiment-(go-on|keep-remaining|measure-again)$/.test(props.testID)).map(({ props }) => [props.testID, props.title, props.display ?? 'default']);
+            expect(await ways('nine_fell')).toEqual([
+                ['experiment-go-on', t('experiments.goOnFrom', { value: '100 ms' }), 'default'],
+                ['experiment-keep-remaining', t('experiments.keepValue', { value: '100 ms' }), 'secondary'],
+            ]);
+            // Versions side by side have no next round, so keeping is the main way on.
+            expect(await ways('kept_fell')).toEqual([['experiment-keep-remaining', t('experiments.keepValue', { value: '2.0 s' }), 'default']]);
+        } finally {
+            size.mockRestore();
+        }
     });
 
     it('says what the kept version takes on another computer, and draws nothing against the number from before', async () => {
