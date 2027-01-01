@@ -22,6 +22,7 @@ export type SessionConnectedAccount = Readonly<{
     serverId: string | null | undefined;
     serviceId: string;
     accountId: string;
+    refusedAtMs?: number;
 }>;
 
 /**
@@ -34,7 +35,7 @@ export function ConnectedAccountReconnect(props: SessionConnectedAccount) {
 }
 
 /** `connected` once the account is signed in again. */
-export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, accountId }: SessionConnectedAccount) {
+export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, accountId, refusedAtMs }: SessionConnectedAccount) {
     const owned = useSessionSelector(sessionId, serverId,
         session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
     const account = React.useMemo(() => {
@@ -50,10 +51,12 @@ export function useConnectedAccountReconnect({ sessionId, serverId, serviceId, a
     if (!account || !label) return null;
     const known = accounts.find(candidate => candidate.ref.accountId === accountId
         && candidate.ref.service.pluginId === account.service.pluginId && candidate.ref.service.localId === account.service.localId);
-    const needsSignIn = connectedAccountNeedsSignIn(known?.status);
+    const refused = known?.status === 'connected' && refusedAtMs !== undefined
+        && Math.max(known.lastRefreshSuccessAt ?? 0, known.authenticationProvenance?.authenticatedAt ?? 0) <= refusedAtMs;
+    const needsSignIn = refused || connectedAccountNeedsSignIn(known?.status);
     const signedOut = needsSignIn ? presentConnectedAccountSignedOut(known) : undefined;
     return {
-        connected: known?.status === 'connected',
+        connected: known?.status === 'connected' && !needsSignIn,
         name: joinHappierFacts(presentation?.serviceFallback ? null : serviceTitleByKey.account, label, signedOut?.retired?.title),
         actionLabel: signedOut?.retired ? signedOut.action : undefined,
         onReconnect: needsSignIn && binding ? () => {

@@ -539,7 +539,7 @@ function projectSessionWorkItem(
         ...(source.quietSinceMs !== undefined && status.bucket === 'working' ? { quietSinceMs: source.quietSinceMs } : {}),
         parentKey,
         level,
-        status,
+        status: cause?.standing ?? status,
         ...(statusFacts.settled ? { settled: true } : {}),
         progress: null,
         open: { kind: 'session', sessionId: source.sessionId },
@@ -813,7 +813,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             parentKey: entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null
                 ? `agent:${entry.parentId}` : null,
             level: 0,
-            status,
+            status: cause?.standing ?? status,
             progress: null,
             ...(takesMessages === false ? { takesMessages: false } : {}),
             ...(stopAddress ? { stopAddress } : {}),

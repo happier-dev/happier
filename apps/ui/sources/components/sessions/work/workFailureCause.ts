@@ -37,6 +37,8 @@ export type WorkFailureCause = Readonly<{
     repair?: WorkCauseRepair;
     /** The connected account whose sign-in it waits for. */
     account?: SessionConnectedAccount;
+    /** A refusal that needs a person even when this helper has no piece of work. */
+    standing?: WorkStatusPresentation;
 }>;
 
 function issueKey(issue: SessionRuntimeIssueV1 | null | undefined) {
@@ -72,7 +74,13 @@ function readConnectedAccountSignIn(issue: SessionRuntimeIssueV1 | null | undefi
         // Somebody else's account is withheld: only its own Session is known to wait for it.
         ...wait(['connected_account', resolveQualifiedConnectedAccountServiceKey(serviceId) ?? serviceId, profileId, profileId ? null : groupId ?? sessionId],
             t('connectedServices.diagnostics.status.connected_service_credential_reconnect_required')),
-        ...(profileId && sessionId ? { account: { sessionId, serverId, serviceId, accountId: profileId } } : {}),
+        standing: {
+            state: 'action_required', bucket: 'needs_you', tone: 'attention', attentionType: 'blocked',
+            word: t('sessionWork.workerUpdate.state.needsYou'),
+        },
+        ...(profileId && sessionId ? { account: { sessionId, serverId, serviceId, accountId: profileId,
+            ...(issue.usageLimit?.limitCategory === 'auth_invalid' ? { refusedAtMs: issue.occurredAt } : {}),
+        } } : {}),
     };
 }
 

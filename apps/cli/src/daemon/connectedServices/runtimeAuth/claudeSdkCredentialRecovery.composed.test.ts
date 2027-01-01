@@ -23,7 +23,7 @@ import { createDetachedClaudeExec, createEventsFixture, createPluginContextFixtu
 import { createClaudeAgentRuntime, createClaudeNativeSessionRuntimeFromOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime.js';
 import { createClaudeAgentSdkTurnOperations } from '../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session.js';
 import { HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
-    serializeConnectedServiceChildSelectionValues } from '../connectedServiceChildEnvironment';
+    readConnectedServiceChildSelectionsFromEnv, serializeConnectedServiceChildSelectionValues } from '../connectedServiceChildEnvironment';
 import { createConnectedServiceContinuationHandler } from '../continuation/switchRecovery';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '../continuation/continuationResumePrompt';
 import { createDaemonConnectedAccountPurposeBindingRuntime } from '../purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
@@ -35,6 +35,7 @@ import {
     applyAuthorizedRuntimeAuthFailureSourceBinding, authorizeConnectedServiceRuntimeAuthFailureSource,
     handleConnectedServiceRuntimeAuthFailureForSession,
 } from './handleConnectedServiceRuntimeAuthFailureForSession';
+import { attributeConnectedAccountSignInFailure } from './attributeConnectedAccountSignInFailure';
 import { RuntimeAuthRecoveryScheduler } from './RuntimeAuthRecoveryScheduler';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from './sanitizeConnectedServiceRuntimeFailureClassification';
 
@@ -246,6 +247,14 @@ it.each(['renewed before answer', 'renewed after tool and text', 'refused after 
             cause: 'session_error', error: failure()?.diagnostic, occurredAt: 120,
         });
         expect(publishedIssue.occurredAt).toBe(refusalOccurredAt);
+        if (outcome === 'invalid_grant') {
+            const selected = readConnectedServiceChildSelectionsFromEnv(launchEnv);
+            const attributed = attributeConnectedAccountSignInFailure(publishedIssue, selected?.values() ?? []);
+            expect(attributed.usageLimit).toMatchObject({
+                limitCategory: 'auth_invalid',
+                connectedService: { serviceId, profileId: selection.profileId, groupId: null },
+            });
+        }
         expect(resolveSessionRuntimeIssueSignInRecovery(publishedIssue, 'stand-in-machine')).toBeNull();
         const source = {
             getChildren: () => [tracked], sessionId,

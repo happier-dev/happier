@@ -4381,6 +4381,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         runs: this.runs,
         controllers: this.controllers,
         budgetRegistry: this.budgetRegistry,
+        installedAccountId: this.runtimeAccountId,
         parentProvider: this.parentProvider,
         sendAcp: this.sendAcp,
         enqueueMarkerWrite: this.enqueueMarkerWrite.bind(this),

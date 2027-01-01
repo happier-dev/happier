@@ -10,6 +10,7 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { attributeConnectedAccountSignInFailure, withConnectedAccountSignInFailure } from '@/daemon/connectedServices/runtimeAuth/attributeConnectedAccountSignInFailure';
 import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { buildUndatedUsageLimitIssueFingerprint, buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -994,12 +995,18 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           connectedService = { serviceId: parsed.serviceId, profileId: parsed.profileId, groupId: parsed.groupId };
         }
         const serviceId = usageLimit?.connectedService?.serviceId ?? reported?.serviceId ?? admitted?.serviceId;
-        if (usageLimit || connectedService) {
+        if (signInFailure && connectedService) {
+          issue = withConnectedAccountSignInFailure(initialIssue, connectedService);
+        } else if (usageLimit || connectedService) {
           issue = { ...initialIssue, usageLimit: {
             ...(usageLimit ?? { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual' }),
             ...(connectedService ? { connectedService }
               : serviceId ? { connectedService: { serviceId, profileId: null, groupId: null } } : {}),
           } };
+        }
+        if (eligible && nativeModel && signInFailure && !teamModel && !connectedService) {
+          issue = attributeConnectedAccountSignInFailure(
+            issue, declaredServiceIds.flatMap(serviceId => selections?.get(serviceId) ?? []));
         }
       }
       // A lent sign-in may have been renewed on the person's device even

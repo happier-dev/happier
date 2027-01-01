@@ -229,6 +229,7 @@ export async function spawnConnectedCodexSession(
   opts: Readonly<{
     groupId?: string;
     profileId?: string;
+    managerSessionId?: string;
     refusedAccessTokens?: Parameters<typeof writeFakeCodexAppServerScript>[0]['refusedAccessTokens'];
     persistThreadRollouts?: boolean;
     chatgptTurnUrl?: string;
@@ -253,6 +254,7 @@ export async function spawnConnectedCodexSession(
       agent: 'codex',
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       sessionId,
+      ...(opts.managerSessionId ? { manager: { sessionId: opts.managerSessionId } } : {}),
       terminal: { mode: 'plain' },
       codexBackendMode: 'appServer',
       modelId: 'gpt-5.4',

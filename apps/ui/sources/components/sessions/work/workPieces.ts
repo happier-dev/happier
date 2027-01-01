@@ -419,20 +419,35 @@ export type WorkCauseGroup = Readonly<{
     column: PieceGroup;
     cause: WorkFailureCause;
     pieces: readonly WorkPiece[];
+    /** Helpers that appear in the card without a piece. */
+    helpers: readonly WorkItem[];
     /** How many open pieces can't go on before these, through any depth. */
     behind: number;
 }>;
 
-/** The pieces one and the same known cause stopped or holds up, from two on. What holds up the most stands first. */
-export function groupPiecesByCause({ pieceDependencyEdges, pieces }: Pick<WorkPieceProjection, 'pieces' | 'pieceDependencyEdges'>, shown?: ReadonlySet<string>): readonly WorkCauseGroup[] {
-    const byCause = new Map<string, Omit<WorkCauseGroup, 'behind' | 'pieces'> & { pieces: WorkPiece[] }>();
+/** Work stopped by the same cause stands together. A helper asking to sign in can stand by itself. */
+export function groupPiecesByCause(
+    { pieceDependencyEdges, pieces, sessions, backgroundRuns }: Pick<WorkProjection, 'pieces' | 'pieceDependencyEdges' | 'sessions' | 'backgroundRuns'>,
+    shown?: ReadonlySet<string>,
+): readonly WorkCauseGroup[] {
+    const byCause = new Map<string, Omit<WorkCauseGroup, 'behind' | 'pieces' | 'helpers'> & { pieces: WorkPiece[]; helpers: WorkItem[] }>();
+    const represented = new Map<string, string>();
     for (const piece of pieces) {
         if (!piece.cause || shown?.has(piece.key) === false) continue;
-        const group = byCause.get(piece.cause.key);
+        const { cause } = piece;
+        const group = byCause.get(cause.key);
         if (group) group.pieces.push(piece);
-        else byCause.set(piece.cause.key, { key: piece.cause.key, column: pieceColumn(piece.group), cause: piece.cause, pieces: [piece] });
+        else byCause.set(cause.key, { key: cause.key, column: cause.standing ? 'needs_you' : pieceColumn(piece.group), cause, pieces: [piece], helpers: [] });
+        if (cause.standing) for (const worker of piece.workerKeys) represented.set(worker, cause.key);
     }
-    const groups = [...byCause.values()].filter(group => group.pieces.length > 1);
+    for (const helper of [...sessions, ...backgroundRuns]) {
+        const { cause } = helper;
+        if (!cause?.standing || represented.get(helper.key) === cause.key || shown?.has(helper.key) === false) continue;
+        const group = byCause.get(cause.key);
+        if (group) group.helpers.push(helper);
+        else byCause.set(cause.key, { key: cause.key, column: 'needs_you', cause, pieces: [], helpers: [helper] });
+    }
+    const groups = [...byCause.values()].filter(group => group.cause.standing || group.pieces.length > 1);
     if (groups.length === 0) return [];
     const open = new Set(pieces.flatMap(piece => isFinishedPiece(piece) ? [] : [piece.key]));
     const next = new Map<string, string[]>();

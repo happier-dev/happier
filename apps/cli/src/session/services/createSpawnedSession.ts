@@ -730,10 +730,11 @@ async function dispatchCommittedSpawn(args: Readonly<{
       ...(args.signal ? { signal: args.signal } : {}),
     });
     if (settled.type === 'error' && isDefiniteSpawnPreAdmissionRejection(settled.errorCode)) {
-      await settleCommittedSessionLaunchFailure({ token: args.token, sessionId: args.sessionId, failure: settled,
+      const waitsForConnectedAccount = await settleCommittedSessionLaunchFailure({ token: args.token, sessionId: args.sessionId, failure: settled, lentSignIn: !!args.authorizeRequest,
         ...(args.authorizeRequest ? { authorizeRequest: args.authorizeRequest } : {}),
       });
-      if (args.createdHere && !waitsForAgentSignIn(settled.errorCode, args.initialSessionRolesV1)) {
+      if (args.createdHere && !(_creationOwnedManager && waitsForConnectedAccount)
+        && !waitsForAgentSignIn(settled.errorCode, args.initialSessionRolesV1)) {
         await archiveSessionOnceInactive({ token: args.token, sessionId: args.sessionId,
           ...(args.authorizeRequest ? { resolveAuthorizationHeaders: args.authorizeRequest } : {}),
         }).catch(() => undefined);

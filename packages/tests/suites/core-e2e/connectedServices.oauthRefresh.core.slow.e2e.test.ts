@@ -1,5 +1,5 @@
 import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sessionRuntime';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { createSession, fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
@@ -10,7 +10,10 @@ import {
   startConnectedServicesCodexDaemon,
   startFakeTokenServer,
 } from '../../src/testkit/connectedServicesCodexDaemon';
-import { readQualifiedConnectedServiceCredential } from '../../src/testkit/connectedServicesRecovery';
+import {
+  resolveQualifiedConnectedAccountServiceForLegacyServiceId,
+  readQualifiedConnectedServiceCredential,
+} from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { type StartedServer } from '../../src/testkit/process/serverLight';
@@ -106,7 +109,7 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     }).catch(() => {});
   }, 240_000);
 
-  it('marks expired OAuth profiles reconnect-required when refresh returns invalid_grant', async () => {
+  it('keeps a helper in Work when OAuth refresh requires reconnect', async () => {
     fakeTokenServer = await startFakeTokenServer({
       respond: () => ({
         status: 400,
@@ -119,6 +122,7 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     const fixture = await startConnectedServicesCodexDaemon({
       testDir: run.testDir('connected-services-v2-codex-invalid-refresh'),
       testName: 'connected-services-v2-codex-invalid-refresh',
+      authMode: 'dataKey',
       tokenUrl: fakeTokenServer.tokenUrl,
       accessToken: 'expired-access',
       refreshToken: 'invalid-refresh',
@@ -128,11 +132,29 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     server = fixture.server;
     daemon = fixture.daemon;
 
-    const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-invalid-refresh-1');
+    const { serverBaseUrl, auth: { token } } = fixture;
+    const { sessionId: lead } = await createSession(serverBaseUrl, token);
+    const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-invalid-refresh-1', { managerSessionId: lead });
     expect(spawnRes.status).toBe(500);
     expect(spawnRes.data?.success).toBe(false);
     expect(spawnRes.data?.error).toContain('connected_service_credential_reconnect_required');
     expect(renewals(fakeTokenServer)).toHaveLength(1);
+    const { pluginId, localId } = resolveQualifiedConnectedAccountServiceForLegacyServiceId('openai-codex');
+    const helper = (await fetchSessionsV2(serverBaseUrl, token)).sessions.find(row => row.manager?.sessionId === lead);
+    expect(helper && {
+      archivedAt: helper.archivedAt,
+      latestTurnStatus: helper.latestTurnStatus,
+      lastRuntimeIssue: helper.lastRuntimeIssue,
+    }).toMatchObject({
+      archivedAt: null,
+      latestTurnStatus: 'failed',
+      lastRuntimeIssue: expect.objectContaining({
+        code: 'connected_service_credential_reconnect_required',
+        failureCause: expect.objectContaining({ phase: 'client_start', failureReason: 'authentication_required' }),
+        usageLimit: expect.objectContaining({ limitCategory: 'auth_invalid',
+          connectedService: { serviceId: `${pluginId}/${localId}`, groupId: null, profileId: 'work' } }),
+      }),
+    });
 
     const stored = await readQualifiedConnectedServiceCredential({ fixture, serviceId: 'openai-codex', profileId: 'work' });
     expect(stored.health).toMatchObject({

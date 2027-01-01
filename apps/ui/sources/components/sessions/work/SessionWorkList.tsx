@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_WORK_PANE_METRICS, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 
+import { WorkConnectedAccountCards } from './WorkFailureCards';
 import { WorkPieceSection } from './WorkPieceRow';
 import type { WorkPieceFilter } from './workPieces';
 import type { WorkItem, WorkProjection, WorkStateGroups } from './workProjection';
@@ -27,7 +28,7 @@ export const SessionWorkList = React.memo(function SessionWorkList(props: Readon
     }), [onOpenItem, serverId, sessionId]);
     return (
         <View testID="session-work-wide-list" style={styles.column}>
-            {show === 'agents' ? null : <WorkPieceSection projection={projection} serverId={serverId} onOpenItem={onOpenItem} agents={agentsByColumn ?? undefined}
+            {show === 'agents' ? <WorkConnectedAccountCards projection={projection} /> : <WorkPieceSection projection={projection} serverId={serverId} onOpenItem={onOpenItem} agents={agentsByColumn ?? undefined}
                 renderAgents={(column, items) => <WorkStateRows items={items} titleTailStartByKey={titleTailStartByKey} roster={roster}
                     collapsedRows={COLUMN_AGENT_ROWS} expanded={opened.has(column)} agentsAside testID={`session-work-wide-agents-${column}`}
                     onShowAll={() => setOpened(current => new Set([...current, column]))} />} />}

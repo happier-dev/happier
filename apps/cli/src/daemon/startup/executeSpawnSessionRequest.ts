@@ -3104,13 +3104,14 @@ export async function executeSpawnSessionRequest(
                     ? retireExactTerminalControlServiceability({ credentials: params.credentials,
                         sessionId: committed.sessionId, terminalMode: 'plain', expectedPlainRetirement: null, stoppedAt: Date.now() })
                     : settleCommittedSessionLaunchFailure({ token: params.credentials.token,
-                        sessionId: committed.sessionId, failure: result });
-                await settleLaunch.catch(() => {
+                        sessionId: committed.sessionId, failure: result, lentSignIn: !!scopedSessionRequester });
+                const waitsForConnectedAccount = await settleLaunch.catch(() => {
                     logger.warn('[DAEMON RUN] Could not record the committed Session launch outcome', { sessionId: committed.sessionId });
                 });
                 // Same-key Retry needs the admitted managed target. A terminal
                 // refusal or a person's Cancel releases its creation scope.
-                if (!waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
+                if (!(options.manager && waitsForConnectedAccount === true)
+                    && !waitsForAgentSignIn(result.errorCode, options.initialSessionRolesV1)
                     && (!options.managedTargetPlacement || personCancelled || !projectSessionSpawnFailure(result).retryable)) {
                     await archiveSessionOnceInactive({ token: params.credentials.token,
                         sessionId: committed.sessionId,

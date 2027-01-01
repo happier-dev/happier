@@ -238,19 +238,21 @@ function WorkPieceGroup(props: Readonly<{
     const theme = useWorkTheme();
     const [shown, setShown] = React.useState(FIRST_ROWS);
     const pieces = props.pieces.filter(({ group }) => pieceColumn(group) === column);
-    if (pieces.length + agentCount === 0) return null;
+    const before = props.before === null ? null : <View style={styles.before}>{props.before}</View>;
+    if (pieces.length + agentCount === 0) return before;
     const questions = column === 'needs_you' ? pieces.flatMap(piece => piece.ref.kind === 'session' ? readPieceWorkers(piece, itemByKey).slice(0, 1) : []) : [];
-    if (questions.length > 0) return (
+    if (questions.length > 0) return <>
+        {before}
         <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="none" count={questions.length} headingTone="quiet">
             <View style={styles.questions}>{questions.map(item => <WorkSessionQuestion key={item.key} item={item} serverId={props.serverId} onOpenItem={props.onOpenItem} />)}</View>
         </WorkSection>
-    );
+    </>;
     const rest = pieces.length - shown;
     const chosen = selection?.selecting === true ? pieces.filter(({ key }) => selection.keys.has(key)).length : 0;
     const agents = t('sessionWork.board.agents', { count: agentCount });
     const tally = agentCount === 0 ? pieces.length : pieces.length === 0 ? agents : `${pieces.length} ${t('sessionWork.board.andAgents', { agents })}`;
     return <>
-        {props.before === null ? null : <View style={styles.before}>{props.before}</View>}
+        {before}
         <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="quiet" headingTone="quiet" action={props.action}
             count={chosen === 0 ? tally : joinHappierFacts(String(tally), t('stepIn.chosen', { count: chosen }))}>
             {pieces.slice(0, shown).map((piece, index) => {

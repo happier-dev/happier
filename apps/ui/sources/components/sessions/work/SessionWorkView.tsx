@@ -1,4 +1,6 @@
 import * as React from 'react';
+
+import { WorkConnectedAccountCards } from './WorkFailureCards';
 import { ScrollView, View } from 'react-native';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { usePageColumn } from '@/components/ui/lists/listPresentation';
@@ -1046,6 +1048,7 @@ const LeadSessionWorkView = React.memo((props: Readonly<{
                     ) : view === 'map' && workMap && projection ? (
                         <View style={phone ? styles.flow : null}><SessionWorkMapView map={workMap} projection={shownWork ?? projection} showFacts={false} agentsOnly={show === 'agents'} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} /></View>
                     ) : stateGroups ? (<>
+                        {projection && show === 'agents' ? <WorkConnectedAccountCards projection={projection} /> : null}
                         {projection && show !== 'agents' ? <WorkPieceSection projection={projection} onOpenItem={pressItem} agents={agentsByColumn ?? undefined}
                             workingAction={agentsByColumn ? stopAll : undefined}
                             renderAgents={(column, items) => <WorkStateRows items={items} titleTailStartByKey={titleTailStartByKey}

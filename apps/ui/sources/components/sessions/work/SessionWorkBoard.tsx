@@ -144,7 +144,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         return GATHERED_COLUMNS.flatMap(column => {
             const own = groups.filter(group => group.column === column);
             const questions = column === 'needs_you' ? readFolderQuestions(projection, own) : [];
-            return own.length + questions.length === 0 ? [] : [{ column, keys: new Set([...own.flatMap(({ pieces }) => pieces.map(({ key }) => key)), ...questions.map(({ key }) => key)]),
+            return own.length + questions.length === 0 ? [] : [{ column, keys: new Set([...own.flatMap(({ pieces, helpers }) => [...pieces, ...helpers].map(({ key }) => key)), ...questions.map(({ key }) => key)]),
                 content: saidAbove && column === 'needs_you' ? null : <View style={styles.asking}>
                     {own.length === 0 ? null : <WorkFailureCards projection={projection} groups={own} onRepair={repair} />}
                     {questions.map(({ item }) => <WorkSessionQuestion key={item.key} item={item} serverId={serverId} onOpenItem={onOpenItem} />)}

@@ -236,10 +236,10 @@ describe('pieces that wait for one and the same thing', () => {
                 tasks: [{ id: 'a', on: 'cart' }, { id: 'b', on: 'delivery' }, { id: 'c', on: 'codes' }, { id: 'd', run: 'review' }] });
             expect(projection.pieces.map(({ group }) => group)).toEqual(Array(4).fill('needs_you'));
             const { cards, screen } = await open(projection);
-            expect(cards()).toHaveLength(1);
-            expect(cards()[0]).toContain(pieces(3));
-            expect(cards()[0]).toContain('Work login');
-            expect(cards()[0]).toContain(t('session.accountSignedOut.action'));
+            expect(cards()).toHaveLength(2);
+            const sharedAccountCard = () => cards().find(card => card.includes(pieces(3)));
+            expect(sharedAccountCard()).toContain('Work login');
+            expect(sharedAccountCard()).toContain(t('session.accountSignedOut.action'));
             await pressTestInstanceAsync(screen.findByTestId('session-work-cause-repair')!);
             expect(routerPush).not.toHaveBeenCalled();
             expect(show).toHaveBeenCalledTimes(1);
@@ -248,8 +248,8 @@ describe('pieces that wait for one and the same thing', () => {
             }) }));
             await act(async () => setStatus('connected'));
             expect(screen.findByTestId('session-work-cause-repair')).toBeNull();
-            expect(cards()[0]).toContain('Work login');
-            expect(cards()[0]).toContain(t('connectedServices.detail.profiles.connected'));
+            expect(sharedAccountCard()).toContain('Work login');
+            expect(sharedAccountCard()).toContain(t('connectedServices.detail.profiles.connected'));
             await screen.unmount();
 
             // Whoever reads somebody else's Session can't sign its account in, named or withheld.

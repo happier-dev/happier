@@ -42,6 +42,9 @@ import { projectExecutionRunError, readExecutionRunRuntimeIssue } from './errors
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurns } from './runOccurrenceWitness';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { logger } from '@/ui/logger';
+import { attributeConnectedAccountSignInFailure } from '@/daemon/connectedServices/runtimeAuth/attributeConnectedAccountSignInFailure';
+import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { resolveExecutionRunLaunchAuthority } from './requesterScope';
 
 type EnqueueMarkerWrite = (runId: string, write: () => Promise<void>) => Promise<void>;
 export type ExecutionRunReportArtifacts = (run: ExecutionRunState) => Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn'>;
@@ -112,6 +115,7 @@ export async function finishExecutionRun(args: Readonly<{
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   budgetRegistry: ExecutionBudgetRegistry | null;
+  installedAccountId?: string;
   parentProvider: ACPProvider;
   sendAcp: ExecutionRunTranscriptPublisher;
   enqueueMarkerWrite: EnqueueMarkerWrite;
@@ -135,7 +139,18 @@ export async function finishExecutionRun(args: Readonly<{
   // The terminal result is stored, published and materialized from here, while the launch that
   // registered secrets may still be live. A profile already masked the content it decoded; the
   // host composes the summary, the only prose this writer masks; error messages come masked from the projector.
-  const next = redactTerminalProse(args.next);
+  const terminal = redactTerminalProse(args.next);
+  const registration = existing.launch?.connectedServicesRegistration;
+  const error = terminal.error;
+  const issue = error?.runtimeIssueV1;
+  const attributed = issue && registration && !existing.launch?.teamCredentialModel
+    && !existing.guestWorkKey && resolveExecutionRunLaunchAuthority({ run: existing, installedAccountId: args.installedAccountId }) !== 'requester'
+    && !registration.connectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY]
+    ? attributeConnectedAccountSignInFailure(issue,
+      [...(readConnectedServiceChildSelectionsFromEnv(registration.connectedServiceSelectionsEnv)?.values() ?? [])]
+        .filter(selection => registration.connectedServicesBindings.bindingsByServiceId[selection.serviceId]?.source === 'connected'))
+    : issue;
+  const next = error && attributed && attributed !== issue ? { ...terminal, error: { ...error, runtimeIssueV1: attributed } } : terminal;
   const inputStructuredMeta = args.structuredMeta;
   let terminalEventId: string = randomUUID();
 
