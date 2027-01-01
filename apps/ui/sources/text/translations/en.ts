@@ -13377,6 +13377,8 @@ const enSessionInfo = {
   claudeCodeSessionId: 'Claude Code Session ID',
   claudeCodeSessionIdCopied: 'Claude Code Session ID copied to clipboard',
   aiProfile: 'Preset',
+  /** The Session started with this Preset as it was before somebody changed it. */
+  presetEarlierVersion: ({ name }: { name: string }) => `${name} · an earlier version`,
   aiProvider: 'AI provider',
   failedToCopyClaudeCodeSessionId: 'Failed to copy Claude Code Session ID',
   codexSessionId: 'Codex Session ID',

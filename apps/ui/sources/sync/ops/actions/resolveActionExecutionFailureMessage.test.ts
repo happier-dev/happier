@@ -884,7 +884,7 @@ describe('Action failure presentation', () => {
     it.each([
         [{ error: 'invalid_request', code: 'target_unavailable' }, t('errors.actionTargetUnavailable')],
         [{ error: 'invalid_request', code: 'source_access_denied' }, t('errors.permissionDenied')],
-        [{ error: 'present_user_required' }, t('settingsActions.reasons.presentUserRequired')],
+        [{ error: 'present_user_required' }, t('askSomebody.needsPerson.action')],
         [{ error: 'invalid_request', code: 'approval_stale' }, t('approvals.staleFailure')],
     ] as const)('presents the closed Action refusal %j after HTTP projection', (reply, expected) => {
         const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(reply));

@@ -23,6 +23,7 @@ import {
 import { isSkippedScheduleDate, readWorkflowRunWorkStatusFacts, type WorkflowRunWorkStatusContext, type WorkflowRunWorkStatusSummary } from '@/components/work/status/workflowWorkStatusFacts';
 import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { supportsWorkflowAnotherRoundV1 } from '@happier-dev/protocol/workflows';
@@ -348,16 +349,25 @@ const WORKFLOW_RUN_STATE_SHAPES: Readonly<Record<
     outcome_uncertain: { marker: icon('question') },
 };
 
+type WorkflowPoolCapacityWait = NonNullable<WorkflowProgressEnvelopeV1['poolCapacityWait']>;
+
 /**
  * What a step row says when its outcome's owner knows more than its lifecycle: a reviewer's coverage, a test's
  * outcome. It replaces the lifecycle's word and mark everywhere the row is drawn.
  */
 export type WorkflowRecordedStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'> & Readonly<{
-    /** The whole sentence, for the opened step, when it says more than `label`. */
+    /** For the opened step's header, where `label` isn't the right length: the whole sentence, or the word alone when the cause stands below it. */
     detail?: string;
+    /** Why, where the word alone leaves it open: a step's row says `detail` beside its name and this on a line of its own. */
+    reason?: string;
     /** The mark alone doesn't say it, so a row that shows only marks says this one's word too. */
     named: boolean;
 }>;
+
+/** What fits beside a step's name when its row says the reason below it. */
+export function describeWorkflowStatusBesideName(status: WorkflowRecordedStatus | undefined): WorkflowRecordedStatus | undefined {
+    return status?.reason === undefined || status.detail === undefined ? status : { ...status, label: status.detail };
+}
 
 /** A Wait's date where it says more than the lifecycle: one only the date ends, and one its date ended. */
 export function describeWorkflowWaitDateStatus(
@@ -373,6 +383,52 @@ export function describeWorkflowWaitDateStatus(
         case 'wait_date_reached': return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.completed.marker, named: true, label: t('workflows.review.waitedUntil', { time }) };
         default: return null;
     }
+}
+
+/** Two computers by name still fit one line of a phone. */
+const ROOM_WAIT_NAMES = 2;
+
+/** What this device knows of the computers a step waits for. */
+export type WorkflowRoomWaitMachines = Readonly<{ names: Readonly<Record<string, string>>; offlineIds: readonly string[] }>;
+const NO_ROOM_WAIT_MACHINES: WorkflowRoomWaitMachines = { names: {}, offlineIds: [] };
+
+/** Why the computers of a step's pool can't take it: "Studio is busy · Laptop reached its session limit". */
+export function describeWorkflowRoomWaitReason(wait: WorkflowPoolCapacityWait, machines: WorkflowRoomWaitMachines = NO_ROOM_WAIT_MACHINES): string {
+    const machineNames = machines.names;
+    // The Home sends the same word for a computer that is off.
+    const readCause = ({ machineId, reason }: WorkflowPoolCapacityWait['blockers'][number]) => reason === 'session_target_reached' ? 'sessionLimit'
+        : machines.offlineIds.includes(machineId) ? 'offline' : 'busy';
+    return (['busy', 'offline', 'sessionLimit'] as const).flatMap(key => {
+        const blocked = wait.blockers.filter(blocker => readCause(blocker) === key);
+        if (blocked.length === 0) return [];
+        const named = blocked.flatMap(({ machineId }) => machineNames[machineId] ?? []).slice(0, ROOM_WAIT_NAMES);
+        const more = blocked.length - named.length;
+        const names = named.length === 0 ? t('workflows.run.roomWait.unnamed', { count: more })
+            : joinList(more === 0 ? named : [...named, t('workflows.run.roomWait.more', { count: more })]);
+        return [t(`workflows.run.roomWait.${key}`, { names, count: blocked.length })];
+    }).join(' · ');
+}
+
+/** A step that waits for a computer of its pool. The Workflow's own limit keeps the lifecycle's word. */
+export function describeWorkflowRoomWaitStatus(
+    lifecycle: WorkflowInvocationLifecycleV1,
+    wait: WorkflowPoolCapacityWait | undefined,
+    machines?: WorkflowRoomWaitMachines,
+): WorkflowRecordedStatus | null {
+    if (lifecycle !== 'waiting_for_capacity' || wait === undefined) return null;
+    const title = t('workflows.run.roomWait.title');
+    const reason = describeWorkflowRoomWaitReason(wait, machines);
+    return { variant: 'neutral', marker: WORKFLOW_LIFECYCLE_SHAPES.waiting_for_capacity.marker, named: true,
+        label: `${title} · ${reason}`, detail: title, reason };
+}
+
+/** The computers those sentences name. */
+export function listWorkflowRoomWaitMachineIds(
+    invocations: readonly Pick<WorkflowRunInvocationIndexV1, 'id' | 'lifecycle'>[],
+    progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined,
+): readonly string[] {
+    return invocations.flatMap(({ id, lifecycle }) => lifecycle !== 'waiting_for_capacity' ? []
+        : progressById?.get(id)?.poolCapacityWait?.blockers.map(blocker => blocker.machineId) ?? []);
 }
 
 export function describeWorkflowRunState(

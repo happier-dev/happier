@@ -12526,6 +12526,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     claudeCodeSessionIdCopied:
       "ID de sesión de Claude Code copiado al portapapeles",
     aiProfile: "Preajuste",
+    presetEarlierVersion: ({ name }) => `${name} · una versión anterior`,
     aiProvider: "Proveedor de IA",
     failedToCopyClaudeCodeSessionId:
       "Falló al copiar ID de sesión de Claude Code",

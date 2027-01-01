@@ -237,7 +237,7 @@ describe('managed workflow Run presentation', () => {
         ['present_user_required', null],
     ] as const)('says that a person has to answer a question a step may not (%s)', (errorCode, words) => {
         const code = 'present_user_required';
-        const sentence = words === null ? t('settingsActions.reasons.presentUserRequired') : t(`askSomebody.needsPerson.${words}`);
+        const sentence = words === null ? t('askSomebody.needsPerson.action') : t(`askSomebody.needsPerson.${words}`);
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
             blockKind: 'action', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
@@ -249,6 +249,8 @@ describe('managed workflow Run presentation', () => {
             .toMatchObject({ kind: 'reported_failure', code, headline: sentence });
         expect(describeWorkflowStepStop(progress.reason!, null)).toBe(sentence);
         expect(resolveWorkflowRunProblemPresentation(run, progress.reason!.failureCause)?.message).toBe(sentence);
+        // A list has the Run's code alone.
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('askSomebody.needsPerson.action'));
     });
 
     it('says that a person stopped the step, on the step and on its waiting Run', () => {
@@ -2212,6 +2214,16 @@ describe('managed workflow Run presentation', () => {
         expect(describeWorkflowInvocationCause({
             lifecycle: 'waiting_for_capacity', reasonCode: null, blockLabel: 'Analyze',
         })).toBe(t('workflows.run.capacityOccupied'));
+        // A pool whose computers have no room isn't the Workflow's own limit.
+        const blockers = ['a', 'b', 'c', 'd'].map(machineId => ({ machineId, reason: 'machine_busy' as const }));
+        const poolWait = (count: number) => describeWorkflowInvocationCause({
+            lifecycle: 'waiting_for_capacity', reasonCode: null, blockLabel: 'Analyze', roomWaitMachines: { names: { a: 'Studio', b: 'Laptop', c: 'Attic' }, offlineIds: [] },
+            poolCapacityWait: WorkflowProgressEnvelopeV1Schema.shape.poolCapacityWait.parse({ kind: 'waiting_for_capacity',
+                poolId: '11111111-1111-4111-8111-111111111111', blockers: blockers.slice(0, count) }),
+        });
+        expect(poolWait(1)).toBe('Studio is busy');
+        expect(poolWait(2)).toBe('Studio and Laptop are busy');
+        expect(poolWait(4)).toBe('Studio, Laptop, and 2 more are busy');
         // A skip for another reason, or one whose block cannot be named, says nothing invented.
         expect(describeWorkflowInvocationCause({
             lifecycle: 'skipped', reasonCode: 'something_else', blockLabel: 'Analyze',

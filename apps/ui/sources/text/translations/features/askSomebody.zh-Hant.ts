@@ -73,6 +73,7 @@ export const askSomebody = createAskSomebodyTranslations({
         notKnown: '還無法確認這個問題能否交給別人',
     },
     needsPerson: {
+        action: '這只能由人在 Happier 中完成。',
         question: '需要由人在提出問題的工作階段中回答。',
         secret: '這個問題要求提供密鑰，需要由人在提出問題的工作階段中回答。',
         money: '這個問題涉及金錢，需要由人在提出問題的工作階段中回答。',

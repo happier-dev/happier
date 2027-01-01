@@ -12759,6 +12759,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     claudeCodeSessionId: "ID sessione Claude Code",
     claudeCodeSessionIdCopied: "ID sessione Claude Code copiato negli appunti",
     aiProfile: "Preimpostazione",
+    presetEarlierVersion: ({ name }) => `${name} · una versione precedente`,
     aiProvider: "Provider IA",
     failedToCopyClaudeCodeSessionId:
       "Impossibile copiare l'ID sessione Claude Code",

@@ -73,6 +73,7 @@ export const askSomebody = createAskSomebodyTranslations({
         notKnown: 'この質問を任せられるか、まだ確認できていません',
     },
     needsPerson: {
+        action: 'これは Happier で人が行う必要があります。',
         question: '質問されたセッションで、人が回答する必要があります。',
         secret: 'シークレットを求める質問です。質問されたセッションで、人が回答する必要があります。',
         money: 'お金に関わる質問です。質問されたセッションで、人が回答する必要があります。',

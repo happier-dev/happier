@@ -73,6 +73,7 @@ export const askSomebody = createAskSomebodyTranslations({
         notKnown: 'On ne sait pas encore si cette question peut être confiée',
     },
     needsPerson: {
+        action: 'Seule une personne peut le faire, dans Happier.',
         question: 'Une personne doit y répondre, dans la session où la question a été posée.',
         secret: 'Un secret est demandé. Une personne doit y répondre, dans la session où la question a été posée.',
         money: 'Il s’agit d’argent. Une personne doit y répondre, dans la session où la question a été posée.',

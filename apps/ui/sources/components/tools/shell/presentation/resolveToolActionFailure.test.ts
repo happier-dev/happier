@@ -31,7 +31,7 @@ describe('resolveToolActionFailure', () => {
 
     it.each([
         ['question_money', 'askSomebody.needsPerson.money'],
-        ['present_user_required', 'settingsActions.reasons.presentUserRequired'],
+        ['present_user_required', 'askSomebody.needsPerson.action'],
     ] as const)('tells an Agent’s refused answer apart from a refused caller (%s)', (errorCode, key) => {
         const tool = actionCall('session.user_action.answer', { ok: false, errorCode: 'present_user_required', error: 'present_user_required',
             failureCause: { phase: 'rpc.handler.manager_question.policy', errorClass: 'RpcError', errorCode, httpStatus: null } });

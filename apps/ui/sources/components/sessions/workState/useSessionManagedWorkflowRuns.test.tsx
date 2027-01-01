@@ -16,6 +16,7 @@ import {
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
+import { t } from '@/text';
 import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderHook as renderHookState, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -358,21 +359,27 @@ describe('useSessionManagedWorkflowRuns', () => {
         if (!materialized.ok) throw new Error('fixture_materialization_failed');
         const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
             binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: run.id }, acceptedSnapshot: materialized.snapshot }));
-        let lifecycle: 'running' | 'completed' = 'running';
+        let lifecycle: 'running' | 'waiting_for_capacity' | 'completed' = 'running';
+        const contentReads: unknown[] = [];
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+            dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+            ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
         readStorage.mockImplementation(async input => {
-            if (input.operation === 'get') return { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null,
-            keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: run.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-                dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
-                ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }) };
+            if (input.operation === 'get') return { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus };
+            if (input.progressEnvelopes === true) contentReads.push(input);
+            const revision = ['running', 'waiting_for_capacity', 'completed'].indexOf(lifecycle);
             const invocations = [createWorkflowInvocationIndexFixture({ id: 'root', runId: run.id }),
-                createWorkflowInvocationIndexFixture({ id: 'child', runId: run.id, parentRecordId: 'root', sequence: '1', lifecycle })];
-            return { parentRevision: lifecycle === 'running' ? 1 : 2, invocations,
-                ...(input.progressEnvelopes === true ? { progressEnvelopesByInvocationId: Object.fromEntries(invocations.map(index => [index.id,
+                createWorkflowInvocationIndexFixture({ id: 'child', runId: run.id, parentRecordId: 'root', sequence: '1', lifecycle,
+                    contentRevision: String(revision) })];
+            return { parentRevision: revision + 1, invocations,
+                ...(input.progressEnvelopes === true ? { keyCensus, progressEnvelopesByInvocationId: Object.fromEntries(invocations.map(index => [index.id,
                     serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
                         binding: { v: 1, purpose: 'invocation_progress', accountId, runId: run.id, recordId: index.id,
                             sequence: index.sequence, parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
                         progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: index.parentRecordId === null ? '$root' : 'fresh-wait', scope: [] },
-                            blockKind: index.parentRecordId === null ? 'root' : 'wait', attempt: index.attempt, logicalInvocationRecordId: index.id },
+                            blockKind: index.parentRecordId === null ? 'root' : 'wait', attempt: index.attempt, logicalInvocationRecordId: index.id,
+                            ...(index.lifecycle === 'waiting_for_capacity' ? { poolCapacityWait: { kind: 'waiting_for_capacity' as const, poolId: '11111111-1111-4111-8111-111111111111',
+                                blockers: [{ machineId: 'unknown-machine', reason: 'machine_busy' as const }] } } : {}) },
                     })),
                 ])) } : {}),
             };
@@ -381,6 +388,13 @@ describe('useSessionManagedWorkflowRuns', () => {
         await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent()?.runStates.get('fresh-wait')?.map(state => state.lifecycle)).toEqual(['running']));
         expect(hook.getCurrent()?.projection.nodes.map(node => node.nodeId)).toContain('fresh-wait');
         expect(hook.getCurrent()?.runStates.get('fresh-wait')?.map(state => state.lifecycle)).toEqual(['running']);
+        // A Run without a step that waits for a computer opens no content for its map.
+        expect(contentReads).toEqual([]);
+        lifecycle = 'waiting_for_capacity';
+        await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${run.id}`]));
+        await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent()?.runStates.get('fresh-wait')?.[0]?.statusPresentation?.label)
+            .toBe(`${t('workflows.run.roomWait.title')} · ${t('workflows.run.roomWait.busy', { names: t('workflows.run.roomWait.unnamed', { count: 1 }), count: 1 })}`));
+        expect(contentReads).toHaveLength(1);
         lifecycle = 'completed';
         await act(async () => publishHomeAccountChange(serverId, [`workflow-run:${run.id}`]));
         await waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent()?.runStates.get('fresh-wait')?.map(state => state.lifecycle)).toEqual(['completed']));

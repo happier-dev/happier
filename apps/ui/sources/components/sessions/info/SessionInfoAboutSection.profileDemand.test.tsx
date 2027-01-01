@@ -111,6 +111,53 @@ it.each(['Started with', 'About'] as const)('shows the Session Home’s Preset i
     await screen.unmount();
 });
 
+it.each([
+    ['an earlier version', 2, true], ['today’s version', 3, false], ['no version', undefined, false],
+] as const)('says that the Session started with an earlier version of its Preset only when it kept one: %s', async (_name, record, earlier) => {
+    storage.setState(storage.getInitialState(), true);
+    network.resetRequests();
+    const home = await network.addHome(`https://info-profile-version-${record ?? 'none'}.test`, 'version-owner');
+    const profileId = 'changed-profile';
+    const preset = { id: profileId, name: 'Today' };
+    network.setHttpResponder(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (path === '/v1/artifacts') return Response.json({ items: [], hasUnclassified: false,
+            coverage: { status: 'complete', unclassifiedCount: 0 } });
+        const answer = createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
+        if (answer === null || path !== PROFILE_ROWS_ROUTE_V1) return answer;
+        // Somebody saved the Preset twice since its first version.
+        const body = await answer.json();
+        return Response.json({ ...body, rows: body.rows.map((row: object) => ({ ...row, revision: 3 })) });
+    });
+    await upsertAndActivateServer({ serverUrl: home.serverUrl });
+    await restoreConnectionToActiveServer({ token: home.token });
+    await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual({ serverId: home.id, accountId: home.accountId }));
+    const session = createSessionFixture({ id: 'info-profile-version', serverId: home.id });
+    const metadata = { ...session.metadata!, profileId,
+        work: { sessionStartProvenanceV1: { target: 'preset', profileId, ...(record === undefined ? {} : { profileRevision: { record } }) } },
+        sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'account', creationKey: 'info-profile-version' },
+            recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/code/repo' } },
+                organization: { folderId: null, tagIds: [] }, profileId,
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        }) } as ReturnType<typeof readSessionOwnerMetadataView>;
+    const screen = await renderScreen(<><SessionInfoStartedWithSection session={session} metadata={metadata} serverId={home.id} />
+        <SessionInfoAboutSection
+            session={session} metadata={metadata} serverId={home.id}
+            agentId="codex" agentTitle="Codex" providerDisplayName="Codex" isConnected={false} isCliOutdated={false}
+            vendorResumeId={null} vendorResumeLabel={null} executionMachineId={null} executionMachineLabel={null}
+            showUsage={false} /></>);
+    await screen.pressByTestIdAsync('session-info-about-more');
+    const presetLine = () => screen.getTextContent(screen.findByTestId('session-info-started-with:preset')!);
+    await vi.waitFor(() => expect(presetLine()).toContain('Today'));
+    const words = t('sessionInfo.presetEarlierVersion', { name: 'Today' });
+    expect(presetLine().includes(words)).toBe(earlier);
+    // The Preset line, the Agent's source and About's own line: one sentence everywhere.
+    expect(screen.getTextContent().split(words).length - 1).toBe(earlier ? 3 : 0);
+    await screen.unmount();
+});
+
 it('shows what the Session started with in the lines from before Send, and only the values when no source was recorded', async () => {
     storage.setState(storage.getInitialState(), true);
     const session = createSessionFixture({ id: 'started-with', serverId: 'started-with-home' });

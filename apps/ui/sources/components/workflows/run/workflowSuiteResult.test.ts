@@ -111,6 +111,24 @@ describe('the tests of a suite', () => {
         expect(statuses.get('held')?.label).toBe(label);
     });
 
+    const blocker = (machineId: string, reason: 'machine_busy' | 'session_target_reached' = 'machine_busy') => ({ machineId, reason });
+    it.each([
+        ['one busy computer', [blocker('m1')], 'busy:{"names":"Studio","count":1}'],
+        ['one at its limit', [blocker('m1', 'session_target_reached')], 'sessionLimit:{"names":"Studio","count":1}'],
+        ['both causes', [blocker('m1'), blocker('m2', 'session_target_reached')], 'busy:{"names":"Studio","count":1} · workflows.run.roomWait.sessionLimit:{"names":"Laptop","count":1}'],
+        ['one that is off', [blocker('m1'), blocker('m3')], 'busy:{"names":"Studio","count":1} · workflows.run.roomWait.offline:{"names":"Attic","count":1}'],
+        ['one this person can’t name', [blocker('gone')], 'busy:{"names":"workflows.run.roomWait.unnamed:{\\"count\\":1}","count":1}'],
+    ])('names the computers a step waits for: %s', (_name, blockers, reason) => {
+        const id = 'step';
+        const status = (poolCapacityWait?: unknown) => projectWorkflowRecordedStatuses({ definition: null, reviewers: new Map(), tests: [], structure: new Map(),
+            invocations: [createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_capacity' })], roomWaitMachines: { names: { m1: 'Studio', m2: 'Laptop', m3: 'Attic' }, offlineIds: ['m3'] },
+            progressById: new Map([[id, { blockKind: 'step', poolCapacityWait } as unknown as WorkflowProgressEnvelopeV1]]) }).get(id);
+        expect(status({ kind: 'waiting_for_capacity', poolId: 'pool', blockers })).toMatchObject({ detail: 'workflows.run.roomWait.title',
+            label: `workflows.run.roomWait.title · workflows.run.roomWait.${reason}`, reason: `workflows.run.roomWait.${reason}`, variant: 'neutral', named: true, marker: { icon: 'hourglass' } });
+        // The Workflow's own limit has no computer to name and keeps the lifecycle's word.
+        expect(status()).toBeUndefined();
+    });
+
     it('names the start of a Session after its approval hold is released', () => {
         const id = 'start';
         const progress = WorkflowProgressEnvelopeV1Schema.parse({

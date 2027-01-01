@@ -165,7 +165,7 @@ const workflowProblemCopy = {
   nativeGoalOwner: { key: 'workflows.problem.nativeGoalOwner', text: "The agent already keeps going toward goals on its own in this session." },
   sessionAlreadyStarted: { key: 'workflows.problem.sessionAlreadyStarted', text: "This session has already started. Session-start triggers can only be added when a session is created." },
   botPaused: { key: 'workflows.problem.botPaused', text: 'This Bot is paused. Resume it in its session before starting new work.' },
-  presentUserRequired: { key: 'settingsActions.reasons.presentUserRequired', text: "Review and approve this Action in the Happier app." },
+  presentUserRequired: { key: 'askSomebody.needsPerson.action', text: "Review and approve this Action in the Happier app." },
   triggerStrangerChoiceRequired: { key: 'workflows.problem.triggerStrangerChoiceRequired',
     text: "Visitors' text can reach the Agent, so the person chooses how this trigger runs. Ask them. With defaultApprovalProfileId \"builtin:external_restricted\" it asks before it changes something; with null it runs by itself, which needs the person's approval." },
   eventDeclarationNotCurrent: {

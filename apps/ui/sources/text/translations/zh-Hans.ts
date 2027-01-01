@@ -12200,6 +12200,7 @@ export const zhHans: TranslationStructure = {
     claudeCodeSessionId: "Claude Code 会话 ID",
     claudeCodeSessionIdCopied: "Claude Code 会话 ID 已复制到剪贴板",
     aiProfile: "预设",
+    presetEarlierVersion: ({ name }) => `${name} · 较早的版本`,
     aiProvider: "AI 提供商",
     failedToCopyClaudeCodeSessionId: "复制 Claude Code 会话 ID 失败",
     codexSessionId: "Codex 会话 ID",

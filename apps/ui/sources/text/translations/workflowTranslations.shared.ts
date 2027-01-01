@@ -1300,6 +1300,15 @@ export const en = {
         approvalWanted: ({ block }: { block: string }) => `${block} wants to run a command.`,
         approvalWantedBody: 'Review it to continue.',
         capacityOccupied: 'All authored workflow slots are in use.',
+        /** A step of a pool whose computers can't take its Session yet. */
+        roomWait: {
+            title: 'Waits for room',
+            busy: ({ names, count }: { names: string; count: number }) => `${names} ${count === 1 ? 'is' : 'are'} busy`,
+            offline: ({ names, count }: { names: string; count: number }) => `${names} ${count === 1 ? 'is' : 'are'} offline`,
+            sessionLimit: ({ names, count }: { names: string; count: number }) => `${names} reached ${count === 1 ? 'its' : 'their'} session limit`,
+            more: ({ count }: { count: number }) => `${count} more`,
+            unnamed: ({ count }: { count: number }) => count === 1 ? 'A machine' : `${count} machines`,
+        },
         openSourceSession: 'Open the session it came from',
         observedActivity: 'Observed activity',
         observedActivityBody: 'Happier can see this agent’s phases and agents, but it was not started as a managed workflow, so it cannot be edited, saved or run again.',

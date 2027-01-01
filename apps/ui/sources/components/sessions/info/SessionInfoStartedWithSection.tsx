@@ -11,7 +11,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
 import { useDeclaredStartedWithSettings } from '@/hooks/settings/useLeveledSettingsPicker';
-import { readSessionOwnerMetadataStartSettings } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataStartProvenance, readSessionOwnerMetadataStartSettings } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
@@ -26,7 +26,8 @@ export function SessionInfoStartedWithSection(props: StartedWithProps) {
   const { metadata } = props;
   const birth = React.useMemo(() => readSessionCreationCorrespondence(metadata)?.recipe ?? null, [metadata]);
   const settings = React.useMemo(() => readSessionOwnerMetadataStartSettings(metadata), [metadata]);
-  const presetName = useSessionPresetDisplayName(props.serverId, birth?.profileId ?? (settings ? metadata?.profileId : null));
+  const provenance = React.useMemo(() => readSessionOwnerMetadataStartProvenance(metadata), [metadata]);
+  const presetName = useSessionPresetDisplayName(props.serverId, birth?.profileId ?? (settings ? metadata?.profileId : null), provenance);
   if (!birth && !settings) return null;
   return (
     <ItemGroup testID="session-info-started-with.section" title={t('newSession.startAs.startedWith')}

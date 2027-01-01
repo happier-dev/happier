@@ -77,6 +77,7 @@ import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced'
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
+    listWorkflowRoomWaitMachineIds,
     canResumeWorkflowRunBoundary,
     isWorkflowAttentionInvocation,
     describeWorkflowInvocationLifecycle,
@@ -112,6 +113,7 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { useKeyboardCommand } from '@/keyboard/KeyboardShortcutProvider';
 import { DetailsPaneHost } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/panels/paneBreakpoints';
+import { useWorkflowRoomWaitMachines } from './useWorkflowRoomWaitMachines';
 import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 import type { PaneMainColumnDescriptor } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
@@ -887,11 +889,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     [derivedStructure, props.definition, props.invocations, runEnded, selection, suiteResults]);
     const suiteCounts = React.useMemo(() => countWorkflowSuiteTests(suiteTests), [suiteTests]);
     const showsSuiteResults = suiteTests.length > 0 || suiteResults?.retry !== undefined;
+    const roomWaitMachines = useWorkflowRoomWaitMachines(listWorkflowRoomWaitMachineIds(props.invocations, structureProgressById),
+        props.serverId ?? undefined);
     // A step row says the outcome its owner recorded (a reviewer's coverage, a test's result) instead of its lifecycle.
     const projectedStatuses = React.useMemo(() => projectWorkflowRecordedStatuses({ definition: props.definition, reviewers,
         tests: suiteTests, invocations: props.invocations, structure: derivedStructure, progressById: structureProgressById,
-        frozenChildren: props.frozenChildren }),
-    [derivedStructure, props.definition, props.frozenChildren, props.invocations, reviewers, structureProgressById, suiteTests]);
+        frozenChildren: props.frozenChildren, roomWaitMachines }),
+    [derivedStructure, props.definition, props.frozenChildren, props.invocations, reviewers, roomWaitMachines, structureProgressById, suiteTests]);
     // Rows keep their identity through live updates that change no recorded status.
     const recordedStatuses = useStableValueBySignature(projectedStatuses,
         [...projectedStatuses].map(([id, status]) => `${id}:${status.label}:${status.sessionStarting === true}`).join('|'));
@@ -1656,6 +1660,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         blockKind: props.selectedInvocationProgress?.blockKind,
         execution: props.selectedInvocationProgress?.execution,
         wait: props.selectedInvocationProgress?.wait,
+        poolCapacityWait: props.selectedInvocationProgress?.poolCapacityWait,
+        roomWaitMachines,
         machine: machineLabel === null ? null : { name: machineLabel, reachable: props.machineReachable },
     }) ?? props.selectedInvocationComputerWait ?? null;
 

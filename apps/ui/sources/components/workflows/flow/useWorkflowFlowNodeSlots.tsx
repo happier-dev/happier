@@ -17,7 +17,7 @@ import { formatWorkflowAgentStatusLabel } from '@/components/workflows/presentat
 import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { MeterBar } from '@/components/ui/lists/MeterBar';
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
-import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle, workflowLifecycleAwaitsDecision, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationAttempt, describeWorkflowInvocationLifecycle, describeWorkflowStatusBesideName, workflowLifecycleAwaitsDecision, type WorkflowInvocationLifecycleContext } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { resolveWorkflowFlowOccurrenceStatus, type WorkflowFlowLoopItemFilter, type WorkflowFlowLoopView } from './workflowFlowLoopItems';
 import { WorkflowFlowLoopItemSelector } from './WorkflowFlowLoopItemSelector';
@@ -362,7 +362,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                             {node.kind === 'parallel' && (props.hasSlots !== undefined || !PARALLEL_SETTLED_LIFECYCLES.has(runState.lifecycle)) ? null : <WorkflowLifecycleStatus
                                 testID={`${testIDPrefix}-node-${node.nodeId}-state`}
                                 lifecycle={runState.lifecycle}
-                                presentation={runState.statusPresentation}
+                                presentation={describeWorkflowStatusBesideName(runState.statusPresentation)}
                                 blockKind={node.kind}
                                 context={props.invocationStatusContext}
                                 chrome={failedHere ? 'pill' : 'plain'}
@@ -407,6 +407,9 @@ function createNodeSlots(props: FlowNodeInputs) {
                         testIDPrefix={testIDPrefix}
                     />
                 );
+            }
+            if (runState?.statusPresentation?.reason !== undefined) {
+                return <Text testID={`${testIDPrefix}-node-${node.nodeId}-reason`} style={styles.meta}>{runState.statusPresentation.reason}</Text>;
             }
             if (!selectsOccurrence || occurrences.length <= 1) return null;
             const retried = occurrences.some((occurrence) => (occurrence.attempt ?? '0') !== '0');

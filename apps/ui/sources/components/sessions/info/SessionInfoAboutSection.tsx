@@ -33,7 +33,7 @@ import {
   getTmuxFallbackReason,
   getTmuxTargetForSession,
 } from '@/utils/sessions/terminalSessionDetails';
-import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataStartProvenance, type readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useSessionInfoDisclosureCommands } from './useSessionInfoDisclosureCommands';
 import { useSessionUsageValue } from '@/components/sessions/usage/useSessionUsageValue';
@@ -80,7 +80,8 @@ export const SessionInfoAboutSection = React.memo(
     const router = useRouter();
     const { session, metadata } = props;
     const [moreExpanded, setMoreExpanded] = React.useState(false);
-    const presetName = useSessionPresetDisplayName(props.serverId, moreExpanded ? metadata?.profileId : null);
+    const startProvenance = React.useMemo(() => readSessionOwnerMetadataStartProvenance(metadata), [metadata]);
+    const presetName = useSessionPresetDisplayName(props.serverId, moreExpanded ? metadata?.profileId : null, startProvenance);
     const toggleMore = React.useCallback(() => setMoreExpanded(current => !current), []);
     const openUsage = React.useCallback(() => router.push(buildScopedSessionRouteHref({
       sessionId: props.session.id, serverId: props.serverId, suffix: '/usage',

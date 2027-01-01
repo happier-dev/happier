@@ -20,6 +20,7 @@ import { WorkflowLifecycleStatus } from '@/components/workflows/presentation/Wor
 import { formatWorkflowInvocationElapsedLabel } from '@/components/workflows/presentation/workflowUsagePresentation';
 import {
     describeWorkflowInvocationAttempt,
+    describeWorkflowStatusBesideName,
     workflowLifecycleAwaitsDecision,
     type WorkflowInvocationLifecycleContext,
     type WorkflowRecordedStatus,
@@ -362,6 +363,9 @@ export function WorkflowRunSteps(props: Readonly<{
                 && occurrences.every(({ lifecycle }) => lifecycle === 'skipped');
             const edited = editLabel === undefined || leftOut ? undefined
                 : <Text testID={`${props.testIDPrefix}-${blockId}-edited`} style={styles.provenance}>{editLabel}</Text>;
+            const reason = displayedOccurrence === null ? undefined : props.recordedStatuses?.get(displayedOccurrence.id)?.reason;
+            const notes = reason === undefined ? edited
+                : <><Text testID={`${props.testIDPrefix}-${blockId}-reason`} style={styles.provenance}>{reason}</Text>{edited}</>;
             const elapsed = formatWorkflowInvocationElapsedLabel(progress?.timing);
             // The single occurrence opens from the step's footer, worded for what it opens (lab
             // run-A_steps "Open conversation", "Review"), instead of a bare "Attempt 1" line.
@@ -397,7 +401,7 @@ export function WorkflowRunSteps(props: Readonly<{
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}
                     <WorkflowLifecycleStatus lifecycle={displayedOccurrence.lifecycle} blockKind={block?.kind ?? null} context={props.invocationStatusContext}
-                        presentation={props.recordedStatuses?.get(displayedOccurrence.id)}
+                        presentation={describeWorkflowStatusBesideName(props.recordedStatuses?.get(displayedOccurrence.id))}
                         markerOnly={!props.recordedStatuses?.has(displayedOccurrence.id) && workflowLifecycleAwaitsDecision(displayedOccurrence.lifecycle)} />
                 </>,
                 occurrenceSelector: occurrences.length > 1 ? <WorkflowRunOccurrenceSelector
@@ -407,8 +411,8 @@ export function WorkflowRunSteps(props: Readonly<{
                     progressById={props.progressById}
                     invocationStatusContext={props.invocationStatusContext}
                 /> : null,
-                footer: child === undefined ? edited === undefined ? openWork : <>{edited}{openWork}</> : <>
-                    {edited}
+                footer: child === undefined ? notes === undefined ? openWork : <>{notes}{openWork}</> : <>
+                    {notes}
                     {openWork}
                     <WorkflowRunSteps
                         {...props} definition={child} sourceKey={block?.kind === 'workflow' ? block.workflowRef : sourceKey} workflowPath={[...workflowPath, blockId]}

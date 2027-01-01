@@ -20,6 +20,8 @@ import { t, type TranslationKeyNoParams } from '@/text';
 
 import {
     describeWorkflowInvocationLifecycle,
+    describeWorkflowRoomWaitStatus,
+    type WorkflowRoomWaitMachines,
     describeWorkflowWaitDateStatus,
     isWorkflowQuestionHold,
     NOT_SET_UP_MARKER,
@@ -259,6 +261,7 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
     progressById: ReadonlyMap<string, WorkflowProgressEnvelopeV1> | undefined;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
+    roomWaitMachines?: WorkflowRoomWaitMachines;
 }>): ReadonlyMap<string, WorkflowRecordedStatus & Readonly<{ sessionStarting?: true }>> {
     const statuses = new Map<string, WorkflowRecordedStatus & Readonly<{ sessionStarting?: true }>>();
     for (const { id, lifecycle, waitDateOnly } of params.invocations) {
@@ -273,6 +276,8 @@ export function projectWorkflowRecordedStatuses(params: Readonly<{
             const { variant, marker } = describeWorkflowInvocationLifecycle(lifecycle);
             statuses.set(id, { label: t('tools.askUserQuestion.trayWaits'), variant, marker, named: false });
         }
+        const roomWait = describeWorkflowRoomWaitStatus(lifecycle, progress?.poolCapacityWait, params.roomWaitMachines);
+        if (roomWait !== null) statuses.set(id, roomWait);
         if (lifecycle !== 'skipped' && waitDateOnly !== true) continue;
         const status = describeWorkflowWaitDateStatus(lifecycle, progress?.wait ?? (lifecycle === 'skipped' ? undefined
             : readWorkflowAuthoredWait(params.definition, params.frozenChildren, params.structure.get(id))));

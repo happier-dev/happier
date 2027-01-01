@@ -940,7 +940,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The refusal's cause names the question; its wrapper below is also what an API token or a plugin gets.
     const questionAnswerRefusal = describeQuestionAnswerRefusal(code);
     if (questionAnswerRefusal) return questionAnswerRefusal;
-    if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
+    if (code === 'present_user_required') return t('askSomebody.needsPerson.action');
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
     if (teamAuthentication) return teamAuthentication;
     // A person's decline keeps the approval vocabulary the App already uses; a surface's own not-applied message still wins.

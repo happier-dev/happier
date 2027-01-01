@@ -12369,6 +12369,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     claudeCodeSessionIdCopied:
       "ID de session Claude Code copié dans le presse-papiers",
     aiProfile: "Préréglage",
+    presetEarlierVersion: ({ name }) => `${name} · une version antérieure`,
     aiProvider: "Provider IA",
     failedToCopyClaudeCodeSessionId:
       "Échec de la copie de l’ID de session Claude Code",

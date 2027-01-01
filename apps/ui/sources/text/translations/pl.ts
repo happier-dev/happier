@@ -12362,6 +12362,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     claudeCodeSessionId: "ID sesji Claude Code",
     claudeCodeSessionIdCopied: "ID sesji Claude Code skopiowane do schowka",
     aiProfile: "Ustawienie wstępne",
+    presetEarlierVersion: ({ name }) => `${name} · wcześniejsza wersja`,
     aiProvider: "Dostawca AI",
     failedToCopyClaudeCodeSessionId:
       "Nie udało się skopiować ID sesji Claude Code",

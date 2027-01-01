@@ -51,6 +51,8 @@ import type { WorkflowFailureRemedy } from '@/components/workflows/presentation/
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import {
+    describeWorkflowRoomWaitReason,
+    type WorkflowRoomWaitMachines,
     describeWorkflowRunState,
     isTerminalWorkflowRunState,
     isWorkflowRunStopPending,
@@ -1141,6 +1143,8 @@ export function describeWorkflowInvocationCause(params: Readonly<{
     blockKind?: WorkflowProgressEnvelopeV1['blockKind'] | undefined;
     execution?: WorkflowProgressEnvelopeV1['execution'] | undefined;
     wait?: WorkflowProgressEnvelopeV1['wait'];
+    poolCapacityWait?: WorkflowProgressEnvelopeV1['poolCapacityWait'];
+    roomWaitMachines?: WorkflowRoomWaitMachines;
     machine?: Readonly<{ name: string; reachable?: boolean }> | null;
 }>): string | null {
     if (params.lifecycle === 'waiting_for_review' && params.wait?.dateOnly) return describeDatedWait(params.machine);
@@ -1148,7 +1152,8 @@ export function describeWorkflowInvocationCause(params: Readonly<{
         && workflowWaitDateSettlementReasonV1(params.lifecycle, params.wait) === 'wait_expired') {
         return t('workflows.review.noAnswerBy', { time: formatWorkflowWaitTime(params.wait.waitEndsAt) });
     }
-    if (params.lifecycle === 'waiting_for_capacity') return t('workflows.run.capacityOccupied');
+    if (params.lifecycle === 'waiting_for_capacity') return params.poolCapacityWait === undefined ? t('workflows.run.capacityOccupied')
+        : describeWorkflowRoomWaitReason(params.poolCapacityWait, params.roomWaitMachines);
     if (params.lifecycle === 'outcome_uncertain' && params.blockLabel !== null) {
         if (params.blockKind === 'action') return t('workflows.recovery.uncertainAction', { action: params.blockLabel });
         if (params.blockKind === 'step') return t('workflows.recovery.uncertainEffects', { block: params.blockLabel });

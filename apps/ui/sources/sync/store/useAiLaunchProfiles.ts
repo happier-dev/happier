@@ -57,10 +57,14 @@ export function useAiLaunchProfilesWithReadState(enabled = true) {
 
 /** A Session preset's name for people, or null while its Home's catalog does not hold it. */
 export function readSessionPresetName(snapshot: ProfileCatalogSnapshot | null, presetId: string): string | null {
-    const builtIn = readBuiltInSessionPreset(presetId);
-    if (builtIn || !snapshot) return builtIn?.name ?? null;
+    return readBuiltInSessionPreset(presetId)?.name ?? readSavedSessionPreset(snapshot, presetId)?.name ?? null;
+}
+
+/** A Preset somebody saved, as it is now. Null for one of Happier's own and for one this Account can't read. */
+export function readSavedSessionPreset(snapshot: ProfileCatalogSnapshot | null, presetId: string) {
+    if (!snapshot || readBuiltInSessionPreset(presetId)) return null;
     return readUiProfileCatalogSnapshot({ catalog: { status: 'loading' }, data: snapshot.data, artifactsById: snapshot.artifactsById,
-        source: snapshot.source, legacyProfiles: snapshot.legacyProfiles }).profiles.find(row => row.id === presetId)?.name ?? null;
+        source: snapshot.source, legacyProfiles: snapshot.legacyProfiles }).profiles.find(row => row.id === presetId) ?? null;
 }
 
 /** Background-Home readers use the same captured mode-aware store, never the focused Account's rows. */

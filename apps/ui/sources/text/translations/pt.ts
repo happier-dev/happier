@@ -12625,6 +12625,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     claudeCodeSessionIdCopied:
       "ID da sessão Claude Code copiado para a área de transferência",
     aiProfile: "Predefinição",
+    presetEarlierVersion: ({ name }) => `${name} · uma versão anterior`,
     aiProvider: "Provedor de IA",
     failedToCopyClaudeCodeSessionId: "Falha ao copiar ID da sessão Claude Code",
     codexSessionId: "ID da sessão Codex",

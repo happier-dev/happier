@@ -137,7 +137,7 @@ describe('approval decision execution outcome', () => {
         } catch (error) {
             alertApprovalFailure(error);
         }
-        expect(alert.mock.calls[0]?.[1]).toBe(t('settingsActions.reasons.presentUserRequired'));
+        expect(alert.mock.calls[0]?.[1]).toBe(t('askSomebody.needsPerson.action'));
         // The sign-in sentence stays for a decision this sign-in could not make.
         expect(presentApprovalFailure(new HappyError('refused', false, { code: 'present_user_required' })).reason)
             .toBe(t('approvals.decisionAuthorityError'));
