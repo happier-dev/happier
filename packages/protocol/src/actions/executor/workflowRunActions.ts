@@ -6777,7 +6777,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const callerAccess = projectRunCallerAccess(snapshot.keyCensus, historyOnly);
       const wantsEditor = args.input.includeEditableSteps === true;
       const revision = Number(checkpoint?.definitionRevision ?? 0);
-      const history = revision > 0 || (wantsEditor && !historyOnly)
+      const history = !historyOnly && (revision > 0 || wantsEditor)
         ? await readDefinitionHistory(opened, revision, args.context.signal).catch(() => {
           args.context.signal?.throwIfAborted();
           return undefined;

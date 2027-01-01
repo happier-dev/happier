@@ -4731,7 +4731,7 @@ describe("workflowRunService (integration)", () => {
                         const controller = scenario === "honors cancellation when history storage fails" ? new AbortController() : undefined;
                         const storage = storageFor(editorHttp);
                         const historyFailure = new Error("revision storage unavailable");
-                        let failHistory = true;
+                        let failHistory = false;
                         const owner = actionOwner(editor.accountId, { execute: async operation => {
                             if (operation.operation === "run-revisions.read" && failHistory) {
                                 failHistory = false;
@@ -4742,6 +4742,8 @@ describe("workflowRunService (integration)", () => {
                         } });
                         const ordinary = await owner.execute({ actionId: "workflow.run.get", context,
                             input: { runId, includeUsage: false } });
+                        // A changed Run's ordinary read takes its history too; only the next read fails.
+                        failHistory = true;
                         const editableInput = { runId, includeUsage: false, includeEditableSteps: true };
                         const editable = owner.execute({ actionId: "workflow.run.get",
                             input: editableInput, context: { ...context, signal: controller?.signal } });
