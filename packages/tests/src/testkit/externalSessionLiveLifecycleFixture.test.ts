@@ -649,6 +649,51 @@ describe('external-session live lifecycle fixture', () => {
     ]);
   });
 
+  it('waits for the fixture Account admission after a committed installation', async () => {
+    const pluginId = 'acme.external-session-live';
+    const catalogPlugins = [
+      { pluginId: 'acme.other-plugin', enabled: true, accountEnabled: true },
+      { pluginId, enabled: true },
+    ];
+    let publishedAccountAdmission = false;
+    let committed = false;
+    const postJson = async (request: Readonly<{ path: string }>) => {
+      switch (request.path) {
+        case '/plugins/development/control':
+          return { status: 200, data: {
+            kind: 'failed', code: 'plugin_dev_reviewRequired',
+            message: 'Source requires local-user review', status: { roots: [], plugins: [] },
+          } };
+        case '/plugins/change/request':
+          return { status: 200, data: { kind: 'reviewRequired', pendingChangeId: 'pending-live-plugin' } };
+        case '/plugins/change/decide':
+          committed = true;
+          return { status: 200, data: { kind: 'committed', pluginId } };
+        case '/plugins/catalog/read': {
+          expect(committed).toBe(true);
+          const plugins = publishedAccountAdmission
+            ? [...catalogPlugins.slice(0, 1), { pluginId, enabled: true, accountEnabled: true }]
+            : catalogPlugins;
+          publishedAccountAdmission = true;
+          return { status: 200, data: { kind: 'available', plugins } };
+        }
+        default:
+          throw new Error(`Unexpected fixture request: ${request.path}`);
+      }
+    };
+    const catalogReads = vi.fn(postJson);
+    await expect(applyTrustedLocalPluginFixture({
+      daemonPort: 32123,
+      pluginRoot: '/tmp/external-session-live-plugin',
+      pluginId,
+      interactionId: 'install-live-plugin',
+      awaitAccountAdmission: true,
+      postJson: catalogReads,
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+
+    expect(catalogReads.mock.calls.filter(([request]) => request.path === '/plugins/catalog/read')).toHaveLength(2);
+  });
+
   it('preserves daemon decision diagnostics when reviewed installation fails', async () => {
     const postJson = vi.fn(async (request: Readonly<{
       path: string;

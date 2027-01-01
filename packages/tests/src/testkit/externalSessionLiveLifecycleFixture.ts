@@ -6,6 +6,7 @@ import { seedCliAuthForTestAccount } from './cliAuth';
 import { upsertEncryptedAccountSettingsV2 } from './accountSettings';
 import { fetchSessionMetadataV2 } from './sessionHandoffMetadata';
 import { callMachineRpcWhenRegistered } from './machineRpcReadiness';
+import { waitForApi } from './timing';
 
 import {
   accountSettingsParse,
@@ -541,9 +542,34 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
   pluginRoot: string;
   pluginId: string;
   interactionId: string;
+  awaitAccountAdmission?: true;
   postJson?: DaemonPluginPostJson;
 }>): Promise<Readonly<Record<string, unknown>>> {
   const postJson = params.postJson ?? postDaemonPluginFixtureJson;
+  async function afterInstall(result: Readonly<Record<string, unknown>>) {
+    if (params.awaitAccountAdmission) {
+      // A fresh development install can publish before the Account refresh
+      // replaces its first occurrence. Use the resulting catalog projection.
+      await waitForApi(async () => {
+        const response = await postJson({
+          port: params.daemonPort,
+          path: '/plugins/catalog/read',
+          controlToken: params.controlToken,
+          body: {},
+        });
+        const catalog = asRecord(response.data);
+        if (response.status !== 200 || catalog?.kind !== 'available' || !Array.isArray(catalog.plugins)) {
+          return false;
+        }
+        return catalog.plugins.some((value: unknown) => {
+          const entry = asRecord(value);
+          return entry?.pluginId === params.pluginId && entry.accountEnabled === true && entry.enabled === true;
+        });
+      }, { context: `Account admission for fixture plugin ${params.pluginId}` });
+    }
+    return result;
+  }
+
   // Match `plugins dev`: registration can adopt the source itself. Only a
   // review-required result rejoins the retained candidate's install decision.
   const registered = await postJson({
@@ -564,7 +590,7 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
     if (source?.phase !== 'active' || source.pluginId !== params.pluginId) {
       throw new Error(`Local plugin development registration did not activate the source (phase=${source?.phase ?? 'missing'}, code=${source?.diagnostic?.code ?? 'unknown'})`);
     }
-    return result;
+    return await afterInstall(result);
   }
   if (result.kind !== 'failed' || result.code !== 'plugin_dev_reviewRequired') {
     throw new Error(`Local plugin development registration failed (kind=${result.kind}, code=${result.kind === 'failed' ? result.code : 'trustRequired'}, message=${result.kind === 'failed' ? result.message : 'trustRequired'})`);
@@ -584,7 +610,7 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
     throw new Error(`Local plugin installation request failed (status=${requested.status})`);
   }
   if (requestData.kind === 'committed') {
-    return requestData;
+    return await afterInstall(requestData);
   }
   if (
     requestData.kind !== 'reviewRequired'
@@ -596,7 +622,7 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
     );
   }
 
-  return requireCommittedPluginChange(
+  const committed = requireCommittedPluginChange(
     await postJson({
       port: params.daemonPort,
       path: '/plugins/change/decide',
@@ -609,6 +635,7 @@ export async function applyTrustedLocalPluginFixture(params: Readonly<{
     }),
     'Local plugin installation decision',
   );
+  return await afterInstall(committed);
 }
 
 export async function reloadTrustedLocalPluginFixture(params: Readonly<{

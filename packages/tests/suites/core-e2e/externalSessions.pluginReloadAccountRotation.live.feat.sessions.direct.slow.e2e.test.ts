@@ -469,6 +469,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       pluginRoot,
       pluginId: PLUGIN_ID,
       interactionId: 'external-session-live-install',
+      awaitAccountAdmission: true,
     });
 
     const socketA = createUserScopedSocketCollector(
@@ -768,12 +769,18 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       timeoutMs: 30_000,
       context: 'generation-two observers are fully retired before account rotation',
     });
-    await expect(readExternalSessionLiveObservationSnapshot({
+    const accountAObservationAfterStop = await readExternalSessionLiveObservationSnapshot({
       serverBaseUrl: server.baseUrl,
       token: accounts.accountA.auth.token,
       sessionId: linkedA.sessionId,
       machineKey: accounts.accountA.machineKey,
-    })).resolves.toEqual(accountAObservationAfterReloadPulse);
+    });
+    // The same status can be published once more before the daemon stops.
+    expect(accountAObservationAfterStop).toEqual({
+      ...accountAObservationAfterReloadPulse,
+      observedAtMs: expect.any(Number),
+      expiresAtMs: expect.any(Number),
+    });
     socketA.close();
     sockets.splice(sockets.indexOf(socketA), 1);
 
@@ -904,7 +911,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       token: accounts.accountA.auth.token,
       sessionId: linkedA.sessionId,
       machineKey: accounts.accountA.machineKey,
-    })).resolves.toEqual(accountAObservationAfterReloadPulse);
+    })).resolves.toEqual(accountAObservationAfterStop);
 
     const steadyStateEvents =
       await readExternalSessionLiveLifecycleMarkerEvents(markerPath);
@@ -1253,6 +1260,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       pluginRoot,
       pluginId: PLUGIN_ID,
       interactionId: 'external-session-qa-st6-install',
+      awaitAccountAdmission: true,
     });
 
     const uiSocket = createUserScopedSocketCollector(
@@ -1808,6 +1816,7 @@ describe('core e2e: External Sessions plugin reload and account rotation', () =>
       pluginRoot,
       pluginId: PLUGIN_ID,
       interactionId: 'external-session-j9-install',
+      awaitAccountAdmission: true,
     });
 
     const ownerSocket = createUserScopedSocketCollector(
