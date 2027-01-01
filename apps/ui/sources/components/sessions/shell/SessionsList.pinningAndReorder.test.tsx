@@ -261,7 +261,8 @@ vi.mock('@/sync/ops', async (importOriginal) => {
 });
 
 
-vi.mock('@/sync/ops/sessionMachineTarget', () => ({
+vi.mock('@/sync/ops/sessionMachineTarget', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/sessionMachineTarget')>(),
     readMachineTargetForSession: (sessionId: string) => readMachineTargetForSessionMock(sessionId),
     readDisplayMachineTargetForSession: (input: { sessionId?: string | null; metadata?: { machineId?: string | null; path?: string | null } | null }) => {
         const sessionId = typeof input.sessionId === 'string' ? input.sessionId : '';
