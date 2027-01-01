@@ -3392,7 +3392,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
       .rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it('reports runtime-auth refresh as failed when the requested live session has no registered rematerialization target', async () => {
+  it('keeps the renewed credential healthy when the requesting Session disappears', async () => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-runtime-auth-missing-target-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-runtime-auth-missing-target-'));
 
@@ -3486,37 +3486,22 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
 
     expect(result).toEqual(expect.objectContaining({
-      status: 'refresh_failed',
-      diagnostic: expect.objectContaining({
-        serviceId: 'openai-codex',
-        profileId: 'primary',
-        reason: 'runtime_auth_failure',
-        status: 'refresh_failed',
-        category: 'unknown',
-        providerErrorCode: 'runtime_auth_target_not_registered',
-      }),
+      status: 'refreshed',
+      runtimeAuthDisposition: 'target_not_registered',
     }));
-    // RR-1: the requested session (sess_missing) has no registered target, so its runtime-auth refresh
-    // still reports failure — but the rotation is a single by-construction transaction, so the OTHER
-    // registered sibling (sess_other) is rematerialized AND notified. It must not be left holding the
-    // superseded token just because a different session's target was absent.
+    // The rotation still delivers the new credential to the registered sibling.
     expect(onAuthUpdated).toHaveBeenCalledWith(expect.objectContaining({
       binding: { serviceId: 'openai-codex', profileId: 'primary' },
       affectedTargets: [expect.objectContaining({ pid: 125, sessionId: 'sess_other' })],
       trigger: 'refresh_triggered_restart',
     }));
-    expect(updateConnectedServiceCredentialHealth).toHaveBeenLastCalledWith({
-      serviceId: 'openai-codex',
-      profileId: 'primary',
-      expectedCredentialRevision: (await api.getConnectedServiceCredentialSealed({ serviceId: 'openai-codex', profileId: 'primary' }))?.credentialRevision,
-      health: expect.objectContaining({
-        v: 1,
-        status: 'refresh_failed_retryable',
-        reconnectRequired: false,
-        lastRefreshFailureKind: 'unknown',
-        providerErrorCode: 'runtime_auth_target_not_registered',
+    expect(updateConnectedServiceCredentialHealth).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        serviceId: 'openai-codex',
+        profileId: 'primary',
+        health: expect.objectContaining({ status: 'refresh_failed_retryable' }),
       }),
-    });
+    );
   });
 
   it('continues refreshing other bindings when one binding refresh fails', async () => {

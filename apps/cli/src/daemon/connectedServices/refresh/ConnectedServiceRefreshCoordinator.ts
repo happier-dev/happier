@@ -349,7 +349,7 @@ export function resolveConnectedServiceAuthGroupCandidatePreparation(input: Read
 
 export type ConnectedServiceRuntimeAuthCredentialRefreshResult =
   ConnectedServiceCredentialRefreshResult & Readonly<{
-    runtimeAuthDisposition?: 'superseded_by_current_group';
+    runtimeAuthDisposition?: 'superseded_by_current_group' | 'target_not_registered';
   }>;
 
 export type ConnectedServiceCredentialHealthNotificationStatus =
@@ -1687,10 +1687,7 @@ export class ConnectedServiceRefreshCoordinator {
       };
     }
     if (!wasRuntimeAuthSessionRematerialized({ result: rematerialization, sessionId: input.sessionId ?? null })) {
-      return await this.finalizeRefreshResult(binding, this.buildMissingRuntimeAuthTargetRefreshResult({
-        binding,
-        sourceResult: result,
-      }));
+      return { ...result, runtimeAuthDisposition: 'target_not_registered' };
     }
 
     return result;
@@ -3796,30 +3793,6 @@ export class ConnectedServiceRefreshCoordinator {
         category: classification.category,
         providerStatus: classification.providerStatus,
         providerErrorCode: classification.providerErrorCode ?? 'materialization_failed',
-        expiresAt: input.sourceResult.diagnostic.expiresAt ?? input.sourceResult.credential?.expiresAt ?? null,
-        now: this.params.now(),
-        refreshWindowMs: this.params.refreshWindowMs,
-      }),
-    };
-  }
-
-  private buildMissingRuntimeAuthTargetRefreshResult(input: Readonly<{
-    binding: BoundProfile;
-    sourceResult: ConnectedServiceCredentialRefreshResult;
-  }>): ConnectedServiceCredentialRefreshResult {
-    return {
-      status: 'refresh_failed',
-      credential: input.sourceResult.credential,
-      ...(input.binding.serviceId === input.sourceResult.diagnostic.serviceId
-        && input.binding.profileId === input.sourceResult.diagnostic.profileId
-        && input.sourceResult.credentialRevision
-        ? { credentialRevision: input.sourceResult.credentialRevision } : {}),
-      diagnostic: buildRefreshDiagnostic({
-        binding: input.binding,
-        reason: 'runtime_auth_failure',
-        status: 'refresh_failed',
-        category: 'unknown',
-        providerErrorCode: 'runtime_auth_target_not_registered',
         expiresAt: input.sourceResult.diagnostic.expiresAt ?? input.sourceResult.credential?.expiresAt ?? null,
         now: this.params.now(),
         refreshWindowMs: this.params.refreshWindowMs,

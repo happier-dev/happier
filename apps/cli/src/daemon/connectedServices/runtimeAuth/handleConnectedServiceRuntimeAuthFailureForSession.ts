@@ -1321,6 +1321,9 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       },
     }) : null,
     onRefreshed: async (refresh, _scope, refreshedProfileId) => {
+      if (refresh.runtimeAuthDisposition === 'target_not_registered') {
+        return { status: 'session_not_found' as const };
+      }
       await continueAfterRuntimeAuthTargetAdoption({
         tracked,
         sessionId: input.sessionId,

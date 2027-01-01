@@ -4466,6 +4466,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       });
       expect(clientState.requests.findIndex(({ method }) => method === 'account/login/start'))
         .toBeLessThan(clientState.requests.findIndex(({ method }) => method === (resumeId ? 'thread/resume' : 'thread/start')));
+      expect(refreshRequests).toEqual([]);
 
       await expect(clientState.invokeRequestHandler('account/chatgptAuthTokens/refresh', {
         chatgptPlanType: 'plus',
