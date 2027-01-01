@@ -1148,20 +1148,18 @@ function mergeRuntimeAuthRecoveryWakeWrite(input: Readonly<{
   };
 }
 
-/** A usage-limit wait that may end before its reset. A user who turned continuation off keeps the wait. */
-function isParkedUsageLimitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
-  return intent.status === 'waiting' && Boolean(intent.attemptId)
-    && intent.classification.kind === 'usage_limit' && intent.resumePromptMode !== 'off';
+function isWaitingForContinuation(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.status === 'waiting' && Boolean(intent.attemptId) && intent.resumePromptMode !== 'off';
 }
 
-/**
- * A parked wait that another member of the pool can end. Without a deadline the first attempt still
- * runs: it probes and switches the pool itself, so those events must not start it a second time.
- */
-function isParkedPoolIntent(
+function isParkedUsageLimitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
+  return intent.classification.kind === 'usage_limit' && isWaitingForContinuation(intent);
+}
+
+function isScheduledPoolContinuation(
   intent: RuntimeAuthRecoveryIntent,
 ): intent is RuntimeAuthRecoveryIntent & Readonly<{ groupId: string }> {
-  return intent.groupId !== null && intent.nextRetryAtMs !== null && isParkedUsageLimitIntent(intent);
+  return intent.groupId !== null && intent.nextRetryAtMs !== null && isWaitingForContinuation(intent);
 }
 
 function isRuntimeAuthDurableWaitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
@@ -1943,7 +1941,7 @@ export class RuntimeAuthRecoveryScheduler {
         const source = intent.classification;
         const sourceOrganizationId = source.sourceProviderOrganizationId ?? null;
         if (!isParkedUsageLimitIntent(intent) || input.fetchedAtMs <= intent.armedAtMs) return false;
-        if (isParkedPoolIntent(intent) && input.matchesRecoveredPoolMember?.(source)) return true;
+        if (isScheduledPoolContinuation(intent) && input.matchesRecoveredPoolMember?.(source)) return true;
         if (!input.matchesAllowance(source.providerLimitId ?? null)) return false;
         if (intent.groupId === null) return Boolean(this.deps.continueAfterUsageLimitReset && input.matchesProfile?.(source));
         return input.providerAccountId !== null && source.sourceProviderAccountId === input.providerAccountId
@@ -1959,7 +1957,7 @@ export class RuntimeAuthRecoveryScheduler {
   listParkedUsageLimitPools(): ReadonlyArray<Readonly<{ serviceId: string; groupId: string }>> {
     const pools = new Map<string, Readonly<{ serviceId: string; groupId: string }>>();
     for (const intent of this.scheduler.list()) {
-      if (!isParkedPoolIntent(intent)) continue;
+      if (!isScheduledPoolContinuation(intent) || intent.classification.kind !== 'usage_limit') continue;
       const pool = { serviceId: intent.serviceId, groupId: intent.groupId };
       pools.set(JSON.stringify([pool.serviceId, pool.groupId]), pool);
     }
@@ -1976,9 +1974,16 @@ export class RuntimeAuthRecoveryScheduler {
   }>): Promise<void> {
     await this.scheduler.wakeMatching({
       reason: 'pool_switched',
-      matches: (intent, sessionId) => sessionId === input.sessionId && isParkedPoolIntent(intent)
-        && intent.serviceId === input.target.serviceId && intent.groupId === input.target.groupId
-        && intent.profileId !== input.target.profileId,
+      matches: (intent, sessionId) => {
+        if (sessionId !== input.sessionId || !isScheduledPoolContinuation(intent)
+          || intent.serviceId !== input.target.serviceId || intent.groupId !== input.target.groupId
+          || intent.profileId === input.target.profileId) return false;
+        if (intent.classification.kind === 'usage_limit') return true;
+        // An applied account can end a pool wait, while ordinary provider backoff still belongs to the provider.
+        if (intent.classification.kind !== 'capacity' || intent.lastError !== 'no_eligible_member') return false;
+        const retryAfterMs = resolveClassifiedFailureRetryAfterMs({ classification: intent.classification, nowMs: intent.armedAtMs });
+        return retryAfterMs === undefined || intent.armedAtMs + retryAfterMs <= this.deps.nowMs();
+      },
       isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
     });
   }
