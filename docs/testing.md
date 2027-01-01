@@ -46,7 +46,8 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 - It takes your open edits along, prints the output here and cleans up after itself. Jobs wait for any eligible worker. Use `--target=<name>` only when the job needs that particular computer. Use `--required-tools=docker` or `--arch=x64` / `--arch=arm64` when only the capability matters.
 - `OUT OF MEMORY` (exit code 137) means the run reached its memory limit; it says nothing about your test.
   The usual memory ceiling for a small run is 8 GB. A large run has a ceiling of 20 GB on a worker and 16 GB here. These are limits on actual use. Starting a run does not allocate that much memory.
-- For builds, browsers, containers, whole groups, and once before landing a database, encryption, access or payment change.
+- For builds, browsers, containers, and the whole group once before landing a database, encryption, access or payment change.
+- Repeating a red test part of GitHub: only its red files, by name, several in one run where they belong together. A whole part only when the fault shows only there, such as one test disturbing another. Whole parts are GitHub's job.
 - A patch on a commit, without your open edits and without a worktree of its own:
   `apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- pnpm --dir apps/cli exec vitest run src/a.test.ts`.
   Repeat `--patch` for several. `--base` alone shows whether a failure was there before.
