@@ -124,18 +124,24 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
         handlePreventedRemove,
     );
 
+    const continuedRef = React.useRef<typeof pendingContinuation>(null);
     React.useEffect(() => {
-        if (!pendingContinuation) return;
+        // A render while the guard is still released must not dispatch the same action twice.
+        if (!pendingContinuation || continuedRef.current === pendingContinuation) return;
+        continuedRef.current = pendingContinuation;
 
         // This effect must stay after usePreventRemove so React Navigation commits
         // its disabled removal guard before the action it blocked is redispatched.
-        setPendingContinuation(null);
         try {
             onContinue(pendingContinuation.action);
             pendingContinuation.resolve();
         } catch (error) {
             pendingContinuation.reject(error);
         }
+        // Expo Router queues the action and decides in a later render whether the page may go. A guard that is back by
+        // then blocks it while the draft still reads dirty, and the page stays. A transition renders after the queued
+        // action, or together with it, so only a page that stayed is guarded again.
+        React.startTransition(() => setPendingContinuation(null));
     }, [onContinue, pendingContinuation]);
 
     React.useEffect(() => {
