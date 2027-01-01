@@ -6,6 +6,8 @@ import { createVisitorEvents } from '@/dev/testkit/fixtures/visitorEventsFixture
 import { VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 import { t } from '@/text';
 
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/PageHeader';
+
 import { DeploymentEventsView } from './DeploymentEventsView';
 
 afterEach(standardCleanup);
@@ -72,4 +74,15 @@ it('keeps what arrived when something about it could not be read, with one way t
     expect(screen.findByTestId('visitor-events.newsletter_signed_up')).not.toBeNull();
     await screen.pressByTestIdAsync('visitor-events.retry');
     expect(retry).toHaveBeenCalledTimes(1);
+});
+
+it('leaves its name to the bar of a phone', async () => {
+    const { Dimensions } = await import('react-native');
+    const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    try {
+        const setTitle = vi.fn();
+        const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle showsBack={false} publisher={{ setTitle, setBack: () => {} }}><DeploymentEventsView events={createVisitorEvents()} nowMs={VISITOR_VERSIONS_NOW} /></NavigationTitleChromeProvider>);
+        expect(setTitle).toHaveBeenLastCalledWith(t('visitorVersions.events'));
+        expect(screen.findAll((node) => node.props.accessibilityRole === 'header' && screen.getTextContent(node) === t('visitorVersions.events'))).toHaveLength(0);
+    } finally { size.mockRestore(); }
 });

@@ -79,6 +79,14 @@ const {
     routerLocation: { pathname: '/' },
 }));
 
+/** A mounted page's own place that never reads through the chosen Machine. */
+const machineUnread = vi.hoisted(() => {
+    let value = false;
+    const listeners = new Set<() => void>();
+    return { read: () => value, subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        set: (next: boolean) => { value = next; for (const listener of listeners) listener(); } };
+});
+
 const targetedContributionsReadMock = vi.hoisted(() => vi.fn<(machineId: string,
     options: Readonly<{ pluginId: string; serverId?: string | null }>) => Promise<unknown>>());
 const preparationRpc = vi.hoisted(() => ({ answer: null as null | ((method: string, payload: unknown, machineId: string) => Promise<unknown>) }));
@@ -351,9 +359,11 @@ vi.mock('@/components/plugins/reactNative/PluginReactNativeSurface', async () =>
     const ReactModule = await import('react');
     const { PluginSurfaceInteractionBoundary } = await import('@/components/plugins/shared/PluginSurfaceInteractionBoundary');
     const { PluginUiSurfaceNoticeContext } = await import('@happier-dev/plugin-ui/advanced');
+    const { usePluginPageMachineUnread } = await import('@/components/plugins/pages/pluginPageNavigationContext');
     return {
         PluginReactNativeSurface: (props: any) => {
             const instance = ReactModule.useRef({});
+            usePluginPageMachineUnread(ReactModule.useSyncExternalStore(machineUnread.subscribe, machineUnread.read, machineUnread.read));
             // Compose the real route controls in this fixture's single root,
             // so its picker shares the addressed page's presentation lifetime.
             const renderHeader = stackOptions.at(-1)?.headerRight as (() => React.ReactNode) | undefined;
@@ -1470,8 +1480,18 @@ describe('plugin app page host route (EU-5b)', () => {
 
             await go('entries');
             expect(chips()).toBeGreaterThan(0);
+
+            // A place whose data never comes through the Machine has no chip either, until somebody has to act on it.
+            await act(async () => { machineUnread.set(true); });
+            expect(chips()).toBe(0);
+            await show({ ...machine, active: false, activeAt: 0 });
+            await vi.waitFor(() => expect(chips()).toBeGreaterThan(0));
+            await show(machine);
+            await act(async () => { machineUnread.set(false); });
+            await vi.waitFor(() => expect(chips()).toBeGreaterThan(0));
             expect(new Set(reactNativeSurfaceInstanceRefs).size).toBe(surfaces);
         } finally {
+            machineUnread.set(false);
             window.mockRestore();
         }
     });

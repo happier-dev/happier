@@ -6,7 +6,6 @@ import Svg, { Circle } from 'react-native-svg';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Slider } from '@/components/ui/forms/Slider';
 import { Icon } from '@/components/ui/icons/Icon';
-import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -14,6 +13,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { SentenceLine, SentenceMenu } from './SentenceMenu';
+import { countWord, sentenceStart } from './versionWords';
 import { LONG_TEST_WEEKS, smallestSteps, type TestDates, type TestEstimate, type TestPlan, type TestTraffic } from './testPlan';
 
 const DAY_MS = 86_400_000;
@@ -21,6 +21,8 @@ const DOT_PX = 13;
 const WEEK_CHOICES = [1, 2, 3, 4, 6, 8, 12];
 
 export const weeksWords = (weeks: number) => formatWithCachedNumberFormatter(weeks, undefined, { style: 'unit', unit: 'week', unitDisplay: 'long' });
+/** As prose writes it: four weeks. */
+export const weeksInWords = (weeks: number) => weeks === 2 ? t('visitorVersions.twoWeeks') : weeksWords(weeks).replace(String(weeks), countWord(weeks));
 export const daysWords = (days: number) => formatWithCachedNumberFormatter(days, undefined, { style: 'unit', unit: 'day', unitDisplay: 'long' });
 const dayWords = (atMs: number, nowMs: number) => formatWithCachedDateTimeFormatter(atMs, undefined, { day: 'numeric', month: 'long',
     ...(new Date(atMs).getFullYear() === new Date(nowMs).getFullYear() ? {} : { year: 'numeric' }) });
@@ -84,7 +86,7 @@ export const TestLength = React.memo(function TestLength({ plan, traffic, estima
     const steps = known ? smallestSteps(known.goalRate!) : [];
     const step = steps.reduce((best, value, index) => Math.abs(value - plan.smallest) < Math.abs(steps[best]! - plan.smallest) ? index : best, 0);
     const title = weeks === null ? traffic === 'loading' ? t('visitorVersions.lengthReading') : t('visitorVersions.lengthUnknown')
-        : long ? t('visitorVersions.lengthLong', { time: weeksWords(weeks) }) : weeksWords(weeks);
+        : long ? t('visitorVersions.lengthLong', { time: weeksWords(weeks) }) : sentenceStart(weeksInWords(weeks));
     const startItems = [{ id: 'now', title: t('visitorVersions.startsNow') }, ...Array.from({ length: 14 }, (_, index) => {
         const day = new Date(nowMs);
         day.setHours(0, 0, 0, 0);
@@ -104,7 +106,7 @@ export const TestLength = React.memo(function TestLength({ plan, traffic, estima
                         <Text variant="body" style={styles.quiet}>{dates ? t('visitorVersions.lengthDates', { last: dayWords(dates.newVisitorsUntilMs, nowMs), result: dayWords(dates.resultOnMs, nowMs) })
                             : traffic === 'loading' ? '' : t('visitorVersions.lengthPick')}</Text>
                     </View>
-                    <DisclosureCaret expanded={open} density="compact" />
+                    <Icon name={open ? 'caret-up' : 'caret-down'} size={12} color={theme.colors.text.secondary} />
                 </Pressable>
             )}>
                 <View style={styles.body}>
@@ -134,9 +136,9 @@ export const TestLength = React.memo(function TestLength({ plan, traffic, estima
                         <Text variant="body" style={styles.quiet}>{t('visitorVersions.smallerTakesMore', { people: formatWithCachedNumberFormatter(known.visitorsPerWeek) })}</Text>
                     </> : null}
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.startAndRun', { start: marks.start!, time: marks.time! })} slots={{
-                        start: <SentenceMenu size="body" testID="visitor-start.when" label={t('visitorVersions.start')} value={startItems.find((item) => item.id === startId)?.title ?? t('visitorVersions.startsNow')} items={startItems} selectedId={startId}
+                        start: <SentenceMenu raised size="body" testID="visitor-start.when" label={t('visitorVersions.start')} value={startItems.find((item) => item.id === startId)?.title ?? t('visitorVersions.startsNow')} items={startItems} selectedId={startId}
                             onSelect={(id) => onChange({ ...plan, startsAtMs: id === 'now' ? null : Number(id) })} />,
-                        time: <SentenceMenu size="body" testID="visitor-start.weeks" label={t('visitorVersions.howLong')} value={weekItems.find((item) => item.id === weekId)?.title ?? weeksWords(plan.weeks ?? 1)} items={weekItems} selectedId={weekId}
+                        time: <SentenceMenu raised size="body" testID="visitor-start.weeks" label={t('visitorVersions.howLong')} value={weekItems.find((item) => item.id === weekId)?.title ?? weeksWords(plan.weeks ?? 1)} items={weekItems} selectedId={weekId}
                             onSelect={(id) => onChange({ ...plan, weeks: id === 'needed' ? null : Number(id) })} />,
                     }} />
                 </View>

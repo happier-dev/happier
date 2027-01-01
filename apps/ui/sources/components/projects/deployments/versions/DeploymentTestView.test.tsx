@@ -47,6 +47,7 @@ const { openTestStart } = await import('./openTestStart');
 const { openChangeShares } = await import('./openChangeShares');
 const { planTestAnew } = await import('./testAnew');
 const { TestStartPlan } = await import('./TestStartPlan');
+const { TestAudience } = await import('./TestAudience');
 const { versionPaneTitle } = await import('./TestVersionPane');
 const { VersionPicture } = await import('./VersionPicture');
 const { StyleSheet } = await import('react-native');
@@ -566,6 +567,29 @@ describe('a test with visitors', () => {
         const first = await open(createVisitorVersion(), true);
         for (const words of [t('visitorVersions.nobody'), t('visitorVersions.ofHundred', { count: 25 }), t('visitorVersions.moreThanNow', { count: 25 })]) expect(first).toContain(words);
         await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('asks inside the goal chooser how the goal counts, and the sentence says it', async () => {
+        const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
+        await act(async () => { void openTestStart({ change, version: { ...four, test: null }, actions: { start: async () => ({ status: 'done' }) }, counted: true, numbers: createVisitorStartNumbers() }); });
+        const sentence = (key: 'goalSentence' | 'goalSentenceOften') => t(`visitorVersions.${key}`, { thing: t('visitorVersions.theVersion'), goal: 'Sign-ups', time: t('visitorVersions.withinDays', { words: 'seven', days: '7' }) }).replaceAll(' ', '');
+        const said = () => sheet.getTextContent().replaceAll(' ', '');
+        expect(said()).toContain(sentence('goalSentence'));
+        await offers(sheet, 'visitor-start.goal', 'visitor-start.count:segments');
+        const often = sheet.findByTestId('visitor-start.count:segments')!.findAll((node) => node.props.accessibilityLabel === t('visitorVersions.countOften') && typeof node.props.onPress === 'function')[0]!;
+        await act(async () => { often.props.onPress(); });
+        // The open menu stands behind its word here, so only the words before it are read.
+        expect(said()).toContain(sentence('goalSentenceOften').split('Sign-ups')[0] + 'Sign-ups');
+        // The setting changes in place; the goals stay there to choose from.
+        expect(sheet.findByTestId('visitor-start.count:segments')).not.toBeNull();
+        await act(async () => { modal.spies.hideAll(); });
+    });
+
+    it('says that everybody else stays on the original only where the shares do not show it', async () => {
+        const audience = (participation: number) => renderScreen(<TestAudience version={{ ...createVisitorVersion(), off: true }} ruleId={null} continuedShareRuleId={undefined} newShare={50} participation={participation} groupWords={null} others={[]} />);
+        expect((await audience(100)).getTextContent()).not.toContain(t('visitorVersions.startOffRest'));
+        standardCleanup();
+        expect((await audience(10)).getTextContent()).toContain(t('visitorVersions.startOffRest'));
     });
 
     it('says beside Start that a length has to be chosen where nothing tells how long it takes, and leads to it', async () => {

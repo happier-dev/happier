@@ -65,7 +65,7 @@ export const VersionsEmpty = React.memo(function VersionsEmpty({ kind, visible, 
     );
     return (
         <ItemList testID={`visitor-${kind}.empty`} pageColumn="wide">
-            <PageHeader title={t(tests ? 'visitorVersions.tests' : 'visitorVersions.flags')} alwaysShowTitle {...(tests || phone ? {} : { description: t('visitorVersions.flagsPurpose') })} />
+            <PageHeader title={t(tests ? 'visitorVersions.tests' : 'visitorVersions.flags')} alwaysShowTitle={!phone} {...(tests || phone ? {} : { description: t('visitorVersions.flagsPurpose') })} />
             <View style={[styles.around, phone ? styles.aroundPhone : null]}>
                 <View style={styles.column}>
                     {tests ? picture : null}

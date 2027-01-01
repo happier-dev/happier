@@ -8,6 +8,7 @@ import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
 import { VersionBadge } from './VersionBadge';
@@ -16,11 +17,16 @@ import { useTakenVersionPicture } from './useDeploymentVersionPicture';
 import { hasPicturePlace, type VersionPictureBinding } from './versionPictureBinding';
 import { versionLetter } from './versionWords';
 
+/** The handle takes hold a little beyond the gap it stands in. */
 const HANDLE_PX = 16;
+const GAP_PX = 12;
+const GAP_PHONE_PX = 10;
 const BOARD_HEIGHT_PX = 118;
+const BOARD_HEIGHT_PHONE_PX = 132;
 const DRAG_STEP = 5;
 /** Keeps the share readable on any page. */
 const SHADE = ['rgba(20, 14, 8, 0)', 'rgba(20, 14, 8, 0.72)'] as const;
+const FILL = { flex: 1 } as const;
 /** Badge and share beside each other; below it they stand under each other, in every part alike. */
 const CAPTION_ROW_PX = 104;
 /** What badge and share take at the lower edge, with a gap above them: beside each other, and under each other. */
@@ -92,13 +98,16 @@ const SharePercent = React.memo(function SharePercent({ testID, share, label, di
 });
 
 /** One version's part of the board. Badge and share turn light once a picture lies under them. */
-function BoardVersion({ choice, index, share, narrow, disabled, onChange }: Readonly<{ choice: DeploymentVersionChoiceView & VersionPictureBinding; index: number; share: number; narrow: boolean; disabled?: boolean; onChange: (share: number) => void }>) {
+function BoardVersion({ choice, index, share, heightPx, narrow, disabled, onChange }: Readonly<{ choice: DeploymentVersionChoiceView & VersionPictureBinding; index: number; share: number; heightPx: number; narrow: boolean; disabled?: boolean; onChange: (share: number) => void }>) {
     const { picture } = useTakenVersionPicture(choice);
     const pictured = choice.picture !== null || picture !== null;
     return (
         <View testID={`visitor-start.share.${choice.id}`} style={[styles.part, { flexGrow: share }]}>
-            <View style={styles.clip}><View style={[styles.fit, hasPicturePlace(choice) ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} footPx={narrow ? CAPTION_FOOT_NARROW_PX : CAPTION_FOOT_PX} /></View><View pointerEvents="none" style={styles.edge} /></View>
-            {pictured ? <LinearGradient pointerEvents="none" colors={SHADE} style={styles.shade} /> : null}
+            <View style={[styles.clip, { height: heightPx }]}><View style={[styles.fit, hasPicturePlace(choice) ? styles.wide : null]}><VersionPicture version={choice} heightPx={heightPx} footPx={narrow ? CAPTION_FOOT_NARROW_PX : CAPTION_FOOT_PX} /></View>
+                {/* The gradient is no component of ours: it takes only a plain style. */}
+                {pictured ? <View pointerEvents="none" style={styles.shade}><LinearGradient colors={SHADE} style={FILL} /></View> : null}
+                <View pointerEvents="none" style={styles.edge} />
+            </View>
             <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
                 <VersionBadge original={choice.original} index={index} onPicture={pictured} />
                 <SharePercent onPicture={pictured} testID={`visitor-start.percent.${choice.id}`} share={share} label={shortName(choice, index)} disabled={disabled} onChange={onChange} />
@@ -118,7 +127,9 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
 }>) {
     const letterAt = (choice: DeploymentVersionChoiceView, index: number) => indexOf?.(choice) ?? index;
     const [width, setWidth] = React.useState(0);
-    const usable = Math.max(1, width - HANDLE_PX * (choices.length - 1));
+    const phone = useDeviceType() === 'phone';
+    const gapPx = phone ? GAP_PHONE_PX : GAP_PX, heightPx = phone ? BOARD_HEIGHT_PHONE_PX : BOARD_HEIGHT_PX;
+    const usable = Math.max(1, width - gapPx * (choices.length - 1));
     const sharesRef = React.useRef(shares);
     sharesRef.current = shares;
     const drag = React.useRef<{ x: number; left: number } | null>(null);
@@ -130,7 +141,7 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
                 const commit = (left: number) => onChange(moveShareBorder(sharesRef.current, index, left));
                 return (
                     <React.Fragment key={choice.id}>
-                        <BoardVersion choice={choice} index={letterAt(choice, index)} share={share} narrow={usable * Math.min(...shares) / 100 < CAPTION_ROW_PX} disabled={disabled}
+                        <BoardVersion choice={choice} index={letterAt(choice, index)} share={share} heightPx={heightPx} narrow={usable * Math.min(...shares) / 100 < CAPTION_ROW_PX} disabled={disabled}
                             onChange={(value) => onChange(setShare(sharesRef.current, index, value))} />
                         {next ? (
                             <View testID={`visitor-start.border.${index}`} accessible accessibilityRole="adjustable"
@@ -150,7 +161,7 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
                                     commit(Math.round(left / DRAG_STEP) * DRAG_STEP);
                                 }}
                                 onResponderRelease={() => { drag.current = null; }}
-                                style={styles.handle}>
+                                style={[styles.handle, { height: heightPx, marginHorizontal: (gapPx - HANDLE_PX) / 2 }]}>
                                 <View pointerEvents="none" style={styles.grip} />
                             </View>
                         ) : null}
@@ -164,17 +175,17 @@ export const ShareBoard = React.memo(function ShareBoard({ choices, shares, onCh
 const styles = StyleSheet.create((theme) => ({
     board: { flexDirection: 'row', alignItems: 'stretch' },
     part: { flexBasis: 0, minWidth: 0 },
-    clip: { width: '100%',  height: BOARD_HEIGHT_PX, borderRadius: theme.borderRadius.lg, overflow: 'hidden', alignItems: 'center', backgroundColor: theme.colors.edge.cardFill },
+    clip: { width: '100%', borderRadius: theme.borderRadius.lg, overflow: 'hidden', alignItems: 'flex-start', backgroundColor: theme.colors.edge.cardFill },
     edge: { ...StyleSheet.absoluteFill, borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.border.default },
     fit: { width: '100%' },
     /** A picture keeps its size and is cut; words fit their part. */
     wide: { minWidth: 172 },
-    shade: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 72, borderBottomLeftRadius: theme.borderRadius.lg, borderBottomRightRadius: theme.borderRadius.lg },
+    shade: { position: 'absolute', left: 0, right: 0, top: '30%', bottom: 0 },
     caption: { position: 'absolute', left: theme.space.s8, right: 0, bottom: theme.space.s6, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     percentOnPicture: { color: '#FFFFFF' },
-    captionNarrow: { left: theme.space.s4, flexDirection: 'column', alignItems: 'flex-start', gap: theme.space.s4 },
+    captionNarrow: { left: theme.space.s6, flexDirection: 'column', alignItems: 'flex-start', gap: theme.space.s4 },
     typed: { ...Typography.variant('heading', 'semiBold'), width: 56, height: 30, paddingVertical: 0, paddingHorizontal: theme.space.s6, borderRadius: theme.borderRadius.sm, borderWidth: 1, borderColor: theme.colors.border.strong, backgroundColor: theme.colors.surface.base, color: theme.colors.text.primary },
     percent: { color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
-    handle: { width: HANDLE_PX, height: BOARD_HEIGHT_PX, alignItems: 'center', justifyContent: 'center', ...Platform.select({ web: { cursor: 'ew-resize', touchAction: 'none' } as object, default: {} }) },
-    grip: { width: 4, height: 48, borderRadius: 2, backgroundColor: theme.colors.text.tertiary },
+    handle: { width: HANDLE_PX, zIndex: 1, alignItems: 'center', justifyContent: 'center', ...Platform.select({ web: { cursor: 'ew-resize', touchAction: 'none' } as object, default: {} }) },
+    grip: { width: 4, height: 48, borderRadius: 2, backgroundColor: theme.colors.text.secondary },
 }));

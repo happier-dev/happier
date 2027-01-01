@@ -1,4 +1,4 @@
-import { createContext } from 'react';
+import { createContext, useContext, useLayoutEffect } from 'react';
 import type { PluginUiPageNavigationProjectionV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
@@ -15,3 +15,18 @@ export const PluginCompanionOpenedFromContext = createContext<PluginCompanionOpe
  */
 export type PluginPageCanvasChrome = Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back' | 'headerEndInsetPx'>;
 export const PluginPageCanvasChromeContext = createContext<PluginPageCanvasChrome | null>(null);
+
+export const PluginPageMachineUnreadContext = createContext<((unread: boolean) => void) | null>(null);
+
+/**
+ * A place in a page whose data never comes through the page's chosen Machine (the Home answers, or the record names its
+ * own Machine): its chip then stands in the header only while a person has to act on it.
+ */
+export function usePluginPageMachineUnread(unread: boolean): void {
+    const publish = useContext(PluginPageMachineUnreadContext);
+    useLayoutEffect(() => {
+        if (!publish || !unread) return;
+        publish(true);
+        return () => publish(false);
+    }, [publish, unread]);
+}

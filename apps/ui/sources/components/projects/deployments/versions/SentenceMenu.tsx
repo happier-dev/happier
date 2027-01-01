@@ -5,10 +5,13 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 export type SentenceSize = 'heading' | 'lead' | 'body';
-const SIZES = { heading: { variant: 'title', emphasis: 'regular' }, lead: { variant: 'body', emphasis: 'regular' }, body: { variant: 'body', emphasis: 'regular' } } as const;
-const TYPE = { heading: { fontSize: 20, lineHeight: 28 }, lead: { fontSize: 15, lineHeight: 22 }, body: null } as const;
+const SIZES = { heading: { variant: 'title', emphasis: 'medium' }, lead: { variant: 'body', emphasis: 'regular' }, body: { variant: 'body', emphasis: 'regular' } } as const;
+const TYPE = { heading: { fontSize: 19, lineHeight: 28 }, lead: { fontSize: 15, lineHeight: 22 }, body: null } as const;
+const HEADING_PHONE = { ...TYPE.heading, fontSize: 18 };
+const useSentenceType = (size: SentenceSize) => { const phone = useDeviceType() === 'phone'; return phone && size === 'heading' ? HEADING_PHONE : TYPE[size]; };
 
 /** A word of a sentence that opens its other choices. */
 export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, value, items, selectedId, onSelect, search, searchPlaceholder, size = 'heading', raised = false }: Readonly<{
@@ -27,13 +30,14 @@ export const SentenceMenu = React.memo(function SentenceMenu({ testID, label, va
 }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
+    const type = useSentenceType(size);
     return (
         <DropdownMenu testID={testID} open={open} onOpenChange={setOpen} matchTriggerWidth={false} items={items} selectedId={selectedId} search={search} searchPlaceholder={searchPlaceholder}
-            onSelect={(id) => { setOpen(false); onSelect(id); }}
+            onSelect={onSelect}
             trigger={({ toggle }) => (
                 <Pressable testID={testID} accessibilityRole="button" aria-expanded={open} accessibilityLabel={`${label}: ${value}`} onPress={toggle}
                     style={({ hovered }: { pressed: boolean; hovered?: boolean }) => [styles.word, size === 'heading' ? null : styles.wordBody, raised ? styles.wordRaised : null, hovered || open ? styles.wordOpen : null]}>
-                    <Text {...SIZES[size]} emphasis="semiBold" style={[styles.value, TYPE[size]]} numberOfLines={1}>{value}</Text>
+                    <Text {...SIZES[size]} emphasis="semiBold" style={[styles.value, type]} numberOfLines={1}>{value}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </Pressable>
             )} />
@@ -48,13 +52,13 @@ function closingMark(part: string | undefined): string {
 /** A translated sentence whose `{slots}` are controls: the words around them wrap like prose. */
 export function SentenceLine({ text, slots, size = 'heading', quiet = false }: Readonly<{ text: (marks: Record<string, string>) => string; slots: Readonly<Record<string, React.ReactNode>>; size?: SentenceSize; /** The words only lead to the choice. */ quiet?: boolean }>) {
     const { theme } = useUnistyles();
-    const prose = [styles.prose, TYPE[size], quiet ? { color: theme.colors.text.secondary } : null];
+    const prose = [styles.prose, useSentenceType(size), quiet ? { color: theme.colors.text.secondary } : null];
     const names = Object.keys(slots);
     const marks = Object.fromEntries(names.map((name, index) => [name, String.fromCharCode(index + 1)]));
     const parts = text(marks).split(/([\u0001-\u0008])/u);
     const slotName = (part: string) => part.length === 1 && part.charCodeAt(0) <= names.length ? names[part.charCodeAt(0) - 1] : undefined;
     return (
-        <View style={styles.line}>
+        <View style={[styles.line, size === 'body' ? styles.lineBody : null]}>
             {parts.flatMap((part, index) => {
                 const name = slotName(part);
                 if (name) {
@@ -69,9 +73,10 @@ export function SentenceLine({ text, slots, size = 'heading', quiet = false }: R
 
 const styles = StyleSheet.create((theme) => ({
     line: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s6, rowGap: theme.space.s6 },
-    slot: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 },
+    lineBody: { columnGap: theme.space.s4 },
+    slot: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center' },
     prose: { color: theme.colors.text.primary },
-    word: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 34, paddingHorizontal: theme.space.s10, borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset, maxWidth: '100%' },
+    word: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, height: 32, paddingHorizontal: theme.space.s8, borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset, maxWidth: '100%' },
     wordBody: { height: 28, paddingHorizontal: theme.space.s8 },
     wordRaised: { backgroundColor: theme.colors.surface.base },
     wordOpen: { backgroundColor: theme.colors.surface.selected },

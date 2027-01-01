@@ -65,6 +65,7 @@ vi.mock('./useDeploymentReads', async (importOriginal) => ({
 }));
 
 const { DeploymentInsights } = await import('./DeploymentInsights');
+const { PluginPageMachineUnreadContext } = await import('@/components/plugins/pages/pluginPageNavigationContext');
 const { buildProductEventsSnippet } = await import('./productAnalytics/ProductEventsSnippet');
 
 const lifetime = {
@@ -242,4 +243,14 @@ describe('DeploymentInsights empty states and auto-selection', () => {
       await screen.unmount();
     }
   });
+});
+
+it.each([['tests', true], ['flags', true], ['events', true], ['product', false], ['errors', false]] as const)('tells its page whether %s read through the chosen Machine', async (lens, unread) => {
+  const publish = vi.fn();
+  const screen = await renderScreen(<PluginPageMachineUnreadContext.Provider value={publish}>
+    <DeploymentInsights lifetime={null} placement="page" subPath={`environment/source/env-1/${lens}`} columnVisible open={vi.fn()} />
+  </PluginPageMachineUnreadContext.Provider>);
+  expect(publish.mock.calls).toEqual(unread ? [[true]] : []);
+  await screen.unmount();
+  expect(publish.mock.lastCall).toEqual(unread ? [false] : undefined);
 });

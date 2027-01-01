@@ -79,6 +79,7 @@ export async function captureFinitePagePicture(
         await transport.dispatchPageCommand({ ...page, ...scope, method: 'Page.enable' });
         await transport.dispatchPageCommand({ ...page, ...scope, method: 'Page.setLifecycleEventsEnabled', params: { enabled: true } });
         await transport.dispatchPageCommand({ ...page, ...scope, method: 'Network.enable' });
+        await transport.dispatchPageCommand({ ...page, ...scope, method: 'Emulation.setScrollbarsHidden', params: { hidden: true } });
         const evaluate = async (expression: string, awaitPromise = false) => evaluationValue(await transport.dispatchPageCommand({
             ...page, ...scope, method: 'Runtime.evaluate', params: { expression, awaitPromise, returnByValue: true },
         }));

@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
@@ -48,12 +49,15 @@ export function DeploymentEventsPage({ lifetime, demand, projectSourceId, enviro
             title={t(loading ? 'common.loading' : older ? 'visitorVersions.eventsOlder' : 'visitorVersions.notRead')} reason={older ? t('visitorVersions.eventsOlderBody') : undefined} diagnosticCode={read.code ?? undefined}
             action={read.failure?.retryable ? { label: t('common.retry'), onPress: read.retry } : undefined} />;
     }
-    return <DeploymentEventsView events={items} nowMs={nowMs} pictures={pictures} incomplete={read.status === 'unavailable'} onRetry={read.failure?.retryable ? read.retry : undefined}
+    return <>
+        <RouteBarTitle title={t('visitorVersions.events')} subtitle={environment?.content?.name} />
+        <DeploymentEventsView events={items} nowMs={nowMs} pictures={pictures} incomplete={read.status === 'unavailable'} onRetry={read.failure?.retryable ? read.retry : undefined}
         onOpenUse={(use, fromEvent) => {
             if (use.kind === 'check') router.pushRetainingCurrent(use.href);
             else open(use.kind === 'test' ? deploymentInsightsPath(address, 'tests', use.id, { fromEvent }) : deploymentInsightsPath(address, 'product', use.id));
         }}
         onOpenTests={() => open(deploymentInsightsPath(address, 'tests'))}
         {...(mayDeploy ? { onPointAgain: event.pointAgain, onMakePartOfCode: event.makePartOfCode, onTellMe: event.tellMe, ...(liveUrl ? { onAdd: () => event.add(liveUrl) } : {}) } : {})}
-        onUseInTest={(name) => open(deploymentInsightsPath(address, 'newTest', name))} />;
+        onUseInTest={(name) => open(deploymentInsightsPath(address, 'newTest', name))} />
+    </>;
 }

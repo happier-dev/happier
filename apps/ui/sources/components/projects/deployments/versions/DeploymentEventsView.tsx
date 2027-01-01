@@ -44,7 +44,7 @@ export const DeploymentEventsView = React.memo(function DeploymentEventsView({ e
     const add = onAdd ? { title: t('visitorVersions.addEvent'), icon: 'plus' as const, testID: 'visitor-events.add', onPress: onAdd } : undefined;
     return (
         <ItemList testID="visitor-events" pageColumn="wide">
-            <PageHeader title={t('visitorVersions.events')} alwaysShowTitle description={t('visitorVersions.eventsPurpose')} actionsPlacement="page" actionsLayout={phone ? 'hang' : 'wrap'} primaryAction={events.length > 0 ? add : undefined} />
+            <PageHeader title={t('visitorVersions.events')} description={t('visitorVersions.eventsPurpose')} {...(phone ? {} : { alwaysShowTitle: true, actionsPlacement: 'page' as const })} primaryAction={events.length > 0 ? add : undefined} />
             <ItemGroup surface="none" header="none"><BareSectionContent>
                 {events.length === 0 ? <EmptyState testID="visitor-events.empty" layout="centered" iconName="cursor" title={t('visitorVersions.eventsEmptyTitle')} subtitle={t(onAdd ? 'visitorVersions.eventsEmptyBody' : 'visitorVersions.eventsEmptyCode')}
                     {...(onAdd ? { primaryAction: { label: t('visitorVersions.addEvent'), onPress: onAdd } } : {})} /> : (

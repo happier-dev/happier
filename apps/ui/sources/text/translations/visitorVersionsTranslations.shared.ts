@@ -525,6 +525,11 @@ export type VisitorVersionsCopy = Readonly<{
     theResult: string;
     allNumbers: string;
     goalSentence: string;
+    goalSentenceOften: string;
+    thePage: string;
+    theVersion: string;
+    withinDay: string;
+    withinDays: string;
     goal: string;
     searchEvents: string;
     perWeek: string;
@@ -821,7 +826,9 @@ export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
             chosenTitle: fillTranslation<{ version: string }>(copy.chosenTitle),
             factSeen: fillTranslation<{ who: string }>(copy.factSeen),
             chanceUntil: fillTranslation<{ result: string }>(copy.chanceUntil),
-            goalSentence: fillTranslation<{ goal: string; count: string; time: string }>(copy.goalSentence),
+            goalSentence: fillTranslation<{ thing: string; goal: string; time: string }>(copy.goalSentence),
+            goalSentenceOften: fillTranslation<{ thing: string; goal: string; time: string }>(copy.goalSentenceOften),
+            withinDays: fillTranslation<{ words: string; days: string }>(copy.withinDays),
             perWeek: fillTranslation<{ count: string }>(copy.perWeek),
             onlyWhen: fillTranslation<{ condition: string }>(copy.onlyWhen),
             lengthLong: fillTranslation<{ time: string }>(copy.lengthLong),

@@ -47,7 +47,7 @@ import { buildPluginDetailRoute } from '@/components/settings/plugins/model/plug
 import { usePluginDetailNavigation } from './pluginDetailNavigation';
 import { PluginAccountReleaseSelectionSection } from '@/components/settings/plugins/PluginAccountReleaseSelectionSection';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
-import { PluginPageCanvasChromeContext, PluginPageNavigationContext } from './pluginPageNavigationContext';
+import { PluginPageCanvasChromeContext, PluginPageMachineUnreadContext, PluginPageNavigationContext } from './pluginPageNavigationContext';
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { PluginMachineExecutionChipFitContext, type PluginMachineExecutionCanvasChip } from '@/components/settings/machines/pluginMachineExecutionChipFit';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
@@ -99,8 +99,11 @@ function PluginPageRouteActions(props: Readonly<{
     pagePicker: PluginOriginPagePicker;
     renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
-    /** On a phone an open item has the bar for its own place and buttons; its Machine is chosen one Back away. */
-    itemOpen: boolean;
+    /**
+     * The chip stands only while a person has to act on it: on a phone an open item has the bar for its own place and
+     * buttons, and some places in a page never read through the Machine.
+     */
+    machineOnlyWhenNeeded: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
     const needsMachineExecution = !props.hostedSavedView && !!props.page && isPluginSurfaceMachineBound({
@@ -126,7 +129,7 @@ function PluginPageRouteActions(props: Readonly<{
         })
         : props.headerActions?.actionAuthority;
     return <>
-        {needsMachineExecution && !fixedMachine && execution.canChooseMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact} onlyWhenNeeded={props.itemOpen}
+        {needsMachineExecution && !fixedMachine && execution.canChooseMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact} onlyWhenNeeded={props.machineOnlyWhenNeeded}
             renderAccountReleaseChoice={props.renderAccountReleaseChoice}
             groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null}
         {props.headerActions ? <PluginPageHeaderActions {...props.headerActions}
@@ -517,6 +520,7 @@ export function PluginPageContent(props: Readonly<{
     // An addressed entry is already pushed on a phone, even before its renderer reports a Back step.
     const phoneEntry = props.appChrome === true && phone && props.entryDismissHref != null;
     const pageBackStep = React.useSyncExternalStore(locationOwner.subscribe, locationOwner.hasBackStep, locationOwner.hasBackStep);
+    const [machineUnread, setMachineUnread] = React.useState(false);
     const routeActions = React.useMemo(() => <PluginPageRouteActions
         pluginId={props.pluginId}
         pagePicker={pagePicker}
@@ -526,7 +530,7 @@ export function PluginPageContent(props: Readonly<{
         // A phone keeps the Machine chip compact (its mark), so a name arriving late never widens the head and wraps it
         // (QA-WAVE-1115 H3); the picker it opens names the Machine in full.
         compact={phoneTitleChrome || phone}
-        itemOpen={phone && (pageBackStep || phoneEntry)}
+        machineOnlyWhenNeeded={machineUnread || (phone && (pageBackStep || phoneEntry))}
         surfaceTarget={props.projectContext?.target}
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
@@ -563,6 +567,7 @@ export function PluginPageContent(props: Readonly<{
         phone,
         pageBackStep,
         phoneEntry,
+        machineUnread,
     ]);
     const rootPath = props.routePathFor('', null);
     const mainScreen = useIsAppDestinationRootPath(rootPath) && !pageBackStep && !phoneEntry;
@@ -733,6 +738,7 @@ export function PluginPageContent(props: Readonly<{
                         identityOwner={page.target.kind === 'app' ? 'page' : 'host'}>
                     {canvasPage ? <PluginCanvasPageChrome chipFit={canvasChipFit} routeActions={routeActions}
                         anchorRef={canvasAnchorRef} anchor={canvasAnchor} /> : null}
+                    <PluginPageMachineUnreadContext.Provider value={setMachineUnread}>
                     <PluginPageNavigationContext.Provider value={detailNavigation.projection}>
                     <PluginPageCanvasChromeContext.Provider value={canvasChrome}>
                     {viewPlacement.errorCode ? <PluginSurfaceFallback
@@ -773,6 +779,7 @@ export function PluginPageContent(props: Readonly<{
                     />}
                     </PluginPageCanvasChromeContext.Provider>
                     </PluginPageNavigationContext.Provider>
+                    </PluginPageMachineUnreadContext.Provider>
                     </PluginPageIdentityHeaderProvider>
                     </NavigationLargeTitleProvider>
                     </PluginPageBackStepProvider>

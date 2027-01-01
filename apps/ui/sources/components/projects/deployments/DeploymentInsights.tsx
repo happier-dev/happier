@@ -6,6 +6,7 @@ import type { DeploymentInsightsPresentation } from '@happier-dev/plugin-ui/host
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { usePluginPageMachineUnread } from '@/components/plugins/pages/pluginPageNavigationContext';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
@@ -26,6 +27,7 @@ import { projectDeploymentEnvironmentTabResult, useDeploymentCollection, useDepl
 type EnvironmentLocation = Extract<DeploymentInsightsLocation, { kind: 'environment' }>;
 type InventoryRow = DeploymentEnvironmentReadCollectionV1['items'][number];
 type InsightsScope = Readonly<{ lifetime: ServerAccountScopeLifetime; demand: DeploymentReadDemandV1 }>;
+const VERSION_LENSES: ReadonlySet<EnvironmentLocation['lens']> = new Set(['tests', 'flags', 'events', 'newTest', 'newFlag']);
 const EMPTY_ROWS: readonly InventoryRow[] = Object.freeze([]);
 const environmentKey = (row: InventoryRow) => row.environment.id;
 const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
@@ -260,6 +262,8 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
     const presented = useLayoutPresentationActive();
     const demand = React.useMemo(() => ({ mounted: true, visible: presented, focused: presented }), [presented]);
     const location = React.useMemo(() => readDeploymentInsightsPath(subPath), [subPath]);
+    // Tests, flags and events are read where the Environment keeps them, never through the page's chosen Machine.
+    usePluginPageMachineUnread(placement === 'page' && location.kind === 'environment' && VERSION_LENSES.has(location.lens));
     if (!lifetime) return <SurfaceStateCard kind="unavailable" title={t('projects.deployments.allLoadErrorTitle')} />;
     if (placement === 'page' && location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags')) {
         return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>

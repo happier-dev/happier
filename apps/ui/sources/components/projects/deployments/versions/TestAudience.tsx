@@ -12,6 +12,8 @@ import { rulesBesideTest, shareDuringTest } from './testAudienceShare';
 import { useNarrowPage } from './useNarrowPage';
 import { audienceWords, ruleWords, sentenceStart } from './versionWords';
 
+const NAME_NARROW_PX = 96;
+
 /** For a flag that becomes a test: who sees the new one now, who will, and that the other Environments stay. */
 export const TestAudience = React.memo(function TestAudience({ version, ruleId, continuedShareRuleId, newShare, participation, groupWords, others, compared = false }: Readonly<{
     version: DeploymentVersionView;
@@ -41,18 +43,18 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
     const tested = version.serving.rules.find((rule) => rule.id === ruleId);
     const row = (id: string, name: string, share: number | 'chosen' | null, words: string, beside?: string) => (
         <View key={id} style={[styles.row, id === 'now' ? null : styles.divided]}>
-            <Text variant="body" style={[styles.name, styles.quiet]} numberOfLines={1}>{name}</Text>
+            <Text variant="body" style={[styles.name, narrow ? styles.nameNarrow : null, styles.quiet]} numberOfLines={1}>{name}</Text>
             {share === null ? null : <ShareBar share={share} />}
-            <Text variant="body" style={[styles.words, off && narrow && id === 'now' ? styles.under : null]}>{words}</Text>
-            {beside ? <Text variant="body" emphasis={beside === changes ? 'semiBold' : undefined} style={[beside === changes ? styles.changes : styles.quiet, compared && narrow ? styles.under : null]}>{beside}</Text> : null}
+            <Text variant="body" style={styles.words}>{words}</Text>
+            {beside ? <Text variant="body" emphasis={beside === changes ? 'semiBold' : undefined} style={[beside === changes ? styles.changes : styles.quiet, narrow ? styles.under : null]}>{beside}</Text> : null}
         </View>
     );
     return (
         <View testID="visitor-start.audience" style={styles.root}>
-            {row('now', t('visitorVersions.audienceNow'), chosen && now === 0 ? 'chosen' : now, off ? t('visitorVersions.startOffNow') : audienceWords(version))}
+            {row('now', t('visitorVersions.audienceNow'), off && narrow ? null : chosen && now === 0 ? 'chosen' : now, off ? t('visitorVersions.startOffNow') : audienceWords(version))}
             {newShare === null ? row('then', t('visitorVersions.audienceThen'), 'chosen', audienceWords(version), t('visitorVersions.sameAsNow'))
                 : groupWords ? row('then', t('visitorVersions.audienceThen'), 'chosen', `${sentenceStart(groupWords)}: ${t('visitorVersions.ofHundred', { count: then ?? newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)
-                : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? t('visitorVersions.startOffRest') : chosenKeep ? t('visitorVersions.chosenKeep') : undefined)
+                : then !== null || !tested ? row('then', t('visitorVersions.audienceThen'), then ?? newShare, t('visitorVersions.ofHundred', { count: then ?? newShare }), compared ? difference : off ? participation < 100 ? t('visitorVersions.startOffRest') : undefined : chosenKeep ? t('visitorVersions.chosenKeep') : undefined)
                 : row('then', t('visitorVersions.audienceThen'), 'chosen', `${ruleWords(tested, version)}: ${t('visitorVersions.ofHundred', { count: newShare })}`, off ? t('visitorVersions.startOffRest') : undefined)}
             {others.map((other) => row(other.environmentId, other.environmentName, null, t('visitorVersions.staysAsIs')))}
         </View>
@@ -60,13 +62,14 @@ export const TestAudience = React.memo(function TestAudience({ version, ruleId, 
 });
 
 const styles = StyleSheet.create((theme) => ({
-    root: { borderRadius: theme.borderRadius.xl, backgroundColor: theme.colors.surface.inset, paddingHorizontal: theme.space.s16 },
-    row: { minHeight: 40, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s14, paddingVertical: theme.space.s8 },
+    root: { borderRadius: theme.borderRadius.xl, backgroundColor: theme.colors.surface.inset, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s4 },
+    row: { minHeight: 32, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s14, paddingVertical: theme.space.s6 },
     divided: { borderTopWidth: 1, borderTopColor: theme.colors.border.divider },
-    name: { width: 110 },
+    name: { width: 134 },
+    nameNarrow: { width: NAME_NARROW_PX },
     words: { flexGrow: 1, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     /** Below the bar it belongs to. */
-    under: { width: '100%', paddingLeft: 110 + theme.space.s14 },
+    under: { width: '100%', paddingLeft: NAME_NARROW_PX + theme.space.s14 },
     quiet: { color: theme.colors.text.secondary },
     changes: { color: theme.colors.text.primary },
 }));

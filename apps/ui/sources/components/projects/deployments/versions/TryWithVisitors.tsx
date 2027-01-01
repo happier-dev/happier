@@ -12,10 +12,10 @@ import { hasNames } from './flagPlaces';
 import { servedChoice } from './servedChange';
 import { TestAudience } from './TestAudience';
 import { rulesBesideTest, shareDuringTest } from './testAudienceShare';
-import { weeksWords } from './TestLength';
+import { weeksInWords } from './TestLength';
 import { TEST_DAY_MS, type TestDates, type TestPlan, type TestStartNumbers } from './testPlan';
 import { VersionPicture } from './VersionPicture';
-import { countWord, ruleWords, sentenceStart, takingPartWords } from './versionWords';
+import { ruleWords, sentenceStart, takingPartWords } from './versionWords';
 
 export const HALF = 50;
 
@@ -42,8 +42,6 @@ const isRaw = ({ title, event }: TestPlan['goal']) => title === event;
 export function tryTitle(plan: TestPlan | null): string {
     return plan && !isRaw(plan.goal) ? t('visitorVersions.tryTitle', { goal: plan.goal.title }) : t('visitorVersions.tryTitlePlain');
 }
-
-const timeWords = (weeks: number) => weeks === 2 ? t('visitorVersions.twoWeeks') : weeksWords(weeks).replace(String(weeks), countWord(weeks));
 
 /** From a flag: the two versions, who gets the new one while it runs, and when there is an answer. */
 export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, continuedShareRuleId, participation, groupWords, others, plan, groups, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
@@ -74,7 +72,7 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
     const sentence = few ? [t('visitorVersions.tryFew')] : !production ? [t('visitorVersions.tryTestOnly', { environment: environmentName })] : [
         t('visitorVersions.tryKeeps'),
         ...(anyway.length === 0 ? [] : [anyway.every((rule) => rule.kind === 'team') ? t('visitorVersions.tryUsToo') : t('visitorVersions.tryTheyToo', { who: anyway.map((rule) => ruleWords(rule, version)).join(', ') })]),
-        ...(weeks !== null && plan ? [t('visitorVersions.tryAnswer', { time: timeWords(weeks), goal: isRaw(plan.goal) ? `“${plan.goal.title}”` : plan.goal.title })] : []),
+        ...(weeks !== null && plan ? [t('visitorVersions.tryAnswer', { time: weeksInWords(weeks), goal: isRaw(plan.goal) ? `“${plan.goal.title}”` : plan.goal.title })] : []),
     ];
     const side = (choice: DeploymentVersionChoiceView, fallback: string, who: string) => (
         <View key={choice.id} style={styles.side}>
@@ -96,7 +94,7 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
             <TestAudience version={version} ruleId={ruleId} continuedShareRuleId={continuedShareRuleId} newShare={few ? null : share} participation={participation} groupWords={groupWords} others={others} compared />
             {few ? null : <View style={styles.answer}>
                 {words}
-                {production && weeksWithHalf !== null ? <View><TextLinkButton testID="visitor-start.half" size="body" tone="strong" label={t('visitorVersions.tryHalf', { time: timeWords(weeksWithHalf) })} disabled={disabled} onPress={onHalf} /></View> : null}
+                {production && weeksWithHalf !== null ? <View><TextLinkButton testID="visitor-start.half" size="body" tone="strong" label={t('visitorVersions.tryHalf', { time: weeksInWords(weeksWithHalf) })} disabled={disabled} onPress={onHalf} /></View> : null}
             </View>}
         </View>
     );

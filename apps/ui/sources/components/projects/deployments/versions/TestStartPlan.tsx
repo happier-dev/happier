@@ -19,13 +19,15 @@ import { StartLine } from './StartLine';
 import { daysWords, TestLength, weeksWords } from './TestLength';
 import { limitOfEvent, LONG_TEST_WEEKS, type TestDates, type TestEstimate, type TestLimitPlan, type TestPlan, type TestStartNumbers, type TestTraffic } from './testPlan';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
-import { testGroupWords, versionLetter, versionName } from './versionWords';
+import { hasPicturePlace } from './versionPictureBinding';
+import { countWord, testGroupWords, versionLetter, versionName } from './versionWords';
 
 const WITHIN_DAYS = [1, 3, 7, 14, 30];
 const PARTS = [100, 50, 25, 10];
 const HARM_OF_HUNDRED = [0.2, 0.5, 1, 2, 5];
 const HARM_MS = [100, 250, 500, 1000];
 
+const withinWords = (days: number) => days === 1 ? t('visitorVersions.withinDay') : t('visitorVersions.withinDays', { words: countWord(days), days: String(days) });
 const number = (value: number) => formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: 1 });
 const speed = (ms: number) => ms < 1000 ? formatWithCachedNumberFormatter(ms, undefined, { style: 'unit', unit: 'millisecond' }) : formatWithCachedNumberFormatter(ms / 1000, undefined, { style: 'unit', unit: 'second' });
 
@@ -102,19 +104,20 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
     ];
     return (
         <View style={styles.root}>
-            <SentenceLine text={(marks) => t('visitorVersions.goalSentence', { goal: marks.goal!, count: marks.count!, time: marks.time! })} slots={{
+            <SentenceLine text={(marks) => t(plan.goal.count === 'once' ? 'visitorVersions.goalSentence' : 'visitorVersions.goalSentenceOften', {
+                thing: t(choices.some((choice) => choice.value.kind === 'page' || hasPicturePlace(choice)) ? 'visitorVersions.thePage' : 'visitorVersions.theVersion'), goal: marks.goal!, time: marks.time! })} slots={{
                 goal: <SentenceMenu testID="visitor-start.goal" label={t('visitorVersions.goal')} value={plan.goal.title} selectedId={plan.goal.event} search={numbers.events.length > 7} searchPlaceholder={t('visitorVersions.searchEvents')}
-                    items={[...numbers.events.map((candidate) => ({ id: candidate.name, title: candidate.title, subtitle: [candidate.meaning, t('visitorVersions.perWeek', { count: number(candidate.perWeek) })].filter(Boolean).join(' · '), searchText: candidate.name })),
+                    items={[{ id: '#count', testID: 'visitor-start.count', title: t('visitorVersions.countLabel'), segments: { selectedId: `#${plan.goal.count}`, options: [{ id: '#once', label: t('visitorVersions.countOnce') }, { id: '#often', label: t('visitorVersions.countOften') }] } },
+                        ...numbers.events.map((candidate) => ({ id: candidate.name, title: candidate.title, subtitle: [candidate.meaning, t('visitorVersions.perWeek', { count: number(candidate.perWeek) })].filter(Boolean).join(' · '), searchText: candidate.name })),
                         ...(onAddEvent ? [{ id: '+', title: t('visitorVersions.addEvent'), subtitle: t('visitorVersions.addEventBody'), keepWhileSearching: true as const }] : [])]}
                     onSelect={(id) => {
                         if (id === '+') { onAddEvent?.(); return; }
+                        if (id === '#once' || id === '#often') { setGoal({ count: id === '#once' ? 'once' : 'often' }); return; }
                         const next = numbers.events.find((candidate) => candidate.name === id);
                         if (next) onChange({ ...plan, goal: { ...plan.goal, event: next.name, title: next.title, condition: null }, also: plan.also.filter((other) => other.event !== next.name) });
                     }} />,
-                count: <SentenceMenu testID="visitor-start.count" label={t('visitorVersions.countLabel')} value={t(plan.goal.count === 'once' ? 'visitorVersions.countOnce' : 'visitorVersions.countOften')} selectedId={plan.goal.count}
-                    items={[{ id: 'once', title: t('visitorVersions.countOnce') }, { id: 'often', title: t('visitorVersions.countOften') }]} onSelect={(id) => setGoal({ count: id === 'often' ? 'often' : 'once' })} />,
-                time: <SentenceMenu testID="visitor-start.within" label={t('visitorVersions.withinLabel')} value={daysWords(plan.goal.withinDays)} selectedId={String(plan.goal.withinDays)}
-                    items={WITHIN_DAYS.map((days) => ({ id: String(days), title: daysWords(days) }))} onSelect={(id) => setGoal({ withinDays: Number(id) })} />,
+                time: <SentenceMenu testID="visitor-start.within" label={t('visitorVersions.withinLabel')} value={withinWords(plan.goal.withinDays)} selectedId={String(plan.goal.withinDays)}
+                    items={WITHIN_DAYS.map((days) => ({ id: String(days), title: withinWords(days) }))} onSelect={(id) => setGoal({ withinDays: Number(id) })} />,
             }} />
             {conditions.length > 0 ? <SentenceLine size="body" text={(marks) => t('visitorVersions.onlyWhen', { condition: marks.condition! })} slots={{
                 condition: <SentenceMenu size="body" testID="visitor-start.condition" label={t('visitorVersions.goal')} value={plan.goal.condition?.title ?? t('visitorVersions.anyOfThem')} selectedId={conditionId}
@@ -126,7 +129,7 @@ export const TestStartPlan = React.memo(function TestStartPlan({ plan, numbers, 
                 <RoundButton testID="visitor-start.filter.byHand" size="small" display="secondary" title={t('visitorVersions.filterByHand')} disabled={disabled} onPress={filterRecovery.prepareByHand} />
             </VersionEffectLine> : null}
             <View ref={lengthRef} collapsable={false}><TestLength plan={plan} traffic={traffic} estimate={estimate} dates={dates} nowMs={nowMs} open={open === 'length'} onOpenChange={(next) => setOpen(next ? 'length' : null)} onChange={onChange} shorter={shorter} disabled={disabled} /></View>
-            <View>
+            <View style={styles.lines}>
                 <StartLine {...line('who')} title={t('visitorVersions.lineWho')} value={who}>
                     <SentenceLine size="body" text={(marks) => t('visitorVersions.whoSentence', { who: marks.who!, part: marks.part! })} slots={{
                         who: <SentenceMenu size="body" testID="visitor-start.group" label={t('visitorVersions.lineWho')} value={group} selectedId={plan.groupIds?.length === 1 ? plan.groupIds[0] : plan.groupIds?.length ? undefined : ''}
@@ -199,6 +202,7 @@ export function startNote(dates: TestDates | null, needsLength: boolean): Readon
 }
 
 const styles = StyleSheet.create((theme) => ({
-    root: { gap: theme.space.s16 },
+    root: { gap: theme.space.s20 },
+    lines: { marginTop: -theme.space.s8 },
     buttons: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));

@@ -5,6 +5,7 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOpenPageEditor } from '@/components/browser/pageEditor/openPageEditor';
+import { RouteBarTitle } from '@/components/ui/layout/RouteBarTitle';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -142,12 +143,15 @@ function VersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, 
         if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} openName={openName} />;
         // The empty page of flags asks the question of New flag.
         if (lens === 'flags' && mayDeploy && items.length + drafts.length === 0) return <DeploymentNewChangePage lifetime={lifetime} projectSourceId={projectSourceId} environmentId={environmentId} kind="flag" first open={open} />;
-        return lens === 'tests'
+        return <>
+            <RouteBarTitle title={t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags')} subtitle={environment.snapshot.value?.content?.name} />
+            {lens === 'tests'
             ? <DeploymentTestsView entries={entries} readingSource={{ lifetime, address: readingAddress, demand }} nowMs={nowMs} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined} onChangePage={changePage} onTakeOut={(key) => removeFlags([key])} removable={removable} />
             : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey} onNew={mayDeploy ? create : undefined}
                 onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
                 onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)}
-                {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />;
+                {...(here ? { onSetUpGroups: () => void openAppServerKey(lifetime, { id: environmentId, name: here.environmentName }) } : {})} />}
+        </>;
     }
     const askable = closed?.askable?.find((candidate) => candidate.key === changeKey);
     if (closed && change && askable) {

@@ -56,6 +56,11 @@ it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the C
                 `<!doctype html><title>Today</title><script src="/visitor.js" data-versions-url="${answerPath}"></script>`);
             return;
         }
+        if (request.url === '/tall') {
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><title>Tall</title><div style="height: 4000px"></div>
+                <script>document.title = 'Scroll bar: ' + (innerWidth - document.documentElement.clientWidth);</script>`);
+            return;
+        }
         if (request.url === '/fail') {
             response.writeHead(404).end('Page missing');
             return;
@@ -145,6 +150,10 @@ it.skipIf(!hasPreparedRequestsChromium)('returns a private PNG and retires the C
         await expectRetired(6);
         expect(await invoke({ url: address + '/denied', pageEditor })).toMatchObject({ ok: false, errorCode: 'page_preview_unavailable' });
         await expectRetired(7);
+
+        // A picture shows the page, not the browser around it.
+        expect(await capture(address + '/tall')).toMatchObject({ ok: true, title: 'Scroll bar: 0' });
+        await expectRetired(8);
     } finally {
         const closed = once(site, 'close');
         site.close();
