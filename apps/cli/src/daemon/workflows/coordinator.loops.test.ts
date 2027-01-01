@@ -8,6 +8,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
@@ -583,12 +584,12 @@ async function runExperimentCorrection(options: {
         const report = { conditionId: cardCondition.id, status,
           reason: status === 'met' ? 'Card checkout succeeded' : 'Card checkout rejected payment' };
         const request = params.input.values[0];
-        if (!options.git || !request || typeof request !== 'object' || Array.isArray(request)) {
+        if (!options.git || !isRecord(request)) {
           return { kind: 'completed', resultEncoding: 'typed', result: { answers: [report] } };
         }
         const { baseline, candidate, root } = options.git;
         const answers = Array.isArray(request.conditions) ? request.conditions.flatMap(condition => {
-          if (!condition || typeof condition !== 'object' || Array.isArray(condition) || typeof condition.id !== 'string'
+          if (!isRecord(condition) || typeof condition.id !== 'string'
             || typeof condition.words !== 'string' || !condition.words.includes('sh ./app.sh')
             || !condition.words.includes(baseline) || !condition.words.includes('fixture')) return [];
           const changed = runScmExecutable(root, 'git', ['diff', '--name-only', baseline, candidate]).split('\n');

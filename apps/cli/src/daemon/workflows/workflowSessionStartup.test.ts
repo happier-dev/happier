@@ -1,6 +1,8 @@
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/v1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { EncryptionCapabilitiesSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -11,6 +13,7 @@ import {
   TeamCredentialResourceEntitledPageV1Schema,
 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { matchesTeamCredentialProviderApplicationV1, type TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { encodeBase64 } from '@/api/encryption';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSessionTeamCredentialLaunch';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -270,19 +273,23 @@ describe('Workflow Session startup on the installed Account', () => {
       });
       expect(session?.id).toBe(sessionId);
       return request;
-    }, () => sessionId, { storagePolicy: 'plaintext_only', allowAccountOptOut: false, defaultAccountMode: 'plain' });
+    }, () => sessionId, EncryptionCapabilitiesSchema.parse({
+      storagePolicy: 'plaintext_only', allowAccountOptOut: false, defaultAccountMode: 'plain',
+    }));
     const otherPosts = vi.mocked(axios.post).getMockImplementation()!;
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       if (new URL(String(url)).pathname !== '/v1/sessions') return otherPosts(url, body, config);
       expect(body).toMatchObject({ tag });
+      if (!isRecord(body) || typeof body.tag !== 'string') throw new Error('Expected a tagged Session birth request');
       requests.push(body);
       if (!births.has(body.tag)) {
         births.set(body.tag, sessionId);
         throw Object.assign(new Error('Connection reset after Session commit'), { isAxiosError: true, code: 'ECONNRESET' });
       }
+      const sharedMetadata = isRecord(body.sharedMetadata) ? body.sharedMetadata.ciphertext : undefined;
       return { status: 200, data: { created: false, organizationPlacement: { folderId: null, tagIds: [] }, session: {
         id: births.get(body.tag), seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
-        encryptionMode: 'plain', metadata: body.sharedMetadata?.ciphertext ?? body.metadata,
+        encryptionMode: 'plain', metadata: sharedMetadata ?? body.metadata,
         ownerMetadata: body.ownerMetadata, metadataLayoutVersion: 1, metadataVersion: 1,
         agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
       } } };
@@ -471,7 +478,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
       },
     }, {
       ...hostShutdown, machineId, serverId, observeExecution: operations.observeExecution, rpcContext: {},
-      sessionCreationInstallation: { installationId, privateKey: installationKeys.secretKey },
+      sessionCreationInstallation: { installationId, privateKey: encodeBase64(installationKeys.secretKey, 'base64url') },
       transport: () => ({
         spawn: (request, options) => machineRpc.callExactMachineRpc({
           credentials, machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION, request, ...options,
@@ -483,7 +490,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
         ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
         ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
       }, options.signal ? { signal: options.signal } : undefined),
-      cancelOperation: target => operations.runner.cancel({ machineId, accountId }, target.operationId),
+      cancelOperation: async target => operations.runner.cancel({ machineId, accountId }, target.operationId),
       cleanupOnFailure: async () => {},
     }, authorization)));
     expect(failedAdmissionReads).toBe(creationKeys.length);

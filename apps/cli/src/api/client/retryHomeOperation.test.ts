@@ -248,7 +248,9 @@ describe('saved plain-http Home identity through an ordinary proxy', () => {
       const probe = createLoopbackHomeIdentityProbe({
         serverUrl: `http://127.0.0.1:${address.port}`, expectedServerIdentityId: 'srv_home',
       });
-      const refused = new SavedHttpHomeUnavailableError(await probe());
+      const readiness = await probe();
+      if (readiness.status === 'ready') throw new Error('Expected the Home identity probe to refuse the other Home');
+      const refused = new SavedHttpHomeUnavailableError(readiness);
       expect(refused.readiness).toMatchObject({ status: 'auth_failed', reasonCode: 'home_identity_mismatch' });
       const { connection } = homeConnection();
       const request = vi.fn(async () => { throw refused; });

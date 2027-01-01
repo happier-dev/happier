@@ -21,6 +21,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/ma
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -876,9 +877,9 @@ describe('Workflow Run native Machine admission', () => {
     );
     let rateLimited = scenario === 'rate limit';
     const rateLimit = Object.assign(new Error('Too many requests'), { response: { status: 429 } });
-    const homeReadConnection = {
-      read: () => ({ phase: 'online' as const, lastConnectedAt: 1, failure: null }),
-      subscribe(listener: (state: { phase: 'online'; lastConnectedAt: number }) => void) {
+    const homeReadConnection: HomeReadConnection = {
+      read: () => ({ phase: 'online', lastConnectedAt: 1 }),
+      subscribe(listener) {
         listener(this.read());
         return () => {};
       },
