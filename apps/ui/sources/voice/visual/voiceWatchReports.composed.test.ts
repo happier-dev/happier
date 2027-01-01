@@ -1961,6 +1961,68 @@ function installTwoRunWaits(titles?: Readonly<Record<string, string>>) {
 const namedRunWatch = (runId: string) => ({ target: { kind: 'run', runId, sessionId: SESSION_ID } });
 
 describe('a result that still waits to be said', () => {
+    it('stops the speaking Brief and still tells the next Watch result', async () => {
+        const { firstEnded, secondEnded } = installTwoRunWaits();
+        const { voice } = storage.getState().settings;
+        await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
+        const { VoiceBriefBlock } = await import('@/components/voice/brief/VoiceBrief');
+        const { executeVoiceBriefOperation } = await import('@/components/voice/brief/voiceBriefActionRuntime');
+        const { getRegisteredVoiceVisualFeature } = await import('@/voice/session/voiceSessionStore');
+        try {
+            await withCall(async call => {
+                expect(await call.askFor('Tell me when the Run is done', 'startVoiceWatch', namedRunWatch('run_second')))
+                    .toMatchObject({ status: 'completed' });
+                call.beginReply('watch-confirmed');
+                call.endReply('watch-confirmed');
+                const feature = await getRegisteredVoiceVisualFeature();
+                if (!feature?.available) throw new Error('Expected the mounted Watch owner');
+                expect(feature.runWatch.read()).toMatchObject({ status: 'watching' });
+
+                const brief = await renderScreen(React.createElement(VoiceBriefBlock, { onClose() {} }));
+                let approve = () => {};
+                const approved = new Promise<void>(resolve => { approve = resolve; });
+                try {
+                    const replies = call.replyRequests();
+                    await act(async () => {
+                        expect(executeVoiceBriefOperation('request')).toMatchObject({ ok: true, result: { status: 'sent' } });
+                    });
+                    await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
+                    call.beginReply('brief', 'brief_item');
+                    call.playReply('brief');
+                    await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+                    const speaker = call.speaker.sources.at(-1)!;
+                    await feature.waitingRequests.follow({ actionId: 'browser.automation.setValue', input: {}, subject: new AbortController().signal,
+                        async run({ ask }) {
+                            ask('request', { serverId: environment.accountConnection.home.id, accountId: 'person' });
+                            await approved;
+                            return { ok: true, result: { status: 'succeeded' } };
+                        } });
+                    await act(async () => {
+                        expect(executeVoiceBriefOperation('stop')).toMatchObject({ ok: true });
+                        await settled();
+                    });
+                    await vi.waitFor(() => expect(call.sent()).toContainEqual(expect.objectContaining({ type: 'response.cancel' })));
+                    expect(speaker.stop).toHaveBeenCalled();
+                    call.emit({ type: 'response.done', response: { id: 'brief', status: 'cancelled', output: [] } });
+                    speaker.onended?.();
+                    approve();
+                    await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining('go on with what they asked for')));
+                    call.beginReply('approval-outcome');
+                    call.endReply('approval-outcome');
+                    expect(feature.runWatch.read()).toMatchObject({ status: 'watching' });
+                    secondEnded.resolve();
+                    await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(t('voicePresence.runWatch.finished'))));
+                } finally {
+                    approve();
+                    await brief.unmount();
+                }
+            });
+        } finally {
+            firstEnded.resolve();
+            secondEnded.resolve();
+        }
+    });
+
     it('stops only the named Run when two Runs are active', async () => {
         const { firstEnded, secondEnded } = installTwoRunWaits({ run_first: 'Cedar audit', run_second: 'Willow build' });
         try {

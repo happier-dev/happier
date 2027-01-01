@@ -504,6 +504,18 @@ export async function readVoiceSharePictureDelivery(): Promise<Readonly<{ destin
   return { destination, seesPictures: !!(destination || visual?.helper) };
 }
 
+/**
+ * Stop only the reply on the attempt admitted by the caller. Reply ownership is
+ * decided by the caller before it enters this synchronous dispatch.
+ */
+export function interruptVoiceSessionReply(expectedAttemptId: string | null): Promise<boolean> {
+  const { adapterId, sessionId, status } = lastAttemptSnapshot;
+  const adapter = adapterId ? getVoiceAdapterRegistry().get(adapterId) : null;
+  if (!expectedAttemptId || activeAttemptId !== expectedAttemptId || activeAttemptLifetime?.signal.aborted
+    || status !== 'connected' || !adapter || !sessionId) return Promise.resolve(false);
+  return adapter.interrupt({ sessionId, replyOnly: true }).then(() => true);
+}
+
 /** Surfaces preparing work for this attempt share its optional registration. */
 export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemptId): typeof registeredVisualFeature {
   const attemptId = activeAttemptId;
@@ -514,11 +526,9 @@ export function getRegisteredVoiceVisualFeature(expectedAttemptId = activeAttemp
     signal: lifetime.signal,
     readAccountScope: () => lifetime.signal.aborted ? null : activeAttemptConversationContext?.accountScope ?? null,
     interruptReply: () => {
-      if (lifetime.signal.aborted || activeAttemptId !== attemptId) return;
-      const { adapterId, sessionId, mode } = lastAttemptSnapshot;
-      if (!adapterId || !sessionId || (mode !== 'thinking' && mode !== 'speaking')) return;
-      const adapter = getVoiceAdapterRegistry().get(adapterId);
-      if (adapter) fireAndForget(adapter.interrupt({ sessionId, replyOnly: true }), { tag: 'VoiceBrowser.interruptReply' });
+      const { mode } = lastAttemptSnapshot;
+      if (mode !== 'thinking' && mode !== 'speaking') return;
+      fireAndForget(interruptVoiceSessionReply(attemptId).then(() => undefined), { tag: 'VoiceBrowser.interruptReply' });
     },
   }).then(feature => lifetime.signal.aborted ? null : feature);
 }

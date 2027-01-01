@@ -10,7 +10,7 @@ import { useSetting } from '@/sync/store/settingsReadHooks';
 import { buildVoiceBrief } from '@/voice/context/buildVoiceBrief';
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { useVoiceSessionSnapshot } from '@/voice/session/voiceSession';
-import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionSnapshot, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
+import { getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionSnapshot, interruptVoiceSessionReply, subscribeToVoiceSessionSnapshot } from '@/voice/session/voiceSessionStore';
 import type { VoiceSessionSnapshot, VoiceSessionStatus } from '@/voice/session/types';
 
 import { registerVoiceBriefOperations, resumeVoiceBriefHomeRequest, voiceBriefOperationResult, voiceBriefUnavailable, type VoiceBriefOperation, type VoiceBriefOperationOutcome, type VoiceBriefScope } from './voiceBriefActionRuntime';
@@ -145,10 +145,7 @@ export function useVoiceBriefRequest(onClose?: () => void): {
                 setDelivery('stopped');
                 return voiceBriefOperationResult('stopped');
             }
-            const stop = owner.voice.canBargeIn ? owner.voice.onBargeIn
-                : owner.voice.canCancelTurn ? owner.voice.onCancelTurn : null;
-            if (!stop) return { ok: false, errorCode: 'voice_brief_stop_unavailable' };
-            const status = observeBriefControlResult(stop(), (accepted) => {
+            const status = observeBriefControlResult(interruptVoiceSessionReply(reply.request.attemptId), (accepted) => {
                 if (!accepted || sentBrief.current !== reply || !isActionCurrent() || !owner.accountLifetime.isCurrent()
                     || owner.attemptId !== getVoiceSessionAttemptId()) return;
                 reply.ended = true;
@@ -230,7 +227,7 @@ export function useVoiceBriefRequest(onClose?: () => void): {
     const waitingUnavailable = briefNeedsRecovery(delivery, voice, snapshot.status, retryRequired, started.current);
     return {
         brief, voice, delivery, waitingUnavailable, actionReady,
-        canStopReply: canStopReply && (!sentBrief.current?.previous || voice.canCancelTurn || voice.canBargeIn),
+        canStopReply,
         retry: () => dispatch('retry'),
         stopReply: () => dispatch('stop'),
         closeBrief: () => dispatch('close'),
