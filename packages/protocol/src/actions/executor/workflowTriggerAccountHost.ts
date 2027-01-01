@@ -442,13 +442,14 @@ function createAccountWorkflowTriggerActionOwner(
     open: (history?: RecoverySelectedResealHistory) => T) => openRetainedAccountDefinition(readHistory, current, open);
   const storedEvent = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
     openRetained(current, history => openStoredEvent(row, triggerId, current, history));
+  const isDatabaseFindingTrigger = (trigger: AutomationDefinitionListItem['triggers'][number]) =>
+    trigger.kind === 'pluginEvent' && trigger.eventRef.pluginId === DATABASE_FINDING_EVENT_REF.pluginId
+      && trigger.eventRef.localId === DATABASE_FINDING_EVENT_REF.localId;
   const recordServiceDatabaseFindingChanges = (previous: AutomationDefinitionDetail | null,
     next: AutomationDefinitionDetail | null, signal?: AbortSignal) => {
     if (!onDatabaseFindingChanged) return;
     const changed = (row: AutomationDefinitionDetail | null, counterpart: AutomationDefinitionDetail | null) =>
-      row?.triggers.flatMap(trigger => trigger.kind === 'pluginEvent'
-        && trigger.eventRef.pluginId === DATABASE_FINDING_EVENT_REF.pluginId
-        && trigger.eventRef.localId === DATABASE_FINDING_EVENT_REF.localId
+      row?.triggers.flatMap(trigger => isDatabaseFindingTrigger(trigger)
         && !(counterpart?.enabled === row.enabled && counterpart.triggers.some(other =>
           other.id === trigger.id && other.revision === trigger.revision && other.enabled === trigger.enabled))
         ? [{ row, id: trigger.id, enabled: row.enabled && trigger.enabled }] : []) ?? [];
@@ -1585,11 +1586,13 @@ if (trigger.kind === 'sessionLifecycle') {
       },
       delete: async (automationId, current, signal) => {
         if (!params.workflowRequesterCustody && !params.reconcileWebhookPermissions && !onDatabaseFindingChanged) return params.automations.delete(automationId, current, signal);
-        const previous = current ?? await params.automations.get(automationId);
-        const previousDetail = previous ? await params.automations.get(automationId) : null;
+        // A listed row leaves the content of its triggers out; only a finding's source is needed from it.
+        const detail = current && !(onDatabaseFindingChanged && current.triggers.some(isDatabaseFindingTrigger))
+          ? null : await params.automations.get(automationId);
+        const previous = current ?? detail;
         if (previous) await reconcileWebhookPermissions(previous, null, signal);
         const result = await params.automations.delete(automationId, previous ?? undefined, signal);
-        recordServiceDatabaseFindingChanges(previousDetail, null, signal);
+        recordServiceDatabaseFindingChanges(detail, null, signal);
         if (previous && params.workflowRequesterCustody) await retireRequesterScopes(requesterScopes(previous), [], signal);
         return result;
       },
