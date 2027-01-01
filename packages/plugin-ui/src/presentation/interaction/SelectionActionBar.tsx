@@ -286,8 +286,8 @@ export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = Math.max(...Object.values(
 const ACTION_HIT_REACH = { left: ACTION_GAP / 2, right: ACTION_GAP / 2 } as const;
 /** A bar that asks: today's floating material around its question and one card per answer. */
 const CARDS = { maxWidth: 760, radius: 20, inset: 14, gap: 9 } as const;
-/** A bar on two lines: its verbs with words are round inside its corners. */
-const STACKED = { radius: 20, inset: 8, gap: 6, actionRadius: 12 } as const;
+/** A bar on two lines on a phone: its verbs with words stand where a decision's buttons stand. */
+const STACKED = { radius: 14, inset: 12, labelInset: 8, gap: 8, actionRadius: 10 } as const;
 const DIVIDER_OPACITY = 0.16;
 const LABEL_PADDING = 8;
 const ENTER_OFFSET_Y = 8;
@@ -497,7 +497,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: STACKED.actionRadius, borderWidth: 1, borderColor: foreground, opacity: DIVIDER_OPACITY }} />
       ) : null}
       {labels === 'shown' && barLabels === 'hidden' ? null : action.renderIcon(inkOf(action), geometry.glyph)}
-      {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, ...(filled(action) ? { fontWeight: '600' as const } : {}), color: labelInkOf(action) }}>{action.label}</Text> : null}
+      {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, ...(filled(action) || stacked ? { fontWeight: '600' as const } : {}), color: labelInkOf(action) }}>{action.label}</Text> : null}
       {action.fits && labels === 'shown' ? <Text numberOfLines={1} tabularNumbers style={{ ...fitsTextStyle, color: labelInkOf(action) }}>{action.fits.words}</Text> : null}
       {action.fits && labels === 'hidden' ? (
         <View pointerEvents="none" style={{ position: 'absolute', top: 3, right: 3, minWidth: 16, height: 16, paddingHorizontal: 4, borderRadius: 8, alignItems: 'center', backgroundColor: foreground }}>
@@ -720,7 +720,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       >
         <HappierMaterialSurface materialRole="floating" finishRole="floating" nested={false} gradient={props.gradient} renderMaterialSurface={renderMaterialSurface} style={{
           ...(asks ? { flexDirection: 'column', alignItems: 'stretch', gap: CARDS.gap, borderRadius: CARDS.radius, paddingTop: 10, paddingHorizontal: CARDS.inset, paddingBottom: CARDS.inset }
-            : stacked ? { flexDirection: 'column', alignItems: 'stretch', gap: STACKED.gap, borderRadius: STACKED.radius, padding: STACKED.inset }
+            : stacked ? { flexDirection: 'column', alignItems: 'stretch', gap: STACKED.gap, borderRadius: STACKED.radius, paddingTop: STACKED.labelInset, paddingHorizontal: STACKED.labelInset, paddingBottom: STACKED.inset }
             : { flexDirection: 'row', alignItems: 'center', justifyContent: fill ? 'space-between' : 'flex-start', gap: ACTION_GAP, padding: geometry.inset, borderRadius: geometry.radius }),
           maxWidth: '100%',
           ...(props.colors.background === undefined || renderMaterialSurface ? {} : { backgroundColor: props.colors.background }),
@@ -734,7 +734,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
             {layout.inline.filter(action => !wide(action)).map(inlineVerb)}
             {ends}
           </View>
-          <View testID={`${props.testID ?? 'selection-bar'}:verbs`} style={{ flexDirection: 'row', gap: STACKED.gap }}>{layout.inline.filter(wide).map(inlineVerb)}</View>
+          <View testID={`${props.testID ?? 'selection-bar'}:verbs`} style={{ flexDirection: 'row', gap: STACKED.gap, marginHorizontal: STACKED.inset - STACKED.labelInset }}>{layout.inline.filter(wide).map(inlineVerb)}</View>
         </> : <>
         {countNode}
         {/* The status yields beside the count: it truncates, so ⋯ and ✕ stay inside the bar. */}

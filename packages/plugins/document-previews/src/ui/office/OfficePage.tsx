@@ -195,7 +195,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     // A phone's bar holds the sentence and the one press that helps.
     const onePress = narrow && pictureSaid !== null;
     if (!pictureWaits || !narrow) pictureActions.push(
-        { id: 'picture', label: copy('officePage.anotherPicture'), busy: pictures.busy, testID: 'office-another-picture',
+        { id: 'picture', label: `${copy('officePage.anotherPicture')}…`, busy: pictures.busy, testID: 'office-another-picture',
             renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) });
     if (!onePress) pictureActions[narrow ? 'unshift' : 'push'](
         { id: 'words', label: copy('officePage.pictureShows'), presentation: 'glyph', testID: 'office-picture-describe',
