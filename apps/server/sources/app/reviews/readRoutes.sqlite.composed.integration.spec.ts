@@ -48,6 +48,7 @@ import { registerMachineSessionGoalRpcHandlers } from '../../../../cli/src/api/m
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/registerSessionOrganizationRoutes';
+import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerReviewHumanRoutes } from './reviewHumanRoutes';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -118,6 +119,8 @@ import * as machineRegistration from '../../../../cli/src/daemon/machineIdentity
 import { createWorkflowGoalReviewReader, nameWorkflowGoalAccount } from '../../../../cli/src/daemon/workflows/workflowGoalChecks';
 import { registerSessionControlHandlers } from '../../../../cli/src/rpc/handlers/sessionControls';
 import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { createActionSettingsProvider } from '../../../../cli/src/settings/actionsSettingsProvider';
 import { createLiveGoalReviewReader } from '../../../../cli/src/session/goalControls/liveGoalReviewReader';
 import type { RpcHandlerContext } from '../../../../cli/src/api/rpc/types';
 import { completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
@@ -180,6 +183,7 @@ describe('Review read Actions through authenticated HTTP', () => {
         projectSourceRoutes(app);
         registerTeamRoutes(app);
         registerSessionListingRoutes(app);
+        registerSessionReadBatchRoute(app);
         registerSessionPatchRoute(app);
         registerSessionOrganizationRoutes(app);
         registerReviewHumanRoutes(app);
@@ -2322,11 +2326,13 @@ describe('Review read Actions through authenticated HTTP', () => {
 
             // A stopped Session on the requester's other computer. Only the delivery between the two is left out.
             const elsewhere = randomUUID(), farMetadata = { ...metadata, machineId: elsewhere, host: 'elsewhere', homeDir: '/home/elsewhere' };
-            const farSession = async () => {
-                const owned = createSessionOwnerMetadataV1({ metadata: farMetadata });
+            const farSession = async (conditions: readonly unknown[] = [condition]) => {
+                const farGoalMetadata = { ...farMetadata, sessionWorkStateV1: { ...metadata.sessionWorkStateV1,
+                    items: [{ ...metadata.sessionWorkStateV1.items[0]!, conditions }] } };
+                const owned = createSessionOwnerMetadataV1({ metadata: farGoalMetadata });
                 if (!owned.ok) throw new Error('Expected canonical Session owner metadata');
                 return await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', active: false,
-                    metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: farMetadata })),
+                    metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: farGoalMetadata })),
                     ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owned.ownerMetadata)) } });
             };
             const farHandlers = new Map<string, (request: unknown, context: unknown) => Promise<unknown>>();
@@ -2361,6 +2367,52 @@ describe('Review read Actions through authenticated HTTP', () => {
                 ctx: null, serverId: 'home', serverHttpBaseUrl: origin }).sessionGoalSet({ sessionId: farRun.id, ...finish, context: lastStep(requester.id) }))
                 .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
             relay.mockRestore();
+
+            // The same computer: the daemon hands the call of an Agent in another Session to its own Goal handler.
+            registration.mockResolvedValue({ machineId: elsewhere, accountId: requester.id });
+            const daemon = new RpcHandlerManager({ scopePrefix: elsewhere, scopeKind: 'machine', localMachineId: elsewhere, encryptionMode: 'plain', logger: () => {} });
+            registerMachineSessionGoalRpcHandlers({ rpcHandlerManager: daemon, deps: { currentMachineId: elsewhere,
+                readStoredCredentials: async () => requester.credentials, stageWorkStateMutation: async () => {} } });
+            const received: unknown[] = [];
+            const daemonActions = createCliActionExecutorFromCredentials({ credentials: requester.credentials, serverId: 'home', serverApiUrl: origin,
+                actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+                machineActionDirectTargetTransport: { machineId: elsewhere, invoke: async (method, request, options) => {
+                    received.push(method);
+                    return await daemon.invokeLocal(method, request, options);
+                } } });
+            const asking = await farSession();
+            const finishHere = async (sessionId: string, context: Record<string, unknown>) => {
+                const answer = await daemonActions.execute('session.goal.set', { sessionId, ...finish }, { ...agent, defaultSessionId: asking.id,
+                    actionCaller: { ...agent.actionCaller, sessionId: asking.id }, runtimeAccountId: requester.id, ...context });
+                return answer.ok ? answer.result : answer;
+            };
+            // Another person's turn reaches no other Session of this Account at all.
+            const outOfReach = { ok: false, errorCode: 'permission_denied' };
+            const here = await farSession(), hereGoal = await goalNow(here.id);
+            expect.soft(await finishHere(here.id, { actionRequestAttributionV1: turnOf(stranger.id, asking.id) })).toMatchObject(outOfReach);
+            expect.soft(await finishHere(here.id, {})).toMatchObject(refused(unnamed));
+            expect.soft(received).toEqual([]);
+            // The computer that receives the call decides the same for the person it is made for.
+            const handOver = async (sessionId: string, localActionContext: Record<string, unknown>) => await daemon.invokeLocal(
+                RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT, { sessionId, ...finish }, { localActionContext: { ...agent, ...localActionContext } });
+            expect.soft(await handOver(here.id, {})).toMatchObject(refused(unnamed));
+            expect.soft(await handOver(here.id, { runtimeAccountId: stranger.id })).toMatchObject(refused(unnamed));
+            expect.soft(await handOver(here.id, { runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(stranger.id, asking.id) }))
+                .toMatchObject(outOfReach);
+            expect.soft(await goalNow(here.id)).toBe(hereGoal);
+            const asked = { actionRequestAttributionV1: turnOf(requester.id, asking.id) };
+            expect.soft(await finishHere(here.id, asked)).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            expect.soft(received).toEqual([RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT]);
+
+            // A Review of somebody else stays out of reach.
+            const foreignRound = { reviewId: randomUUID(), roundOrdinal: 1 };
+            await createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(stranger.credentials)))
+                .start({ reviewId: foreignRound.reviewId, title: 'Another review', subjectKind: 'repository', sourceKind: 'direct',
+                    reviewerIds: ['reviewer'], initialState: 'completed', startedAt: 1, reviewedHead: head, comparisonId });
+            const foreign = await farSession([{ ...condition, source: { kind: 'review', round: foreignRound } }]), foreignGoal = await goalNow(foreign.id);
+            expect.soft(await finishHere(foreign.id, asked)).toMatchObject(refused('review_not_found'));
+            expect.soft(await goalNow(foreign.id)).toBe(foreignGoal);
+            registration.mockResolvedValue({ machineId, accountId: installed.id });
 
             // A running Session: its own Goal handlers and Review reader, with the write to Home left out.
             const openRunning = (sessionId: string, initial: Record<string, unknown>, rpc?: RpcHandlerManager) => {

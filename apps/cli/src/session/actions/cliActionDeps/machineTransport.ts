@@ -721,6 +721,11 @@ export function createCliMachineActionTransport(
           ? { externalActionExecutionAuthorization: localExecutionAuthorization } : {}),
         ...((input.authority ?? input.context?.authority) ? { authority: input.authority ?? input.context?.authority } : {}),
         ...(input.context?.actionCaller ? { actionCaller: input.context.actionCaller } : {}),
+        // A Goal can wait for a Review, which its receiver reads for the person this call names, if the work is theirs.
+        ...(input.method.startsWith(RPC_METHODS.DAEMON_SESSION_GOAL_SET) && input.context?.runtimeAccountId ? {
+          runtimeAccountId: input.context.runtimeAccountId,
+          ...(input.context.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.context.actionRequestAttributionV1 } : {}),
+        } : {}),
         // Recovery spends the Workflow Run's existing authority on this exact local Stop.
         ...(input.effectActionId === LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1
           && input.context?.actionCaller?.kind === 'workflowRun' && input.context.bypassApprovals
