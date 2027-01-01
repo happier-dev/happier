@@ -2713,7 +2713,7 @@ jobs:
 
       - name: Restore the Iroh addons
         id: iroh-addons
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
             packages/iroh-native/native/*.node
@@ -2725,6 +2725,17 @@ jobs:
         run: |
           node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
           node packages/iroh-native/scripts/build-node-addon.mjs --test-relay-fixture
+
+      - name: Keep the Iroh addons for later runs
+        # At once, not at the end of the job: a part with one red test never saved them, so all eight built them each time.
+        if: ${{ matrix.part == 1 && steps.iroh-addons.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/iroh-native/native/*.node
+            packages/iroh-native/native-test/*.node
+          key: ${{ steps.iroh-addons.outputs.cache-primary-key }}
 
       - name: Run unit tests
         # Some parts lost their hosted machine without a reason in the log, so it says what used the memory.
