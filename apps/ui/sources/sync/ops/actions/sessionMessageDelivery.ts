@@ -327,7 +327,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // The Machine starts a stopped Session for any message it is handed, so one that is only queued isn't handed to it.
       const onlyQueued = homeResume === 'queue_only' && target.stopped;
       // The Home keeps the original Send if the computer disconnects before answering.
-      const pendingForRestingSession = authoredByPerson && target.stopped && !target.stopHold
+      const pendingForStoppedSession = authoredByPerson && target.stopped
         && mayWaitForMachine && !requiresTargetInputSchema
         && (homeResume === 'when_available' || homeResume === 'while_reachable' && reachability === 'reachable');
       // A finished approval's answer may wait at its own Home for an away computer, a cloud computer included.
@@ -476,10 +476,10 @@ export function createSessionMessageDelivery(params: Readonly<{
       }
       if (!isApprovalResult && canWaitAtHome
         && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn
-          || pendingForRestingSession || onlyQueued)) {
+          || pendingForStoppedSession || onlyQueued)) {
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
         if (pendingWithoutSignIn) return await waitAtHome(asksForStart ? true : undefined);
-        const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForRestingSession)
+        const waiting = await waitAtHome((isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForStoppedSession)
           && asksForStart ? true : undefined);
         const start = args.context.hostReviewedChild?.preparedChildren?.find(child => child.role === 'managed-wake');
         if (start && pendingForManagedStart && asksForStart && 'status' in waiting && waiting.status === 'accepted') {
