@@ -21,6 +21,7 @@ import { formatWorkspaceSyncSetAttention } from '@/sync/domains/sessionHandoff/w
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { isSessionRouteHydrationPending } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -47,6 +48,7 @@ import { isSessionWithheldFromViewer, type SessionBlockedSurfaceState } from '..
 import { resolveSessionViewBadges } from './resolveSessionViewBadges';
 import { resolveSessionViewHeaderActionItems } from './resolveSessionViewHeaderActionItems';
 import type { SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
+import type { SessionHeaderSubtitleProject } from './SessionPaneHeader';
 import {
     resolveExternalSessionIdentityPresentation,
 } from '../../presentation/externalSessionIdentityPresentation';
@@ -69,6 +71,8 @@ export type SessionViewHeaderProps = Readonly<{
     titleAccessory?: React.ReactNode;
     subtitle?: string;
     subtitleEllipsizeMode?: 'head' | 'tail';
+    /** The subtitle's folder where it is a Project of this person; the header makes that part a link. */
+    subtitleProject?: SessionHeaderSubtitleProject;
     /** The created machine's power word ("Asleep"); kept whole after the subtitle when it truncates. */
     subtitleState?: string;
     badges?: ReadonlyArray<string>;
@@ -164,6 +168,9 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     statusErrorColor: string;
     workspaceSubtitle?: string | null;
     workspaceSubtitleEllipsizeMode?: 'head' | 'tail';
+    /** The person's Project checkout at the Session's folder and that folder, from the same owner as its name. */
+    workspaceRefId?: string | null;
+    workspaceScope?: WorkspaceScopeBase | null;
     /** A Voice conversation's place ("Global Voice · OpenAI Realtime"), which replaces its private folder. */
     voiceConversationSubtitle?: string;
     /**
@@ -317,16 +324,16 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     // only when it has one of its own.
     const bot = !cloudUi && !voiceConversation && isSessionBot(session) ? getSessionWorkContextParts(session, session.serverId ?? null) : null;
     const botFolder = bot && readSessionDirectoryKind(ownerMetadata) !== 'managed' && fallbackSubtitle !== '~' ? placeSubtitle : undefined;
-    const placeParts = (bot ? [
+    const namedParts = (parts: ReadonlyArray<string | null | undefined>) =>
+        parts.filter((part): part is string => typeof part === 'string' && part.length > 0);
+    const partsBeforePlace = namedParts(bot ? [
         crewName === title ? undefined : crewName,
         machinePower && bot.locationLabel && machinePower.word.includes(bot.locationLabel) ? undefined : bot.locationLabel,
-        botFolder === bot.locationLabel ? undefined : botFolder,
-        bot.agentLabel,
-    ] : [
-        crewName === title || crewName === placeSubtitle ? undefined : crewName,
-        cloudUi ? locationSubtitle : placeSubtitle,
+    ] : [crewName === title || crewName === placeSubtitle ? undefined : crewName]);
+    const place = bot ? botFolder === bot.locationLabel ? undefined : botFolder : cloudUi ? locationSubtitle : placeSubtitle;
+    const partsAfterPlace = namedParts(bot ? [bot.agentLabel] : [
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
-    ]).filter((part): part is string => typeof part === 'string' && part.length > 0);
+    ]);
     const avatarId = getSessionAvatarId(session);
     const { botFace, botActivity, isConnected, turnRetry } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
     const externalRuntime = input.externalSessionRuntime;
@@ -346,7 +353,12 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const plainState = session.encryptionMode === 'plain' && (runsAtHome || input.accountEncrypted)
         ? t('settingsAccount.notEndToEndEncrypted') : undefined;
     const subtitleState = plainState ?? runState;
-    const subtitle = (plainState && runState ? [...placeParts, runState] : placeParts).join(' · ') || undefined;
+    if (plainState && runState) partsAfterPlace.push(runState);
+    const subtitle = [...partsBeforePlace, ...namedParts([place]), ...partsAfterPlace].join(' · ') || undefined;
+    const subtitleProject = place && !cloudUi && !voiceConversation && input.workspaceRefId && input.workspaceScope ? {
+        before: partsBeforePlace, folder: place, after: partsAfterPlace,
+        workspaceRefId: input.workspaceRefId, serverId: input.workspaceScope.serverId, rootPath: input.workspaceScope.rootPath,
+    } : undefined;
     const subtitleEllipsizeMode = subtitle
         ? voiceConversation || cloudUi || bot ? 'tail' as const : input.workspaceSubtitleEllipsizeMode ?? 'head' as const
         : undefined;
@@ -365,6 +377,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
             title: resolveLockedSessionTitle(session, title),
             subtitle,
             subtitleEllipsizeMode,
+            subtitleProject,
             subtitleState,
             avatarId,
             botFace,
@@ -476,6 +489,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         /> : undefined,
         subtitle,
         subtitleEllipsizeMode,
+        subtitleProject,
         subtitleState,
         avatarId,
         botFace,

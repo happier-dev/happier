@@ -633,6 +633,33 @@ describe('SessionPaneHeader', () => {
         expect(slop.top).toBeGreaterThan(0);
     });
 
+    it('links only the folder of its line, and keeps the title\'s hit area off the link', async () => {
+        const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+        const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+            <SessionPaneHeader title="Worker" subtitle="Crew · happier · do-bot-1" subtitleEllipsizeMode="tail" subtitleState="Asleep"
+                subtitleProject={{ before: ['Crew'], folder: 'happier', after: ['do-bot-1'],
+                    workspaceRefId: 'project-1', serverId: 'home-1', rootPath: '/work/happier' }}
+                rename={{ sessionId: 'session-without-home', serverId: null, presentation: 'prompt' }} />
+        </HappierUiPlatformProvider>);
+        // The whole line still reads the same; the crew, the machine and the state stay words.
+        expect(screen.getTextContent().replace(/\u00A0/g, ' ')).toContain('Crew · happier · do-bot-1 · Asleep');
+        const link = screen.findHostByTestId('session-header-project')!;
+        expect(link.props.accessibilityRole).toBe('link');
+        expect(link.findAll((node) => typeof node.props.children === 'string').map((node) => node.props.children))
+            .toEqual(expect.arrayContaining(['happier']));
+        for (const word of ['Crew', 'do-bot-1', 'Asleep']) {
+            expect(link.findAll((node) => typeof node.props.children === 'string' && node.props.children.includes(word))).toHaveLength(0);
+        }
+        for (const testID of ['session-header-title', 'session-header-project']) {
+            await act(async () => {
+                screen.findHostByTestId(testID)!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 120, height: 18 } } });
+            });
+        }
+        expect(screen.findHostByTestId('session-header-title')!.props.hitSlop.bottom).toBe(0);
+        expect(screen.findHostByTestId('session-header-project')!.props.hitSlop.top).toBe(0);
+        expect(screen.findHostByTestId('session-header-project')!.props.hitSlop.bottom).toBeGreaterThan(0);
+    });
+
     it('opens the prefilled rename prompt when the phone title is tapped', async () => {
         const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
         const pullAllTabs = vi.fn();

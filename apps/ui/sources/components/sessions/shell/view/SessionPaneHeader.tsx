@@ -22,6 +22,7 @@ import type { BotActivity } from '@/components/sessions/bots/botActivity';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { HEADER_BAND_IDENTITY_MARK_PX, HEADER_BAND_SUBTITLE_TEXT, HEADER_BAND_TITLE_TEXT } from '@/components/ui/layout/headerBand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
+import { useOpenProject } from '@/components/projects/useOpenProject';
 import { PaneMainBody } from '@/components/ui/panels/paneMainComposerAnchor';
 import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text, TextInput } from '@/components/ui/text/Text';
@@ -31,9 +32,20 @@ import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { SessionHeaderOptionalEntriesFoldedContext, SessionHeaderTitleAccessoryCompactContext, shouldFoldSessionHeaderIconActions } from './sessionHeaderTitleCompact';
 import { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider, useSessionHeaderTaskLinks, type SessionHeaderTaskSession } from './SessionHeaderTaskLinks';
+
+/** A subtitle whose folder is a Project of this person: the folder opens it, the parts around it stay words. */
+export type SessionHeaderSubtitleProject = Readonly<{
+    before: readonly string[];
+    folder: string;
+    after: readonly string[];
+    workspaceRefId: string;
+    serverId: string;
+    rootPath: string;
+}>;
 
 export type SessionPaneHeaderProps = Readonly<{
     title: string;
@@ -43,6 +55,8 @@ export type SessionPaneHeaderProps = Readonly<{
     subtitle?: string;
     /** `head` keeps a path's end (the folder that tells sessions apart) when it truncates. */
     subtitleEllipsizeMode?: 'head' | 'tail';
+    /** Present where the folder in `subtitle` is a Project this person may open. */
+    subtitleProject?: SessionHeaderSubtitleProject;
     /** The created machine's power word ("Asleep") or the Session's plain storage; stays whole after the subtitle, which truncates first. */
     subtitleState?: string;
     badges?: ReadonlyArray<string>;
@@ -162,7 +176,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
             ) : (
                 <SessionHeaderTitle title={props.title}
                     onBeginRename={beginRename}
-                    triggerRef={editing.titleTriggerRef} lineageBelow={props.lineage != null}
+                    triggerRef={editing.titleTriggerRef} linkBelow={props.lineage != null || props.subtitleProject !== undefined}
                     onRowWidth={props.taskSession || (props.subtitle && props.subtitleState) ? reportColumn : undefined} />
             )}
         </PullTarget>
@@ -187,7 +201,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
                 <SessionScreenTestIdView {...{ dataSet: themeSurfaceDataSet('chat-header', 'facts', 'default') }}
                     style={[styles.metadataRow, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'facts' } : undefined)]} sessionScreenTestId="session-header-metadata">
                     {props.subtitle || props.subtitleState ? (
-                        <SessionHeaderSubtitle text={props.subtitle} mode={props.subtitleEllipsizeMode ?? 'tail'} state={props.subtitleState} roomPx={columnPx} />
+                        <SessionHeaderSubtitle text={props.subtitle} project={props.subtitleProject} mode={props.subtitleEllipsizeMode ?? 'tail'} state={props.subtitleState} roomPx={columnPx} />
                     ) : null}
                     {props.sandbox}
                     {props.lineage}
@@ -239,7 +253,7 @@ function SessionHeaderBadge(props: Readonly<{ label: string; index: number }>) {
         testID={useOptionalSessionScreenTestId(`session-header-badge:${props.index}`)} />;
 }
 
-const LINEAGE_SEAM_HIT_REACH = { bottom: 0 } as const;
+const LINK_SEAM_HIT_REACH = { bottom: 0 } as const;
 
 /**
  * The title, alone on the band's title row (owner, 2026-12-01: the row holds the mark and the title; the role chip and
@@ -250,8 +264,8 @@ function SessionHeaderTitle(props: Readonly<{
     title: string;
     onBeginRename?: () => void;
     triggerRef?: (instance: HappierFocusable | null) => void;
-    /** The lineage breadcrumb sits flush above the title: its hit area keeps that side, the title's stops at the seam. */
-    lineageBelow?: boolean;
+    /** The folder link or the lineage breadcrumb sits flush below the title: its hit area keeps that side, the title's stops at the seam. */
+    linkBelow?: boolean;
     /** The title row spans the header's title column; its width (zero when the actions take it all) feeds the header's fold. */
     onRowWidth?: (widthPx: number) => void;
 }>) {
@@ -274,7 +288,7 @@ function SessionHeaderTitle(props: Readonly<{
                     <HappierPressable testID="session-header-title" accessibilityRole="button"
                         accessibilityLabel={props.title} accessibilityHint={t('sessionInfo.renameSession')}
                         onPress={props.onBeginRename} controlRef={props.triggerRef}
-                        hitReach={props.lineageBelow ? LINEAGE_SEAM_HIT_REACH : undefined} style={(state) => [styles.titlePress,
+                        hitReach={props.linkBelow ? LINK_SEAM_HIT_REACH : undefined} style={(state) => [styles.titlePress,
                             focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}>
                         {(state) => titleText(state.hovered)}
                     </HappierPressable>
@@ -305,22 +319,70 @@ const SUBTITLE_PLACE_MIN_PX = HEADER_BAND_SUBTITLE_TEXT.lineHeight * 3;
  * the web, which has no head ellipsis, sets the line right to left while the text itself stays left to
  * right, so overflow is cut at the start without reordering the path.
  */
-function SessionHeaderSubtitle(props: Readonly<{ text?: string; mode: 'head' | 'tail'; state?: string; roomPx: number | null }>) {
-    const [statePx, setStatePx] = React.useState(0);
+function SessionHeaderPlaceText(props: Readonly<{ text: string; mode: 'head' | 'tail'; testID?: string; underlined?: boolean }>) {
     const webHead = props.mode === 'head' && Platform.OS === 'web';
-    const place = props.text ? (
-        <Text testID="session-header-subtitle" numberOfLines={1} ellipsizeMode={webHead ? undefined : props.mode}
-            style={[styles.subtitle, webHead ? styles.subtitleHeadWeb : null]}>
+    return (
+        <Text testID={props.testID} numberOfLines={1} ellipsizeMode={webHead ? undefined : props.mode}
+            style={[styles.subtitle, webHead ? styles.subtitleHeadWeb : null, props.underlined ? styles.subtitleUnderlined : null]}>
             {webHead ? <Text style={styles.subtitleHeadTextWeb}>{props.text}</Text> : props.text}
         </Text>
-    ) : null;
+    );
+}
+
+/** Spaces at a flex item's edge collapse on the web; these keep the separator's width. */
+const PLACE_SEPARATOR = '\u00A0·\u00A0';
+
+/**
+ * The same line with its folder as a link to the Project. The line is cut where one text would be: at its end,
+ * so what follows the folder gives way first, or, for a path, at the path's own start.
+ */
+function SessionHeaderProjectPlace({ project, mode }: Readonly<{ project: SessionHeaderSubtitleProject; mode: 'head' | 'tail' }>) {
+    const { theme } = useUnistyles();
+    const openProject = useOpenProject();
+    const testID = useOptionalSessionScreenTestId('session-header-project');
+    return (
+        <View testID="session-header-subtitle" style={styles.subtitleWithState}>
+            {project.before.length > 0 ? (
+                <Text numberOfLines={1} style={styles.subtitle}>{project.before.join(' · ') + PLACE_SEPARATOR}</Text>
+            ) : null}
+            <HappierPressable testID={testID} accessibilityRole="link" accessibilityLabel={project.folder}
+                accessibilityHint={t('sessionsList.openProject')}
+                // Drawn at its text line; the finger's reach keeps off the title flush above and half the gap beside it.
+                hitReach={{ top: 0, left: theme.space.s6 / 2, right: theme.space.s6 / 2 }}
+                onPress={() => fireAndForget(openProject(project.workspaceRefId, {
+                    serverId: project.serverId, activeRootPath: project.rootPath,
+                }), { tag: 'SessionPaneHeader.openProject' })}
+                style={({ focused }) => [styles.projectLink, mode === 'head' ? styles.givesWayFirst : null,
+                    focusRingStyle({ focused, color: theme.colors.border.focus })]}>
+                {({ hovered }) => <SessionHeaderPlaceText text={project.folder} mode={mode} underlined={hovered} />}
+            </HappierPressable>
+            {project.after.length > 0 ? (
+                <Text numberOfLines={1} style={[styles.subtitle, mode === 'tail' ? styles.givesWayFirst : null]}>
+                    {PLACE_SEPARATOR + project.after.join(' · ')}
+                </Text>
+            ) : null}
+        </View>
+    );
+}
+
+/** Where the Session runs, and after it the state, which is never part of the folder's link. */
+function SessionHeaderSubtitle(props: Readonly<{
+    text?: string;
+    project?: SessionHeaderSubtitleProject;
+    mode: 'head' | 'tail';
+    state?: string;
+    roomPx: number | null;
+}>) {
+    const [statePx, setStatePx] = React.useState(0);
+    const place = props.project ? <SessionHeaderProjectPlace project={props.project} mode={props.mode} />
+        : props.text ? <SessionHeaderPlaceText testID="session-header-subtitle" text={props.text} mode={props.mode} /> : null;
     if (!props.state) return place;
     // The state is what the line is for when it is said; the place gives way to it, and leaves rather than read as one letter.
     const placeShown = place !== null && (props.roomPx === null || statePx === 0 || props.roomPx - statePx >= SUBTITLE_PLACE_MIN_PX);
     return (
         <View style={styles.subtitleWithState}>
             {placeShown ? place : null}
-            {placeShown ? <Text style={[styles.subtitle, styles.subtitleState]}>{'\u00A0·\u00A0'}</Text> : null}
+            {placeShown ? <Text style={[styles.subtitle, styles.subtitleState]}>{PLACE_SEPARATOR}</Text> : null}
             <Text testID="session-header-subtitle-state" numberOfLines={1} style={[styles.subtitle, placeShown ? styles.subtitleState : null]}
                 onLayout={place ? (event: LayoutChangeEvent) => setStatePx(Math.round(event.nativeEvent.layout.width)) : undefined}>
                 {props.state}
@@ -479,6 +541,17 @@ const styles = StyleSheet.create((theme) => ({
         alignItems: 'baseline',
         flexShrink: 1,
         minWidth: 0,
+    },
+    subtitleUnderlined: {
+        textDecorationLine: 'underline',
+    },
+    projectLink: {
+        flexShrink: 1,
+        minWidth: 0,
+        borderRadius: theme.borderRadius.sm,
+    },
+    givesWayFirst: {
+        flexShrink: 100_000,
     },
     subtitleState: {
         flexShrink: 0,

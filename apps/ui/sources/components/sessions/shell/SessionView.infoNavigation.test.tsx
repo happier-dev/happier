@@ -16,6 +16,8 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { localSettingsDefaults, type LocalSettings } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults, type Settings } from '@/sync/domains/settings/settings';
 
@@ -562,5 +564,45 @@ describe('SessionView info navigation', () => {
         capturedOpenSessionSpy('child-session-1');
 
         expect(routerPushSpy).toHaveBeenCalledWith('/session/child-session-1?serverId=server-2');
+    });
+
+    // The header is stubbed above to read its props; these mount the real one with exactly what the Session view hands it.
+    async function renderSessionHeader(workspaceRefs: readonly WorkspaceRefV1[]) {
+        await act(async () => { applyProjectAccountRowsFixture(storage, { workspaceRefs }); });
+        const view = await renderScreen(<SessionView id="s1" routeServerId="server-2" />, { wrapper: AppPaneProviderWrapper });
+        const props = chatHeaderPropsSpy.mock.calls.at(-1)![0];
+        await view.unmount();
+        const { SessionPaneHeader } = await vi.importActual<typeof import('@/components/sessions/shell/view/SessionPaneHeader')>(
+            '@/components/sessions/shell/view/SessionPaneHeader');
+        return renderCanonicalScreen(<SessionPaneHeader title={props.title} subtitle={props.subtitle}
+            subtitleEllipsizeMode={props.subtitleEllipsizeMode} subtitleProject={props.subtitleProject} subtitleState="Asleep" />,
+        { wrapper: AppPaneProviderWrapper });
+    }
+    const checkout = (overrides: Partial<Extract<WorkspaceRefV1, { machineId: string }>> = {}): WorkspaceRefV1 => ({
+        id: 'project-tmp', serverId: account.home.id, machineId: 'm1', rootPath: '/tmp', label: null, createdAtMs: 1, lastOpenedAtMs: null, ...overrides,
+    });
+
+    it('opens the Project of the Session\'s folder from the folder name', async () => {
+        const screen = await renderSessionHeader([checkout({ id: 'project-elsewhere', rootPath: '/other' }), checkout()]);
+        await screen.pressByTestIdAsync('session-header-project');
+        await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
+        const href = String(routerPushSpy.mock.calls[0]?.[0]);
+        expect(href).toContain('project-tmp');
+        expect(href).not.toContain('project-elsewhere');
+        expect(href).toContain(account.home.id);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['there is no Project for the folder', () => []],
+        // A guest may have the same path as a Project on a computer of their own; the Session's computer is another.
+        ['the person only has that path on another computer', () => [checkout({ machineId: 'guest-machine' })]],
+        ['the Project belongs to another Home', () => [checkout({ serverId: 'server-other-home' })]],
+    ] as const)('keeps the folder plain text when %s', async (_case, refs) => {
+        const screen = await renderSessionHeader(refs());
+        expect(screen.getTextContent()).toContain('tmp');
+        expect(screen.findAllByTestId('session-header-project')).toHaveLength(0);
+        expect(screen.root.findAll((node) => node.props.accessibilityRole === 'link' || node.props.role === 'link')).toHaveLength(0);
+        await screen.unmount();
     });
 });
