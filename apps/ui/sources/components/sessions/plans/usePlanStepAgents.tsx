@@ -22,7 +22,7 @@ import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys 
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
@@ -199,6 +199,7 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     const { options, status, refresh } = usePlanMachineAgentOptions(scope, sessionId, pickedId, open);
     const appScope = useActiveServerAccountScope(undefined, open);
     const showBots = open && areServerAccountScopesEqual(appScope, scope);
+    useAccountInventoryDemand(['sessions'], showBots);
     const isSessionVisible = useSessionRecordingVisibility(showBots);
     const listScope = React.useMemo(() => showBots
         ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(scope.serverId) }

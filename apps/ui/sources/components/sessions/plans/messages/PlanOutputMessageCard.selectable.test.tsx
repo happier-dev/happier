@@ -93,6 +93,78 @@ async function captureLeadMessage() {
 }
 
 describe('PlanOutputMessageCard (selection)', () => {
+  it.each(['cold', 'warm'] as const)('uses the active Home Session list across picker opens (%s)', async (start) => {
+    await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
+    const { sync, syncSwitchServer } = await import('@/sync/sync');
+    await syncSwitchServer(null);
+    const serverUrl = `https://plan-ordinary-bots-${start}.test`;
+    const serverId = await homes.addHome({ name: 'Plan Home', serverUrl, accountId: 'owner', currentAccount: true });
+    const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+    const { resetLaunchCurtainForTests, finishLaunchCurtain } = await import('@/boot/launchCurtain');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const { clearRouteAnchorSessionId, setRouteAnchorSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const browser = await installBrowserRuntimeForTests({ url: `${serverUrl}/session/lead?serverId=${serverId}` });
+    resetLaunchCurtainForTests();
+    browser.document.documentElement.classList.add('launch-planet');
+    setRouteAnchorSessionId('lead', serverId);
+    try {
+      homes.answer(serverId, 'GET /v2/sessions/lead', {
+        body: createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })),
+      });
+      const bot = createPlainSessionCurrentProjectionRecordFixture({
+        id: 'shop-bot', metadata: { path: '/shop', host: 'fixture', name: 'Shop Bot', bot: { kind: 'bot' } },
+      });
+      homes.answer(serverId, 'GET /v2/sessions', { body: { sessions: [bot], nextCursor: null, hasNext: false } });
+      homes.answer(serverId, 'GET /v2/sessions/active', { body: { sessions: [], nextCursor: null, hasNext: false } });
+      homes.answer(serverId, 'GET /v1/sessions/lead/messages', {
+        body: { messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null },
+      });
+      const listReads = () => homes.requests.filter(({ method, path, serverId: requestHome }) =>
+        method === 'GET' && requestHome === serverId && path.split('?')[0] === '/v2/sessions').length;
+      expect(storage.getState().sessions).toEqual({});
+      expect(storage.getState().sessionListBotRowsByServerId[serverId]).toBeUndefined();
+      const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+      if (!credentials) throw new Error('Home credentials unavailable');
+      await restoreConnectionToActiveServer(credentials);
+
+      if (start === 'warm') {
+        const release = sync.acquireAccountInventories(['sessions']);
+        try {
+          await waitForHomeGovernance(() => expect(storage.getState().sessionListBotRowsByServerId[serverId]?.['shop-bot']).toBeTruthy());
+        } finally {
+          release();
+        }
+      }
+
+      const screen = await renderScreen(<PlanOutputMessageCard sessionId="lead" serverId={serverId} canSendMessages payload={{
+        runRef: { runId: 'run_1', callId: 'call_1', backendId: 'backend_x' },
+        generatedAtMs: 10,
+        summary: 'Plan with a Bot', sections: [], tasks: [{ id: 'build', title: 'Build' }],
+      }} />);
+      const picker = 'plan-step-agent:build';
+      const botOption = 'plan-step-agent-option:bot:shop-bot';
+      await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).toBeTruthy());
+      expect(listReads()).toBe(start === 'warm' ? 1 : 0);
+      await screen.pressByTestIdAsync(picker);
+      await waitForHomeGovernance(() => expect(screen.findByTestId(botOption)).toBeTruthy());
+      expect(listReads()).toBe(1);
+
+      await screen.pressByTestIdAsync(botOption);
+      await waitForHomeGovernance(() => expect(screen.findByTestId(botOption)).toBeNull());
+      await screen.pressByTestIdAsync(picker);
+      await waitForHomeGovernance(() => expect(screen.findByTestId(botOption)).toBeTruthy());
+      expect(listReads()).toBe(1);
+    } finally {
+      clearRouteAnchorSessionId('lead');
+      finishLaunchCurtain();
+      browser.restore();
+      resetLaunchCurtainForTests();
+    }
+  });
+
   it('decorates the actual summary while leaving the host action label outside Find', async () => {
     const { StructuredFindMessageProvider } = await import('@/components/sessions/transcript/structured/structuredFindText');
     const { TranscriptFindProvider } = await import('@/components/sessions/transcript/find/TranscriptFindContext');
