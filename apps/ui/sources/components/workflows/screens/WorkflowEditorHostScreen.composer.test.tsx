@@ -1069,7 +1069,7 @@ describe('editor workflow composer', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('modal-card-close')).not.toBeNull());
             await screen.pressByTestIdAsync('modal-card-close');
             expect(failure()!.props.reason).toBe('workflows.destination.repository.refreshThenUndo');
-            await act(async () => failure()!.props.action!.onPress());
+            await act(async () => { await failure()!.props.action!.onPress(); });
             await waitForHomeGovernance(() => expect(ids()).toEqual(['elsewhere']));
             expect(confirm).not.toHaveBeenCalled();
             expect(body().props.saveStatus?.kind).toBe('saved');
@@ -2978,11 +2978,11 @@ describe('editor workflow composer', () => {
                     // Edited YAML has no Undo across Refresh, so Refresh says what is lost and asks.
                     const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(false as never).mockResolvedValueOnce(true as never);
                     try {
-                        await act(async () => failure()!.props.action!.onPress());
+                        await act(async () => { await failure()!.props.action!.onPress(); });
                         await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledWith('common.discardChanges', 'common.unsavedChangesWarning',
                             { confirmText: 'common.discard', cancelText: 'common.keepEditing', destructive: true }));
                         expect(editor().props.value).toBe(repaired);
-                        await act(async () => failure()!.props.action!.onPress());
+                        await act(async () => { await failure()!.props.action!.onPress(); });
                         await waitForHomeGovernance(() => expect(editor().props.value).toBe(external));
                     } finally { confirm.mockRestore(); }
                 } finally { modal.mockRestore(); }

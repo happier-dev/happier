@@ -8,7 +8,7 @@ type TreeLike = Readonly<{
 type PopoverWebGlobalsOptions = Readonly<{
     frameScheduler?: typeof globalThis.requestAnimationFrame;
     requestAnimationFrame?: typeof globalThis.requestAnimationFrame;
-    window?: Record<string, unknown>;
+    window?: object;
 }>;
 
 function resolveRoot(tree: TreeLike): ReactTestInstance {
