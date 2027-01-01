@@ -7,6 +7,9 @@ import {
 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { projectInstalledAccountEncryption } from './installedAccountEncryption';
 
 type Authorization = NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
 type Request = NonNullable<ActionExecutorContext['originalActionEnvelope']>;
@@ -29,6 +32,39 @@ export function sealApprovalRootKeyEvidence(args: Readonly<{
     evidence: args.input,
     randomBytes,
   });
+}
+
+export function readPreparedSaveKeyEvidence(binding: Authorization['binding'], input: unknown) {
+  if (binding.actionId !== DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 || !('authentication' in binding)
+    || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')
+    || !binding.sessionActionOrigin || binding.accountEncryptionMode !== 'e2ee'
+    || binding.accountId !== binding.custodianAccountId) return undefined;
+  const saved = DeploymentVersionSaveInputV1Schema.safeParse(input);
+  if (!saved.success || !saved.data.content || saved.data.environmentId !== binding.environmentId) return undefined;
+  return { requestEnvelopeDigest: binding.requestEnvelopeDigest, environmentId: saved.data.environmentId, content: saved.data.content };
+}
+
+/** Exchange the admitted draft transport for Account-key evidence of the exact reviewed reference. */
+export function prepareDeploymentSaveApprovalKeyEvidence(
+  authorization: Authorization,
+  envelope: NonNullable<ActionExecutorContext['originalActionEnvelope']>,
+  credentials: Parameters<typeof projectInstalledAccountEncryption>[0],
+): NonNullable<ActionExecutorContext['prepareDeploymentSaveApprovalKeyEvidence']> {
+  return preparedInput => {
+    const { binding } = authorization;
+    const input = readPreparedSaveKeyEvidence(binding, preparedInput);
+    if (!input || envelope.v !== 2 || envelope.invocationKeys || envelope.managedCreationCodec || authorization.invocationTransportKey
+      || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope })) {
+      return undefined;
+    }
+    const encryption = projectInstalledAccountEncryption(credentials);
+    if (!encryption?.accountContentEncryption) return undefined;
+    const transport = { binding: projectExternalActionEncryptionBindingV2(binding), material: encryption.material,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const opened = openExternalActionRequestV2({ ...transport, envelope });
+    if (!opened || !DeploymentVersionSaveInputV1Schema.safeParse(opened.input).data?.draft) return undefined;
+    return sealApprovalRootKeyEvidence({ authorization, envelope, material: encryption.material, input });
+  };
 }
 
 /** The daemon ingress can reuse its successful open. Local Session ingress opens only when a child asks. */

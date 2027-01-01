@@ -1,7 +1,6 @@
 import { signCliMachineInstallationMessage } from '@/api/encryption/native25519';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionMachineSignature';
 import { DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentVersionSaveInputV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -26,45 +25,9 @@ import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/acco
 import { openExternalActionApprovalKeyEvidenceV2, openExternalActionRequestV2, projectExternalActionEncryptionBindingV2,
   type ExternalActionApiTokenContentAccessV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import type { PrepareExternalActionRequesterAccountContext, ResolveExternalActionEncryption } from './executeExternalAction';
-import { projectInstalledAccountEncryption } from './installedAccountEncryption';
-import { prepareNestedApprovalKeyEvidence, projectApprovalRootKeyEvidence, sealApprovalRootKeyEvidence } from './approvalRootKeyEvidence';
+import { prepareNestedApprovalKeyEvidence, projectApprovalRootKeyEvidence, readPreparedSaveKeyEvidence } from './approvalRootKeyEvidence';
 import { createCredentialedWorkflowActionAdmissionReader } from '../workflows/workflowActionAdmission';
 import { readWorkflowSessionStartRuntime } from '../workflows/workflowSessionStartAdmission';
-
-type Authorization = NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
-
-function readPreparedSaveKeyEvidence(binding: Authorization['binding'], input: unknown) {
-  if (binding.actionId !== DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 || !('authentication' in binding)
-    || (binding.authentication.kind !== 'account' && binding.authentication.kind !== 'terminal')
-    || !binding.sessionActionOrigin || binding.accountEncryptionMode !== 'e2ee'
-    || binding.accountId !== binding.custodianAccountId) return undefined;
-  const saved = DeploymentVersionSaveInputV1Schema.safeParse(input);
-  if (!saved.success || !saved.data.content || saved.data.environmentId !== binding.environmentId) return undefined;
-  return { requestEnvelopeDigest: binding.requestEnvelopeDigest, environmentId: saved.data.environmentId, content: saved.data.content };
-}
-
-/** Exchange the admitted draft transport for Account-key evidence of the exact reviewed reference. */
-export function prepareDeploymentSaveApprovalKeyEvidence(
-  authorization: Authorization,
-  envelope: NonNullable<ActionExecutorContext['originalActionEnvelope']>,
-  credentials: Parameters<typeof projectInstalledAccountEncryption>[0],
-): NonNullable<ActionExecutorContext['prepareDeploymentSaveApprovalKeyEvidence']> {
-  return preparedInput => {
-    const { binding } = authorization;
-    const input = readPreparedSaveKeyEvidence(binding, preparedInput);
-    if (!input || envelope.v !== 2 || envelope.invocationKeys || envelope.managedCreationCodec || authorization.invocationTransportKey
-      || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope })) {
-      return undefined;
-    }
-    const encryption = projectInstalledAccountEncryption(credentials);
-    if (!encryption?.accountContentEncryption) return undefined;
-    const transport = { binding: projectExternalActionEncryptionBindingV2(binding), material: encryption.material,
-      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
-    const opened = openExternalActionRequestV2({ ...transport, envelope });
-    if (!opened || !DeploymentVersionSaveInputV1Schema.safeParse(opened.input).data?.draft) return undefined;
-    return sealApprovalRootKeyEvidence({ authorization, envelope, material: encryption.material, input });
-  };
-}
 
 /** Reacquire the ingress owner's private custody after decoding an approval. */
 export function createDaemonApprovalExecutionAuthorizationPreparer(input: Readonly<{

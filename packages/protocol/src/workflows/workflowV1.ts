@@ -59,7 +59,7 @@ import {
 } from '../plugins/contributions/publicTypes.js';
 import { InputTypeReferenceV1Schema } from '../inputs/inputTypes.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
-import { isWorkflowActionLiteralFieldV1, readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
+import { isWorkflowActionLiteralFieldV1, readWorkflowShellCommandInputV1 } from './workflowMachineCommandInputV1.js';
 import { AgentSessionProviderResumeV1Schema } from '../runtime/agentSessionV1.js';
 import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';

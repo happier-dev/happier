@@ -46,7 +46,7 @@ import { BoundedIdentifierSchema } from '../metadata/sessionModelCatalogV1.js';
 import { PendingLocalIdProtocolSchema } from '../pending/pendingLocalId.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionInitialTriggerAdmissionV1Schema } from './sessionInitialTriggerAdmissionV1.js';
-import { SessionSectionPlacementV1Schema } from './sessionSpawnNewResultV1.js';
+import { SessionSectionPlacementV1Schema } from './sessionOrganizationPlacementV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from '../../plugins/ui/newSessionSeedOrigin.js';
 import { SideChatCurrentUiRouteV1Schema } from '../../plugins/ui/currentUiContextRoute.js';
 import { ManagedHomeIdV1Schema } from '../../machines/managed/managedHomeIdV1.js';

@@ -1,5 +1,5 @@
 import { DISCUSSION_READ_ACTION_ID_V1 } from '../discussions/actionIds.js';
-import { readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
+import { readWorkflowShellCommandInputV1 } from './workflowMachineCommandInputV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from './workflowReferenceV1.js';
 import { declaresWorkflowReadingReportV1, isWorkflowReadingReportActionV1,

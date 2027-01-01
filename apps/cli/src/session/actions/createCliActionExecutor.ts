@@ -53,8 +53,7 @@ import { isScmRefineSavedSessionScopeV1, readExternalActionBindingAuthority } fr
 import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { prepareDeploymentSaveApprovalKeyEvidence } from '@/daemon/externalActions/approvalExecutionAuthorization';
-import { prepareNestedApprovalKeyEvidence } from '@/daemon/externalActions/approvalRootKeyEvidence';
+import { prepareDeploymentSaveApprovalKeyEvidence, prepareNestedApprovalKeyEvidence } from '@/daemon/externalActions/approvalRootKeyEvidence';
 import { projectInstalledAccountEncryption } from '@/daemon/externalActions/installedAccountEncryption';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';

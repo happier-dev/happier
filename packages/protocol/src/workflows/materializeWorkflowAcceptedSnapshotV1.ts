@@ -2,7 +2,7 @@ import type { RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWrites
 import { resolveWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { resolveWorkStartSettingDecisionsV1, type WorkStartSettingDecisionsV1 } from '../sessions/workStartPreferencesV1.js';
 import { LeveledSettingDecisionSourceV1Schema } from '../teams/managedDefaults.js';
-import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './stepActionsV1.js';
+import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './workflowMachineCommandInputV1.js';
 import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import type { ReviewedConnectedAccountV1 } from '../connect/qualifiedConnectedAccountPersistence.js';

@@ -4,7 +4,7 @@ import type { ActionSurfaceAvailabilityReason } from './actionSurfaceAvailabilit
 import { DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 } from '../deployments/deploymentBrokerRecoveryV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readTeamCreationPolicyRefusalV1 } from '../teams/errors.js';
-import { COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+import { COMPUTER_OWNER_ENCRYPTION_DISABLED_MESSAGE } from '../sessions/creation/sessionMachineEncryptionCopyV1.js';
 import { WorkflowValidationIssueV1Schema } from '../workflows/workflowValidationIssueV1.js';
 import { z } from '../zodRuntimePolicy.js';
 
