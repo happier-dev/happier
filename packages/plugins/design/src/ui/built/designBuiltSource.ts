@@ -85,7 +85,7 @@ export type DesignBuiltActions = Readonly<{
     accept?(number: number, observationId: string, accepted: boolean): Promise<void>;
     recordChange?(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
     findChange?(number: number, sourceInput: DesignBuildChangeSource, signal: AbortSignal): Promise<z.output<typeof MatchedChangeSchema>['change']>;
-    comment?(number: number, viewId: string, strokes: Strokes, text: string): Promise<void>;
+    prepareComment?(number: number, viewId: string, strokes: Strokes, text: string): () => Promise<void>;
     clear?(threadId: string, cleared: boolean): Promise<void>;
     /** Names the Session that took it; nothing when it still waits for the person. */
     ask?(request: DesignBuiltRequest): Promise<string | undefined>;
@@ -132,13 +132,16 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         } : {}),
         ...(may.ask ? { ask: (request) => may.ask!({ ...request, designArtifactRef }) } : {}),
         ...(comment ? {
-            comment: async (number, viewId, strokes, text) => {
-                await carry(DESIGN_ACTION_IDS.commentsReply, {
+            prepareComment: (number, viewId, strokes, text) => {
+                const input: JsonValue = {
                     target: { v: 1, ref, baseRevision: comment.revision() },
                     build: { number, viewId, picture: 'built', strokes: strokes.map((line) => line.map(({ x, y }) => ({ x, y }))) },
                     localId: globalThis.crypto.randomUUID(), content: { v: 1, parts: [{ t: 'text', text }] },
-                }, say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
-                await comment.posted();
+                };
+                return async () => {
+                    await carry(DESIGN_ACTION_IDS.commentsReply, input, say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
+                    await comment.posted();
+                };
             },
         } : {}),
         ...(may.clear ? { clear: may.clear } : {}),
@@ -321,13 +324,12 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         const sessionId = build.author.sessionId;
         await input.changeDesign!({ number, observationId, frameId: view.frameId, text: [item.text, item.reason].filter(Boolean).join('. '), ...(sessionId === undefined ? {} : { sessionId }) });
     });
-    const onSay: DesignBuiltControls['onSay'] = (actions.comment || actions.ask) && (async (number, { viewId, drawing, text, to }) => {
-        if (to === 'agent') {
+    const prepareSay: DesignBuiltControls['prepareSay'] = (actions.prepareComment || actions.ask) && ((number, { viewId, drawing, text, to }) => {
+        if (to === 'agent') return async () => {
             await ask({ intent: 'tell_agent', number, viewId, feedback: drawn(drawing, text) });
-            return;
-        }
-        await actions.comment!(number, viewId, (drawing.length ? drawing : AROUND_IT).map((line) => line.map(([x, y]) => ({ x, y }))), text);
-        again();
+        };
+        const post = actions.prepareComment!(number, viewId, (drawing.length ? drawing : AROUND_IT).map((line) => line.map(([x, y]) => ({ x, y }))), text);
+        return async () => { await post(); again(); };
     });
     const onClearComment = actions.clear && (async (id: string, cleared: boolean) => { await actions.clear!(id, cleared); again(); });
     const onDelete = actions.delete && (async (number: number) => {
@@ -352,7 +354,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             }), lastNumber: highest,
             open, picture, ...(onDelete ? { onDelete } : {}), ...(onFine ? { onFine } : {}), ...(onClearComment ? { onClearComment } : {}),
             ...(onRepair ? { onRepair } : {}), ...(onChangeDesign ? { onChangeDesign } : {}), ...(onTryAgain && failedLook ? { onTryAgain } : {}),
-            ...(onSay ? { onSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.comment ? ['design' as const] : [])] } : {}),
+            ...(prepareSay ? { prepareSay, audiences: [...(actions.ask ? ['agent' as const] : []), ...(actions.prepareComment ? ['design' as const] : [])] } : {}),
             ...(asked ? { working: {
                 agent: sessions.get(asked)?.agent ?? say('plugins.design.built.anAgent', 'An agent'),
                 ...(activeRequest?.intent === 'build_again' ? { anew: true } : {}),

@@ -54,7 +54,7 @@ it('shows what was answered, asks again when it looks different, and keeps marks
     const actions = {
         list: async () => [{ number: 3, createdAt: 3, bytes: 30 }], read: async () => ({ ...saved, decisions }), picture: async () => ({ data: 'AA==', mime: 'image/png' }),
         accept: vi.fn(async (_number: number, id: string, accepted: boolean) => { decisions = accepted ? { ...decisions, [id]: { state: 'accepted', fromBuild: 3 } } : {}; }),
-        comment: vi.fn(async () => {}),
+        prepareComment: vi.fn(() => async () => {}),
     };
     const stop = new AbortController();
     const source = createDesignBuiltSource({ actions, work: () => work, threads: () => threads, signal: stop.signal, onChange: vi.fn() });
@@ -69,8 +69,8 @@ it('shows what was answered, asks again when it looks different, and keeps marks
     expect(source.controls()!.open).not.toBe(before.open);
     expect((await source.controls()!.open(3, stop.signal)).observations[0]).toMatchObject({ id: 'one', state: 'fine' });
 
-    await before.onSay!(3, { viewId: 'a', drawing: [[[.1, .2]]], place: { x: .1, y: .2, width: 0, height: 0 }, text: 'Here', to: 'design' });
-    expect(actions.comment).toHaveBeenCalledExactlyOnceWith(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
+    await before.prepareSay!(3, { viewId: 'a', drawing: [[[.1, .2]]], place: { x: .1, y: .2, width: 0, height: 0 }, text: 'Here', to: 'design' })();
+    expect(actions.prepareComment).toHaveBeenCalledExactlyOnceWith(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
 });
 
 it('carries an answer again when somebody else answered in between, and keeps a comment with the picture it was drawn on', async () => {
@@ -85,7 +85,7 @@ it('carries an answer again when somebody else answered in between, and keeps a 
     await actions.accept!(3, 'one', false);
     expect(calls.map(([id]) => id)).toEqual(['built/accept', 'built/accept']);
     expect(calls[1]![1]).toMatchObject({ number: 3, observationId: 'one', accepted: false });
-    await actions.comment!(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
+    await actions.prepareComment!(3, 'a', [[{ x: .1, y: .2 }]], 'Here')();
     expect(calls[2]).toEqual(['comments/reply', expect.objectContaining({ build: { number: 3, viewId: 'a', picture: 'built', strokes: [[{ x: .1, y: .2 }]] }, content: { v: 1, parts: [{ t: 'text', text: 'Here' }] } })]);
     expect(posted).toHaveBeenCalledOnce();
     expect(designBuiltActions(async () => ({}), { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: false })).not.toHaveProperty('accept');
@@ -189,7 +189,7 @@ it('sends each answer to the Session that built it, and shows it at work at once
     await source.controls()!.onRepair!(3, 'one');
     expect(asked.at(-1)).toEqual({ intent: 'repair', number: 3, viewId: 'a', feedback: { kind: 'observation', observationId: 'one' } });
     await rest();
-    await source.controls()!.onSay!(3, { viewId: 'a', drawing: [[[.1, .2], [.3, .4]]], place: { x: .1, y: .2, width: .2, height: .2 }, text: 'CTA is cut off', to: 'agent' });
+    await source.controls()!.prepareSay!(3, { viewId: 'a', drawing: [[[.1, .2], [.3, .4]]], place: { x: .1, y: .2, width: .2, height: .2 }, text: 'CTA is cut off', to: 'agent' })();
     expect(asked.at(-1)).toEqual({ intent: 'tell_agent', number: 3, viewId: 'a', feedback: { kind: 'drawing', side: 'built', drawing: [[[.1, .2], [.3, .4]]], text: 'CTA is cut off' } });
     await rest();
 

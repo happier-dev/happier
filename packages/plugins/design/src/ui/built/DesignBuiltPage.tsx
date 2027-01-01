@@ -359,7 +359,7 @@ function BuiltVersion(props: PageProps & Readonly<{
     const lookShape = Math.max(natural, phone ? 1 : 0.8);
     const look = drawn ? drawn.length && pair?.built ? designDrawingLook(drawn, pair.built) : undefined : seen && pair ? designBuiltLook(seen, pair, lookShape) : undefined;
     const looks = !look ? {} : own ? { before: seen?.designLook, after: look } : { before: look, after: look };
-    const canDraw = Boolean(controls.onSay && pair?.built && !own && !missed);
+    const canDraw = Boolean(controls.prepareSay && pair?.built && !own && !missed);
     // Under the pictures stays room for the first difference and its answers, and above them for a note.
     const tall = Math.min(640, Math.max(340, room - (missed || drawn && older ? 244 : 164)));
     const comments = opened?.comments?.filter(({ viewId }) => viewId === pair?.id) ?? [];
@@ -425,7 +425,8 @@ function BuiltVersion(props: PageProps & Readonly<{
             </div> : !unread ? <div className="dce-builtwait" role="status">{say('plugins.design.built.opening', 'Opening {built}…', { built: designBuiltName(number) })}</div> : null}
             {drawn && pair ? <SayIt part={drawn.length ? controls.partAt?.(pair, designDrawingPlace(drawn)) : undefined} audiences={controls.audiences ?? ['agent', 'design']} busy={busy === 'say'} failure={failure}
                 older={older ? { number, next: newest + 1, newest } : undefined} onClose={() => setDrawn(null)}
-                onSend={(text, to) => run('say', () => controls.onSay!(number, { viewId: pair.id, drawing: drawn, place: designDrawingPlace(drawn), text, to })).then((sent) => {
+                onPrepare={(text, to) => controls.prepareSay!(number, { viewId: pair.id, drawing: drawn, place: designDrawingPlace(drawn), text, to })}
+                onSend={(post, to) => run('say', post).then((sent) => {
                     if (!sent) return;
                     stopDrawing();
                     if (to === 'design') props.onNotice?.(say('plugins.design.built.commentIsThere', 'Your comment is on the design'));
@@ -517,22 +518,33 @@ function DrawingLayer({ drawings, active, width, height, onStart, onLine, onWhol
 }
 
 function SayIt(props: Readonly<{ part: string | undefined; audiences: readonly DesignBuiltAudience[]; busy: boolean; failure: string | null; older: Readonly<{ number: number; next: number; newest: number }> | undefined;
-    onClose: () => void; onSend: (text: string, to: DesignBuiltAudience) => Promise<void> }>) {
-    const [text, setText] = useState('');
-    const [to, setTo] = useState<DesignBuiltAudience>(props.audiences[0] ?? 'design');
+    onClose: () => void; onPrepare: (text: string, to: DesignBuiltAudience) => () => Promise<void>;
+    onSend: (post: () => Promise<void>, to: DesignBuiltAudience) => Promise<void> }>) {
+    const [draft, setDraft] = useState<{ text: string; to: DesignBuiltAudience; post?: () => Promise<void> }>({
+        text: '', to: props.audiences[0] ?? 'design',
+    });
+    const { text, to } = draft;
     const agent = to === 'agent';
     const title = props.part ?? say('plugins.design.built.whatYouMarked', 'What you marked');
-    const send = () => { if (text.trim() && !props.busy) void props.onSend(text, to); };
+    const send = () => {
+        if (!text.trim() || props.busy) return;
+        void props.onSend(async () => {
+            const post = draft.post ?? props.onPrepare(text, to);
+            // Retry an unchanged comment with its original Action input and identity.
+            if (!agent && !draft.post) setDraft({ text, to, post });
+            await post();
+        }, to);
+    };
     return <div className="dce-flt dce-builtsay" role="dialog" aria-label={title}
         onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); props.onClose(); } }}>
         <header><DesignIcon name="draw" size={15} /><b>{title}</b><span className="sp" />
             <button type="button" className="dce-ib" aria-label={say('plugins.design.built.takeBack', 'Take the drawing back')} onClick={props.onClose}><DesignIcon name="x" size={18} /></button></header>
-        {props.audiences.length > 1 ? <Segmented<DesignBuiltAudience> name={say('plugins.design.built.whoReads', 'Who reads it')} value={to} onPick={setTo}
+        {props.audiences.length > 1 ? <Segmented<DesignBuiltAudience> name={say('plugins.design.built.whoReads', 'Who reads it')} value={to} onPick={(next) => { if (to !== next) setDraft({ text, to: next }); }}
             options={[['agent', say('plugins.design.ui.tellTheAgent', 'Tell the agent')], ['design', say('plugins.design.ui.commentOnDesign', 'Comment on design')]]} /> : null}
         <div className="compose">
             <textarea rows={1} autoFocus value={text} readOnly={props.busy} aria-label={say('plugins.design.ui.whatShouldChange', 'What should change?')}
                 placeholder={agent ? say('plugins.design.ui.whatShouldChange', 'What should change?') : say('plugins.design.built.whatToSay', 'What do you want to say?')}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => setDraft({ text: event.target.value, to })}
                 onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); send(); } }} />
             <button type="button" className="dce-btn primary" disabled={!text.trim() || props.busy} aria-busy={props.busy} onClick={send}>{agent ? say('plugins.design.built.repair', 'Repair') : say('plugins.design.ui.comment', 'Comment')}</button>
         </div>

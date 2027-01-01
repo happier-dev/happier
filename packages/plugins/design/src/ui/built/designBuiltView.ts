@@ -129,7 +129,7 @@ export type DesignBuiltControls = Readonly<{
     onChangeDesign?: (number: number, observationId: string) => Promise<void>;
     /** Who a drawing can go to; both when it isn't said. */
     audiences?: readonly DesignBuiltAudience[];
-    onSay?: (number: number, said: Readonly<{ viewId: string; drawing: DesignBuiltDrawing; place: DesignBuiltPlace; text: string; to: DesignBuiltAudience }>) => Promise<void>;
+    prepareSay?: (number: number, said: Readonly<{ viewId: string; drawing: DesignBuiltDrawing; place: DesignBuiltPlace; text: string; to: DesignBuiltAudience }>) => () => Promise<void>;
     onClearComment?: (commentId: string, cleared: boolean) => Promise<void>;
     onDelete?: (number: number) => Promise<void>;
 }>;

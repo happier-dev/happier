@@ -4976,12 +4976,22 @@ describe('Studio tools on a brand-new Work', () => {
         let versions = [2, 1];
         const summaries = () => ({ builds: versions.map(number => ({ number, createdAt: number, bytes: 32 })) });
         const discussions = publishedDiscussions(ref.serverId, 'reviewer');
+        let committed: { input: unknown; result: ReturnType<typeof discussions.create>; id: string | undefined } | undefined;
         const discussionService = async (id: string, value: unknown) => {
             if (id === 'discussion.list') return DiscussionListQueryV1Schema.parse(value).state === 'archived' ? emptyDiscussions : discussions.list(ref.artifactId);
             if (id !== 'discussion.create') throw new Error(id);
             const { replayOnly, ...input } = DiscussionCreateInputV1Schema.parse(value);
+            if (replayOnly && committed && input.creationLocalId === committed.id) {
+                expect(input).toEqual(committed.input);
+                return committed.result;
+            }
             if (replayOnly) throw new PluginError({ code: 'discussion_creation_required' });
-            return discussions.create(input, null);
+            const result = discussions.create(input, null);
+            if (!committed) {
+                committed = { input, result, id: input.creationLocalId };
+                throw new Error('The saved comment response was lost.');
+            }
+            return result;
         };
         // The Home services are replaced in memory. The mounted editor runs the public comment Action and its real anchor validation.
         const context = { signal: lifetime.signal, accountScope: { serverId: ref.serverId, accountId: 'reviewer' },
@@ -5071,6 +5081,9 @@ describe('Studio tools on a brand-new Work', () => {
         await pointer('pointermove', 864, 180);
         await pointer('pointerup', 864, 180);
         await act(async () => type(built.querySelector('textarea'), 'The basket covers the price'));
+        await press(built, 'Comment');
+        expect(discussions.list(ref.artifactId).discussions).toHaveLength(1);
+        expect(built.querySelector('textarea')?.value).toBe('The basket covers the price');
         await press(built, 'Comment');
         expect(discussions.list(ref.artifactId).discussions).toMatchObject([{ firstMessage: { content: { canvasBuildPicture: {
             number: 1, viewId: 'mobile', picture: 'built', strokes: [[{ x: 0.5, y: 0.1 }, { x: 0.6, y: 0.2 }]],
