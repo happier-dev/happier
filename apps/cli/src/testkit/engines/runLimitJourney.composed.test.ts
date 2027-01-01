@@ -1806,7 +1806,8 @@ it.each(cases)('stops the message and sends the next one $when ($shape)', ({ rea
     const { vendor } = engine;
     const { ask, runId } = await reach(computer, engine, runClass);
     const asked = vendor.prompts.length;
-    expect(await sendWhileBusy(ask, runId, 'interrupt')).toMatchObject({ ok: true });
+    const sent = await sendWhileBusy(ask, runId, 'interrupt');
+    expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
     await prompted(ask, engine, runId, asked + 1);
     expect(vendor.prompts.at(-1)).toMatchObject({ text: expect.stringMatching(/Also run the tests$/), conversation: vendor.prompts[0]!.conversation });
     if (runClass === 'bounded') return await finishWith(ask, engine, runId, 'The tests pass');
