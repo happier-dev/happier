@@ -251,7 +251,8 @@ async function redeemCertificate(
                 home: { canonicalServerUrl, audience: { origin, serverIdentityId } },
                 target: { kind: 'account_service', serverIdentityId },
                 endpoint: { endpointUrl: endpoint, addressAnchorUrl: endpoint, serverId: serverIdentityId,
-                    canonicalServerUrl, serverIdentityId, ...transport, confirmAlternateAddress: false },
+                    canonicalServerUrl, serverIdentityId, ...transport, runtimeOrigin: transport.runtimeOrigin ?? undefined,
+                    confirmAlternateAddress: false },
                 current: async () => {
                     const current = await TokenStorage.getPendingAccountDirectoryAuth(pending);
                     return !signal?.aborted && current?.proof === proof;
