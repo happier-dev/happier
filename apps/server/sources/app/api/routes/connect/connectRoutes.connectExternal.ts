@@ -120,6 +120,7 @@ export function connectConnectExternalRoutes(app: Fastify) {
                 reference,
                 userId: request.userId,
                 connectFinalization: "credential_adoption_v1",
+                desktopCallbackScheme: request.query.desktopCallbackScheme,
                 ...(webAppOAuthReturnUrl ? { webAppOAuthReturnUrl } : {}),
             }, provider.brokerSignIn ? createRequestAbortSignal(reply) : undefined);
             if (!url) return reply.code(400).send({ error: OAUTH_STATE_UNAVAILABLE_CODE });

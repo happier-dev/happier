@@ -4,6 +4,7 @@ import {
 } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { backoff } from '@/utils/timing/time';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { serverFetch } from '@/sync/http/client';
 import {
     NonRetryableServerResponseError,
@@ -120,11 +121,11 @@ export function createExternalOAuthProvider(params: {
                 ].join('&')
                 : '';
         const path = `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}${restrictedContextQuery ? `&${restrictedContextQuery}` : ''}`;
-        const homeContext = teamContext ?? (homeSignIn ? context : undefined);
-        const requestPath = homeContext || directoryContext
-            ? await withInstalledOAuthReturnScheme(path, homeContext
-                ? { serverId: homeContext.target.serverId, request: homeContext.request }
-                : undefined)
+        // Account recovery opens its provider in the desktop App's own window, so only phones ask for a return.
+        const requestPath = context
+            ? await withInstalledOAuthReturnScheme(path, 'target' in context
+                ? { serverId: context.target.serverId, request: context.request }
+                : undefined, Boolean(homeSignIn || teamContext || directoryContext))
             : path;
         const request = context?.request ?? serverFetch;
         const response = await request(
@@ -219,10 +220,10 @@ export function createExternalOAuthProvider(params: {
             : 'connectFinalization=credential_adoption_v1';
         const path = `/v1/connect/external/${encodeURIComponent(providerId)}/params?${query}`;
         const request = context?.request ?? serverFetch;
-        // A signed-in Team join already returns to the Tauri renderer.
-        const startPath = context
-            ? await withInstalledOAuthReturnScheme(path, { serverId: context.target.serverId, request }, false)
-            : path;
+        // A signed-in Team join already returns to the Tauri renderer. Ordinary linking opens the system browser.
+        const startPath = await withInstalledOAuthReturnScheme(path, context
+            ? { serverId: context.target.serverId, request }
+            : { serverId: getActiveServerSnapshot().serverId }, !context);
         return await backoff(async () => {
             const response = await request(
                 startPath,

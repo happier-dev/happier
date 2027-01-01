@@ -20,6 +20,7 @@ import {
 import { deriveAccountSigningPublicKey, signAccountPayload } from '@/auth/flows/challenge';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
+import { withInstalledOAuthReturnScheme } from '@/auth/providers/withInstalledOAuthReturnScheme';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { digest } from '@/platform/digest';
@@ -1106,9 +1107,9 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
             requestDigest,
         });
         const response = await requestAtTarget(
-            `/v1/auth/external/${
+            await withInstalledOAuthReturnScheme(`/v1/auth/external/${
                 encodeURIComponent(provider)
-            }/params?${query.toString()}`,
+            }/params?${query.toString()}`, { serverId: target.serverId, request: requestAtTarget }, false),
             {
                 method: 'GET',
                 headers: {
@@ -1498,7 +1499,11 @@ export async function startAccountPasswordEnrollmentExternalAuth(params: Readonl
             requestDigest,
         });
         const response = await acquired.request(
-            `/v1/auth/external/${encodeURIComponent(provider)}/params?${query.toString()}`,
+            await withInstalledOAuthReturnScheme(
+                `/v1/auth/external/${encodeURIComponent(provider)}/params?${query.toString()}`,
+                { serverId: target.serverId, request: acquired.request },
+                false,
+            ),
             {
                 method: 'GET',
                 headers: { Authorization: `Bearer ${params.currentCredentials.token}` },

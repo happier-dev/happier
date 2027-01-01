@@ -218,6 +218,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     purpose: request.query.purpose,
                     userId: request.userId,
                     requestDigest,
+                    desktopCallbackScheme: request.query.desktopCallbackScheme,
                     ...(webAppOAuthReturnUrl
                         ? { webAppOAuthReturnUrl }
                         : {}),

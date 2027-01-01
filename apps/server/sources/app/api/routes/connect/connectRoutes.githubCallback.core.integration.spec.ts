@@ -204,6 +204,44 @@ describe("connectRoutes (GitHub callback)", () => {
         await app.close();
     });
 
+    it.each([
+        { scheme: undefined, returnUrl: "https://app.example.test/oauth/github" },
+        { scheme: "unregistered", returnUrl: "https://app.example.test/oauth/github" },
+        { scheme: "happier", returnUrl: "happier://oauth/github" },
+    ])("returns a linked sign-in to $returnUrl for the requested scheme $scheme", async ({ scheme, returnUrl }) => {
+        applyGithubConnectCallbackEnv(harness);
+        const account = await db.account.create({ data: { publicKey: "pk-connect-return" }, select: { id: true } });
+        const app = createTestApp();
+        connectRoutes(app);
+        await app.ready();
+
+        const start = await app.inject({
+            method: "GET",
+            url: "/v1/connect/external/github/params?connectFinalization=credential_adoption_v1"
+                + (scheme ? `&desktopCallbackScheme=${scheme}` : ""),
+            headers: { "x-test-user-id": account.id },
+        });
+        expect(start.statusCode, start.body).toBe(200);
+        const state = new URL(start.json().url).searchParams.get("state")!;
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(
+            url.includes("github.com/login/oauth/access_token")
+                ? { access_token: "tok_1" }
+                : { id: 1, login: "octocat", avatar_url: "x", name: null },
+        )));
+
+        const callback = await app.inject({
+            method: "GET",
+            url: `/v1/oauth/github/callback?code=c1&state=${encodeURIComponent(state)}`,
+        });
+        expect(callback.statusCode).toBe(302);
+        const [address, query] = callback.headers.location!.split("?");
+        expect(address).toBe(returnUrl);
+        const result = new URLSearchParams(query);
+        expect(result.get("status")).toBe("connected");
+        expect(result.get("pending")).toMatch(/^oauth_pending_/);
+        expect(await db.accountIdentity.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
     it("uses HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE when redirecting back to the client", async () => {
         applyGithubConnectCallbackEnv(harness, {
             HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE: "https://app.example.test/custom-oauth",
@@ -373,6 +411,49 @@ describe("connectRoutes (GitHub callback)", () => {
         );
 
         await app.close();
+    });
+
+    it.each([
+        ["account_encryption_first_key", `aemrb1_${"A".repeat(43)}`, "happier", "happier://oauth/github"],
+        ["account_password_enrollment", "A".repeat(43), "happier", "happier://oauth/github"],
+        ["account_password_enrollment", "A".repeat(43), "unregistered", "https://app.example.test/oauth/github"],
+    ] as const)("returns %s (%s) for the requested scheme %s to %s", async (purpose, requestDigest, scheme, returnUrl) => {
+        applyGithubConnectCallbackEnv(harness, {
+            AUTH_SIGNUP_PROVIDERS: "github",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: "github",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
+        });
+        const account = await db.account.create({
+            data: {
+                publicKey: null,
+                encryptionMode: "plain",
+                AccountIdentity: { create: { provider: "github", providerUserId: "123", profile: {} } },
+            },
+            select: { id: true },
+        });
+        const app = createTestApp();
+        connectRoutes(app);
+        await app.ready();
+
+        const start = await app.inject({
+            method: "GET",
+            url: `/v1/auth/external/github/params?mode=keyless&proofHash=${"d".repeat(64)}`
+                + `&purpose=${purpose}&requestDigest=${requestDigest}&desktopCallbackScheme=${scheme}`,
+            headers: { "x-test-user-id": account.id },
+        });
+        expect(start.statusCode, start.body).toBe(200);
+        const state = new URL(start.json().url).searchParams.get("state")!;
+        const callback = await app.inject({
+            method: "GET",
+            url: `/v1/oauth/github/callback?error=access_denied&state=${encodeURIComponent(state)}`,
+        });
+        expect(callback.statusCode).toBe(302);
+        const [address, query] = callback.headers.location!.split("?");
+        expect(address).toBe(returnUrl);
+        expect(new URLSearchParams(query).get("purpose")).toBe(purpose);
     });
 
     it.each([
