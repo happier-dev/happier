@@ -1788,6 +1788,45 @@ it.each(['replace editions', 'keep reader', 'live files', 'outward handler', 'om
   expect(admitted).toHaveLength(2);
 });
 
+it('starts a private Morning Digest with fresh lead authority and an inbox-only notice', async () => {
+  const priorLead = { serverId: 'home', sessionId: 'prior-lead' };
+  const chosenLead = { serverId: 'home', sessionId: 'chosen-lead' };
+  const admit = (definition: WorkflowDefinitionV1, leads: readonly (typeof priorLead)[]) => materializeWorkflowAcceptedSnapshotV1({
+    definition,
+    admission: { kind: 'user' },
+    effects: {
+      resolveTargetAvailability: async () => true,
+      resolveSessionTarget: async value => {
+        const address = ActionSessionAddressV1Schema.safeParse(value);
+        return address.success ? { address: address.data, machineId: 'machine-a' } : null;
+      },
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    },
+    context: {
+      source: { kind: 'inline' }, inputs: { leads: [...leads] }, machineId: 'machine-a',
+      executionTarget: { kind: 'detached_run' },
+      workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+      authorization: { principal: { kind: 'host' } },
+    },
+  });
+  const first = await admit(morningDigest, [priorLead]);
+  if (!first.ok) throw new Error(`Morning Digest admission failed: ${first.error.code}`);
+  const review = preparePrivateWorkflowRunStartV1({ definition: morningDigest, acceptedContext: first.snapshot });
+  expect(review).toMatchObject({ kind: 'ready' });
+  if (review.kind !== 'ready') throw new Error(review.reason);
+  expect(review.prepared.inputs).not.toHaveProperty('leads');
+  await expect(admit(review.prepared.definition, [])).resolves.toMatchObject({ ok: false, error: { code: 'invalid_input' } });
+  const fresh = await admit(review.prepared.definition, [chosenLead]);
+  if (!fresh.ok) throw new Error(`Private Morning Digest admission failed: ${fresh.error.code}`);
+  expect(fresh.snapshot.inputs.leads).toEqual([chosenLead]);
+  expect(fresh.snapshot.materializedLeaves.map(leaf => leaf.blockId)).toEqual(first.snapshot.materializedLeaves.map(leaf => leaf.blockId));
+  expect(fresh.snapshot.materializedLeaves.find(({ blockId }) => blockId === 'recap')?.sessionAuthorityBindings).toEqual([
+    { inputName: 'leads', targets: [{ address: chosenLead, machineId: 'machine-a' }] },
+  ]);
+  expect(fresh.snapshot.materializedLeaves.find(({ actionId }) => actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID)?.actionInput?.channels)
+    .toEqual([BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID]);
+});
+
 it.each([
   { name: 'starts a Morning Digest after an unreadable brief and freezes the older span for reopening', saved: true },
   { name: 'starts an unsaved Morning Digest without reading past Runs', saved: false },

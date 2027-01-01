@@ -29,6 +29,7 @@ import { ActionExecuteFailureSchema,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildReviewStepsWorkflowV1, REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, REVIEW_WORKFLOW_IMPROVE_EVALUATIONS_INPUT_V1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
+import { morningDigest } from '@happier-dev/protocol/workflows/builtins/morningDigest';
 import { ActionSessionAddressV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
@@ -322,7 +323,8 @@ vi.mock('@/text', async () => {
         // One built-in step has a translated name, so a page that shows the admitted English one is told apart.
         getTranslationValue: (key) => key === 'workflows.builtins.previewSteps.builtin:improve-through-experiments.visitor-pr' ? 'Translated pull request step' : undefined,
         translate: (key, params) =>
-        key === 'workflows.run.waitsForMachineOnline' ? `${key}: ${params?.machine}`
+        key === 'workflows.start.addToStart' ? `${key}: ${params?.name}`
+        : key === 'workflows.run.waitsForMachineOnline' ? `${key}: ${params?.machine}`
         : key === 'workflows.start.agentForStep' || key === 'workflows.run.failedStepOnlySentence' ? `${key}: ${params?.step}`
             // Which file or computer a line names is what these pages are judged by.
             : key.startsWith('workflows.destination.repository.waiting') ? `${key}: ${params?.file ?? params?.files}`
@@ -5725,6 +5727,56 @@ describe('WorkflowRunScreen', () => {
         expect(request.source.definition.blocks).toContainEqual(expect.objectContaining({ id: 'read-ads', input: {
             artifactId: { kind: 'literal', value: 'ads-now' }, revision: { kind: 'literal', value: { headerVersion: 1, bodyVersion: 2 } } } }));
         expect(request.source).not.toHaveProperty('replay');
+    });
+
+    it('explains why a Morning Digest for a new period needs a lead even when it has a computer and folder', async () => {
+        restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+        const run = createWorkflowRunSummaryFixture({
+            id: routeState.runId, state: 'succeeded', workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:01:00.000Z',
+            origin: { kind: 'automation', automationId: '55555555-5555-4555-8555-555555555555', cause: { kind: 'manual', invokedAt: 1 } },
+        });
+        const lead = { serverId: servedHomeId, sessionId: 'lead-session' };
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: morningDigest,
+            admission: { kind: 'user' },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                resolveSessionTarget: async () => ({ address: lead, machineId: 'machine-1' }),
+                readActionContract: async actionId => freezeWorkflowActionContractV1(
+                    actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+            },
+            context: { ...ACCEPTED_CONTEXT, source: { kind: 'automation', automationId: '55555555-5555-4555-8555-555555555555' }, inputs: { leads: [lead] },
+                authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot, renderOptions: { createNodeMock: () => ({
+            getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            querySelector: () => null,
+            scrollTo: () => {},
+            measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40),
+        }) } });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-run-again'), screen.getTextContent()).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await screen.pressByTestIdAsync('workflow-run-reuse-private');
+        expect(screen.findByTestId('workflow-run-reuse-unavailable')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-start-where-chip');
+        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+        const machineOption = 'workflow-private-reuse-where-machine-option:machine-1';
+        await vi.waitFor(() => expect(screen.findByTestId(machineOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(machineOption);
+        await screen.pressByTestIdAsync('workflow-start-where-chip-folder');
+        await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
+        await act(async () => { screen.findByType(PathSelectionList).props.onCommit('/Users/me/private'); });
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await vi.waitFor(() => {
+            const reason = screen.findByTestId('workflow-run-inputs-reason-text')?.props.children;
+            expect(reason).toContain('workflows.start.minimumItems');
+            expect(reason).not.toContain('newSession.wizardSection.folder');
+            expect(reason).not.toContain('newSession.wizardSection.machine');
+        });
+        expect(runStartCalls()).toHaveLength(0);
     });
 
     it('reviews an unresolved Run again as the request it re-sends, read-only, across leaving and returning to the Run', async () => {

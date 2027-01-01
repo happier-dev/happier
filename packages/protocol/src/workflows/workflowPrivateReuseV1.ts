@@ -62,7 +62,8 @@ export function projectWorkflowRepeatedEffectsV1(params: Readonly<{
     const { definition, acceptedContext } = params;
     const sessionActionsBySource = new Map<string, Set<string>>();
     for (const leaf of acceptedContext.materializedLeaves) {
-        if (leaf.kind !== 'action' || !leaf.sessionAuthorityBindings?.length) continue;
+        // Named Session inputs belong to the whole frame. A private start drops their values and admits new choices.
+        if (leaf.kind !== 'action' || !leaf.sessionAuthorityBindings?.some(binding => binding.inputName === undefined && binding.targets.length > 0)) continue;
         const actions = sessionActionsBySource.get(leaf.sourceKey) ?? new Set<string>();
         actions.add(leaf.blockId);
         sessionActionsBySource.set(leaf.sourceKey, actions);
