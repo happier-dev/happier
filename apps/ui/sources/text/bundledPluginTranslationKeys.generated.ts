@@ -11423,6 +11423,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.automate'
     | 'plugins.triage.surface.automateUnavailable'
     | 'plugins.triage.surface.bulk.action'
+    | 'plugins.triage.surface.bulk.alreadyTaken'
     | 'plugins.triage.surface.bulk.cancel'
     | 'plugins.triage.surface.bulk.card.oneSession'
     | 'plugins.triage.surface.bulk.card.organiseWithAgent'
@@ -11431,6 +11432,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring'
     | 'plugins.triage.surface.bulk.dispatch'
     | 'plugins.triage.surface.bulk.folderUnavailable'
+    | 'plugins.triage.surface.bulk.giveBackFailed'
     | 'plugins.triage.surface.bulk.instructionMissing'
     | 'plugins.triage.surface.bulk.label'
     | 'plugins.triage.surface.bulk.newSession'
@@ -11465,6 +11467,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.settled.unusable.other'
     | 'plugins.triage.surface.bulk.sharedPlacementIncompatible'
     | 'plugins.triage.surface.bulk.starting'
+    | 'plugins.triage.surface.bulk.takenBy'
     | 'plugins.triage.surface.bulk.unpin'
     | 'plugins.triage.surface.bulk.updatingPins'
     | 'plugins.triage.surface.checkFix.agent'
@@ -24257,6 +24260,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.automate",
   "plugins.triage.surface.automateUnavailable",
   "plugins.triage.surface.bulk.action",
+  "plugins.triage.surface.bulk.alreadyTaken",
   "plugins.triage.surface.bulk.cancel",
   "plugins.triage.surface.bulk.card.oneSession",
   "plugins.triage.surface.bulk.card.organiseWithAgent",
@@ -24265,6 +24269,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.composeRequiresNewSessionAuthoring",
   "plugins.triage.surface.bulk.dispatch",
   "plugins.triage.surface.bulk.folderUnavailable",
+  "plugins.triage.surface.bulk.giveBackFailed",
   "plugins.triage.surface.bulk.instructionMissing",
   "plugins.triage.surface.bulk.label",
   "plugins.triage.surface.bulk.newSession",
@@ -24299,6 +24304,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.settled.unusable.other",
   "plugins.triage.surface.bulk.sharedPlacementIncompatible",
   "plugins.triage.surface.bulk.starting",
+  "plugins.triage.surface.bulk.takenBy",
   "plugins.triage.surface.bulk.unpin",
   "plugins.triage.surface.bulk.updatingPins",
   "plugins.triage.surface.checkFix.agent",
