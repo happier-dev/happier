@@ -103,7 +103,11 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   const openedNotice = React.useRef<Readonly<{ id: string; header: NonNullable<InboxItemDetailContext['notice']> }> | null>(null);
   if (listedNotice) openedNotice.current = { id: focus.id, header: listedNotice };
   const notice = listedNotice ?? (focus.kind === 'notice' && openedNotice.current?.id === focus.id ? openedNotice.current.header : null);
-  const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor: selected?.discussion?.anchor });
+  // Opening a Discussion reads it, which takes its row out of Updates: the pane stays on what it opened.
+  const openedDiscussion = React.useRef<Readonly<{ id: string; anchor: InboxItemDetailContext['discussionAnchor'] }> | null>(null);
+  if (selected?.discussion) openedDiscussion.current = { id: focus.id, anchor: selected.discussion.anchor };
+  const discussionAnchor = focus.kind === 'discussion' && openedDiscussion.current?.id === focus.id ? openedDiscussion.current.anchor : undefined;
+  const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor });
   // A notice that points nowhere, or a shared cause, is its own content: the pane is its page, so there is nothing to open.
   const hasOwnPage = focus.kind !== 'task_return' && (focus.kind !== 'cause' && focus.kind !== 'notice'
     || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null);

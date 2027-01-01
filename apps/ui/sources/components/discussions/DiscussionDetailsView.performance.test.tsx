@@ -5086,6 +5086,46 @@ it.each(['empty', 'returned Tasks'] as const)('shows only populated work groups 
     }
 });
 
+it('names a Task’s comments after the Task, leads to it and claims no readers of its own', async () => {
+    const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+    const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
+    const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+    const { formatDiscussionRosterLine } = await import('./DiscussionParticipantsPopover');
+    const { t } = await import('@/text');
+    const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('fence') };
+    expect((await client.create({ creationLocalId: 'fence', messageLocalId: 'fence-root', title: defaultDiscussionTaskTitleV1(entry),
+        content: { v: 1, parts: [{ t: 'text', text: 'Sticks of two metres' }] } })).kind).toBe('succeeded');
+    fixture.stored()!.discussion.anchor = { kind: 'task', entry };
+    homes.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: [{
+        taskId: 'fence', ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+        content: { t: 'plain', v: { id: 'fence', title: 'Order the fence', done: false, createdAt: 1, updatedAt: 1 } } }] }) });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+    const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const shell = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null, phase: 'current' as const,
+        interactionEnabled: true, machineId: null, serverId, platform: 'web' as const, accountLifetime: captureActiveServerAccountScopeLifetime(),
+        reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' as const }, reloadClientExecutables: () => {} };
+    const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={shell}>
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />
+    </AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Order the fence'));
+        expect(screen.getTextContent()).not.toContain(defaultDiscussionTaskTitleV1(entry));
+        expect(screen.getTextContent(screen.findHostByTestId('session-discussion-anchor')!)).toContain(t('sessionWork.cameBack.toTask.openTask'));
+        // The roster names only this person; the Task's other readers aren't in it.
+        await screen.pressByTestIdAsync('discussion-participants-toggle');
+        await vi.waitFor(() => expect(screen.findHostByTestId('discussion-participants-done')).not.toBeNull());
+        await vi.waitFor(() => expect(homes.requestsFor('/v1/discussions/committed-thread/participants').length).toBeGreaterThan(0));
+        const header = screen.getTextContent(screen.findHostByTestId('session-discussion-header')!);
+        expect(header).not.toContain(formatDiscussionRosterLine({ peopleCount: 1, agentCount: 0, inherited: false }));
+        expect(header).not.toContain(t('session.collaboration.discussion.participants.invitedOnly'));
+    } finally {
+        await screen.unmount();
+    }
+});
+
 it.each(['own', 'shared'])('uses the current worker’s agent mark in Discussion Details after handover of %s Task', async whose => {
     const { serverId, scope, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');

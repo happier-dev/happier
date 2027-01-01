@@ -36,7 +36,7 @@ import { isDiscussionDocEditProposalContentV1, isDiscussionTaskChangeRequestV1, 
     readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/protocol/discussions/content';
 import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { useDiscussionTaskSources } from './useDiscussionTaskSources';
+import { readTaskDiscussionTitle, useDiscussionTaskSources } from './useDiscussionTaskSources';
 import { readDiscussionReturnedEditions, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DiscussionDetailsTarget, DiscussionHomeAddress } from './discussionDetailsTarget';
@@ -935,7 +935,6 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const onOpenedRef = React.useRef(props.onOpened);
     onOpenedRef.current = props.onOpened;
     const openedTitle = discussion?.title ?? null;
-    useDestinationPageTitle(props.standaloneSurface ? openedTitle : undefined);
     React.useEffect(() => {
         if (!discussion || !openedTitle) return;
         onOpenedRef.current?.(discussion);
@@ -1098,6 +1097,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return next;
     }, [discussion?.anchor, embeddedItemThread, linkedTasks, messages]);
     const taskSources = useDiscussionTaskSources(props.accountLifetime, taskEntries, threadViewed && !accessRevoked && !sourceRefused && taskEntries.length > 0);
+    const taskTitle = discussion ? readTaskDiscussionTitle(discussion, taskSources.resolve) : null;
+    useDestinationPageTitle(props.standaloneSurface ? taskTitle ?? openedTitle : undefined);
     const currentTaskSourceHref = React.useRef(taskSources.resolveEntryHref);
     React.useLayoutEffect(() => { currentTaskSourceHref.current = taskSources.resolveEntryHref; }, [taskSources.resolveEntryHref]);
     // A Task opens beside the conversation it belongs to; without that pane it opens in Tasks.
@@ -2056,7 +2057,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // without that bar keeps them in its navigation band.
     // The header's own `⋯` carries what its pane lends (a phone group's other pages, close) after the page's rows.
     const lentMenuRows = useLentHeaderMenuRows() ?? [];
-    const discussionTitle = discussion?.title ?? t('session.collaboration.discussion.encryptedTitle');
+    const discussionTitle = taskTitle ?? discussion?.title ?? t('session.collaboration.discussion.encryptedTitle');
     const hasDiscussion = discussion !== null;
     const draftSidebarPanels = props.draftPresentation?.panels ?? null;
     const rightSidebarPanels = React.useMemo(() => (
@@ -2296,7 +2297,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             accountLifetime={props.accountLifetime}
             onChanged={refreshRoster}
             discussionId={discussionId}
-            discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
+            discussionTitle={discussionTitle}
             serverId={props.target.address.serverId}
             viewerAccountId={props.scope.accountId}
             roster={roster}
@@ -2317,20 +2318,22 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             roster={roster}
             management={inviteManagement}
             discussionId={discussionId}
-            discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
+            discussionTitle={discussionTitle}
             onChanged={refreshRoster}
         /> : null}
         {railHosted ? null : participantsPopover}
     </View>;
     // Who is in it and who can read it: the same facts and faces in the phone's band and the header of a wide page.
     const rosterSummary = roster ? summarizeDiscussionRoster(roster) : null;
-    const rosterFacts = rosterSummary ? {
+    // Whoever may open a Task reads its comments, and the roster doesn't know them: it says nothing about them here.
+    const readByTask = discussion.anchor?.kind === 'task' && isInternalTaskReferenceV1(discussion.anchor.entry);
+    const rosterFacts = rosterSummary && !readByTask ? {
         who: { key: 'roster', text: formatDiscussionRosterLine(rosterSummary), testID: 'session-discussion-roster' },
         audience: { key: 'audience', icon: rosterSummary.inherited ? 'users' as const : 'lock' as const,
             text: t(rosterSummary.inherited ? 'session.collaboration.discussion.participants.teamCanRead' : 'session.collaboration.discussion.participants.invitedOnly') },
     } : null;
-    const rosterFaces = roster && rosterFacts ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
-        viewerAccountId={props.scope.accountId} accessibilityLabel={rosterFacts.who.text} />
+    const rosterFaces = roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
+        viewerAccountId={props.scope.accountId} accessibilityLabel={rosterFacts?.who.text ?? t('session.collaboration.discussion.participants.title')} />
         : <DiscussionRosterFaces members={summaryParticipants} serverId={props.scope.serverId} accountActors={participantProfiles.accounts}
             viewerAccountId={props.scope.accountId} accessibilityLabel={t('session.collaboration.discussion.participants.title')} />;
     // A phone folds the header into its one navigation band; the way back to the source moves into ⋯.
@@ -2342,8 +2345,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         : phoneLifecycleActions;
     const phoneHeader = phoneChrome && rename === null ? <DetailsTabHeader
         testID="session-discussion-header"
-        title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
-        meta={[...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact && anchorFact.kind !== 'diffStat' ? [{ key: 'anchor', text: anchorFact.text }] : []),
+        title={discussionTitle}
+        meta={[...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact && anchorFact.kind !== 'diffStat' && !taskTitle ? [{ key: 'anchor', text: anchorFact.text }] : []),
             ...(rosterFacts ? [rosterFacts.audience] : [])]}
         metaLeadingKind="mark"
         metaLeading={roster || summaryParticipants.accountIds.length > 0 ? rosterFaces : undefined}
@@ -2417,11 +2420,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         header={<>{embeddedItemThread && discussion.archivedAt === null ? null : phoneHeader ?? <DetailsTabHeader
                 testID="session-discussion-header"
                 columnMaxWidthPx={threadColumn.maxWidth}
-                title={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
+                title={discussionTitle}
                 // Who is in it and who can read it (lab T2-A header line); live presence leads it.
                 // The way back to the source needs no roster, which this page reads only on demand.
                 // Who is here is the first fact: the one that gives way when the pane is narrow.
-                meta={[...presenceFact, ...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact ? [anchorFact] : []), ...(rosterFacts ? [rosterFacts.audience] : [])]}
+                // A Task's comments already carry its name, so their way to it says what it does and keeps its place.
+                meta={[...(taskTitle && anchorFact ? [{ ...anchorFact, text: t('sessionWork.cameBack.toTask.openTask') }] : []),
+                    ...presenceFact, ...(rosterFacts ? [rosterFacts.who] : []), ...(anchorFact && !taskTitle ? [anchorFact] : []), ...(rosterFacts ? [rosterFacts.audience] : [])]}
                 // With the rail, Save as pattern (from Details) hangs from the header's actions instead of a ⋯ menu.
                 // Invite keeps its place beside the name from the first paint; the line's last facts give way.
                 actionsFit="compact"
@@ -2500,7 +2505,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 {/* The shared selection bar floats over the thread's foot (collab lab D1), so it never
                     reserves a band of its own while nothing is selected. */}
                 <DiscussionPatternCapturePanel capture={patternCapture} anchorRef={patternCaptureAnchorRef}
-                    discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
+                    discussionTitle={discussionTitle}
                     messages={patternCaptureMessages} accountLifetime={props.accountLifetime} />
                 <View testID="session-discussion-selection-seat" pointerEvents="box-none" style={styles.selectionToolbar}
                     onLayout={(event) => { const { height } = event.nativeEvent.layout; setSelectionBarRoom(height > 0 ? height + SELECTION_BAR_GAP * 2 : 0); }}>

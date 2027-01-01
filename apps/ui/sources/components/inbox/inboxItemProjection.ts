@@ -32,6 +32,8 @@ export type InboxDiscussionSource = Readonly<{
     sessionDisplayNames?: ReadonlyMap<string, string | null>;
     /** Names from the scoped canonical Artifact header projection. */
     docDisplayNames?: ReadonlyMap<string, string | null>;
+    /** The Task's own name for a Discussion that is its comments, by Discussion id. */
+    taskDisplayNames?: ReadonlyMap<string, string | null>;
 }>;
 
 export type InboxItemView = InboxItemViewV1;

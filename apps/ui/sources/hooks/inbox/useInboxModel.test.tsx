@@ -3290,6 +3290,67 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await screen.unmount();
     });
 
+    it('names a Task’s comments after the Task and keeps that Task open once reading them took their row away', async () => {
+        listRuns.mockResolvedValue(page([]));
+        enableDiscussionReads();
+        const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/protocol/tasks/entryRefV1');
+        const { defaultDiscussionTaskTitleV1 } = await import('@happier-dev/protocol/actions/discussionActionFamily');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { serverId } = lifetime.scope;
+        // Without its Task the pane falls back to the bare conversation's page, empty here.
+        registerWorkspaceRouteContext(async () => ({ WorkspaceRouteBody: () => null }));
+        readInboxTasks = () => Response.json({ tasks: [TaskResourceV1Schema.parse({ taskId: 'fence', ownerAccountId: 'colleague', access: 'view',
+            version: 1, encryptionMode: 'plain', encryptedDataKey: null,
+            content: { t: 'plain', v: { id: 'fence', title: 'Order the fence', done: false, createdAt: 1, updatedAt: 1 } } })] });
+        const entry = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('fence', 'colleague') };
+        const latestMessage = { id: 'sizes', localId: null, seq: 1, authorAccountId: 'colleague', accountActor: null, producerV1: null, createdAt: 1 };
+        const message = DiscussionMessageV1Schema.parse({ ...latestMessage, discussionId: 'fence-comments', mentionedAccountIds: [],
+            content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Sticks of two metres' }] } } });
+        let lastReadSeq = 0;
+        const summary = () => DiscussionSummaryV1Schema.parse({ id: 'fence-comments', ownerAccountId: 'colleague', encryptionMode: 'plain',
+            anchor: { kind: 'task', entry }, access: 'comment', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+            titleContent: { t: 'plain', v: { v: 1, title: defaultDiscussionTaskTitleV1(entry) } }, latestMessage, messageSeq: 1, lastReadSeq,
+            unreadCount: 1 - lastReadSeq, unreadMentionCount: 0, recentAuthorAccountIds: ['colleague'], archivedAt: null,
+            capabilities: { postMessages: true, rename: false, archive: false, restore: false, askAgent: false, sendToSession: false,
+                manageAccess: false, leave: false } });
+        discussionBoundary.request.mockImplementation(async (requestPath: string) => {
+            const path = new URL(requestPath, 'https://home.invalid').pathname;
+            if (path === '/v1/discussions/attention') return Response.json({ nextCursor: null, incomplete: false, discussions: lastReadSeq === 0
+                ? [{ discussion: summary(), occurrences: [{ message, type: 'update' }] }] : [] });
+            if (path === '/v1/discussions/fence-comments') return Response.json({ discussion: summary() });
+            if (path === '/v1/discussions/fence-comments/messages') return Response.json({ messages: [message], hasMoreOlder: false, messageSeq: 1 });
+            if (path === '/v1/discussions/fence-comments/read') {
+                lastReadSeq = 1;
+                return Response.json(DiscussionReadResponseV1Schema.parse({ discussionId: 'fence-comments', lastReadSeq, didChange: true }));
+            }
+            return null;
+        });
+        const value: AppShellPluginUiProjectionValue = { pluginUiProjection: EMPTY_PLUGIN_UI_PROJECTION, pluginBrowserProjection: null,
+            phase: 'current', interactionEnabled: true, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
+            reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
+        const row = () => model?.items.find(item => item.source.kind === 'discussion');
+        let opened: InboxItemFocus | null = null;
+        function OpenedFromItsRow() {
+            const { items } = useInboxModel();
+            opened ??= items.find(item => item.source.kind === 'discussion')?.focus ?? null;
+            return opened ? <InboxItemDetail focus={opened} onClose={() => {}} /> : null;
+        }
+        const screen = await renderScreen(<AppPaneProvider><AppShellPluginUiProjectionValueProvider value={value}><InboxModelProvider><Probe />
+            <OpenedFromItsRow /></InboxModelProvider></AppShellPluginUiProjectionValueProvider></AppPaneProvider>);
+        try {
+            // The Tasks page isn't installed here, so its fallback stands for the Task's page.
+            const onTask = () => screen.findByTestId('plugin-app-page-unavailable') !== null;
+            await vi.waitFor(() => expect(onTask()).toBe(true));
+            const title = await vi.waitFor(() => { expect(row()?.title).toBe('Order the fence'); return row()?.title; }).catch(() => row()?.title);
+            await act(async () => { await model!.markItemOpened(row()!); });
+            await vi.waitFor(() => expect(row()).toBeUndefined());
+            expect({ title, staysOnTask: onTask() }).toEqual({ title: 'Order the fence', staysOnTask: true });
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the page a notice opened after its cause withdraws the notice, and says nothing of one that never showed', async () => {
         const { InboxItemDetail } = await import('@/components/inbox/detail/InboxItemDetail');
         const artifact = createAccountNoticeArtifactFixture();

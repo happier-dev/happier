@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { defaultDiscussionTaskTitleV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions';
 import { buildTriageEntryPageV1, buildTriageEntryRouteSegmentV1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1,
     type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -10,6 +12,14 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 
 export type DiscussionTaskSource = Readonly<{ title: string; href: string | null }>;
+
+/** The Home stores only a general title for a Task's comments ("Task comments"): here they carry the Task's own name. */
+export function readTaskDiscussionTitle(discussion: Readonly<{ title?: string | null; anchor?: DiscussionAnchorV1 | null }>,
+    resolve: (entry: TriageEntryRefV1) => DiscussionTaskSource | null): string | null {
+    const { anchor, title } = discussion;
+    if (anchor?.kind !== 'task' || (title && title !== defaultDiscussionTaskTitleV1(anchor.entry))) return null;
+    return resolve(anchor.entry)?.title || null;
+}
 
 type TaskSources = Readonly<Record<string, DiscussionTaskSource>>;
 const NO_SOURCES: TaskSources = Object.freeze({});

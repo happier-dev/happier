@@ -574,7 +574,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
         >();
         for (const { discussion, message, type, newMessageCount, askedRequest } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
-                ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
+                ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId)
+                : input.discussions.taskDisplayNames?.get(discussion.id)) || discussion.title;
             const guest = readDiscussionForwardedGuest(message);
             const producerName = message.producerV1?.kind === 'agent'
                 ? input.discussions.sessionDisplayNames?.get(message.producerV1.sessionId) : null;
