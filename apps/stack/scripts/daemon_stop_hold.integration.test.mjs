@@ -149,7 +149,8 @@ if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
   await runStackDaemonCommand({ rootDir, stackName, argv: ['start'], json: true, env });
   assert.equal((await observe()).status, 'running', 'explicit start must clear the persisted stop');
   assert.equal((await readStackRuntimeStateFile(runtimeStatePath)).daemon.desiredStateByIdentity.default, 'running');
-  await reconciler.reconcileNow();
+  // A call can join a recovery that began before the explicit start. Only after seeing this daemon run is its crash a new one.
+  while ((await reconciler.reconcileNow()).reason !== 'daemon-present') await delay(25);
   const beforeCrash = await births();
   // The replacement is this fixture's child, identified by its own state path.
   const { pid } = JSON.parse(await readFile(statePath, 'utf8'));
