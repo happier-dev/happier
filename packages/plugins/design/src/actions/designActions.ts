@@ -41,14 +41,14 @@ import { prepareDesignFrameCopy } from '../artifacts/designFrameCopy.js';
 import { decodeDesignSystemContent, openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { collectDesignFrameAssetIds, deepestIssue,
     DesignFrameV1Schema, DesignLayerEditBatchV1Schema, DesignViewportV1Schema,
-    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameWritePreservesLocks, deriveObservedDesignLayerUndo, designLayerEditRequiresWorkRevision, editDesignWorkLayers, readDesignFrame, restoreDesignWork,
+    DesignParametersV1Schema, DesignWorkV1Schema, advanceDesignFrameRevisions, assertDesignFrameWritePreservesLocks, deriveObservedDesignLayerUndoSteps, designLayerEditRemovesToken, designLayerEditRequiresWorkRevision, designLayerEditUsesMode, readDesignFrame, restoreDesignWork,
     setDesignWorkModeTokens, setDesignWorkPages, setDesignWorkViewports, type DesignLayerEditV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
 import {
     DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
     projectDesignMarkdown, projectDesignTokensCss, replaceDesignSystem,
 } from '../artifacts/designSystemV1.js';
-import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, editLinkedDesignLayers, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designViewports, designViewportSize, designWorkWithEffectiveViewports, designWithFrameViewport, designWithFrameViewports, readDesignReviewAlbum } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
@@ -76,6 +76,9 @@ const frameAddress = { ref, frameId: designId };
 export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(revision), repoSaveBasis: designRepoSaveBasis.optional(),
     viewportId: z.optional(designId), modeId: z.optional(designId), nodeId: z.optional(designId) };
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
+const layerEditGroup = { mutationId: designId, edits: z.array(z.strictObject({
+    frameId: designId, operations: DesignLayerEditBatchV1Schema,
+})).min(1) };
 const settingsKey = 'design-preferences';
 const accountStorageId = 'design-account-storage';
 export { emptyWork } from '../artifacts/designWorkCreation.js';
@@ -263,6 +266,11 @@ export async function addRepoImage(context: PluginAccountActionContext, ref: Des
     return DesignRepoAddImageResultSchema.parse(await executeRepoAction(context, ids.repoSave, ref.machineId, {
         ref, repoSaveBasis, image: encodeDesignRepoActionMedia({ assets: [image], fontFaces: [] }),
     }));
+}
+
+// Include the observed pre-write scene only if a peer write may have changed what the editor opened.
+function checkoutHistoryBefore(basis: RepoMutationBasis) {
+    return pluginJsonValuesEqual(basis.repoSaveBasis, basis.expectedRepoSaveBasis) ? null : basis.work;
 }
 
 type PickedImageUpload = Readonly<{
@@ -1067,11 +1075,14 @@ export const designActions = {
         if ('expectedRepoSaveBasis' in basis) {
             const result = editDesignWithLinkedTokens(work, basis.repoTokenModes, effective => fill(effective)[0]!);
             const saved = await save(context, basis, result.work, title, result.media);
-            const history = deriveObservedDesignLayerUndo({ ...work, parameters: saved.work.parameters }, saved.work);
-            if (history && !pluginJsonValuesEqual(work.parameters, saved.work.parameters)) {
-                history.inverse.push({ op: 'set_parameters', parameters: work.parameters ?? [] });
+            const history = deriveObservedDesignLayerUndoSteps({ ...work, parameters: saved.work.parameters }, saved.work);
+            const first = history?.[0];
+            if (first && !pluginJsonValuesEqual(work.parameters, saved.work.parameters)) {
+                first.inverse.push({ op: 'set_parameters', parameters: work.parameters ?? [] });
             }
-            return { ...saved, ...(history ? { history } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
+            // Grouped layer replay uses the ordinary lock rules.
+            const reversible = history && first && (history.length === 1 || history.every(step => !step.allowLocked));
+            return { ...saved, ...(reversible ? { history: { frames: history }, historyBefore: checkoutHistoryBefore(basis) } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
         }
         const results = fill(work);
@@ -1185,27 +1196,39 @@ export const designActions = {
             ...frameMutation, ref: DesignRepoRefSchema, mutationId: designId, operations: DesignLayerEditBatchV1Schema,
             allowLocked: z.boolean().optional(), source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema,
         }),
-        z.strictObject({ ...artifactMutation, mutationId: designId, edits: z.array(z.strictObject({
-            frameId: designId, operations: DesignLayerEditBatchV1Schema,
-        })).min(1) }),
+        z.strictObject({ ...artifactMutation, ...layerEditGroup }),
+        z.strictObject({ ...mutation, ref: DesignRepoRefSchema, ...layerEditGroup }),
     ]), true, async (input, context) => {
         if ('edits' in input) {
-            const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
+            const linkedTokens = input.edits.some(({ operations }) => operations.some(designLayerEditUsesMode));
+            const basis = await readMutation(context, input, {
+                prepareSnapshotRewrite: true, ...(linkedTokens ? { linkedTokens: true } : {}),
+            });
             let work = basis.work;
             const writeRevision = nextWorkRevision(basis);
             const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
             for (const { frameId, operations } of input.edits) {
-                const next = editDesignWorkLayers(work, frameId, operations, writeRevision);
+                const next = editLinkedDesignLayers(work, linkedTokenModes(basis), frameId, operations, writeRevision);
                 work = next.work;
                 inverses.push({ frameId, inverse: next.inverse });
             }
             context.signal.throwIfAborted();
+            const steps = inverses.reverse();
+            const receipt = (savedWork: DesignWorkV1) => ({
+                mutationId: input.mutationId, verdict: 'committed' as const,
+                frames: steps.map(step => ({ ...step, frameRevision: readDesignFrame(savedWork, step.frameId).frameRevision })),
+            });
+            if ('expectedRepoSaveBasis' in basis) {
+                const saveBasis = input.edits.some(({ operations }) => operations.some(designLayerEditRemovesToken))
+                    ? { ...basis, preserveTokenBindings: true as const } : basis;
+                const saved = await save(context, saveBasis, work);
+                return { ...saved, ...receipt(saved.work), historyBefore: checkoutHistoryBefore(basis) };
+            }
             const saved = await save(context, basis, work);
             const distinctFrames = new Set(input.edits.map(edit => edit.frameId));
             const designChecks = await checksAfterEdit({ ref: input.ref, revision: saved.revision }, work, [...distinctFrames],
-                () => readWorkBreakpoints(context, input.ref.serverId, { artifact: basis.artifact, work }));
-            return { ...saved, mutationId: input.mutationId, verdict: 'committed',
-                frames: inverses.reverse().map(step => ({ ...step, frameRevision: readDesignFrame(work, step.frameId).frameRevision })), designChecks };
+                () => readWorkBreakpoints(context, context.accountScope?.serverId ?? '', { artifact: basis.artifact, work }));
+            return { ...saved, ...receipt(work), designChecks };
         }
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),

@@ -1138,23 +1138,32 @@ export function designLayerInversePassesLock(inverse: readonly DesignLayerEditV1
 
 /** Recover an ordinary layer inverse only when it can restore a single saved frame exactly. */
 export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: DesignWorkV1) {
+    return deriveObservedDesignLayerUndoSteps(previous, saved, { singleFrame: true })?.[0];
+}
+
+/** Recover a group only when every changed frame can be restored by layer edits. */
+export function deriveObservedDesignLayerUndoSteps(previous: DesignWorkV1, saved: DesignWorkV1,
+    options?: { singleFrame: true }) {
     const { frames: beforeFrames, assets: beforeAssets, ...beforeWork } = previous;
     const { frames: afterFrames, assets: afterAssets, ...afterWork } = saved;
     if (!pluginJsonValuesEqual(beforeWork, afterWork) || Object.keys(beforeFrames).length !== Object.keys(afterFrames).length) return;
     const changed = Object.keys(afterFrames).filter(id => !beforeFrames[id] || !sameDesignFrameContent(beforeFrames[id], afterFrames[id]));
-    const frameId = changed[0];
-    if (changed.length !== 1 || frameId === undefined || !beforeFrames[frameId]) return;
-    const before = beforeFrames[frameId];
-    const after = afterFrames[frameId]!;
-    const { layerTree: wanted } = before;
-    const { layerTree: current } = after;
+    if ((options?.singleFrame && changed.length !== 1) || changed.some(id => !beforeFrames[id])) return;
     const originalAssets = new Set(beforeAssets);
     if (!pluginJsonValuesEqual(afterAssets.filter(id => originalAssets.has(id)), beforeAssets)) return;
     if (afterAssets.length > beforeAssets.length) {
-        const used = new Set(Object.values(current.nodes).flatMap(node => node.kind === 'element' && node.assetId ? [node.assetId] : []));
+        const used = new Set(changed.flatMap(id => Object.values(afterFrames[id]!.layerTree.nodes)
+            .flatMap(node => node.kind === 'element' && node.assetId ? [node.assetId] : [])));
         if (afterAssets.some(id => !originalAssets.has(id) && !used.has(id))) return;
     }
 
+    const steps = changed.map(id => deriveObservedDesignFrameUndo(beforeFrames[id]!, afterFrames[id]!, saved.assets));
+    if (steps.every(step => step !== undefined)) return steps;
+}
+
+function deriveObservedDesignFrameUndo(before: DesignFrameV1, after: DesignFrameV1, assets: DesignWorkV1['assets']) {
+    const { layerTree: wanted } = before;
+    const { layerTree: current } = after;
     const inverse: DesignLayerEditV1[] = [];
     function patchStyles(original: Record<string, string>, savedStyles: Record<string, string>,
         target: { op: 'set_frame_styles' } | { op: 'set_styles'; nodeId: string }) {
@@ -1204,8 +1213,8 @@ export function deriveObservedDesignLayerUndo(previous: DesignWorkV1, saved: Des
     if (!inverse.length) return;
     const allowLocked = designLayerInversePassesLock(inverse, current);
     try {
-        const restored = editDesignWorkLayers(saved, frameId, inverse, after.frameRevision + 1, { allowLocked }).work.frames[frameId]!;
-        if (sameDesignFrameContent(before, restored)) return { frameId, inverse, allowLocked, frameRevision: after.frameRevision };
+        const { frame: restored } = applyDesignLayerEdits(after, inverse, after.frameRevision + 1, { allowLocked }, undefined, assets);
+        if (sameDesignFrameContent(before, restored)) return { frameId: after.frameId, inverse, allowLocked, frameRevision: after.frameRevision };
     } catch (error) {
         if (!(error instanceof PluginError)) throw error;
     }

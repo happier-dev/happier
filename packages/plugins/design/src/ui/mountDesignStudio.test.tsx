@@ -4828,7 +4828,7 @@ function linkedFillWork() {
   return work;
 }
 
-async function mountCheckoutFill(diagnosed = false) {
+async function mountCheckoutFill(diagnosed = false, configure?: (work: ReturnType<typeof linkedFillWork>) => void) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-fill-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
@@ -4837,7 +4837,9 @@ async function mountCheckoutFill(diagnosed = false) {
     return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
   } };
   const manifestPath = join(directory, REPO.path);
-  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Source design', work: linkedFillWork() });
+  const work = linkedFillWork();
+  configure?.(work);
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Source design', work });
   const manifest = decodeDesignRepoManifest(await readFile(manifestPath)).value;
   const framePath = (frameId: string) => join(dirname(manifestPath), manifest.frames[frameId]!.file);
   if (diagnosed) {
@@ -4934,6 +4936,66 @@ it('fills one repository design and undoes the saved frame edits', async () => {
   expect((await fixture.open()).work.parameters).toEqual(before.work.parameters);
 });
 
+it('undoes and redoes two Single fills across frames and defaults without taking out a peer edit', async () => {
+  const fixture = await mountCheckoutFill(false, work => {
+    work.frames.checkout!.layerTree = importDesignHtml(
+      '<h2 data-node-id="headline" data-design-param="headline">Original</h2>'
+        + '<p data-node-id="peer">Team plan</p>',
+      { repo: { issue: () => {}, frameStyles: () => {} } },
+    );
+  });
+  let nextRead: (() => void) | undefined;
+  const studio = await fixture.mount(REPO.path, async (id, value) => {
+    const result = await fixture.invoke(id, value);
+    if (id === DESIGN_ACTION_IDS.read) nextRead?.();
+    return result;
+  });
+  const press = async (label: string) => { await act(async () => button(studio.root, label).click()); };
+  const expectSaved = async (headline: string) => {
+    await act(async () => vi.waitFor(async () => {
+      const { work } = await fixture.open();
+      expect([filledHeadline(work), filledHeadline(work, 'checkout')]).toEqual([headline, headline]);
+      expect(work.parameters).toEqual([{ ...repoBulkWork().parameters![0], defaultValue: headline }]);
+    }));
+  };
+
+  for (const value of ['First value', 'Second value']) {
+    await press('Fill');
+    await press('Single');
+    await setFillHeadline(studio.root, value);
+    await press('Create design');
+    await expectSaved(value);
+    await press('Design');
+  }
+  expect(button(studio.root, 'Undo').disabled).toBe(false);
+
+  const file = join(dirname(join(fixture.directory, REPO.path)), fixture.manifest.frames.checkout!.file);
+  const original = await readFile(file, 'utf8');
+  expect(original).toContain('Team plan');
+  await writeFile(file, original.replace('Team plan', 'Peer plan'));
+  await openMore(studio.root);
+  await act(async () => {
+    const refreshed = new Promise<void>(resolve => { nextRead = resolve; });
+    button(studio.root, 'Refresh checkout').click();
+    await refreshed;
+    nextRead = undefined;
+  });
+
+  for (const [direction, value] of [
+    ['Undo', 'First value'], ['Undo', 'Original'], ['Redo', 'First value'], ['Redo', 'Second value'],
+  ] as const) {
+    await vi.waitFor(() => expect(button(studio.root, direction).disabled).toBe(false));
+    await press(direction);
+    await expectSaved(value);
+    expect(await readFile(file, 'utf8')).toContain('Peer plan');
+  }
+  await vi.waitFor(() => expect(button(studio.root, 'Redo').disabled).toBe(true));
+  await studio.unmount();
+  const reopened = await fixture.mount();
+  expect(mountedFillHeadline(reopened.root)).toBe('Second value');
+  await expectSaved('Second value');
+});
+
 it.each(['unchanged', 'earlier edit', 'new edit'] as const)(
   'keeps the checkout peer’s unbound frame when Fill has %s',
   async kind => {
@@ -5027,8 +5089,8 @@ it.each(['Undo', 'Redo'] as const)('keeps peer checkout styles through Fill %s',
   expect(await readFile(details, 'utf8')).toBe(peer);
 });
 
-function filledHeadline(work: ReturnType<typeof repoWork>) {
-  const tree = work.frames[FRAME]!.layerTree;
+function filledHeadline(work: ReturnType<typeof repoWork>, frameId = FRAME) {
+  const tree = work.frames[frameId]!.layerTree;
   const headline = tree.nodes.headline;
   const text = headline?.kind === 'element' ? tree.nodes[headline.children[0]!] : undefined;
   return text?.kind === 'text' ? text.text : undefined;

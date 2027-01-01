@@ -2264,22 +2264,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
     const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
     if (stopped()) return false;
+    const hasLayerHistory = result.historyBefore !== undefined;
+    if (hasLayerHistory && result.historyBefore !== null) {
+      // Invalidate only the peer changes the Action saw before applying our layer operations.
+      const before = DesignWorkV1Schema.parse(result.historyBefore);
+      layerHistory.invalidate(entry => historyLost(entry, committed, before));
+    }
     acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
     if (result.includesCopiedMedia === true || [...collectDesignSceneAssetIds(next)].some(id => !media?.assets.has(id))) {
       // The write landed. Keep the visible scene until its media can be read.
       const read = async () => {
         const current = await readRepoDesignEditor(input.executeAction, checkout.ref, input.signal);
         if (stopped()) return;
+        const previous = hasLayerHistory ? next : committed;
         markPendingCheckoutOverlaps(checkout, current.work);
         const matches = matchesRepoSceneBasis(basis, current.repoSaveBasis);
-        installRepoWork(current, undefined, matches ? basis : undefined);
+        installRepoWork(current, undefined, matches ? basis : undefined, previous);
         if (matches) acceptRepoSave(basis, result.workspaceFileWrite, current.diagnostics);
       };
       if (keepReopen) keepReopen(read);
       else await read();
     } else {
       markPendingCheckoutOverlaps(checkout, next);
-      layerHistory.invalidate(entry => historyLost(entry, committed, next));
+      if (!hasLayerHistory) layerHistory.invalidate(entry => historyLost(entry, committed, next));
       committed = next;
     }
     return !stopped();
@@ -2611,7 +2618,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!isRecord(frame) || typeof frame.frameId !== 'string' || typeof frame.frameRevision !== 'number') {
         throw new Error(say('plugins.design.ui.theDesignEditCouldNot', 'The Design edit could not be read.'));
       }
-      return { frameId: frame.frameId, frameRevision: frame.frameRevision, inverse: DesignLayerEditV1Schema.array().parse(frame.inverse) };
+      return {
+        frameId: frame.frameId, frameRevision: frame.frameRevision, inverse: DesignLayerEditV1Schema.array().parse(frame.inverse),
+        ...(frame.allowLocked === true ? { allowLocked: true } : {}),
+      };
     });
   }
 
@@ -2931,11 +2941,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }, ({ result }) => {
         if (isRecord(result)) {
           const saved = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
-          const step = result.history;
-          if (isRecord(step) && typeof step.frameId === 'string' && typeof step.allowLocked === 'boolean'
-            && committed && matchesRepoSceneBasis(saved, checkout.basis)) {
-            const inverse = DesignLayerEditV1Schema.array().parse(step.inverse);
-            recordSavedLayerHistory({ frameId: step.frameId, inverse, allowLocked: step.allowLocked }, result);
+          if (result.history && matchesRepoSceneBasis(saved, checkout.basis)) {
+            const frames = readLayerHistorySteps(result.history);
+            const first = frames[0];
+            if (first) recordSavedLayerHistory(frames.length === 1 ? first : { ...first, group: frames }, result);
           }
         }
         input.onStatus(say('plugins.design.ui.updated', 'Updated {title}.', { title }));
@@ -3913,7 +3922,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
-  function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string, accepted?: DesignRepoSaveBasis) {
+  function installRepoWork(current: DesignRepoEditorOpened, acceptedFrameId?: string, accepted?: DesignRepoSaveBasis, previous = committed) {
     if (!repo) return;
     // A scene read omits unbound media. Keep known hashes for Undo, with the read taking precedence.
     const known = accepted ?? repo.basis;
@@ -3923,7 +3932,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     // A draft on Undo is local content. On Redo the step holds the superseded checkout instead.
     layerHistory.invalidate((entry, direction) => 'checkoutRefresh' in entry
       ? direction === 'redo'
-      : discardingDraft || historyLost(entry, committed, current.work, acceptedFrameId));
+      : discardingDraft || historyLost(entry, previous, current.work, acceptedFrameId));
     committed = current.work;
     acceptRepoObservations(basis, current.diagnostics);
     repo.revision = undefined;
@@ -4985,18 +4994,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       });
     }
     if (repo?.failure) {
-      if (entry.allowLocked) {
+      const steps = designHistorySteps(entry);
+      if (steps.some(step => step.allowLocked)) {
         input.onStatus(say('plugins.design.ui.refreshTheCheckoutBeforeChanging', 'Refresh the checkout before changing a lock.'));
         return;
       }
-      const frame = work.frames[entry.frameId];
-      if (!frame) return;
       try {
-        const next = editLinkedDesignLayers(work, repoTokenModes, entry.frameId, entry.inverse, frame.frameRevision + 1);
-        work = next.work;
-        fillDraft.reconcile(work.parameters, entry.inverse);
+        let draftWork = work;
+        const inverse: DesignLayerHistoryEntry[] = [];
+        for (const step of steps) {
+          const frame = draftWork.frames[step.frameId];
+          if (!frame) return;
+          const next = editLinkedDesignLayers(draftWork, repoTokenModes, step.frameId, step.inverse, frame.frameRevision + 1);
+          draftWork = next.work;
+          inverse.unshift({ frameId: step.frameId, inverse: next.inverse });
+        }
+        const first = inverse[0];
+        if (!first) return;
+        work = draftWork;
+        fillDraft.reconcile(work.parameters, steps.flatMap(step => step.inverse));
         observeLibraries();
-        layerHistory.record({ frameId: entry.frameId, inverse: next.inverse }, { direction, entry });
+        layerHistory.record(inverse.length === 1 ? first : { ...first, group: inverse }, { direction, entry });
         render();
       } catch (error) {
         input.onStatus(errorMessage(error, say('plugins.design.ui.couldNotUndoThisDraft', 'Could not undo this draft change.')));
