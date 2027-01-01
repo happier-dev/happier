@@ -31,13 +31,14 @@ it('replays the accepted edition without replacing it and retains the draft if a
     expect(await disk.observe()).toMatchObject({ bytes: next, replacements: 2 });
 });
 
-it('clears a refused draft when the expected edition returns and the editor replays it', async ({ onTestFinished }) => {
+it('keeps a refused draft through a save without changes and clears it after an acknowledged write', async ({ onTestFinished }) => {
     const original = Buffer.from('opened edition');
     const foreign = Buffer.from('foreign edit');
+    const draft = Buffer.from('prepared edit');
     const disk = await openWorkspaceEditor(original, onTestFinished);
 
     await writeFile(disk.path, foreign);
-    const refused = await disk.document.save(original);
+    const refused = await disk.document.save(draft);
     if (refused.ok || !refused.recovery) throw new Error('Replay conflict did not retain the draft');
     expect(await disk.recover(foreign, refused.recovery.id)).toMatchObject({ kind: 'connected_recovery' });
 
@@ -45,5 +46,11 @@ it('clears a refused draft when the expected edition returns and the editor repl
     const restored = await disk.observe();
     await expect(disk.document.save(original)).resolves.toMatchObject({ ok: true });
     expect(await disk.observe()).toEqual(restored);
-    expect(await disk.recover(original, refused.recovery.id)).toEqual({ kind: 'no_connected_recovery' });
+    expect(await disk.recover(original, refused.recovery.id)).toMatchObject({
+        kind: 'connected_recovery', recovery: { bytesBase64: draft.toString('base64') },
+    });
+
+    await expect(disk.document.save(draft)).resolves.toMatchObject({ ok: true });
+    expect(await disk.observe()).toMatchObject({ bytes: draft, replacements: 1 });
+    expect(await disk.recover(draft, refused.recovery.id)).toEqual({ kind: 'no_connected_recovery' });
 });
