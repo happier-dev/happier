@@ -358,6 +358,7 @@ function buildSessionListProjectHeaderViewModelStateCacheKey(
         parts.push(
             `#${encodeCacheString(item.groupKey ?? '')}`
             + `${encodeCacheString(item.title ?? '')}`
+            + `${encodeCacheString(item.fallbackGroupDisplay?.title ?? '')}`
             + `${encodeCacheString(item.workspaceKey ?? '')}`
             + `${encodeCacheString(projectIdentityKey ?? '')}`
             + `${encodeWorkspaceForCacheKey(item.workspace)}`
@@ -523,13 +524,17 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
             fallbackPathDisplayMode: input.workspacePathDisplayModeV1,
         }), hasCustomLabel: false };
 
+        // The full path already tells folders apart.
+        const displayTitle = !item.projectKey && input.workspacePathDisplayModeV1 !== 'path'
+            ? item.fallbackGroupDisplay?.title ?? presentation.displayTitle : presentation.displayTitle;
+
         const headerMachineId = item.projectKey
             ? baseline?.machineId ?? null
             : readSessionListProjectHeaderMachineIdForKey(item, displayByProject, null);
 
         projectHeaderViewModelByGroupKey.set(groupKey, {
             collapseKey: groupKey,
-            displayTitle: presentation.displayTitle,
+            displayTitle,
             hasCustomLabel: presentation.hasCustomLabel,
             workspaceRefId: presentation.workspaceRefId,
             legacyWorkspaceKey,

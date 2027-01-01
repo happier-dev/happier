@@ -464,6 +464,35 @@ describe('accepted Project title ownership', () => {
             .toBeUndefined();
     });
 
+    it('tells same-named folders without an accepted Project apart in their heading and on their rows', () => {
+        const serverId = 'same-folder-home';
+        const ref = { id: 'till-ref', serverId, projectKey: 'till-project', machineId: 'laptop', rootPath: '/work/site/till', label: null, createdAtMs: 1 };
+        const folders = { spring: '/work/spring/shop', autumn: '/work/autumn/shop', till: '/work/spring/till', alone: '/work/spring/oven', elsewhere: '/work/spring/shop', site: '/work/site/till' };
+        const sessions = Object.fromEntries(Object.entries(folders).map(([id, path]) => [id, createSessionListRenderableSessionFixture({
+            id, projectKey: id === 'site' ? ref.projectKey : null, encryptionMode: 'plain',
+            metadata: { host: 'test.local', machineId: id === 'elsewhere' ? 'devbox' : 'laptop', path, homeDir: '/home/person' } })]));
+        const read = (layoutV1: 'projects' | 'recent_activity', workspacePathDisplayModeV1?: 'path') => {
+            const listItems = buildSessionListIndexWithServerScope({ sessions, machines: {}, serverScope: { serverId }, layoutV1 });
+            const display = buildSessionListProjectHeaderViewModels({ listItems, workspaceRefs: [ref], workspacePathDisplayModeV1 });
+            return Object.fromEntries(listItems.flatMap(item => item.type === 'session' ? [[item.sessionId, {
+                heading: display.projectHeaderViewModelByGroupKey.get(item.groupKey ?? '')?.displayTitle,
+                row: readSessionListProjectDisplay(item, display.projectDisplayByKey)?.title }]] : []));
+        };
+
+        expect(read('projects')).toEqual({
+            spring: { heading: 'shop · spring', row: 'shop · spring' },
+            autumn: { heading: 'shop · autumn', row: 'shop · autumn' },
+            till: { heading: 'till · spring', row: 'till · spring' },
+            alone: { heading: 'oven', row: 'oven' },
+            // The heading names the other Machine beside it.
+            elsewhere: { heading: 'shop', row: 'shop' },
+            // An accepted Project keeps the title it has everywhere else.
+            site: { heading: 'till', row: 'till' },
+        });
+        expect(read('recent_activity')).toMatchObject({ spring: { row: 'shop · spring' }, autumn: { row: 'shop · autumn' }, till: { row: 'till · spring' }, site: { row: 'till' } });
+        expect(read('projects', 'path')).toMatchObject({ spring: { heading: '/work/spring/shop' } });
+    });
+
     it('keeps a filed row’s accepted Project name in its context and Back menu without a Project header', () => {
         const serverId = 'headerless-project-home';
         const project = { serverId, projectKey: 'headerless-project' };
