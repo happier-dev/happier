@@ -172,8 +172,8 @@ export async function observeMachineAliveFromSocket(input: Readonly<{
             publishManagedGuestActivityAvailable({ accountId: userId, machineId, installationId: activityInstallation }),
         ]);
         for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
-        // A Machine that came back already called when its return was stored.
-        if (!presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
+        // Connect and offline recovery already wake waiting work through the recorder.
+        if (input.continuingBeat && !presence.wasOffline) emitHostedPresetWake({ kind: 'machine', machineId });
     } else {
         await publication;
     }

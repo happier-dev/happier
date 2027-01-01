@@ -3,7 +3,7 @@ import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/ac
 import { linkLegacyPairingToMachineInTx, readLegacyPairingId, recordAccountSignInLastSeen, restrictedSessionSignInId } from "@/app/auth/accountSignIns";
 import { sanitizeDeviceLabel } from '@happier-dev/protocol/auth/deviceLabel';
 import { SOCKET_PING_INTERVAL_MS, SOCKET_PING_TIMEOUT_MS } from '@happier-dev/protocol/actions/externalActionLimits';
-import { onShutdown } from "@/utils/process/shutdown";
+import { onShutdown, shutdownSignal } from "@/utils/process/shutdown";
 import { isIrohIngressRequest, IROH_REQUEST_IP } from '@/app/net/requestIngress';
 import { registerUiFocusSocketEvent } from '@/app/api/socket/registerUiFocusSocketEvent';
 import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
@@ -1240,10 +1240,13 @@ export function startSocket(app: Fastify, options: Readonly<{
                     machineId: connection.machineId,
                     socketId: socket.id,
                 };
-                // A retiring predecessor must not mark its replacement offline.
-                // Release after the presence write, before notification work.
                 const releasePublisher = () => machineOwnershipRegistry.releaseOwner(publisher);
-                const disconnect = recordMachineDisconnect(publisher, () => machineOwnershipRegistry.isOwner(publisher), releasePublisher).catch(error => {
+                // The next Home restores the deadline from the last heartbeat.
+                // For other disconnects, only the current publisher can mark the Machine offline.
+                const settlement = shutdownSignal.aborted || reason === 'server shutting down'
+                    ? releasePublisher()
+                    : recordMachineDisconnect(publisher, () => machineOwnershipRegistry.isOwner(publisher), releasePublisher);
+                const disconnect = settlement.catch(error => {
                     log({ module: 'machine-presence', error }, 'Failed to publish Machine disconnect');
                 });
                 pendingMachineDisconnects.add(disconnect);
@@ -1501,8 +1504,8 @@ export function startSocket(app: Fastify, options: Readonly<{
         humanPresence.close();
         await homeCloudPublisherHost.close();
         await io.close();
-        // Socket closure starts asynchronous presence writes. Finish them
-        // before the later database shutdown disconnects their transaction.
+        // Drain ownership releases and any presence writes already underway
+        // before the socket adapter and database close.
         await Promise.all(pendingMachineDisconnects);
         await tunnelRelayCoordinator.close();
         if (shouldEnableRedisAdapter) {

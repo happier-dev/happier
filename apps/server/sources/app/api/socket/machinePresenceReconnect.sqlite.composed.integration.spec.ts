@@ -120,6 +120,8 @@ describe('Machine presence and RPCs after reconnect (real SQLite)', () => {
                     await stopListener();
                     stopListener = async () => {};
                     expect(await readPresence()).toBe('disconnected');
+                    await expect(db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { active: true } }))
+                        .resolves.toEqual({ active: true });
                     listener = await startListener(Number(new URL(origin).port));
                     stopListener = listener.stop;
                 } else {
