@@ -374,8 +374,8 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     whoContent?: React.ReactNode;
     whoAccessory?: Readonly<{ label: string; render: (close: () => void) => React.ReactNode }>;
     details?: ReadonlyMap<string, () => React.ReactNode>;
-    /** The host's own options of an agent the person added: said on its line and drawn over its recipe. */
-    added?: Readonly<{ line: (index: number, recipe: string) => string; render: (index: number) => React.ReactNode }>;
+    /** The host's own options of an agent the person added: said after its model on its line, and drawn over its recipe. */
+    added?: Readonly<{ line: (index: number, model: string | null) => string; render: (index: number) => React.ReactNode }>;
 }>) {
     const { theme } = useUnistyles();
     const { source } = model;
@@ -440,14 +440,14 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             const { launch } = selection;
             const shown = resolveExecutableModelParticipantDisplay(launch, addedMachines ?? []);
             const recipe = formatRecipeSummary(launch, addedMachines ?? []);
-            const recipeSummary = added?.line(index, recipe) ?? recipe;
+            const recipeSummary = added?.line(index, shown.modelLabel ?? null) ?? recipe;
             return {
                 id: `who:added:${index}`,
                 icon: <SessionAgentCatalogIdentityIcon agentId={shown.agentId ?? launch.agentTarget.identity.localId}
                     machineId={launch.executionTarget.machineId} serverId={launch.executionTarget.serverId} size={ICON_SIZE.md} />,
                 label: addedLabels[index] ?? t('session.collaboration.discussion.heldParticipant'),
                 subtitle: recipeSummary, subtitleLines: grid || !phone ? 1 : 2,
-                searchText: recipeSummary,
+                searchText: added ? `${recipeSummary} ${recipe}` : recipeSummary,
                 disabled: busy, onSelect: () => onChoose?.(selection),
                 // A tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup). A list row keeps the
                 // recipe as its own line (two on a phone), with Change and its box at the row's end (lab dpRev `two`, `twoP`).
