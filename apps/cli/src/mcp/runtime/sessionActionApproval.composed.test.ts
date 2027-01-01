@@ -460,13 +460,17 @@ it.each([
             expect(openSessionMessageContent({ ...crypto, content: previousRow.content })).toMatchObject({
                 meta: { happier: { payload: { status: 'replaced', replacedByOfferId: second?.offerId } } },
             });
-            const respond = (offerId: string | undefined, decision: 'wait' | 'start', admitted = true) => offerRpc.handleRequest({
+            const respond = (offerId: string | undefined, decision: 'wait' | 'start' | 'check_start', admitted = true) => offerRpc.handleRequest({
                 method: `${sessionId}:session.planOffer.respond.v1`, params: { offerId, decision },
                 ...(admitted ? { actingAccountId: 'writing-colleague',
                     authorization: { kind: 'session.write' as const, sessionId }, callerAuthority: 'present_user' as const } : {}),
             }, undefined, 'authenticated_home_socket');
             expect(await respond(current?.offerId, 'wait', false)).toMatchObject({ errorCode: 'plan_offer_response_forbidden' });
             expect(await respond(first?.offerId, 'wait')).toMatchObject({ errorCode: 'plan_offer_stale' });
+            expect(await respond(first?.offerId, 'check_start')).toMatchObject({ errorCode: 'plan_offer_stale' });
+            expect(await respond(current?.offerId, 'check_start')).toEqual({ ok: true });
+            expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer).toEqual(current);
+            expect(nativeModes).toEqual([]);
             expect(await respond(current?.offerId, 'wait')).toEqual({ ok: true });
             expect(await respond(current?.offerId, 'wait')).toEqual({ ok: true });
             expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer).toMatchObject({

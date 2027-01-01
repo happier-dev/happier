@@ -2048,16 +2048,17 @@ export abstract class BasePermissionHandler {
             const currentStatus = current?.offer.status;
             const open = currentStatus === 'waiting' || currentStatus === 'continuing';
             if (!current || current.offer.offerId !== offerId || (!open && !(currentStatus === 'changed' && decision === 'decline'))) {
-                if (decision !== 'start' && decision !== 'change') {
+                if (decision !== 'start' && decision !== 'change' && decision !== 'check_start') {
                     return { ok: false, errorCode: 'plan_offer_stale' } as const;
                 }
-                // Retry a lost answer using the same settlement that the transcript exposes.
+                // Read the same settlement the transcript exposes, including for a lost answer.
                 const answer = current?.offer.offerId === offerId ? current.offer
                     : await this.readSessionPlanOffer(session, offerId, context.signal);
                 return { ok: false, errorCode: 'plan_offer_stale', ...(answer && {
                     details: { status: answer.status, ...(answer.responseId ? { responseId: answer.responseId } : {}) },
                 }) } as const;
             }
+            if (decision === 'check_start') return { ok: true } as const;
             if (decision === 'wait') {
                 if (currentStatus === 'waiting') return { ok: true } as const;
                 const hold = await this.enterOfferedPlanHold(session);
@@ -2101,7 +2102,7 @@ export abstract class BasePermissionHandler {
             const parsed = SessionPlanOfferV1Schema.safeParse(envelope.payload);
             return parsed.success && parsed.data.offerId === offerId ? parsed.data : undefined;
         } catch {
-            // An unavailable row can't establish that these takes are safe to release.
+            // An unavailable row cannot identify who answered the offer.
             return undefined;
         }
     }

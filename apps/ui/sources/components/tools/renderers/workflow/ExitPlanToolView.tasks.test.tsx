@@ -26,13 +26,16 @@ import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { PlanOutputTaskV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { TaskResourceSelectionV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { createTodoItemV1, TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { PresentedSessionTaskItemsContext, type PresentedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
-import { collectHostText, createSessionFixture, createSessionListRenderableSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
+import { collectHostText, createDeferred, createPendingMessageFixture, createSessionFixture, createSessionListRenderableSessionFixture, createTestSessionTranscriptSource, makeToolCall, makeToolViewProps, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -257,25 +260,44 @@ function readPlainInputText(content: unknown): string {
         .parse(content).v.content.text;
 }
 
-async function renderPlan(options: { sessionId?: string; graph?: unknown; retainedTaskRows?: readonly KvItem[]; offer?: boolean; continuingOffer?: boolean; sharedOffer?: boolean; startedOffer?: boolean; sameHome?: boolean; refuseGiftForTitle?: string; looseIssueTasks?: boolean; offerReply?: 'stale-without-status' | 'started-elsewhere' | 'lost' | 'lost-before-answer'; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; stopped?: boolean; offerWake?: 'stopped' | 'idle' | 'running' | 'refused' | 'offline' | 'guest'; reportQueuedRunInput?: boolean; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { sessionId?: string; graph?: unknown; retainedTaskRows?: readonly KvItem[]; offer?: boolean; realOfferSource?: boolean; continuingOffer?: boolean; sharedOffer?: boolean; startedOffer?: boolean; sameHome?: boolean; refuseGiftForTitle?: string; looseIssueTasks?: boolean; offerReply?: 'stale-without-status' | 'started-elsewhere' | 'lost' | 'lost-before-answer' | 'check-unreached'; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; stopped?: boolean; offerWake?: 'stopped' | 'idle' | 'running' | 'refused' | 'offline' | 'guest'; reportQueuedRunInput?: boolean; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     let offerStatus: 'continuing' | 'waiting' | 'started' | 'changed' | 'declined' | 'replaced' = options.startedOffer ? 'started' : options.continuingOffer ? 'continuing' : 'waiting';
     let responseId: string | undefined;
     let runtimeRunning = !options.offerWake || options.offerWake === 'running';
     let refuseWake = options.offerWake === 'refused';
     const wakeRequests: unknown[] = [];
-    let beforeOfferReply: (() => void) | undefined;
+    let beforeOfferReply: ((request: SocketRpcRequestPayload) => void | Promise<void>) | undefined;
     let lost = false;
     let returnedStale = false;
-    const replies = options.offer ? installSessionActionRpcBoundary(({ method, params }) => {
+    let respondAtSource: ((request: SocketRpcRequestPayload) => Promise<unknown>) | undefined;
+    const replies = options.offer ? installSessionActionRpcBoundary(async request => {
+        const { method, params } = request;
         if (!method.endsWith(':session.planOffer.respond.v1')) throw new Error(`Unexpected RPC ${method}`);
         expect(params).toMatchObject({ offerId: 'published-offer' });
         if (!runtimeRunning) return { ok: false, errorCode: 'action_outcome_unknown' };
-        beforeOfferReply?.();
+        await beforeOfferReply?.(request);
+        const answer = params as { decision: string; responseId?: string };
+        if (answer.decision === 'check_start' && options.offerReply === 'check-unreached' && !lost) {
+            lost = true;
+            return { ok: false, errorCode: 'action_outcome_unknown' };
+        }
+        if (respondAtSource) {
+            if (answer.decision === 'start' && options.offerReply === 'lost-before-answer' && !lost) {
+                lost = true;
+                return { ok: false, errorCode: 'action_outcome_unknown' };
+            }
+            const result = await respondAtSource(request);
+            if (answer.decision === 'start' && options.offerReply === 'lost' && !lost) {
+                lost = true;
+                return { ok: false, errorCode: 'action_outcome_unknown' };
+            }
+            return result;
+        }
         if (offerStatus === 'replaced' || options.offerReply === 'started-elsewhere') {
             return { ok: false, errorCode: 'plan_offer_stale', details: { status: offerStatus === 'replaced' ? offerStatus : 'started' } };
         }
-        const answer = params as { decision: string; responseId?: string };
         const { decision } = answer;
+        if (decision === 'check_start') return { ok: true };
         if ((options.offerReply === 'lost-before-answer' || options.offerReply === 'stale-without-status') && !lost) {
             lost = true;
             return { ok: false, errorCode: 'action_outcome_unknown' };
@@ -375,8 +397,21 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
     }
     const giftTitle = options.refuseGiftForTitle;
     let refuseTaskWrites = false;
+    let refusedTake = false;
+    let refuseTake = false;
     homes.answer(serverId, 'POST /v1/kv', {
         select: (body, request) => {
+            if (refuseTake) {
+                const { mutations } = z.object({
+                    mutations: z.array(z.object({ key: z.string(), value: z.string().nullable() })),
+                }).parse(body);
+                if (mutations.some(({ key, value }) => key !== 'todo.index' && value !== null
+                    && TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(value, 'base64').toString('utf8')).v).attemptBinding)) {
+                    refuseTake = false;
+                    refusedTake = true;
+                    return { status: 503, body: { error: 'unavailable' } };
+                }
+            }
             const refusedGift = giftTitle && z.object({
                 mutations: z.array(z.object({ key: z.string(), value: z.string().nullable() })),
             }).parse(body).mutations.some(({ key, value }) => {
@@ -449,7 +484,7 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         actions: options.publicLink ? null : { respondToPermission, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} },
     });
     storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, summary: { text: 'Move the project', updatedAt: 1 } } }]);
-    if (options.startedOffer) source.update({ messages: [], historyState: { isLoaded: false, hasOlder: false, isLoadingOlder: false } });
+    if (options.startedOffer) source.update({ messages: [], reducerState: null, metadata: null, agentState: null, historyState: { isLoaded: false, hasOlder: false, isLoadingOlder: false } });
     const pending = createSessionPendingHttpBoundary(source.sessionId);
     let refuseReferences: false | 'forbidden' | 'conflict' = false;
     let arrivedReference: {
@@ -552,16 +587,49 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
         return <PermissionPromptCard sessionId={source.sessionId} location={location} metadata={null} canApprovePermissions
             request={pending} />;
     }
+    const projectedOffer = () => ({
+        offerId: 'published-offer', mode: offerStatus === 'continuing' ? 'continue' as const : 'wait' as const,
+        held: offerStatus !== 'continuing', status: offerStatus, ...(responseId ? { responseId } : {}),
+        ...(options.continuingOffer ? { begunParts: [{ taskId: tasks[0]!.id, title: 'Prepared the workspace' }] } : {}),
+        plan: {
+            summary: input.plan, sections: [{ title: 'Details', items: [], retained: 'source field' }], checks: input.checks,
+            tasks: options.graph as typeof tasks, risks: options.watchOut ? [...options.watchOut] : undefined,
+            milestones: options.milestones as { title: string; details?: string }[] | undefined, recommendedBackendId: 'claude',
+        },
+    });
+    const endedOfferWaits: string[] = [];
+    const computer = options.realOfferSource ? await (async () => {
+        const { BasePermissionHandler } = await import('../../../../../../cli/src/agent/permissions/BasePermissionHandler');
+        const { RpcHandlerManager } = await import('../../../../../../cli/src/api/rpc/RpcHandlerManager');
+        const { createMutableApiSessionClientFixture } = await import('../../../../../../cli/src/testkit/backends/sessionFixtures');
+        class PlanOfferHandler extends BasePermissionHandler {
+            protected getLogPrefix() { return '[plan offer card]'; }
+        }
+        const rpc = new RpcHandlerManager({ scopePrefix: source.sessionId, scopeKind: 'session', encryptionMode: 'plain', logger: () => {} });
+        const client = createMutableApiSessionClientFixture({
+            sessionId: source.sessionId,
+            metadata: options.continuingOffer ? {} : applyAcpSessionModeIntentSessionMetadata({}, { v: 1, modeId: 'plan', updatedAt: 1 }),
+            agentState: {
+                waitingSessionPlanOfferV1: {
+                    offer: projectedOffer(), createdAt: 1,
+                    ...(!options.continuingOffer ? { hold: { modeId: 'plan', updatedAt: 1 }, responseTarget: { sourceTurnId: 'plan-turn' } } : {}),
+                },
+            },
+            overrides: {
+                rpcHandlerManager: rpc,
+                clearQuestionWaitTurn: async (turns: readonly string[] = []) => { endedOfferWaits.push(...turns); },
+            },
+        });
+        new PlanOfferHandler(client);
+        respondAtSource = ({ method, params }) => rpc.handleRequest({
+            method, params, actingAccountId: accountId, callerAuthority: 'present_user',
+            authorization: { kind: 'session.write', sessionId: source.sessionId, authority: 'sessionOwner' },
+        }, undefined, 'authenticated_home_socket');
+        return client;
+    })() : undefined;
     const mountOffer = (canSendMessages = !options.publicLink) => renderWithSessionTranscriptSource(<ModalProvider>
         <SessionPlanOfferMessageCard sessionId={source.sessionId} serverId={serverId} canSendMessages={canSendMessages}
-            offer={{ offerId: 'published-offer', mode: offerStatus === 'continuing' ? 'continue' : 'wait',
-                held: offerStatus !== 'continuing', status: offerStatus, ...(responseId ? { responseId } : {}),
-                ...(options.continuingOffer ? { begunParts: [{ taskId: tasks[0]!.id, title: 'Prepared the workspace' }] } : {}),
-                plan: {
-                summary: input.plan, sections: [{ title: 'Details', items: [], retained: 'source field' }], checks: input.checks,
-                tasks: options.graph as typeof tasks, risks: options.watchOut ? [...options.watchOut] : undefined,
-                milestones: options.milestones as { title: string; details?: string }[] | undefined, recommendedBackendId: 'claude',
-            } }} />
+            offer={computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer ?? projectedOffer()} />
     </ModalProvider>, options.publicLink ? source : { ...source, kind: 'app' });
     const mount = () => runPlan
         ? renderScreen(renderExecutionRunStructuredMeta({
@@ -694,16 +762,18 @@ async function renderPlan(options: { sessionId?: string; graph?: unknown; retain
     const arrivalReads = () => homes.requests.filter(entry => entry.method === 'GET'
         && entry.path.includes('/messages/by-local-id/'));
     const removeOffer = () => source.update({ messages: [], reducerState: null, metadata: null, agentState: { requests: {} } });
-    return { screen, sessionId: source.sessionId, mount, mountOffer, replies, credentials, removeOffer, readTasks, allowTaskBatches,
+    return { screen, computer, respondAtSource, endedOfferWaits, sessionId: source.sessionId, mount, mountOffer, replies, credentials, removeOffer, readTasks, allowTaskBatches,
         readTaskRows: () => [...rows.values()],
         replaceOffer: () => { offerStatus = 'replaced'; }, startBesideRow, respondToPermission, serverId, navigate, publishReplacement, reopenStarted, openLaterOffer,
         takeForAutomation, pending, publishApproved, deliveries, arrivalReads, storeReferences,
         wakeRequests, publishOfferRuntime, permitWake: () => { refuseWake = false; },
-        onOfferReply: (check: () => void) => { beforeOfferReply = check; }, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
-        setHistoryLoaded: (isLoaded: boolean) => source.update({ messages: [], historyState: { isLoaded, hasOlder: false, isLoadingOlder: false } }),
+        onOfferReply: (check: NonNullable<typeof beforeOfferReply>) => { beforeOfferReply = check; }, refuseReferences: (refuse: boolean) => { refuseReferences = refuse ? 'forbidden' : false; },
+        setHistoryLoaded: (isLoaded: boolean) => source.update({ messages: [], reducerState: null, metadata: null, agentState: null, historyState: { isLoaded, hasOlder: false, isLoadingOlder: false } }),
         conflictOnReferences: () => { refuseReferences = 'conflict'; },
         onKvReply: (hook: () => Promise<void>) => { beforeKvReply = hook; },
         refuseTaskWrites: (refuse: boolean) => { refuseTaskWrites = refuse; },
+        refuseNextTake: () => { refuseTake = true; },
+        didRefuseTake: () => refusedTake,
         refuseNextRunDelivery: () => {
             beforeRunDelivery = async () => { beforeRunDelivery = undefined; return { status: 403, body: { error: 'forbidden' } }; };
         },
@@ -1831,7 +1901,7 @@ it('lets a shared editor save and start the tool offer without linking or taking
     expect(readTasks().filter(task => !task.group).map(task => task.title).sort()).toEqual(tasks.map(task => task.title).sort());
     await screen.pressByTestIdAsync('plan-card-start');
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
-    expect(replies.filter(reply => reply.method.endsWith(':session.planOffer.respond.v1'))).toHaveLength(1);
+    expect(replies.filter(reply => reply.method.endsWith(':session.planOffer.respond.v1'))).toHaveLength(2);
     const [row] = pending.enqueued.values();
     expect(row?.localId).toBe('plan-offer-start:published-offer');
     const attempts = homes.requests.filter(request => request.method === 'POST' && request.path === '/v2/sessions/lead-session/pending');
@@ -1878,7 +1948,8 @@ it('binds a begun Task on Save and supplies all three dependency addresses after
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
     expect(replies.map(reply => reply.params)).toEqual([
         { offerId: 'published-offer', decision: 'wait' },
-        { offerId: 'published-offer', decision: 'start', responseId: expect.any(String) },
+        { offerId: 'published-offer', decision: 'check_start', responseId: expect.any(String) },
+        { ...replies[1]?.params as object, decision: 'start' },
     ]);
     const row = [...pending.enqueued.values()][0];
     const text = readPlainInputText(row?.content);
@@ -1922,11 +1993,20 @@ describe('waking a Session before answering its plan offer', () => {
     ] as const)('answers $decision with a $runtime Session', async ({ runtime, decision }) => {
         const plan = await renderPlan({
             graph: [tasks[0]!, { ...tasks[1]!, details: 'Previous check' }], offer: true, receiveReferences: true,
-            offerWake: runtime, continuingOffer: decision === 'wait',
+            offerWake: runtime, continuingOffer: decision === 'wait', realOfferSource: decision === 'start',
         });
         const { screen } = plan;
-        plan.onOfferReply(() => {
-            expect(plan.readTasks()).toEqual([]);
+        const registered = runtime === 'idle' ? createDeferred<void>() : undefined;
+        plan.onOfferReply(async ({ params }) => {
+            if ((params as { decision: string }).decision === 'check_start') await registered?.promise;
+            if ((params as { decision: string }).decision === 'start') {
+                expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
+                expect(plan.readTasks()).toContainEqual(expect.objectContaining({
+                    state: 'started', attemptBinding: { sessionId: 'lead-session' },
+                }));
+            } else {
+                expect(plan.readTasks()).toEqual([]);
+            }
             expect(plan.deliveries()).toEqual([]);
         });
         if (decision === 'change') {
@@ -1944,8 +2024,19 @@ describe('waking a Session before answering its plan offer', () => {
             expect(plan.deliveries()).toEqual([]);
             await act(async () => plan.publishOfferRuntime());
         }
-        await waitForHomeGovernance(() => expect(plan.replies).toHaveLength(1));
-        expect(plan.replies[0]?.params).toEqual({ offerId: 'published-offer', decision,
+        if (registered) {
+            await waitForHomeGovernance(() => expect(plan.replies).toHaveLength(1));
+            expect(plan.replies[0]?.params).toMatchObject({ decision: 'check_start' });
+            expect(plan.readTasks()).toEqual([]);
+            expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
+            await act(async () => registered.resolve());
+        }
+        await waitForHomeGovernance(() => expect(plan.replies).toHaveLength(decision === 'start' ? 2 : 1));
+        if (decision === 'start') {
+            expect(plan.replies[0]?.params).toEqual({ ...plan.replies[1]?.params as object, decision: 'check_start' });
+            expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('started');
+        }
+        expect(plan.replies.at(-1)?.params).toEqual({ offerId: 'published-offer', decision,
             ...(decision === 'start' || decision === 'change' ? { responseId: expect.any(String) } : {}) });
         if (decision === 'start' || decision === 'change') {
             await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
@@ -1964,7 +2055,7 @@ describe('waking a Session before answering its plan offer', () => {
         { runtime: 'guest', reason: refuseSessionMachineNotSharedV1().error, requests: 0 },
     ] as const)('offers Start again with the $runtime wake reason and no saved Tasks', async ({ runtime, reason, requests }) => {
         const plan = await renderPlan({ graph: tasks, offer: true, receiveReferences: true, offerWake: runtime,
-            sharedOffer: runtime === 'guest', sameHome: runtime === 'offline' });
+            sharedOffer: runtime === 'guest', sameHome: runtime === 'offline', realOfferSource: true });
         await plan.screen.pressByTestIdAsync('plan-card-start');
         await waitForHomeGovernance(() => expect(plan.screen.getTextContent()).toContain(reason));
         expect(plan.screen.getTextContent()).not.toContain('errors.permissionAnswerUnconfirmed');
@@ -1974,6 +2065,7 @@ describe('waking a Session before answering its plan offer', () => {
         expect(plan.replies).toEqual([]);
         expect(plan.readTasks()).toEqual([]);
         expect(plan.deliveries()).toEqual([]);
+        expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
 
         if (runtime === 'refused') {
             plan.permitWake();
@@ -1981,7 +2073,7 @@ describe('waking a Session before answering its plan offer', () => {
             await waitForHomeGovernance(() => expect(plan.wakeRequests).toHaveLength(2));
             await act(async () => plan.publishOfferRuntime());
             await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
-            expect(plan.replies).toHaveLength(1);
+            expect(plan.replies).toHaveLength(2);
             expect(plan.readTasks().filter(row => !row.group)).toHaveLength(tasks.length);
             expect(plan.deliveries()).toHaveLength(1);
         }
@@ -2033,6 +2125,7 @@ it('sends the entire edited offer once and leaves only Decline on the changed ca
 it.each(['start', 'change'] as const)('delivers the same %s after the Session records an answer whose RPC reply was lost', async decision => {
     const { screen, pending, mountOffer, replies, deliveries, readTasks } = await renderPlan({
         graph: [tasks[0]!, { ...tasks[1]!, details: 'Previous check' }], receiveReferences: true, offer: true, offerReply: 'lost',
+        realOfferSource: decision === 'start',
     });
     if (decision === 'change') {
         await screen.pressByTestIdAsync('plan-card-edit');
@@ -2040,11 +2133,12 @@ it.each(['start', 'change'] as const)('delivers the same %s after the Session re
         await screen.pressByTestIdAsync('plan-card-edit-done');
     } else await screen.pressByTestIdAsync('plan-card-start');
     expect(pending.enqueued.size).toBe(0);
-    expect(readTasks()).toEqual([]);
-    expect(taskWrites()).toEqual([]);
+    expect(readTasks()).toHaveLength(decision === 'start' ? 3 : 0);
+    const writes = taskWrites().length;
     await mountOffer();
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
-    expect(replies).toHaveLength(1);
+    expect(replies).toHaveLength(decision === 'start' ? 2 : 1);
+    expect(taskWrites()).toHaveLength(writes);
     expect(deliveries()).toHaveLength(1);
     const [row] = pending.enqueued.values();
     expect(readPlainInputText(row?.content)).toContain(decision === 'change' ? 'My retained edit' : 'Prepare the project');
@@ -2056,13 +2150,16 @@ it('retries an unconfirmed Start with the same response identity and saved paylo
     });
     await screen.pressByTestIdAsync('plan-card-start');
     await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
-    expect(readTasks()).toEqual([]);
-    expect(taskWrites()).toEqual([]);
+    const saved = readTasks();
+    expect(saved).toHaveLength(3);
+    const writes = taskWrites().length;
     await screen.pressByTestIdAsync('plan-card-retry');
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
-    expect(replies).toHaveLength(2);
-    expect(replies[0]?.params).toMatchObject({ responseId: expect.any(String) });
-    expect(replies[1]?.params).toEqual(replies[0]?.params);
+    expect(replies).toHaveLength(3);
+    expect(replies[0]?.params).toEqual({ ...replies[1]?.params as object, decision: 'check_start' });
+    expect(replies[2]?.params).toEqual(replies[1]?.params);
+    expect(readTasks()).toEqual(saved);
+    expect(taskWrites()).toHaveLength(writes);
 });
 
 it('keeps the edited Change when a retry returns stale without a status', async () => {
@@ -2123,7 +2220,7 @@ it('reconciles a lost Start input reply against the delivered Home record', asyn
         expect.objectContaining({ localId: 'plan-offer-start:published-offer' }),
         expect.objectContaining({ localId: 'plan-offer-start:published-offer' }),
     ]);
-    expect(replies).toHaveLength(1);
+    expect(replies).toHaveLength(2);
     expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted');
 });
 
@@ -2144,27 +2241,79 @@ it('retries the accepted Start without saving or taking Tasks twice', async () =
     const reopened = await plan.mountOffer();
     await reopened.pressByTestIdAsync('plan-card-retry');
     await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
-    expect(plan.replies).toHaveLength(1);
+    expect(plan.replies).toHaveLength(2);
     expect(taskWrites()).toHaveLength(writes);
     expect(plan.readTasks()).toEqual(saved);
     expect(collectHostText(reopened.tree)).toContain('session.planOutput.youStarted');
 });
 
-it('keeps the accepted Start when the save is unconfirmed and retries the remaining work', async () => {
-    const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, refused: true });
+it.each(['Save', 'Take'] as const)('keeps the live source waiting if the Home refuses %s, then starts once from a reopened card', async refusal => {
+    const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, realOfferSource: true, refused: refusal === 'Save' });
+    if (refusal === 'Take') plan.refuseNextTake();
+    const computer = plan.computer!;
     await plan.screen.pressByTestIdAsync('plan-card-start');
-    await waitForHomeGovernance(() => expect(plan.screen.findByTestId('plan-card-retry')).toBeTruthy());
-    expect(collectHostText(plan.screen.tree)).toContain('session.planOutput.saveUnsure');
-    expect(plan.replies).toHaveLength(1);
-    expect(plan.pending.enqueued.size).toBe(0);
-    expect(plan.readTasks()).toEqual([]);
+    await waitForHomeGovernance(() => expect(plan.screen.getTextContent()).toContain('session.planOutput.saveUnsure'));
 
-    const reopened = await plan.mountOffer();
+    expect(computer.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
+    expect(readAcpSessionModeIntentFromMetadata(computer.getMetadataSnapshot() ?? {})?.modeId).toBe('plan');
+    expect(plan.endedOfferWaits).toEqual([]);
+    expect(plan.pending.enqueued.size).toBe(0);
+    expect(plan.deliveries()).toEqual([]);
+    const savedIds = plan.readTasks().map(row => row.id).sort();
+    expect(savedIds).toHaveLength(refusal === 'Take' ? 3 : 0);
+    expect(plan.readTasks().filter(row => row.attemptBinding)).toEqual([]);
+    expect(plan.didRefuseTake()).toBe(refusal === 'Take');
+
+    await plan.screen.unmount();
     plan.allowTaskBatches();
-    await reopened.pressByTestIdAsync('plan-card-retry');
+    const reopened = await plan.mountOffer();
+    await waitForHomeGovernance(() => expect(reopened.findByTestId('plan-card-start')?.props.disabled).toBe(false));
+    await reopened.pressByTestIdAsync('plan-card-start');
     await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
-    expect(plan.replies).toHaveLength(1);
+
+    expect(computer.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('started');
+    expect(readAcpSessionModeIntentFromMetadata(computer.getMetadataSnapshot() ?? {})?.modeId ?? null).toBeNull();
+    expect(plan.endedOfferWaits).toEqual(['plan-turn']);
     expect(plan.readTasks()).toHaveLength(3);
+    if (savedIds.length > 0) expect(plan.readTasks().map(row => row.id).sort()).toEqual(savedIds);
+    expect(plan.deliveries()).toHaveLength(1);
+    expect(plan.readTasks()).toContainEqual(expect.objectContaining({
+        state: 'started', attemptBinding: { sessionId: 'lead-session' },
+    }));
+});
+
+it('can press Start again when the read-only source check receives no answer', async () => {
+    const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, realOfferSource: true, offerReply: 'check-unreached' });
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(plan.screen.getTextContent()).toContain('session.abortFailed.unreachable'));
+    expect(plan.screen.getTextContent()).not.toContain('errors.permissionAnswerUnconfirmed');
+    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('waiting');
+    expect(plan.readTasks()).toEqual([]);
+    expect(plan.deliveries()).toEqual([]);
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
+    expect(plan.readTasks()).toHaveLength(3);
+    expect(plan.endedOfferWaits).toEqual(['plan-turn']);
+});
+
+it.each(['change', 'start'] as const)('keeps saved Tasks and Takes if another client can %s the live offer after the check', async decision => {
+    const plan = await renderPlan({ graph: tasks, receiveReferences: true, offer: true, realOfferSource: true });
+    plan.onOfferReply(async request => {
+        if ((request.params as { decision: string }).decision !== 'start') return;
+        expect(plan.readTasks()).toHaveLength(3);
+        expect(plan.readTasks()).toContainEqual(expect.objectContaining({
+            state: 'started', attemptBinding: { sessionId: 'lead-session' },
+        }));
+        await expect(plan.respondAtSource!({ ...request, params: {
+            offerId: 'published-offer', decision, responseId: '23ecb70e-093e-4282-85a3-4f4d0a956d7f',
+        } })).resolves.toMatchObject({ ok: true });
+    });
+    await plan.screen.pressByTestIdAsync('plan-card-start');
+    expect(plan.computer?.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe(decision === 'start' ? 'started' : 'changed');
+    expect(plan.endedOfferWaits).toEqual(['plan-turn']);
+    expect(plan.readTasks()).toHaveLength(3);
+    expect(plan.deliveries()).toEqual([]);
+    expect(plan.pending.enqueued.size).toBe(0);
 });
 
 it('leaves no Tasks, Takes or Bot input when another client replaces the offer', async () => {
@@ -2189,7 +2338,7 @@ it('leaves no Tasks, Takes or Bot input when another client replaces the offer',
     await screen.pressByTestIdAsync('plan-card-start');
     await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.overtaken'));
     expect(plan.replies.map(reply => reply.params)).toEqual([
-        { offerId: 'published-offer', decision: 'start', responseId: expect.any(String) },
+        { offerId: 'published-offer', decision: 'check_start', responseId: expect.any(String) },
     ]);
     expect(plan.readTasks()).toEqual([]);
     expect(taskWrites()).toEqual([]);
@@ -2322,7 +2471,7 @@ describe('accepted Session plan start recovery', () => {
         expect(plan.deliveries()).toHaveLength(1);
     });
 
-    it('answers the accepted Start task question after remount and sends once', async () => {
+    it('answers the Start task question after remount and releases once', async () => {
         const plan = await renderPlan({
             graph: [{ ...tasks[0]!, about: planTestIssue }, tasks[1]!],
             offer: true, receiveReferences: true, looseIssueTasks: true,
@@ -2333,15 +2482,16 @@ describe('accepted Session plan start recovery', () => {
         await plan.screen.unmount();
 
         const reopened = await plan.mountOffer();
-        const retryId = 'plan-card-retry';
-        await reopened.pressByTestIdAsync(retryId);
+        await reopened.pressByTestIdAsync('plan-card-start');
         await waitForHomeGovernance(() => expect(reopened.findByTestId(choiceId)).toBeTruthy());
         await reopened.pressByTestIdAsync(choiceId);
         await waitForHomeGovernance(() => expect(plan.readTasks().find(task => task.id === 'loose-two')?.parentId).toBeTruthy());
-        await reopened.pressByTestIdAsync(retryId);
+        await reopened.pressByTestIdAsync('plan-card-start');
         await waitForHomeGovernance(() => expect(plan.pending.enqueued.size).toBe(1));
         expect(plan.deliveries()).toHaveLength(1);
-        expect(plan.replies).toHaveLength(1);
+        expect(plan.replies.map(reply => (reply.params as { decision: string }).decision)).toEqual(
+            ['check_start', 'check_start', 'check_start', 'start'],
+        );
     });
 
     it('shows Started on a public transcript with an accepted offer', async () => {
@@ -2362,10 +2512,10 @@ describe('accepted Session plan start recovery', () => {
         const plan = await renderPlan({ sessionId: 'queued-plan-lead', graph: tasks, offer: true, startedOffer: true, continuingOffer: true });
         await act(async () => {
             // Publish the admitted Home row at the reader's store boundary on the fresh client.
-            storage.getState().applyPendingSnapshot(plan.sessionId, { messages: [{
+            storage.getState().applyPendingSnapshot(plan.sessionId, { messages: [createPendingMessageFixture({
                 id: localId, localId, source: 'server_pending', text: queuedText, createdAt: 1, updatedAt: 1,
                 pendingOutboxScope: { serverId: plan.serverId, accountId: 'owner' },
-            }], discarded: [] });
+            })], discarded: [] });
             plan.setHistoryLoaded(true);
         });
         expect(storage.getState().sessionPending[plan.sessionId]?.messages).toEqual([
@@ -2382,6 +2532,36 @@ describe('accepted Session plan start recovery', () => {
         });
         await waitForHomeGovernance(() => expect(plan.screen.getTextContent()).toContain('session.planOutput.youStarted'));
         expect(plan.deliveries()).toHaveLength(0);
+    });
+
+    it('can release a waiting offer after reload when all steps were given away before a lost Start', async () => {
+        const graph = tasks.slice(0, 1);
+        const original = await renderPlan({
+            graph, offer: true, realOfferSource: true, receiveReferences: true, offerReply: 'lost-before-answer',
+        });
+        await original.screen.pressByTestIdAsync('plan-step-agent:prepare');
+        await waitForHomeGovernance(() => expect(original.screen.findByTestId('plan-step-agent-option:person:owner')).toBeTruthy());
+        await original.screen.pressByTestIdAsync('plan-step-agent-option:person:owner');
+        await waitForHomeGovernance(() => {
+            const trigger = original.screen.findByTestId('plan-step-agent:prepare')!;
+            expect(original.screen.getTextContent(trigger)).toContain('shareSheet.you');
+        });
+        await original.screen.pressByTestIdAsync('plan-card-start');
+        await waitForHomeGovernance(() => expect(original.screen.findByTestId('plan-card-retry')).toBeTruthy());
+        expect(original.endedOfferWaits).toEqual([]);
+        const saved = original.readTasks();
+        expect(saved.length).toBeGreaterThan(0);
+        const retainedTaskRows = original.readTaskRows();
+        await original.screen.unmount();
+
+        const reopened = await renderPlan({ graph, offer: true, realOfferSource: true, receiveReferences: true, retainedTaskRows });
+        await act(async () => { reopened.setHistoryLoaded(true); });
+        await waitForHomeGovernance(() => expect(reopened.screen.getTextContent()).toContain('session.planOutput.tasksSaved'));
+        expect(reopened.screen.findByTestId('plan-card-start')).toBeTruthy();
+        await reopened.screen.pressByTestIdAsync('plan-card-start');
+        await waitForHomeGovernance(() => expect(reopened.endedOfferWaits).toEqual(['plan-turn']));
+        expect(reopened.readTasks()).toEqual(saved);
+        expect(reopened.deliveries()).toHaveLength(0);
     });
 
     it.each([

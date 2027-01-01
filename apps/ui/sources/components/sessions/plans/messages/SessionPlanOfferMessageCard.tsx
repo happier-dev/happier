@@ -1,7 +1,10 @@
 import React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { isSocketIoAckTimeoutError } from '@happier-dev/sync-client';
+import { isMachineRpcTimeoutError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
+import { isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPlanOfferResponseV1, SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 
 import { OfferedPlanTasks, savedPlanTasks, useOpenPlanPage } from '@/components/sessions/plans/OfferedPlanTasks';
@@ -17,7 +20,7 @@ import { usePlanCardContext } from '@/components/sessions/plans/usePlanCardConte
 import { usePlanStarter } from '@/components/sessions/plans/usePlanStarter';
 import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/usePlanStart';
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
-import { usePlanTaskSave, type PrepareOfferStart } from '@/components/sessions/plans/usePlanTaskSave';
+import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useSessionCommittedInputText, useSessionQueuedInputText } from '@/sync/store/hooks';
 import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
@@ -38,6 +41,8 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { projectPlanOutputContent, usePlanOutputCardText } from './PlanOutputMessageCard';
 import { reviseAuthoredPlan } from './reviseAuthoredPlan';
 import { AuthoredPlanV1Schema } from '@happier-dev/protocol/messages/structured/planOutputV1';
+
+type OfferDecision = Exclude<SessionPlanOfferResponseV1['decision'], 'check_start'>;
 
 const NO_TASKS: NonNullable<SessionPlanOfferV1['plan']['tasks']> = [];
 
@@ -83,17 +88,13 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         tasks, taskSave, serverId, sessionId, begunTaskIds,
         editable: canSendMessages && (offer.status === 'waiting' || continuing),
     });
-    const prepareStart = async (pressedAccount: NonNullable<typeof account>): ReturnType<PrepareOfferStart> => {
-        const prepared = tasks.length ? await taskSave.prepareStart(pressedAccount, stepAgents.draftTasks, stepAgents.assignments, 'offer', plannedTracker?.destination) : null;
-        return { included: prepared?.included, saved: prepared?.forAgent ?? null };
-    };
     const operation = usePlanStart(offerId);
-    const sentDecision = React.useRef<SessionPlanOfferResponseV1['decision']>('start');
+    const sentDecision = React.useRef<OfferDecision>('start');
     const wake = async (pressedAccount: NonNullable<typeof account>) => {
         const refusal = await wakeSessionForPlanOffer(sessionId, pressedAccount);
         if (refusal) requireActionSuccess({ ...refusal, effectAttempted: false });
     };
-    const decide = async (decision: SessionPlanOfferResponseV1['decision'], edited?: PlanCardContent) => {
+    const decide = async (decision: OfferDecision, edited?: PlanCardContent) => {
         if (!canSendMessages || !account?.isCurrent()) return false;
         try {
             return await operation.start(async () => {
@@ -106,15 +107,16 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 const acceptedStatus = decision === 'start' ? 'started' : 'changed';
                 const accepted = decision === 'start' ? 'native_answer' : 'changed_offer';
                 let settle: ((approved: boolean) => void) | null = null;
-                const answer = async (): Promise<PlanSubmission> => {
+                const respond = async (responseDecision: SessionPlanOfferResponseV1['decision']): Promise<PlanSubmission | undefined> => {
+                    const checking = responseDecision === 'check_start';
                     try {
-                        await sessionRespondPlanOffer(sessionId, { offerId, decision, ...(responseId ? { responseId } : {}) }, account);
+                        await sessionRespondPlanOffer(sessionId, { offerId, decision: responseDecision, ...(responseId ? { responseId } : {}) }, account);
                     } catch (error) {
                         const code = readActionErrorCodeV1(error);
                         if (code === 'plan_offer_stale') {
                             const status = error instanceof Error && 'offerStatus' in error ? error.offerStatus : undefined;
-                            if (responseId && status === undefined) throw error;
-                            const ours = responseId && error instanceof Error && 'offerResponseId' in error
+                            if (!checking && responseId && status === undefined) throw error;
+                            const ours = !checking && responseId && error instanceof Error && 'offerResponseId' in error
                                 && error.offerResponseId === responseId
                                 && (status === acceptedStatus || (decision === 'change' && status === 'replaced'));
                             settle?.(Boolean(ours));
@@ -124,12 +126,22 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                             if (status === 'declined') return 'declined_offer';
                             return 'overtaken';
                         }
+                        if (checking && (isActionOutcomeUnknownErrorCodeV1(code) || isSocketIoAckTimeoutError(error) || isMachineRpcTimeoutError(error)
+                            || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
+                            || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE || code === RPC_ERROR_CODES.METHOD_NOT_FOUND
+                            || code === 'session_interaction_response_invalid')) {
+                            throw new Error(t('session.abortFailed.unreachable'), { cause: error });
+                        }
                         if (code === 'plan_offer_response_forbidden' || code === 'plan_offer_response_invalid'
                             || code === 'plan_offer_response_cancelled') {
                             settle?.(false);
                         }
                         throw error;
                     }
+                };
+                const answer = async (): Promise<PlanSubmission> => {
+                    const alreadyAnswered = await respond(decision);
+                    if (alreadyAnswered) return alreadyAnswered;
                     settle?.(true);
                     if (decision === 'wait') return 'revision_requested';
                     return submitsInput ? accepted : 'declined_offer';
@@ -137,27 +149,34 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
                 if (responseId) {
                     const target = { sessionId, serverId: account.scope.serverId, accountLifetime: account,
                         localId: `plan-offer-${decision}:${offerId}` };
-                    let prepared: Awaited<ReturnType<PrepareOfferStart>> | undefined;
-                    const start = {
-                        taskSave: taskSave.offer,
-                        submit: async (prepare: PrepareOfferStart) => {
-                            prepared ??= await prepare();
-                            if (prepared.included?.size === 0) return;
+                    const startsTasks = decision === 'start' && tasks.length > 0;
+                    if (startsTasks) {
+                        const closed = await respond('check_start');
+                        if (closed) return closed;
+                    }
+                    const work = startsTasks
+                        ? await taskSave.prepareStart(account, stepAgents.draftTasks, stepAgents.assignments, 'offer', plannedTracker?.destination)
+                        : null;
+                    if (startsTasks && !work) return 'not_released';
+                    let afterRelease = work?.afterRelease;
+                    const submit = revisedPlan
+                        ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))
+                        : async () => {
+                            const release = afterRelease;
+                            afterRelease = undefined;
+                            await release?.();
+                            if (work?.included?.size === 0) return;
                             await sendConfirmedPlanAdoption({
-                                ...target, ...prepared,
+                                ...target, included: work?.included, saved: work?.forAgent ?? null,
                                 opening: hasBegun ? 'The person approved the remaining work. Continue from the work already begun.' : 'The person started this plan.',
                                 plan, begunParts: offer.begunParts, displayText: t('session.planOutput.startPlanMessage'),
                             });
-                        },
-                    };
-                    const submit = revisedPlan
-                        ? () => sendConfirmedPlanInput(target, changedPlanAnswer('session_plan_offer', revisedPlan), t('session.planOutput.changedInChat'))
-                        : () => start.submit(() => prepareStart(account));
+                        };
                     const retry = async () => {
                         await wake(account);
                         return answer();
                     };
-                    settle = input.stage(account, submit, { offerAnswer: { responseId, retry, ...(decision === 'start' ? { start } : {}) } });
+                    settle = input.stage(account, submit, { offerAnswer: { responseId, retry, ...(decision === 'start' ? { taskSave: taskSave.offer } : {}) } });
                     if (!settle) return 'not_released';
                 }
                 return await answer();
@@ -176,7 +195,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const { delivery, sendWaiting } = input;
     const pendingAnswer = delivery?.status === 'waiting' ? delivery.offerAnswer : undefined;
     React.useEffect(() => {
-        if (!canSendMessages || localStatus === 'sending' || !delivery || !pendingAnswer) return;
+        if (!canSendMessages || localStatus === 'sending' || delivery?.status !== 'waiting' || !pendingAnswer) return;
         if ((offer.status === 'started' || offer.status === 'changed' || offer.status === 'replaced')
             && offer.responseId === pendingAnswer.responseId) {
             sendWaiting(delivery, true);
@@ -186,11 +205,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
     const retryAnswer = pendingAnswer && localStatus !== 'sending' ? () => {
         void operation.start(pendingAnswer.retry).catch(() => {});
     } : undefined;
-    const retry = canSendMessages && account
-        ? delivery?.status === 'failed' && delivery.offerAnswer?.start
-            ? () => input.retryOfferStart(() => prepareStart(account))
-            : input.retry ?? retryAnswer
-        : undefined;
+    const retry = canSendMessages && account ? input.retry ?? retryAnswer : undefined;
     const changed = offer.status === 'changed' || localStatus === 'changed_offer';
     const failure = operation.state.status === 'not_sent'
         ? planOfferFailureMessage(operation.state.error)
@@ -228,10 +243,10 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         tracker: taskSave.state.kind === 'saved' ? savedJob?.tracker : plannedTracker?.copy,
         state,
         primary: continuing ? 'save' : context.primary,
-        startHeld: startsTasks && planTasksHoldStart(taskSave.state),
+        startHeld: startsTasks && taskSave.state.kind !== 'unsure' && planTasksHoldStart(taskSave.state),
         startLabel: resumeOnly ? t('common.continue') : undefined,
         taskSaveNews: taskSave.state.kind === 'saved',
-        onStart: offerActions && (!continuing || startsTasks) && taskSave.hasWorkToStart !== false ? async () => { await decide('start'); } : undefined,
+        onStart: offerActions && (!continuing || startsTasks) ? async () => { await decide('start'); } : undefined,
         onWait: offerActions && continuing ? async () => { await decide('wait'); } : undefined,
         onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks, stepAgents.assignments, plannedTracker?.destination); } : undefined,
         onEdit: offerActions ? edited => decide('change', edited) : undefined,

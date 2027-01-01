@@ -83,8 +83,8 @@ export function usePlanStepAgents(
             if ('accountId' in saved) {
                 const self = saved.accountId === scope?.accountId;
                 const profile = profiles.get(saved.accountId)?.profile;
-                const name = self ? t('shareSheet.you') : profile ? formatAccountDisplayName(profile)
-                    : picked?.id === saved.accountId ? picked.name : t('common.unknown');
+                const name = self ? t('shareSheet.you') : (profile && formatAccountDisplayName(profile))
+                    ?? (picked?.id === saved.accountId ? picked.name : t('common.unknown'));
                 return { ...step, who: { kind: 'person', id: saved.accountId, name, ...(self ? { self } : {}) },
                     assignment: saved.kind === 'person' ? { kind: 'given', held: true } : { kind: 'given' } };
             }

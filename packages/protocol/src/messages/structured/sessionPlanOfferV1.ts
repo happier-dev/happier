@@ -26,7 +26,7 @@ export type SessionPlanOfferInputV1 = z.infer<typeof SessionPlanOfferInputV1Sche
 export const SessionPlanOfferResponseV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.minLength(1)),
   responseId: responseIdentity(),
-  decision: z.enum(['start', 'change', 'decline', 'wait']),
+  decision: z.enum(['start', 'change', 'decline', 'wait', 'check_start']),
 }));
 
 export type SessionPlanOfferResponseV1 = z.infer<typeof SessionPlanOfferResponseV1Schema>;

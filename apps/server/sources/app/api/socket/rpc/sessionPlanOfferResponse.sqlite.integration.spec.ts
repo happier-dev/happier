@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Server, type Socket } from 'socket.io';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
@@ -16,6 +17,7 @@ import { db } from '@/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { resolveSessionScopedSocketBinding } from '../sessionScopedBinding';
+import { registerSocketRoomDiscovery } from '../socketRoomDiscovery';
 import { registerSocketRpcHandlers } from './registerSocketRpcHandlers';
 import { buildRpcMethodRoom } from './rpcMethodRoom';
 
@@ -29,7 +31,7 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => { await harness?.close(); });
 
-it('forwards a plan answer with the authority admitted for the acting Account', async () => {
+it.each(['ready', 'restoring', 'missing'] as const)('forwards a plan answer with the admitted authority (%s method)', async readiness => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const colleague = await db.account.create({ data: { encryptionMode: 'plain' } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
@@ -53,11 +55,15 @@ it('forwards a plan answer with the authority admitted for the acting Account', 
     io.sockets.sockets.set(target.id, target as unknown as Socket);
     io.sockets.adapter.rooms.set(getAccountSessionSocketRoom(owner.id, session.id), new Set([target.id]));
     const method = `${session.id}:${SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1}`;
-    io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: owner.id, method }), new Set([target.id]));
+    const room = buildRpcMethodRoom({ userId: owner.id, method });
+    registerSocketRoomDiscovery(io);
+    const registerTarget = () => io.sockets.adapter.addAll(target.id, new Set([room]));
+    if (readiness === 'ready') registerTarget();
     const presence = createSessionPublisherPresence();
     expect(await presence.registerPublisher({ socket: target,
         binding: { accountId: owner.id, machineId: machine.id, sessionId: session.id },
         completeActivitySnapshot: { state: 'unknown', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+    const lookup = vi.spyOn(io, 'in');
     const call = async (accountId: string, authority: 'present_user' | 'account_automation' = 'present_user') => {
         const credential = authority === 'present_user' ? { kind: 'account', authority } as const
             : { kind: 'terminal', authority } as const;
@@ -68,13 +74,44 @@ it('forwards a plan answer with the authority admitted for the acting Account', 
         registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
         const callback = vi.fn();
         emitWithAck.mockClear();
-        await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-plan-answer' }, callback);
+        const response = triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+            method, params: 'sealed-plan-answer', timeoutMs: null, requestId: randomUUID(),
+        }, callback);
+        if (readiness === 'restoring' && !io.sockets.adapter.rooms.has(room)) {
+            // Observe the actual RPC lookup before registering the handler, after the
+            // old method-discovery grace has elapsed. The only wakeup is the room join.
+            try {
+                await vi.waitFor(() => expect(lookup).toHaveBeenCalledWith(room), { interval: 1 });
+                await delay(50);
+                expect(callback).not.toHaveBeenCalled();
+            } finally {
+                registerTarget();
+                await response;
+            }
+        }
+        try {
+            if (readiness === 'missing') {
+                await vi.waitFor(() => expect(callback).toHaveBeenCalledOnce(), { timeout: 1_000 });
+            }
+        } finally {
+            if (readiness === 'missing') await triggerSocketHandler(caller, 'disconnect');
+            await response;
+        }
         expect(callback).toHaveBeenCalledOnce();
         return callback.mock.calls[0]![0];
     };
+    if (readiness === 'restoring') vi.stubEnv('HAPPIER_RPC_METHOD_AVAILABILITY_GRACE_MS', '1');
+    if (readiness === 'missing') vi.stubEnv('HAPPIER_RPC_FORWARD_TIMEOUT_MS', '100');
     try {
+        if (readiness === 'missing') {
+            expect(await call(owner.id)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+            expect(emitWithAck).not.toHaveBeenCalled();
+            return;
+        }
+
         expect(await call(colleague.id)).toMatchObject({ ok: true, result: { delivered: true } });
         expect(emitWithAck.mock.calls[0]?.[1]).toHaveProperty('actingAccountId', colleague.id);
+        expect(emitWithAck.mock.calls[0]?.[1]).toHaveProperty('timeoutMs', null);
         expect(emitWithAck.mock.calls[0]?.[1]).toHaveProperty('authorization', { kind: 'session.write', sessionId: session.id });
 
         expect(await call(owner.id)).toMatchObject({ ok: true, result: { delivered: true } });
@@ -94,6 +131,7 @@ it('forwards a plan answer with the authority admitted for the acting Account', 
         expect(await call(colleague.id)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(emitWithAck).not.toHaveBeenCalled();
     } finally {
+        vi.unstubAllEnvs();
         io.sockets.sockets.clear();
     }
 });

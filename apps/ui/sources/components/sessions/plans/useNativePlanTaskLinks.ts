@@ -8,13 +8,13 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { sendConfirmedPlanAdoption, type PlanAdoption } from './sendPlanAdoption';
 import type { PlanSubmission } from './usePlanStart';
-import type { PlanTaskSaveOffer, PrepareOfferStart } from './usePlanTaskSave';
+import type { PlanTaskSaveOffer } from './usePlanTaskSave';
 
 type Submit = () => Promise<unknown>;
 type OfferAnswer = Readonly<{
     responseId: string;
     retry: () => Promise<PlanSubmission>;
-    start?: Readonly<{ taskSave: PlanTaskSaveOffer; submit: (prepare: PrepareOfferStart) => Promise<void> }>;
+    taskSave?: PlanTaskSaveOffer;
 }>;
 type PendingDelivery = Readonly<{
     occurrence?: PendingRequestOccurrence;
@@ -47,13 +47,13 @@ function update(store: StoreApi<Deliveries>, key: string, delivery?: Delivery) {
     store.setState(entries, true);
 }
 
-function send(account: ServerAccountScopeLifetime, store: StoreApi<Deliveries>, key: string, delivery: PendingDelivery, submit = delivery.submit) {
+function send(account: ServerAccountScopeLifetime, store: StoreApi<Deliveries>, key: string, delivery: PendingDelivery) {
     if (store.getState().get(key) !== delivery || !account.isCurrent()) return;
     const sending: PendingDelivery = { ...delivery, status: 'sending' };
     update(store, key, sending);
-    void submit().then(() => {
+    void delivery.submit().then(() => {
         if (store.getState().get(key) !== sending) return;
-        const taskSave = sending.offerAnswer?.start?.taskSave;
+        const taskSave = sending.offerAnswer?.taskSave;
         update(store, key, taskSave ? { status: 'complete', taskSave } : undefined);
     }, error => {
         if (store.getState().get(key) === sending) update(store, key, { ...sending, status: 'failed', error });
@@ -65,7 +65,7 @@ export function usePlanInputDelivery(account: ServerAccountScopeLifetime | null,
     const store = account ? accountDeliveries(account) : empty;
     const delivery = useStore(store, entries => entries.get(key));
     function taskSaveOf(entry: Delivery | undefined) {
-        return entry?.status === 'complete' ? entry.taskSave : entry?.offerAnswer?.start?.taskSave;
+        return entry?.status === 'complete' ? entry.taskSave : entry?.offerAnswer?.taskSave;
     }
     const taskSave = taskSaveOf(delivery);
     useStore(store, entries => taskSaveOf(entries.get(key))?.presented);
@@ -98,11 +98,6 @@ export function usePlanInputDelivery(account: ServerAccountScopeLifetime | null,
     return {
         delivery, sendWaiting, stage, taskSave, refreshTaskSave,
         retry: account && delivery?.status === 'failed' ? () => send(account, store, key, delivery) : undefined,
-        retryOfferStart: (prepare: PrepareOfferStart) => {
-            if (!account || delivery?.status !== 'failed' || !delivery.offerAnswer?.start) return;
-            const { submit } = delivery.offerAnswer.start;
-            send(account, store, key, delivery, () => submit(prepare));
-        },
         deliver: (admittedAccount: ServerAccountScopeLifetime, submit: Submit, pendingRequest?: PendingRequestOccurrence) => {
             const settle = stage(admittedAccount, submit, { occurrence: pendingRequest });
             if (!pendingRequest) settle?.(true);

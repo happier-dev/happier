@@ -96,7 +96,7 @@ it('prepares only the agent step when Start includes a step given to a person', 
     });
     onTestFinished(() => { submit.mockRestore(); });
     await act(async () => {
-        const start = await card.getCurrent().prepareStart(undefined, undefined, giveReview, true);
+        const start = await card.getCurrent().prepareStart(undefined, undefined, giveReview, 'native');
         expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
         await sendPlanAdoption({
             sessionId: 'lead', plan: {
@@ -118,20 +118,20 @@ it('prepares only the agent step when Start includes a step given to a person', 
     });
 });
 
-it.each(['started', 'conflict'] as const)('sends the announced tracker parts after Start claims finish (%s)', async claimResult => {
+it.each(['started', 'conflict'] as const)('sends the announced tracker parts only after release (%s)', async claimResult => {
     const claiming = createDeferred<void>();
     const finishClaim = createDeferred<void>();
     let blocked = false;
     const home = await mountPlanSaveHome({ versioned: true, async route(request) {
         if (request.method !== 'PUT' || !/^\/v1\/tasks\/owner\/[^/]+$/.test(request.path)) return;
         const { content } = TaskResourceMutateRequestV1Schema.parse(request.body);
-        if (blocked || content.t !== 'plain' || !('state' in content.v) || content.v.state !== 'started') return;
+        if (blocked || content.t !== 'plain' || typeof content.v !== 'object' || content.v === null || !('state' in content.v) || content.v.state !== 'started') return;
         blocked = true;
         claiming.resolve();
         await finishClaim.promise;
         if (claimResult === 'conflict') return Response.json({ error: 'task_version_conflict' }, { status: 409 });
     } });
-    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId ?? undefined })]);
     const trackerDestination = {
         source: { pluginId: 'happier.linear', localId: 'issues' },
         sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
@@ -161,10 +161,14 @@ it.each(['started', 'conflict'] as const)('sends the announced tracker parts aft
         expect(home.task(test!)).toMatchObject({ state: 'started' });
     }
     expect(home.task(review!)).toMatchObject({ state: 'unstarted', owner: 'peer' });
-    await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
-        jobTaskId: saved.jobTaskId, destination: trackerDestination,
-        state: { targets: [saved.jobTaskId, build, review, test] },
-    }));
+    expect(card.getCurrent().trackerPress.press).toBeNull();
+    if (claimResult === 'started') {
+        await act(async () => { await (await work)?.afterRelease?.(); });
+        await vi.waitFor(() => expect(card.getCurrent().trackerPress.press).toMatchObject({
+            jobTaskId: saved.jobTaskId, destination: trackerDestination,
+            state: { targets: [saved.jobTaskId, build, review, test] },
+        }));
+    }
 });
 
 it.each(['save and start', 'save then reopen'] as const)('leaves a step explicitly assigned to You unstarted on %s', async mode => {
@@ -685,7 +689,7 @@ it('drops a pending answer when the offered tasks change', async () => {
 
 it('reopens a single Task saved locally with a tracker destination in the offer', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
-    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId ?? undefined })]);
     const trackerDestination = {
         source: { pluginId: 'happier.linear', localId: 'issues' },
         sourceInstanceId: '199bcf49-ad27-419a-9954-7a2c661b313d', kindId: 'issue',
@@ -717,7 +721,7 @@ it('reopens a single Task saved locally with a tracker destination in the offer'
 
 it.each(['save', 'check'] as const)('copies a tracked single-part job after %s confirms the save', async operation => {
     const home = await mountPlanSaveHome({ versioned: true });
-    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId ?? undefined })]);
     const offer = {
         ...home.offer, tasks: home.offer.tasks.slice(0, 1),
         trackerDestination: {
@@ -795,7 +799,7 @@ it('shows the saved mapping when a suspended transcript returns after the commit
 
 it('compares by request and recovers a revised job after keeping a discussed Task and losing the reply', async () => {
     const home = await mountPlanSaveHome({ versioned: true });
-    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId })]);
+    storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId: home.offer.serverId ?? undefined })]);
     const offer = { ...home.offer, tasks: [...home.offer.tasks, { id: 'hidden', title: 'Private follow-up' }] };
     const card = await home.mount(offer);
     await act(async () => { await card.getCurrent().save(); });

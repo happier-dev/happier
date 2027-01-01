@@ -90,7 +90,11 @@ it('makes one issue for the job and one for its part when Start is pressed on th
         port: home.taskStore, requireCurrent() {}, createId: () => `created-${created++}`,
     }));
     const answers: unknown[] = [];
-    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => { answers.push(params); return { ok: true }; });
+    replies.set(SESSION_RPC_METHODS.SESSION_PLAN_OFFER_RESPOND_V1, params => {
+        if ((params as { decision: string }).decision === 'start') expect(writes).toEqual([]);
+        answers.push(params);
+        return { ok: true };
+    });
     const home = await mountPlanSaveHome({ versioned: true });
     const serverId = home.offer.serverId!;
     await installShippedTriage(async input => {
@@ -135,7 +139,10 @@ it('makes one issue for the job and one for its part when Start is pressed on th
     expect(writes.map(({ input }) => input)).toEqual(expect.arrayContaining([
         expect.objectContaining({ fields: expect.objectContaining({ title: 'Build the shop page' }) }),
     ]));
-    expect(answers).toEqual([expect.objectContaining({ offerId: 'shop-offer', decision: 'start' })]);
+    expect(answers).toEqual([
+        { offerId: 'shop-offer', decision: 'check_start', responseId: expect.any(String) },
+        { ...answers[0] as object, decision: 'start' },
+    ]);
 
     // This Home takes no message for the chat, so the card offers Retry. That sends the message again, not the issues.
     await vi.waitFor(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());

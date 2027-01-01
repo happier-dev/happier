@@ -47,7 +47,7 @@ const trackerWrite = { v: 1, workspaceMode: 'reference_only', ...trackerEntry, d
     delivery: { kind: 'send', configuredText: true, idempotencyKey: 'tracker-write', returnResult: true, attachments: [{ ...trackerEntry, title: 'Issue' }] }, finalOpen: 'suppressed' };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
-it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
+it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned', 'own computer comes back', 'with a tracker', 'restored offer'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
     const { collections } = createTestkitCorpusCollections();
     const handler = registeredTriageActionHandler(startAction.localId);
     const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(({ actionId }) => actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
@@ -188,7 +188,8 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
     onTestFinished(registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
         createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } })));
-    const tasks = scenario === 'mixed' || scenario === 'with a tracker' ? [{ id: 'build', title: 'Build' }, { id: 'lead-task', title: 'Lead Task' }]
+    const leadWork = scenario === 'mixed' || scenario === 'with a tracker' || scenario === 'restored offer';
+    const tasks = leadWork ? [{ id: 'build', title: 'Build' }, { id: 'lead-task', title: 'Lead Task' }]
         : [{ id: 'build', title: 'Build' }];
     if (scenario === 'with a tracker') storage.getState().applySessions([createSessionFixture({ id: home.offer.sessionId, serverId,
         metadata: { path: '/shop', host: 'workstation', homeDir: '/home/lead', machineId: 'workstation' } })]);
@@ -196,12 +197,18 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         ...(scenario === 'with a tracker' ? { trackerDestination: tracker } : {}) });
 
     await act(async () => {
-        const first = card.getCurrent().prepareStart(undefined, undefined, giveBuild, undefined, card.getCurrent().trackerDestination);
+        const first = card.getCurrent().prepareStart(undefined, undefined, giveBuild,
+            scenario === 'restored offer' ? 'offer' : undefined, card.getCurrent().trackerDestination);
         const second = scenario === 'two presses' ? card.getCurrent().prepareStart(undefined, undefined, giveBuild) : null;
         const start = await first;
-        if (scenario === 'mixed' || scenario === 'with a tracker') expect(start?.forAgent?.tasks.map(row => row.planTaskId)).toEqual(['lead-task']);
+        if (leadWork) expect(start?.forAgent?.tasks.map(row => row.planTaskId)).toEqual(['lead-task']);
         else expect(start).toBeNull();
         if (second) expect(await second).toBeNull();
+        if (scenario === 'restored offer') {
+            expect(sends).toEqual([]);
+            expect(requests).toEqual([]);
+            await start?.afterRelease?.();
+        }
     });
     expect(boundaryErrors).toEqual([]);
     const saved = card.getCurrent().saved!.tasks;
@@ -277,7 +284,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         expect(reopened.getCurrent().savedAssignments?.get('build')).toEqual({ kind: 'returned', sessionId: botId });
         await act(async () => {
             expect(await reopened.getCurrent().prepareStart()).toBeNull();
-            expect(await reopened.getCurrent().prepareStart(undefined, undefined, undefined, true)).toBeNull();
+            expect(await reopened.getCurrent().prepareStart(undefined, undefined, undefined, 'native')).toBeNull();
         });
         expect(await home.taskStore.read(`todo.${taskId}`)).toMatchObject({ value: { state: 'ready_for_review' } });
         expect(sends).toHaveLength(1);
@@ -295,7 +302,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-on
         await act(async () => {
             const start = await editor.getCurrent().prepareStart();
             expect(start).toMatchObject({ forAgent: null, included: new Set(['lead-task']) });
-            await expect(editor.getCurrent().prepareStart(undefined, undefined, undefined, true))
+            await expect(editor.getCurrent().prepareStart(undefined, undefined, undefined, 'native'))
                 .resolves.toMatchObject({ forAgent: null, included: new Set(['lead-task']) });
         });
         expect(sends).toHaveLength(1);
