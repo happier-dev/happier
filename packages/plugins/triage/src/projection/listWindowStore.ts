@@ -7,7 +7,7 @@ import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import type { CorpusQualifiedObservationV1 } from '../corpus/fold/qualify.js';
 import { sameTriageEntryReference, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { groupLaneObservationsFromWire } from './listWindowWire.js';
-import { readTriageLaneFailure } from './sourceHealth.js';
+import { isTriageSourceMachineOutage, readTriageLaneFailure } from './sourceHealth.js';
 import {
     createTriageRefreshCoordinator,
     triageRefreshPacingBlock,
@@ -1507,12 +1507,14 @@ function openListWindowScope(
         }
     }
 
-    function scheduleMachineDeferredRoster(): void {
-        if (rosterReadWhileResolving && !sourceMachineReadiness?.pending && sourceMachineReadiness?.ready !== false
-            && hasUnavailableMachineSources()) {
-            deferredMachineRecoveryPending = true;
-            scheduler.trigger();
-        }
+    function scheduleMachineDeferredRoster(recoveredFromOutage = false): void {
+        if (sourceMachineReadiness?.pending || sourceMachineReadiness?.ready === false) return;
+        const rosterDeferred = rosterReadWhileResolving && hasUnavailableMachineSources();
+        const readDeferred = recoveredFromOutage && sourceMachineReadiness?.ready === true
+            && configuredSources.some(source => source.available && isTriageSourceMachineOutage(lanes.get(source.sourceInstanceId)?.error?.code));
+        if (!rosterDeferred && !readDeferred) return;
+        deferredMachineRecoveryPending = true;
+        scheduler.trigger();
     }
 
     async function runCycle(): Promise<void> {
@@ -1549,6 +1551,7 @@ function openListWindowScope(
         // A Tasks roster omits sources without task kinds. Give every page the
         // same scope, and let setLens's queued replacement answer for a new scope.
         const censusLens = lens;
+        const machineWasUnavailable = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
         const taskScope = censusLens.tasks !== undefined;
         const isCurrentRoster = () => isCurrent() && taskScope === (lens.tasks !== undefined);
         let previouslyAvailableForDeferredRecovery: ReadonlySet<string> | undefined;
@@ -1559,13 +1562,13 @@ function openListWindowScope(
             // be visibly unsynchronized instead of falsely empty.
             const reusesRoster = sourceRefresh !== undefined && configuredSourceTaskScope === taskScope;
             if (!reusesRoster) {
-                const resolving = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
                 if (isDeferredMachineRecovery) {
-                    previouslyAvailableForDeferredRecovery = new Set(
-                        configuredSources
-                            .filter((summary) => summary.available)
-                            .map((summary) => summary.sourceInstanceId),
-                    );
+                    const alreadyAvailable = configuredSources.filter(summary => summary.available);
+                    const healthy = alreadyAvailable.filter(summary => !isTriageSourceMachineOutage(lanes.get(summary.sourceInstanceId)?.error?.code));
+                    // Explicit field order needs every source's head for the aggregate merge.
+                    if (censusLens.sort === undefined || healthy.length === alreadyAvailable.length) {
+                        previouslyAvailableForDeferredRecovery = new Set(healthy.map(summary => summary.sourceInstanceId));
+                    }
                     previousConfiguredSourcesById = new Map(
                         configuredSources.map((summary) => [summary.sourceInstanceId, summary]),
                     );
@@ -1577,7 +1580,7 @@ function openListWindowScope(
                     omitDeferredRecoveryScope ? { includeConfiguredScope: false } : undefined,
                 );
                 if (!isCurrentRoster()) return;
-                rosterReadWhileResolving = resolving;
+                rosterReadWhileResolving = machineWasUnavailable;
                 const configuredSourceChange = syncConfiguredSources(
                     enumeration.configuredSources,
                     enumeration.configuredSourcesStatus,
@@ -1703,6 +1706,8 @@ function openListWindowScope(
         }
         await request.settled;
         if (!isCurrent()) return;
+        // A read started during the outage can settle after readiness returns.
+        if (machineWasUnavailable && !isDeferredMachineRecovery) scheduleMachineDeferredRoster(true);
         const askedNobody = request.startedSourceInstanceIds.length === 0;
         if (
             activeCycleReplacesGeneration
@@ -1754,11 +1759,10 @@ function openListWindowScope(
         setSourceMachineReadiness(readiness) {
             if (sourceMachineReadiness?.pending === readiness.pending
                 && sourceMachineReadiness?.ready === readiness.ready) return;
+            const wasUnavailable = sourceMachineReadiness?.pending === true || sourceMachineReadiness?.ready === false;
             sourceMachineReadiness = readiness;
             publish();
-            // The roster, not the surface's context publication, owns which
-            // reads were deferred by admission.
-            scheduleMachineDeferredRoster();
+            scheduleMachineDeferredRoster(wasUnavailable);
         },
         getRow(key) {
             return foldBaseline.entries.get(key)?.row ?? null;

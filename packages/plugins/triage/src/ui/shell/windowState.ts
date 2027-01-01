@@ -10,6 +10,7 @@ import { presentTriageSourceConnectionFailure } from '../configuration/sourceCon
 import { createTriageNameListFormatter } from './nameList.js';
 import type { TriageSourceDescriptorReaderV1 } from '../detail/sourceSurface.js';
 import {
+  isTriageSourceMachineOutage,
   projectTriageFailedSourceHealth,
   projectTriageUnreadableSourceHealth,
   readTriageSourceDisplayName,
@@ -47,6 +48,10 @@ const SOURCE_FAILURE_COPY_V1: Readonly<Record<TriageSourceFailureV1['class'], st
   unsupportedContract: 'Answered with something Happier could not read.',
 });
 
+function readMachineOutageReason(text: TriageTextResolverV1): string {
+  return text('plugins.triage.surface.sourcesUnreachable.reason', 'Happier could not reach a machine for these sources.');
+}
+
 const LIST_READ_TIMEOUT_COPY_V1 = 'The list read did not answer in time. Try again to read it.';
 
 /** This operation reads a list; the host's generic unknown-write copy does not describe its recovery. */
@@ -68,8 +73,9 @@ export function isMachineUnreachable(error: Readonly<{
   diagnostics?: readonly (string | Readonly<{ code: string }>)[] | undefined;
 }>): boolean {
   const machineRequired = 'plugin_action_machine_required';
-  return error.code === machineRequired || error.diagnostics?.some(diagnostic =>
-    (typeof diagnostic === 'string' ? diagnostic : diagnostic.code) === machineRequired) === true;
+  const matches = (code: string | undefined) => isTriageSourceMachineOutage(code) || code === machineRequired;
+  return matches(error.code) || error.diagnostics?.some(diagnostic =>
+    matches(typeof diagnostic === 'string' ? diagnostic : diagnostic.code)) === true;
 }
 
 /** One configured connection that could not be read, named. */
@@ -246,7 +252,8 @@ function readShellFailure(snapshot: TriageListWindowSnapshotV1): TriageListShell
       ...(entry.code === undefined ? {} : { code: entry.code }),
       ...(entry.requestId === undefined ? {} : { requestId: entry.requestId }),
       ...(entry.retryable === undefined ? {} : { retryable: entry.retryable }),
-      ...(isMachineUnreachable(entry) ? { machineUnreachable: true as const } : {}),
+      ...(isTriageSourceMachineOutage(entry.code) || (entry.code === 'unavailable' && isMachineUnreachable(entry))
+        ? { machineUnreachable: true as const } : {}),
       sharedCauseKey: `${entry.code ?? ''}\n${entry.retryable ?? ''}\n${reason}`,
       needsConnectionChange: entry.retryable === false && entry.code !== 'timeout',
     }));
@@ -441,7 +448,8 @@ export function readTriageSourceFailureRowV1(
     // The row's reason stands beside its ⋯, so it names Details rather than pointing below.
     reason: connectionFailure?.title ?? (permanent && lineReason === SOURCE_FAILURE_COPY_V1.transient
       ? text('plugins.triage.surface.sources.permanent', 'Trying again won’t fix this. Details has what support needs.')
-      : withRetryAt(resolveSourceFailureReason(text, lineReason), source, text, locale)),
+      : withRetryAt(isTriageSourceMachineOutage(source.code) && lineReason === SOURCE_FAILURE_COPY_V1.transient
+        ? readMachineOutageReason(text) : resolveSourceFailureReason(text, lineReason), source, text, locale)),
     fix: source.needsConnectionChange === true ? 'connection'
       : permanent || evaluateRefreshEligibility({
           nowMs: Date.now(), retryNotBeforeMs: source.retryNotBeforeMs ?? null,
@@ -508,7 +516,7 @@ function readUnpacedListFailureLine(
     const machineReason = machineUnreachable
       ? first.reason !== SOURCE_FAILURE_COPY_V1.transient && failure.sources.every((source) => source.sharedCauseKey === first.sharedCauseKey)
         ? first.reason
-        : text('plugins.triage.surface.sourcesUnreachable.reason', 'Happier could not reach a machine for these sources.')
+        : readMachineOutageReason(text)
       : null;
     const retained = failure.retainedRows === true
       ? `${text('plugins.triage.surface.lastKnown', 'Showing the last known list')}.`

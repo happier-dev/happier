@@ -42,7 +42,7 @@ import {
 import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from './listWindow.js';
 import { createTriageListWindowStore } from './listWindowStore.js';
 import { createNoPersistenceTriageFixture, NO_PERSISTENCE_EXTERNAL_INSTANCE_IDS } from './noPersistence.test-support.js';
-import { readTriageListFailureNotice, readTriageSourceFailureRowV1, resolveTriageListShellState } from '../ui/shell/windowState.js';
+import { readTriageListFailureNotice, readTriageListSourceFailuresV1, readTriageSourceFailureRowV1, resolveTriageListShellState } from '../ui/shell/windowState.js';
 import { projectTriagePickerCorpusFacts } from '../composer/pickerFacts.js';
 import { projectTriageWindowRow } from '../ui/marks/pinnedRows.js';
 import { readTriageEntryRowAnnouncementV1 } from '../ui/window/entryDisplay.js';
@@ -309,6 +309,7 @@ function createHarness(options: Readonly<{
         holdSourceA: null as Promise<void> | null,
         /** The admitted contribution can disappear without retiring its configured row. */
         sourceAContributionAvailable: true,
+        sourceAOffline: false,
         /** Makes source A's answer visibly depend on the exact configured Account. */
         sourceAUsesConfigurationIdentity: false,
         /** Holds source B's scan open, standing in for a connection that has not answered yet. */
@@ -374,6 +375,7 @@ function createHarness(options: Readonly<{
         scanCalls.count += 1;
         if (options.scanA !== undefined) return await options.scanA(input);
         if (state.holdSourceA !== null) await state.holdSourceA;
+        if (state.sourceAOffline) throw new PluginError({ code: 'machine_offline', retryable: true });
         if (state.rowsPerSubmittedLimit) {
             const limit = input.page.kind === 'initial' ? input.page.limit : 1;
             const sourceInstanceId = input.instance.instance.sourceInstanceId;
@@ -693,6 +695,41 @@ describe('the mounted PRs & Issues window store', () => {
             expect(store.getSnapshot().passes).toBe(2);
             expect(store.getSnapshot().sourcePasses?.[sourceBId]).toBe(1);
             expect(store.getSnapshot().sourcePasses?.[sourceAId]).toBe(2);
+        } finally { store.dispose(); }
+    });
+
+    it('retains the last rows and reads the affected source again when its Machine returns', async () => {
+        const harness = createHarness();
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await store.refresh('view');
+            const sourceAId = store.getSnapshot().configuredSources.find(source => source.source.pluginId === SOURCE_A.pluginId)!.sourceInstanceId;
+            const sourceBId = store.getSnapshot().configuredSources.find(source => source.source.pluginId === SOURCE_B.pluginId)!.sourceInstanceId;
+            const readSourceRows = () => store.getSnapshot().window?.rows.filter(row => row.entryRef.source.pluginId === SOURCE_A.pluginId)
+                .map(row => row.entryRef);
+            const priorRows = readSourceRows();
+            expect(priorRows?.length).toBeGreaterThan(0);
+
+            store.setSourceMachineReadiness({ pending: false, ready: false });
+            harness.state.sourceAOffline = true;
+            await store.refresh('manual');
+            expect(readSourceRows()).toEqual(priorRows);
+            expect(store.getSnapshot().unreadableSources).toContainEqual(expect.objectContaining({
+                sourceInstanceId: sourceAId, code: 'machine_offline', retryable: true,
+            }));
+            const failure = readTriageListSourceFailuresV1(store.getSnapshot()).find(source => source.sourceInstanceId === sourceAId)!;
+            expect(readTriageSourceFailureRowV1(failure, (key, fallback) =>
+                key === 'plugins.triage.surface.sourcesUnreachable.reason' ? 'Localized Machine outage' : fallback,
+            )).toMatchObject({ reason: 'Localized Machine outage', fix: 'retry' });
+            const unaffectedPasses = store.getSnapshot().sourcePasses?.[sourceBId];
+
+            harness.state.sourceAOffline = false;
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().unreadableSources ?? []).not.toContainEqual(
+                expect.objectContaining({ sourceInstanceId: sourceAId })));
+            expect(readSourceRows()).toEqual(priorRows);
+            expect(store.getSnapshot().sourcePasses?.[sourceBId]).toBe(unaffectedPasses);
         } finally { store.dispose(); }
     });
 

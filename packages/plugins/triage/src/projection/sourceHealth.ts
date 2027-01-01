@@ -8,6 +8,10 @@ import type { TriageListLaneV1 } from './listWindow.js';
 import type { TriageListLoadMoreV1, TriageListWindowSnapshotV1 } from './listWindowStore.js';
 import type { TriageListInvocationErrorV1 } from '../actions/listEntriesProtocol.js';
 
+export function isTriageSourceMachineOutage(code: string | undefined): boolean {
+    return code === 'machine_offline' || code === 'machine_unreachable';
+}
+
 export type TriageListBodyStateV1 = Readonly<{
     kind: 'healthy-empty' | 'incomplete-empty' | 'rows' | 'selected-source-failure';
     coverage: 'complete' | 'partial';

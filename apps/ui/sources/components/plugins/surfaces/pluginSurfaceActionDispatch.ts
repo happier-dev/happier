@@ -4136,6 +4136,8 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     isContributedActionAvailable?: () => boolean;
     /** Connection availability for native declarations read by Account Actions. */
     isMachineAvailable?: () => boolean;
+    /** The mount's classified outage when the known Machine has no current route. */
+    readMachineActionOutage?: () => Readonly<{ code: string; message: string }> | undefined;
     /**
      * Exact host-owned semantics for this physical mount. These supplement the
      * canonical facade; they never replace Action, Resource, or local handlers.
@@ -4310,6 +4312,10 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                 || (requestedTarget.serverId !== null && (currentTarget.serverId === null
                     || !areServerProfileIdentifiersEquivalent(requestedTarget.serverId, currentTarget.serverId))))) {
                 return preInvocationFailure('stale_surface', 'plugin_ui_generation_retired');
+            }
+            if (daemon && (!currentTarget || input.isMachineAvailable?.() === false)) {
+                const outage = input.readMachineActionOutage?.();
+                if (outage) return projectPluginActionFailure({ ...outage, retryable: true, actionHandlerInvocation: 'notStarted' });
             }
             // A selected Machine which finished admission with a genuine
             // outage is not an absent selection. Preserve its canonical

@@ -15,6 +15,8 @@ const MACHINE_INVENTORY = ['machines'] as const;
 export type HomeMachineOutage = Readonly<{
     kind: 'offline' | 'unreachable';
     sentence: string;
+    /** Present when the outage identifies a single Machine. */
+    machineId?: string;
     /** The same as a title, for a line that goes on after it. */
     title?: string;
 }>;
@@ -34,14 +36,14 @@ type HomeMachineFacts = Readonly<{
     outage: HomeMachineOutage | null;
 }>;
 
-function describeOutage(presence: MachinePresenceSummary): HomeMachineOutage | null {
+function describeOutage(machineId: string, presence: MachinePresenceSummary): HomeMachineOutage | null {
     if (presence.reachability !== 'unreachable') return null;
     const machine = presence.sentenceName ?? presence.name ?? t('machine.thisMachineInSentence');
     const { nativeWord } = describeMachinePresenceSummary(presence);
-    if (nativeWord) return { kind: 'unreachable', sentence: `${machine} · ${nativeWord}` };
-    if (presence.presenceOnline === false) return { kind: 'offline', sentence: t('widgetGlances.appUnlistedOffline', { machine }),
+    if (nativeWord) return { kind: 'unreachable', machineId, sentence: `${machine} · ${nativeWord}` };
+    if (presence.presenceOnline === false) return { kind: 'offline', machineId, sentence: t('widgetGlances.appUnlistedOffline', { machine }),
         title: t('machineProcesses.states.offlineTitle', { machine }) };
-    return { kind: 'unreachable', sentence: `${machine} · ${t('settingsOverview.machineUnreachableFromHome')}` };
+    return { kind: 'unreachable', machineId, sentence: `${machine} · ${t('settingsOverview.machineUnreachableFromHome')}` };
 }
 
 /**
@@ -62,7 +64,7 @@ export function useHomeMachineReachability(options: Readonly<{ serverId?: string
     const presence = useMachinePresenceSummaries(serverId, ids);
     const machines = React.useMemo<readonly HomeMachine[]>(() => ids.map((id, index) => {
         const fact = presence[index]!;
-        return { id, presence: fact, outage: describeOutage(fact) };
+        return { id, presence: fact, outage: describeOutage(id, fact) };
     }), [ids, presence]);
     const availability = React.useMemo<HomeMachineAvailability>(() => {
         if (!settled) return { kind: status === 'error' || status === 'signedOut' ? 'unavailable' : 'loading' };

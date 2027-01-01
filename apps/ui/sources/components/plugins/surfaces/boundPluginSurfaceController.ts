@@ -2016,6 +2016,12 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const mountedOfficeFile = surfaceContext.pluginId === OFFICE_ACTION_REFS.inspect.pluginId && opaqueOpenableContent
         ? readMountedWorkspaceFileViewerLaunch({ target: input.facts.surfaceTarget, account: accountLifetime?.scope,
             file: opaqueOpenableContent.workspaceFile, allowNestedRoot: true })?.workspaceFile : undefined;
+    const readMachineActionOutage = () => {
+        const { daemonReachable, homeMachineOutage } = readActionInputFacts();
+        if (daemonReachable === true || !homeMachineOutage) return undefined;
+        return { ...homeMachineOutage,
+            code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable' };
+    };
     const hostApi = createPluginSurfaceActionHostApi({
         ...(accountLifetime ? { accountLifetime } : {}),
         ...(homeFamilyScope && accountLifetime ? { actionAccountLifetime: accountLifetime } : {}),
@@ -2049,11 +2055,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 ...(sentence ? { message: sentence } : {}) };
             if (settledMachineRefusal && request.method === 'executeAction'
                 && (error.code === 'unavailable' || isPluginSurfaceCodeUnreachable(error.code))) {
-                const { machineId, daemonReachable, homeMachineOutage } = readActionInputFacts();
-                if (daemonReachable !== true && homeMachineOutage) {
-                    return { ...error, code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable',
-                        message: machineId && isPluginSurfaceCodeUnreachable(error.code)
-                            ? homeMachineOutage.sentence : error.message ?? sentence ?? homeMachineOutage.sentence };
+                const outage = readMachineActionOutage();
+                if (outage) {
+                    return { ...error, code: outage.code,
+                        message: readActionInputFacts().machineId && isPluginSurfaceCodeUnreachable(error.code)
+                            ? outage.sentence : error.message ?? sentence ?? outage.sentence };
                 }
             }
             if (request.method === 'executeAction' && notice?.addMachine && error.remediation === undefined) {
@@ -2067,6 +2073,15 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         },
         isConnectionPending: (error, request, options) => isConnectionPending(error.diagnostics, request, options),
         isMachineAvailable: () => readActionInputFacts().daemonReachable !== false,
+        readMachineActionOutage: () => {
+            const outage = readMachineActionOutage();
+            const { executionOriginSelectionKind, executionOriginRefusal, daemonConnectionFailure } = readActionInputFacts();
+            if (!outage?.machineId || executionOriginSelectionKind === 'selectionRequired' || executionOriginSelectionKind === 'conflict'
+                || daemonConnectionFailure
+                || executionOriginRefusal?.reasons.some(reason => reason !== 'offline' && reason !== 'home_unreachable'
+                    && reason !== 'daemon_unavailable')) return undefined;
+            return { code: outage.code, message: outage.sentence };
+        },
         isContributedActionAvailable: isDaemonInteractionEnabled,
         isCurrent,
         resourceLifetimeSignal: mountLifetime.signal,

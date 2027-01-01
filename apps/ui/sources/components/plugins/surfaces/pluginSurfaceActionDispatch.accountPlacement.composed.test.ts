@@ -1879,6 +1879,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         { coldBinding: true, settlement: 'ready-with-account-caller' },
         { coldBinding: true, settlement: 'current' },
         { coldBinding: false, settlement: 'current' },
+        { coldBinding: true, settlement: 'offline' },
         { coldBinding: true, settlement: 'unavailable' },
         { coldBinding: true, settlement: 'withdrawn' },
         { coldBinding: true, settlement: 'retargeted' },
@@ -1887,6 +1888,7 @@ describe('Account Action placement through the executable dispatcher', () => {
     ] as const)('waits for the mounted Machine settlement before nested Account continuation dispatch ($settlement, cold binding=$coldBinding)', async ({ coldBinding, settlement }) => {
         const accountLifetime = clientAccountLifetime();
         await publishManageMachine(accountLifetime.scope);
+        const currentRead = settlement === 'current' || settlement === 'offline';
         const sourceId = 'acme.provider-source';
         let provider = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction({ pluginId: sourceId, localId: 'list' }), surfaces: ['plugin'], readOnly: true });
         let providerCurrent = true;
@@ -1919,7 +1921,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                 enteredSignal = context.signal;
                 try {
                     return await context.services.actions.execute({ pluginId: sourceId, localId: 'list' }, {},
-                        settlement === 'current' ? { machineAvailability: 'current' } : undefined);
+                        currentRead ? { machineAvailability: 'current' } : undefined);
                 } catch (error) {
                     if (settlement !== 'current' || !isPluginError(error)) throw error;
                     return { unavailable: error.code };
@@ -1940,21 +1942,73 @@ describe('Account Action placement through the executable dispatcher', () => {
         type Admission = { daemonReady: boolean; originCurrent: boolean; pending: boolean; bound: boolean; machineId?: string;
             targetSourceCustody?: typeof selected.sourceCustody | typeof TARGET_SOURCE_CUSTODY };
         const cancellation = new AbortController();
-        const hook = await renderHook((admission: Admission) => useBoundPluginSurfaceController({
-            facts: { ...facts, daemonOccurrenceId: admission.bound ? 'machine-lease-current' : undefined,
-                executionOrigin: settlement === 'ready-with-account-caller' ? null : facts.executionOrigin,
-                targetSourceCustody: admission.targetSourceCustody ?? selected.sourceCustody,
-                machineId: admission.machineId ?? facts.machineId,
-                daemonConnectionFailure: { code: 'timeout', reasonCode: 'plugin_machine_unreachable' },
-                daemonReachable: admission.daemonReady && admission.originCurrent,
-                daemonInteractionEnabled: admission.daemonReady, isDaemonConnectionPending: () => admission.pending },
-            binding: { executeContributedAction: machine, isExecutionOriginCurrent: () => admission.originCurrent },
-        }), { initialProps: { daemonReady: false, originCurrent: true, pending: true, bound: !coldBinding } });
+        const hook = await renderHook((admission: Admission) => {
+            const offline = settlement === 'offline' && !admission.daemonReady;
+            return useBoundPluginSurfaceController({
+                facts: { ...facts, daemonOccurrenceId: admission.bound ? 'machine-lease-current' : undefined,
+                    executionOrigin: offline || settlement === 'ready-with-account-caller' ? null : facts.executionOrigin,
+                    targetSourceCustody: admission.targetSourceCustody ?? selected.sourceCustody,
+                    machineId: offline ? null : admission.machineId ?? facts.machineId,
+                    ...(offline ? { homeMachineOutage: { kind: 'offline' as const, machineId: facts.machineId,
+                        sentence: 'The source computer is offline.' } }
+                        : { daemonConnectionFailure: { code: 'timeout', reasonCode: 'plugin_machine_unreachable' } as const }),
+                    daemonReachable: admission.daemonReady && admission.originCurrent,
+                    daemonInteractionEnabled: admission.daemonReady, isDaemonConnectionPending: () => admission.pending },
+                binding: { executeContributedAction: machine, isExecutionOriginCurrent: () => admission.originCurrent },
+            });
+        }, { initialProps: { daemonReady: false, originCurrent: true, pending: settlement !== 'offline', bound: !coldBinding } });
         try {
             const controller = hook.getCurrent();
             expect(controller.isRequesterAdmitted()).toBe(true);
             expect(controller.interactive).toBe(true);
             expect(controller.canInteractWithDaemon()).toBe(false);
+            if (settlement === 'offline') {
+                const { createNoPersistenceTriageFixture, NO_PERSISTENCE_EXTERNAL_INSTANCE_IDS } = await import(
+                    '../../../../../../packages/plugins/triage/src/projection/noPersistence.test-support');
+                const { createTriageListWindowStore } = await import(
+                    '../../../../../../packages/plugins/triage/src/projection/listWindowStore');
+                const sourceInstanceId = NO_PERSISTENCE_EXTERNAL_INSTANCE_IDS[0];
+                const fixture = createNoPersistenceTriageFixture({ externalOnly: true, sourceInstanceIds: [sourceInstanceId] });
+                fixture.setScan(async (...args) => {
+                    const mounted = hook.getCurrent();
+                    const native = createCanonicalPluginReactNativeHostApiAdapter({
+                        surface: createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+                            destination: { pluginId: CALLER_PLUGIN_ID, localId: 'panel' }, container: 'rightPane' }, target: { kind: 'app' } }),
+                        requestSurface: mounted.surfaceContext,
+                        installedMethods: mounted.hostApi.admissionMethods, handleRequest: mounted.hostApi.handleRequest,
+                    });
+                    try {
+                        await native.api.executeAction({ pluginId: CALLER_PLUGIN_ID, localId: activation.action.id }, {}, args[2]);
+                        return await fixture.defaultScan(...args);
+                    } finally { native.dispose(); }
+                });
+                const store = createTriageListWindowStore({ readEntries: fixture.readEntries, nowMs: Date.now });
+                const ready = { daemonReady: true, originCurrent: true, pending: false, bound: true };
+                try {
+                    await hook.rerender(ready);
+                    store.setSourceMachineReadiness({ pending: false, ready: true });
+                    await store.refresh('view');
+                    const rows = store.getSnapshot().window?.rows.map(row => row.entryRef);
+                    expect(rows?.length).toBeGreaterThan(0);
+
+                    await hook.rerender({ ...ready, daemonReady: false, bound: false });
+                    store.setSourceMachineReadiness({ pending: false, ready: false });
+                    machine.mockClear();
+                    await store.refresh('manual');
+                    expect(store.getSnapshot().window?.rows.map(row => row.entryRef)).toEqual(rows);
+                    expect(store.getSnapshot().unreadableSources).toContainEqual(expect.objectContaining({
+                        sourceInstanceId, code: 'machine_offline', retryable: true,
+                    }));
+                    expect(machine).not.toHaveBeenCalled();
+
+                    await hook.rerender(ready);
+                    store.setSourceMachineReadiness({ pending: false, ready: true });
+                    await vi.waitFor(() => expect(store.getSnapshot().unreadableSources ?? []).not.toContainEqual(
+                        expect.objectContaining({ sourceInstanceId })));
+                    expect(new Set(machine.mock.calls.map(([id]) => id))).toEqual(new Set([facts.machineId]));
+                } finally { store.dispose(); }
+                return;
+            }
             let settled = false;
             const read = Promise.resolve(controller.hostApi.handleRequest({ version: 1, requestId: 'nested-pending-read',
                 surface: controller.surfaceContext, method: 'executeAction',
