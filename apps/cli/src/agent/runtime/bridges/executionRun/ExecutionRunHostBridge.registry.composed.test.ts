@@ -817,14 +817,14 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     });
   });
 
-  it('starts a Session Run whose lead settings cannot be read, and holds only its recovery', async () => {
+  it('retains automatic recovery when an ordinary Session Run setting cannot be read', async () => {
     await withAdmittedSessionRun({ directOwner: true, resume: true,
       parentProject: { projectKey: 'work', defaults: {}, readByLead: new Error('The Home did not answer') },
       run: async fixture => {
         const started = await fixture.start({ retentionPolicy: 'resumable', tellLeadWhenQuietAfterMs: null });
         try {
-          expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference)
-            .toEqual({ status: 'unavailable', source: 'team' });
+          expect(fixture.bridge!.get(started.runId)?.launch?.usageLimitRecoveryPreference).toBe('inherit');
+          expect((await readRetainedExecutionRunRecord(started.runId))?.state.launch?.usageLimitRecoveryPreference).toBe('inherit');
         } finally {
           await stop(fixture, started.runId);
           await wait(fixture, started.runId);

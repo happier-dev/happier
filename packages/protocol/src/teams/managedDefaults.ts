@@ -530,7 +530,7 @@ function createManagedSessionFieldDecision<Placement extends ManagedSessionReque
     read: ReadLayer<T>, equal?: EqualChoice<T>, unavailable?: UnavailableChoice<T>, requirement?: Requirement<T>,
   ): ManagedDefaultDecision<T>;
   function decide<T>(
-    read: ReadLayer<T>, equal: EqualChoice<T>, unavailable: UnavailableChoice<T>, requirement: Requirement<T> | undefined,
+    read: ReadLayer<T>, equal: EqualChoice<T>, unavailable: UnavailableChoice<T> | undefined, requirement: Requirement<T> | undefined,
     readMember: (() => Promise<T | undefined>) | undefined, retained?: Retained<T>, isUnreadableGroupChoice?: (value: T) => boolean,
   ): ManagedDefaultDecision<T> | Promise<ManagedDefaultDecision<T>>;
   function decide<T>(
@@ -671,8 +671,7 @@ function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPl
 ): LeveledSettingDecisionV1<Value> | Promise<LeveledSettingDecisionV1<Value>> {
   const teamEligible = !places || places.includes('team');
   const fixed = teamEligible ? readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id, descriptor) : undefined;
-  const teamFailure = teamEligible ? context.readFailures?.team : undefined;
-  const teamNeedsRepair = teamEligible && context.teamDefaultsStatus === 'repair_required';
+  const isQuotaChoice = id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID;
   type Choice = LeveledSettingChoiceReadV1<Value> | { failure: ActionExecuteFailure };
   const teamLock = { organization: context.teamName ?? context.primaryTeamId ?? '' };
   const sessionStartTargets = sessionStartSetting && isLeveledSettingIdV1(id) ? LEVELED_SETTINGS_V1[id].sessionStartTargets : [];
@@ -683,6 +682,10 @@ function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPl
   const retainedLock = sessionStartSetting?.fixed && retained
     ? retained.source === 'policy' ? { organization: context.policyDefaults?.organization ?? '' } : teamLock
     : null;
+  // An unread ordinary layer supplies no quota choice. A known fixed choice still requires repair.
+  const requiresTeamRead = teamEligible && (!isQuotaChoice || fixed !== undefined || (retainedLock && retained?.source !== 'policy'));
+  const teamFailure = requiresTeamRead ? context.readFailures?.team : undefined;
+  const teamNeedsRepair = requiresTeamRead && context.teamDefaultsStatus === 'repair_required';
   const requirement: Pick<ManagedDefaultDecision<Choice>, 'source' | 'value' | 'lock'> | undefined = teamFailure
     ? { source: 'team', value: { failure: teamFailure }, lock: fixed ? teamLock : retainedLock }
     : teamNeedsRepair ? { source: 'team', value: { ok: false }, lock: fixed ? teamLock : retainedLock }
@@ -698,15 +701,16 @@ function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPl
     (defaults, source) => {
       // A Preset can carry job settings. Crew row and Role setup cannot choose limit recovery.
       const agentSetup = source === 'crew-row' || source === 'role';
-      if (descriptor.scope === 'job' && (defaults.agentLocal || id === USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID && agentSetup)) {
+      if (descriptor.scope === 'job' && (defaults.agentLocal || isQuotaChoice && agentSetup)) {
         return undefined;
       }
       return readLeveledSettingChoiceV1(defaults.settings, id, descriptor, source === 'member');
     },
-    sameStrictJsonValue, failure => ({ failure }), requirement,
+    sameStrictJsonValue, isQuotaChoice ? undefined : failure => ({ failure }), requirement,
     readMember && (async () => {
       const { choices, failure } = await readMember();
-      return failure ? { failure } : readLeveledSettingChoiceV1(choices, id, descriptor, true);
+      if (failure) return isQuotaChoice ? undefined : { failure };
+      return readLeveledSettingChoiceV1(choices, id, descriptor, true);
     }), retained, id === 'coordinationWorkAtOnce' ? choice => 'ok' in choice && !choice.ok : undefined);
   const project = ({ value: choice, source, lock, groupConflict }: ManagedDefaultDecision<Choice>): LeveledSettingDecisionV1<Value> => {
     if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {

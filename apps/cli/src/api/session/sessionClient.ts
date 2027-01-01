@@ -5575,9 +5575,8 @@ export class ApiSessionClient extends EventEmitter {
             retain();
             return;
         }
-        const accountReadable = credentials?.token === this.token && this.accountSettingsSyncBarrier === null
-            && snapshot?.source === 'network' && snapshot.scopeKey === resolveAccountSettingsScopeKey(credentials)
-            && snapshot.rawSettings !== undefined;
+        const accountReadable = credentials?.token === this.token && snapshot && snapshot.source !== 'none'
+            && snapshot.scopeKey === resolveAccountSettingsScopeKey(credentials) && snapshot.rawSettings !== undefined;
         const started = readSessionStartLeveledSettingV1(this.metadata, USAGE_LIMIT_RECOVERY_PREFERENCE_SETTING_ID);
         const decision = resolveLeveledSettingV1({
             ...defaults,
@@ -5587,15 +5586,9 @@ export class ApiSessionClient extends EventEmitter {
             policyDefaults: defaults?.policyDefaults ?? getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
             ...(accountReadable ? {
                 memberDefaults: { ...defaults?.memberDefaults, settings: projectStoredAccountLeveledSettingsV1(snapshot.rawSettings) },
-            } : {
-                readFailures: { ...defaults?.readFailures, member: defaults?.readFailures?.member ?? {
-                    ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable',
-                } },
-            }),
+            } : {}),
         });
-        retain(defaults === null && decision.lock === null
-            ? { status: 'unavailable', source: 'default' }
-            : projectUsageLimitRecoveryAdmissionV1(decision));
+        retain(projectUsageLimitRecoveryAdmissionV1(decision));
     }
 
     readAdmittedUsageLimitRecoveryPreference(): UsageLimitRecoveryAdmissionV1 | undefined {

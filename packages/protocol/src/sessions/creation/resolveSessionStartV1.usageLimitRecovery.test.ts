@@ -125,10 +125,22 @@ describe('usage-limit recovery admitted for a job', () => {
       .toMatchObject({ status: 'repair_required', source: 'home' });
   });
 
-  it('keeps the typed cause when a potentially winning layer cannot be read', () => {
-    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Project read refused' };
-    const result = decision({ managed: { readFailures: { project: failure }, homeDefaults: choice('wait') } });
-    expect(result).toMatchObject({ status: 'unavailable', source: 'project', failure });
+  it('uses the default move when ordinary settings cannot be read', () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Settings read refused' };
+    const readFailures = { member: failure, project: failure, home: failure, team: failure };
+    expect(decision({ managed: { readFailures } }))
+      .toMatchObject({ status: 'available', source: 'default', value: 'inherit' });
+    expect(decision({ managed: { readFailures, memberDefaults: stored({ usageLimitRecoveryPreference: 'wait' }) } }))
+      .toMatchObject({ status: 'available', source: 'member', value: 'wait' });
+  });
+
+  it('keeps the typed cause and lock when a fixed Team choice cannot be read', () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team read refused' };
+    const result = decision({ managed: { readFailures: { team: failure }, teamName: 'Release',
+      teamDefaults: { team: { fixedSettings: choice('ask').settings }, groups: {} },
+      memberDefaults: stored({ usageLimitRecoveryPreference: 'wait' }),
+    } });
+    expect(result).toMatchObject({ status: 'unavailable', source: 'team', lock: { organization: 'Release' }, failure });
     expect(UsageLimitRecoveryPreferenceDecisionV1Schema.parse(JSON.parse(JSON.stringify(result)))).toEqual(result);
   });
 });

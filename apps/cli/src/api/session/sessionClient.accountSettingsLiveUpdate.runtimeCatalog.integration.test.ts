@@ -496,6 +496,43 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(false);
     });
 
+    it.each([
+        { choice: undefined, expected: 'inherit' },
+        { choice: 'wait', expected: 'wait' },
+    ])('admits $expected from the warm Session Account settings without refreshing them', async ({ choice, expected }) => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = choice === undefined ? {} : { usageLimitRecoveryPreference: choice };
+        setActiveAccountSettingsSnapshot({
+            source: 'cache', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const http = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+        const { client } = createClient();
+        await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe(expected);
+        expect(http.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v2/account/settings')).toBe(false);
+    });
+
+    it('admits the automatic move when the warm Session has no Account settings or managed defaults to read', async () => {
+        const { client } = createClient({ readManagedDefaults: async () => { throw new Error('Home unreachable'); } });
+        await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toBe('inherit');
+    });
+
+    it('retains the refusal of an unreadable fixed Team quota choice over a cached Wait choice', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        const rawSettings = { usageLimitRecoveryPreference: 'wait' };
+        setActiveAccountSettingsSnapshot({
+            source: 'cache', rawSettings, settings: accountSettingsParse(rawSettings), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
+        });
+        const { client } = createClient({ readManagedDefaults: async () => ({ teamName: 'Engineering',
+            teamDefaults: { team: { fixedSettings: { usageLimitRecoveryPreference: 'unreadable' } }, groups: {} },
+        }) });
+        await client.captureUsageLimitRecoveryPreference({ localId: 'warm-send', text: 'Work' });
+        expect(client.readAdmittedUsageLimitRecoveryPreference()).toEqual({ status: 'repair_required', source: 'team' });
+    });
+
     it('applies Bot quota changes on the next Send and honors a fixed Team choice', async () => {
         const credentials = { token: 'fake-token', encryption: null } as const;
         const rawSettings = { usageLimitRecoveryPreference: 'ask' };
