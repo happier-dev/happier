@@ -76,7 +76,7 @@ describe('composed Machine content-key conversion', () => {
         externalActionTarget: { kind: 'machine', machineId },
       });
       const unshared = await prepareThroughCli();
-      expect(unshared, JSON.stringify(unshared)).toMatchObject({ ok: true, result: { kind: 'pending_holder' } });
+      expect(unshared, JSON.stringify(unshared)).toMatchObject({ ok: true, result: { kind: 'unavailable', code: 'machine_owner_share_required' } });
 
       const recipient = await fixture.createAccount('content-key-recipient');
       const recipientId = readAccountIdFromToken(recipient.auth.token);

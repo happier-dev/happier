@@ -225,6 +225,17 @@ describe('Machine current key preparation', () => {
         expect(patchPage).not.toHaveBeenCalled();
     });
 
+    it.each(['missing', 'for another installation'] as const)('asks the owner to share again when the share record is %s', async record => {
+        const { ownerShareStatement: _record, ...unrecorded } = sharedMetadata;
+        const metadata = encodeBase64((await new AES256Encryption(key).encrypt([record === 'missing' ? unrecorded : sharedMetadata]))[0]!);
+        const patchPage = vi.fn();
+        expect(await prepareCurrentMachineDataKeyEnvelopes({ ...target, transport: {
+            fetchPage: async () => ({ ...page, ...(record === 'missing' ? {} : { installationId: 'another' }), content: { ...page.content, metadata } }), patchPage,
+        }, resolveTransferableMachineDataKey: async () => key, isHostScopeCurrent: () => true }))
+            .toEqual({ kind: 'unavailable', code: 'machine_owner_share_required' });
+        expect(patchPage).not.toHaveBeenCalled();
+    });
+
     it('refuses a Plain recipient of E2EE without sealing', async () => {
         const patchPage = vi.fn();
         expect(await prepareCurrentMachineDataKeyEnvelopes({ ...target, transport: {

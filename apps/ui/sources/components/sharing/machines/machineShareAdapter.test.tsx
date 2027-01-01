@@ -13,6 +13,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createMachineShareAdapter } from './machineShareAdapter';
 import { describeMachineRemovalConsequences, useMachineShareController } from './useMachineShareController';
+import { presentMachineShareFailure } from './machineShareFailure';
 import { t } from '@/text';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -861,6 +862,34 @@ describe('Machine sharing through the canonical controller and sheet', () => {
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 
+    it('offers the owner Share again instead of waiting when the computer has no record of the share', async () => {
+        const census: MachineAccessGrantsListResponseV1 = { ...initial, access: { ...initial.access, resourceMode: 'e2ee' },
+            grants: [{ ...initial.grants[0]!, readiness: 'key_pending',
+                audience: [{ accountId: 'bob', displayName: 'Bob', readiness: 'key_pending', reason: 'recipient_key_pending', canPrepareKeys: true }] }] };
+        const home = await serveActionHomes({ homes: [{ key: 'machine', serverUrl: 'https://machine-unrecorded-share.test', accountId: 'alice' }],
+            route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(census) : undefined });
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            const scope = { serverId: home.homes.machine!.id, accountId: 'alice' };
+            const error = presentMachineShareFailure('machine_owner_share_required', 'Devbox', 'Bob', undefined, 'machines.access.prepareKeys');
+            function Surface({ failed }: { failed: boolean }) {
+                const controller = useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope });
+                const model = failed ? { ...controller.model, grants: controller.model.grants.map(row => ({ ...row, operation: { kind: 'error' as const, error } })) }
+                    : controller.model;
+                return <ShareSheet host={SHARE_SHEET_HOST} model={model} actions={controller.actions}
+                    adapter={createMachineShareAdapter({ machineName: 'Devbox', online: true, controller })}
+                    presentation="full" testID="machine-share-editor" />;
+            }
+            screen = await renderScreen(<Surface failed={false} />);
+            await vi.waitFor(() => expect(screen!.findByTestId('machine-share-grant-account:bob')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-share-grant-account:bob');
+            expect(screen.findByTestId('machine-share-key-retry:account:bob')).not.toBeNull();
+            await screen.update(<Surface failed />);
+            expect(screen.findByTestId('machine-share-again:account:bob')).not.toBeNull();
+            expect(screen.findByTestId('machine-share-key-pending:account:bob')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('machines.sharing.shareAgainNeeded', { machine: 'Devbox' }));
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
     it('keeps mixed Team levels editable and explains incompatible members without offering futile key preparation', async () => {
         const team = { kind: 'team' as const, teamId: 'team' };
         const audience = [

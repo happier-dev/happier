@@ -1,4 +1,4 @@
-import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, type MachineAccessLevelV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, type MachineAccessLevelV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { t } from '@/text';
 import type { ShareUiError } from '../shareSheetTypes';
@@ -21,6 +21,7 @@ export function presentMachineShareFailure(code: string, machine: string, person
     if (code === 'principal_ineligible') return { code, message: t('session.access.subjectIneligible'), retryable: false };
     if (code === 'unsupported_operation') return { code, message: t('machines.sharing.unsupportedOperation'), retryable: false };
     if (code === MACHINE_OWNER_SHARE_WRITE_INCOMPLETE) return { code, message: t('errors.machineOwnerShareWriteIncomplete'), retryable: true };
+    if (code === MACHINE_OWNER_SHARE_REQUIRED) return { code, message: t('machines.sharing.shareAgainNeeded', { machine }), retryable: false };
     if (code === 'outcome_unknown') return { code, message: t('machines.sharing.outcomeUnknown'), retryable: false };
     if (code === 'recipient_encryption_incompatible') return { code,
         // Every surface says what to do about it too, before and after the request.

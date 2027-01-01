@@ -38,6 +38,7 @@ export const machineSharing = createMachineSharingTranslations({
     loading: 'Loading access to {machine}.', readError: 'Could not load access to {machine}.',
     offline: '{machine} is offline. Access changes are saved here.', offlineRecipient: "{machine} is offline.", asleep: "{machine} is asleep. Access changes are saved and apply when it wakes.", asleepRecipient: "{machine} is asleep.", approvalPending: 'This access change is waiting for your approval.', denied: 'Only people who can manage {machine} can change sharing.',
     use: 'Can use', manage: 'Can manage', allMembers: 'All current members, including people who join later',
+    shareAgainNeeded: '{machine} has no valid record of this share. Choose Share again to give access.',
     pending: 'Waiting for an authorized key holder to prepare access to {machine}.',
     incompatible: "{machine} is end-to-end encrypted and {person}'s account is not, so {person} cannot open it.",
     incompatibleHelp: 'Share a machine that is not encrypted, or ask {person} to turn on end-to-end encryption in Account settings.',

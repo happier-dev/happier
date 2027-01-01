@@ -1,4 +1,5 @@
 import type { MachineAccessRecipientCensusResponseV1, MachineKeyPreparationResultV1, MachineKeyPreparationUnavailableCodeV1, MachineRecipientKeyEnvelopeCommitInputV1, MachineRecipientKeyEnvelopeCommitResponseV1, MachineRecipientKeyEnvelopeInputV1 } from './machineAccessV1.js';
+import { MACHINE_OWNER_SHARE_REQUIRED } from './machineAccessV1.js';
 import { isMachinePublishedContentSafeV1 } from './machinePublishedContentV1.js';
 import { isMachineReplaced } from './identity/canonicalMachineId.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
@@ -124,7 +125,8 @@ async function prepareForRecord(params: Parameters<typeof prepareMachineDataKeyE
   const statement = await openMachineOwnerShareStatementV1(Reflect.get(metadata, 'ownerShareStatement'), identity,
     shareOwner.contentRoot, shareOwner.readHistory);
   if (!params.isScopeCurrent()) return { kind: 'unavailable', code: 'machine_key_changed' };
-  if (!statement) return { kind: 'pending_holder' };
+  // This caller is the owner and holds the key: waiting changes nothing, only sharing again writes the record.
+  if (!statement) return { kind: 'unavailable', code: MACHINE_OWNER_SHARE_REQUIRED };
 
   const admits = (item: Recipient) => machineOwnerShareAdmitsV1(statement, item.recipientAccountId, item.teamIds ?? [], 'use');
   let initial = true;

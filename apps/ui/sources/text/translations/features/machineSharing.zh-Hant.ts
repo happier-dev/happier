@@ -37,6 +37,7 @@ export const machineSharing = createMachineSharingTranslations({
     manageHelp: "也可共用和重新啟動這台機器，在其任何位置變更檔案和執行指令，使用其桌面與瀏覽器登入狀態，並變更其連線方式以及代理在其上的執行方式。",
     loading: '正在載入 {machine} 的存取權。', readError: '無法載入 {machine} 的存取權。', offline: '{machine} 已離線。存取權變更會儲存在這裡。', offlineRecipient: "{machine} 已離線。", asleep: "{machine} 處於休眠。存取變更已儲存，會在它喚醒時生效。", asleepRecipient: "{machine} 處於休眠。", approvalPending: '此存取權變更正在等待你的核准。',
     denied: '只有可以管理 {machine} 的人才能變更共享設定。', use: '可以使用', manage: '可以管理', allMembers: '所有目前成員，包括之後加入的成員',
+    shareAgainNeeded: '{machine} 上沒有此分享的有效記錄。請選擇「再次分享」以授予存取權。',
     pending: '正在等候有權限的金鑰持有者為 {machine} 準備存取權。', incompatible: '{machine} 已啟用端對端加密，但 {person} 的帳戶尚未啟用，因此 {person} 無法開啟它。',
     incompatibleHelp: '共享未加密的機器，或請 {person} 在帳戶設定中啟用端對端加密。',
     keyUpgradePending: '{person} 還無法收到 {machine} 的金鑰：其帳戶仍在使用舊的加密金鑰。下次在用復原金鑰登入的地方開啟 Happier 時會完成升級，之後 {machine} 會自動取得其金鑰。',

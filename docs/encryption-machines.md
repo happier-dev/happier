@@ -53,6 +53,8 @@ the current root. If history cannot open the record, removal still reaches
 Home and the next grant starts a fresh record for the selected recipient.
 An older 0.3 development grant can be issued again by the owner on the original
 Share controls.
+When the record is missing or names another installation, preparing the key answers
+`machine_owner_share_required`, and the owner's share row says to choose Share again.
 
 Somebody with Manage who doesn't own the computer can't seal the record. Their
 App or CLI saves the change at Home, then sends the same change to the computer

@@ -37,6 +37,7 @@ export const machineSharing = createMachineSharingTranslations({
     manageHelp: "このマシンの共有と再起動、マシン内のあらゆる場所でのファイルの変更とコマンドの実行、デスクトップとブラウザのログインの利用、マシンへの接続方法とエージェントの実行方法の変更もできます。",
     loading: '{machine} のアクセス権を読み込んでいます。', readError: '{machine} のアクセス権を読み込めませんでした。', offline: '{machine} はオフラインです。アクセス権の変更はここに保存されます。', offlineRecipient: "{machine} はオフラインです。", asleep: "{machine} はスリープ中です。アクセスの変更は保存され、起動時に適用されます。", asleepRecipient: "{machine} はスリープ中です。", approvalPending: 'このアクセス権の変更はあなたの承認を待っています。',
     denied: '{machine} を管理できる人だけが共有を変更できます。', use: '使用可能', manage: '管理可能', allMembers: '現在の全メンバー（後から参加する人も含む）',
+    shareAgainNeeded: '{machine} にこの共有の有効な記録がありません。「もう一度共有」を選ぶとアクセスできるようになります。',
     pending: '権限のあるキー保有者が {machine} のアクセスを準備するのを待っています。', incompatible: '{machine} はエンドツーエンド暗号化されていますが、{person} のアカウントは暗号化されていないため、{person} は開けません。',
     incompatibleHelp: '暗号化されていないマシンを共有するか、{person} にアカウント設定でエンドツーエンド暗号化を有効にするよう依頼してください。',
     keyUpgradePending: '{person} はまだ {machine} の鍵を受け取れません。アカウントが古い暗号化キーのままです。復旧キーでサインインした場所で次に Happier を開くとアップグレードされ、その後 {machine} に鍵が自動で届きます。',

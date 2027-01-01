@@ -13,6 +13,7 @@ import { t } from '@/text';
 import { ShareGrantRow, ShareLevelControl, ShareRowAction } from '@happier-dev/plugin-ui/components';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
 import type { ShareSheetAdapter } from '../shareSheetTypes';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineShareGrantRow, useMachineShareController } from './useMachineShareController';
 import { MachineShareTrustDisclosure } from './MachineShareTrustDisclosure';
 import { MachineSeparateUsersOffer } from './MachineSeparateUsersOffer';
@@ -22,6 +23,9 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 /** Domain meaning only. ShareSheet retains list, picker, focus, Back and removal anatomy. */
+/** Waiting can't help here: the owner's own record of this share is missing, and only Share again writes it. */
+const needsShareAgain = (row: MachineShareGrantRow) => row.operation.kind === 'error' && row.operation.error.code === MACHINE_OWNER_SHARE_REQUIRED;
+
 export function createMachineShareAdapter(input: Readonly<{
     machineName: string; online: boolean | null; controller: ReturnType<typeof useMachineShareController>;
     nativeWord?: string | null;
@@ -70,12 +74,12 @@ export function createMachineShareAdapter(input: Readonly<{
                 testID={`${context.idPrefix}machine-share-unpublished:${row.principal.key}:${member.accountId}`}>
                 {t('machines.sharing.unpublishedMember', { machine, person: member.displayName || t('shareSheet.person') })}
             </Text>)}
-            {!row.viewer && row.level.kind === 'editable' && row.operation.kind === 'idle'
+            {!row.viewer && row.level.kind === 'editable' && (row.operation.kind === 'idle' || needsShareAgain(row))
                 && controller.model.editable && controller.response?.access.resourceMode === 'e2ee' ?
                 <ShareRowAction useHost={useShareGrantRowPresentation} label={t('errors.machineOwnerShareAgain')}
                     testID={`${context.idPrefix}machine-share-again:${row.principal.key}`}
                     onPress={() => controller.actions.setAccessLevel(row.grant, row.level.value)} /> : null}
-            {row.canPrepareKeys ? <>
+            {row.canPrepareKeys && !needsShareAgain(row) ? <>
                 <Text style={styles.detail} testID={`${context.idPrefix}machine-share-key-pending:${row.principal.key}`} accessibilityLiveRegion="polite">
                     {t('machines.sharing.pending', { machine })}
                 </Text>

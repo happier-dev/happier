@@ -10,7 +10,7 @@ export type MachineSharingCopy = Readonly<{
     memberUsersLead: string; memberUsersDetail: string; memberUsersPendingLead: string; memberUsersPendingDetail: string;
     recipientTrustLead: string; recipientTrustDetail: string; manageHelp: string; recipientEncryptionIncompatible: string;
     loading: string; readError: string; offline: string; offlineRecipient: string; asleep: string; asleepRecipient: string; approvalPending: string; denied: string; use: string; manage: string;
-    allMembers: string; pending: string; incompatible: string; incompatibleHelp: string; plain: string;
+    allMembers: string; pending: string; shareAgainNeeded: string; incompatible: string; incompatibleHelp: string; plain: string;
     /** An encrypted Account whose original key can't receive a Machine key until its own first-use upgrade. */
     keyUpgradePending: string;
     saved: string; yourAccess: string;
@@ -75,7 +75,7 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         recipientTrustLead: machine(copy.recipientTrustLead), recipientTrustDetail: machine(copy.recipientTrustDetail),
         manageHelp: machine(copy.manageHelp), loading: machine(copy.loading),
         readError: machine(copy.readError), offline: machine(copy.offline), offlineRecipient: machine(copy.offlineRecipient), asleep: machine(copy.asleep), asleepRecipient: machine(copy.asleepRecipient), approvalPending: copy.approvalPending, denied: machine(copy.denied),
-        use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending),
+        use: copy.use, manage: copy.manage, allMembers: copy.allMembers, pending: machine(copy.pending), shareAgainNeeded: machine(copy.shareAgainNeeded),
         incompatible: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.incompatible, parameters),
         incompatibleHelp: (parameters: Readonly<{ person: string }>) => format(copy.incompatibleHelp, parameters),
         keyUpgradePending: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.keyUpgradePending, parameters),
