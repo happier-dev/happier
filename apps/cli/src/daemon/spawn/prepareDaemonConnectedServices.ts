@@ -411,6 +411,22 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
             input.catalogAgentId,
         ).stateMode === 'shared';
         try {
+            const retained = options.scopedSessionReopen?.retainedConversationTranscript;
+            const source = retained && areSameAgentRoutingIdentity(retained.agentId, input.catalogAgentId)
+                ? retained.source : undefined;
+            const retainedHome = source
+                ? (await catalogEntry?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome?.runtimeDescriptorHome
+                : undefined;
+            const descriptor = options.runtimeDescriptorV1;
+            const retainedPath = source && retainedHome ? source[retainedHome.pathField] : undefined;
+            // The materializer checks this attested candidate against the requester's managed
+            // homes before exact-file import. The runner's home label can reflect the daemon Account.
+            const materializationDescriptor = retainedHome && typeof retainedPath === 'string'
+                ? { ...descriptor, v: 1 as const, agentId: input.catalogAgentId, agent: {
+                    ...descriptor?.agent, [retainedHome.scopeField]: retainedHome.scopeValue,
+                    [retainedHome.pathField]: retainedPath,
+                } }
+                : descriptor;
             auth = await resolveConnectedServiceAuthForLaunch({
                 signal: input.signal,
                 ...(agentLaunchTarget ? { agentLaunchTarget } : {}),
@@ -446,9 +462,7 @@ export async function prepareDaemonConnectedServices(input: PrepareDaemonConnect
                 credentialRefreshService: input.connectedServiceRefreshCoordinator,
                 vendorResumeId: input.effectiveResume || null,
                 candidatePersistedSessionFile: input.candidatePersistedSessionFile,
-                ...(options.runtimeDescriptorV1
-                    ? { runtimeDescriptorV1: options.runtimeDescriptorV1 }
-                    : {}),
+                ...(materializationDescriptor ? { runtimeDescriptorV1: materializationDescriptor } : {}),
                 resumeReachabilityRequired: spawnSharedStateContinuityRequested,
                 ...(input.resumeReachabilityContext ? { resumeReachabilityContext: input.resumeReachabilityContext } : {}),
                 resolveQualifiedPurposeBindingSnapshot: createLaunchPurposeSnapshotResolver(

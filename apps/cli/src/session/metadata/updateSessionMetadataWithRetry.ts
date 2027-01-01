@@ -177,6 +177,7 @@ export type SessionMetadataEnvelopeTupleMutation =
   | Exclude<MetadataTupleMutation, { kind: 'metadata' }>
   | (Omit<Extract<MetadataTupleMutation, { kind: 'metadata' }>, 'update'> & Readonly<{
       update: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata | Promise<Metadata>;
+      cancelledScopedWaitAttemptId?: string;
     }>);
 
 type LayoutAwareRawSession = Readonly<{
@@ -966,7 +967,13 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           ...mutation,
           update: async (previous: Metadata, metadataRevision?: number) => {
             const next = await mutation.update(previous, { acceptedTeamCredentialBinding, metadataRevision });
-            usageLimitWaitV1 = owner ? projectUsageLimitWaitChange(previous, next) : undefined;
+            // The hold and disappearance of the exact card commit together.
+            const cancelledScopedWait = mutation.cancelledScopedWaitAttemptId !== undefined
+              && previous.usageLimitWaitV1?.runtimeAuthRecoveryAttemptId === mutation.cancelledScopedWaitAttemptId
+              && next.usageLimitWaitV1 === undefined;
+            usageLimitWaitV1 = (owner || sessionKeyRuntime) && cancelledScopedWait
+              ? { status: 'armed', dueAtMs: null }
+              : owner ? projectUsageLimitWaitChange(previous, next) : undefined;
             // Recompute on each tuple CAS attempt, from the transition that
             // actually won. Active and inactive model owners share this writer.
             teamCredentialBindings = params.teamCredentialBindings;

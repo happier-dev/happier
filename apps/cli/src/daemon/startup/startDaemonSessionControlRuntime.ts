@@ -16,7 +16,7 @@ import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '..
 import { readLentTeamModel, readLentTeamModelForRun, readRestrictedTeamModelAccess, readWithdrawnDirectResources } from '../providers/lentTeamModel';
 import { createAccountSessionFollowRuleCache } from '@/agent/runtime/session/follow/accountSessionFollowRuleCache';
 import { createScopedSessionFollowTransport } from '../agentRuntime/createScopedSessionFollowTransport';
-import { type createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
+import { authorizeScopedSessionRuntimeCall, type createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
 import { createWorkflowSessionInputRecoveryReceiver, createWorkflowSessionInputRecoveryTransport, readWorkflowSessionMachine } from '@/daemon/workflows/sessionInputRecoveryTransport';
@@ -10791,8 +10791,9 @@ export async function startDaemonSessionControlRuntime(
           const home = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
           const signed = await readScopedSessionHomeAuthority(home, requester);
           if (!signed) throw new Error('continued_turn_session_unavailable');
+          const proof = await authorizeScopedSessionRuntimeCall(signed.authority, sessionId, signal);
           return await runWithServerHttpBaseUrl(signed.authority.projection.serverHttpBaseUrl, () => fetchSessionTurnsProjection({
-            token: home.token, sessionId, signal, resolveAuthorizationHeaders: request => signed.authority.authorizeRequest(request, signal),
+            token: home.token, sessionId, signal, resolveAuthorizationHeaders: () => proof,
           }));
         } : async () => await withSessionAccountContext(sessionId, async (context) => {
           const result = await withSessionAccountHome(context, () => fetchSessionTurnsProjection({
@@ -10841,6 +10842,15 @@ export async function startDaemonSessionControlRuntime(
         const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(intent.serviceId);
         const profileId = intent.profileId;
         if (!service || !profileId) return { status: 'recovery_superseded' };
+        const scopedRequester = await readKeptScopedSessionRequester(intent.sessionId);
+        if (scopedRequester) {
+          return await continueSessionGrantUsageLimitReset({
+            intent, probeRequired, requestedResumePromptMode, credentials: params.credentials, signal, scopedRequester,
+            machineId: params.machineId, scheduler: runtimeAuthRecoveryScheduler,
+            home: { serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
+            reloadController: pluginRuntimeController,
+          });
+        }
         const readRuntime = () => connectedServiceRuntimeRegistry.getBySessionId(intent.sessionId);
         const readActiveBinding = () => readRuntime()?.activeBindings.find((binding) => binding.serviceId === intent.serviceId);
         const isBindingCurrent = () => {
@@ -10849,15 +10859,6 @@ export async function startDaemonSessionControlRuntime(
           const binding = runtime.activeBindings.find((candidate) => candidate.serviceId === intent.serviceId);
           return Boolean(binding && binding.profileId === profileId && binding.groupId === null);
         };
-        const scopedRequester = await readKeptScopedSessionRequester(intent.sessionId);
-        if (scopedRequester) {
-          return await continueSessionGrantUsageLimitReset({
-            intent, probeRequired, requestedResumePromptMode, credentials: params.credentials, signal, scopedRequester,
-            machineId: params.machineId, scheduler: runtimeAuthRecoveryScheduler, readActiveBinding, isBindingCurrent,
-            home: { serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
-            reloadController: pluginRuntimeController,
-          });
-        }
         return await withSessionAccountContext(intent.sessionId, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
             const credentials = accountContext?.bootstrap.credentials ?? params.credentials;

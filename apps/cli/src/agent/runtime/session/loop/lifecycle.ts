@@ -102,6 +102,7 @@ import {
   type ConnectedServiceFailureSelection,
 } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { USER_CANCELLED_USAGE_LIMIT_WAIT } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readRuntimeAuthRecoveryDeferredRestartReason } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
 import { readDirectTeamSignInResourceId } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
@@ -1034,7 +1035,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         release?.();
       };
       if (release) signal.addEventListener('abort', clear, { once: true });
-      const reportFailure = async (issue: SessionRuntimeIssueV1) => {
+      const reportFailure = async (issue: SessionRuntimeIssueV1): Promise<boolean> => {
         const inputLocalId = runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId);
         const usageLimitContinuation = isContinuationLocalId(inputLocalId);
         const requestAuthFailure = isRequestAuthFailure(issue);
@@ -1049,7 +1050,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         const runtimeIssueFingerprint = pooled && readDeclaredNativeRuntimeIssueOccurredAt(event.diagnostic.details) === null
           ? buildUndatedUsageLimitIssueFingerprint(issue)
           : buildUsageLimitIssueFingerprint(issue);
-        if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return;
+        if (connectedModel && !requestAuthFailure && !brokerLimit && !reportsScopedSignInRefusal) return false;
         if (brokerLimit || (!account && ((connectedModel && !reportsScopedSignInRefusal) || (!parsed && requestAuthFailure)))) {
           try {
             const report: unknown = await notifyDaemonConnectedServiceRuntimeAuthFailure({
@@ -1059,14 +1060,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
             }, { timeoutMs: null, signal });
             return isRecord(report) && report.ok === true
-              ? readRuntimeAuthRecoveryDeferredRestartReason(report.result)
-              : null;
+              && readRuntimeAuthRecoveryDeferredRestartReason(report.result) !== null;
           } catch {
             logger.warn('[connected-services] Failed-turn report for the model source could not complete');
           }
-          return;
+          return false;
         }
-        if (parsed?.connectedServiceRecovery === 'unavailable' && !reportsScopedSignInRefusal && !account) return;
+        if (parsed?.connectedServiceRecovery === 'unavailable' && !reportsScopedSignInRefusal && !account) return false;
         const launchAccountMatches = parsed && account && parsed.serviceId === account.serviceId
           && parsed.groupId === account.groupId && parsed.profileId === account.profileId;
         const classification = usageLimit && account && issue.source === 'usage_limit' ? {
@@ -1084,7 +1084,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           source: launchAccountMatches ? parsed.source : 'structured_provider_error' as const,
           runtimeIssueFingerprint,
         } : parsed && { ...parsed, runtimeIssueFingerprint };
-        if (!classification) return;
+        if (!classification) return false;
+        const presentsScopedWait = release && params.scopedRequester
+          && classification.kind === 'usage_limit' && classification.groupId === null;
         const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
           sessionId: params.session.sessionId,
           classification,
@@ -1096,8 +1098,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
           } : {}),
           ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
-          ...(release && params.scopedRequester && classification.kind === 'usage_limit' && classification.groupId === null ? {
+          ...(presentsScopedWait ? {
             onScopedWaitPresentation: (wait, attemptId) => {
+              if (!wait) return;
               void params.session.publishScopedUsageLimitWait(wait, attemptId).catch(() => {
                 logger.warn('[connected-services] Could not publish the account wait state');
               });
@@ -1113,10 +1116,21 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         });
         if (isRecord(report.result) && report.result.kind === 'ended'
           && report.result.reason === 'provider_access_withdrawn') endAfterCurrentTurn();
-        const deferredRestart = report.ok === true
-          ? readRuntimeAuthRecoveryDeferredRestartReason(report.result)
-          : null;
-        if (shouldExit) return deferredRestart;
+        const keepPending = reportsScopedAccountLimit && isRecord(report.result)
+          && report.result.kind === 'ended' && report.result.reason === USER_CANCELLED_USAGE_LIMIT_WAIT;
+        let handedPendingToHome = false;
+        if (presentsScopedWait && report.recoveryReceipt && isRecord(report.report)
+          && report.report.scopedWaitPresentation === null) {
+          try {
+            await params.session.publishScopedUsageLimitWait(null, report.recoveryReceipt.attemptId, keepPending);
+            handedPendingToHome = keepPending;
+          } catch {
+            logger.warn('[connected-services] Could not publish the end of the account wait');
+          }
+        }
+        const retainInputHold = (keepPending && !handedPendingToHome) || (report.ok === true
+          && readRuntimeAuthRecoveryDeferredRestartReason(report.result) !== null);
+        if (shouldExit) return retainInputHold;
         try {
           if (report.report === null) {
             logger.warn('[connected-services] Failed-turn recovery report was not accepted by the daemon');
@@ -1134,7 +1148,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         } catch {
           logger.warn('[connected-services] Failed-turn recovery reporting could not complete');
         }
-        return deferredRestart;
+        return retainInputHold;
       };
       if (nativeSignInRefused && sharedSignInResourceId) {
         issue = { ...issue, teamCredential: { v: 1, resourceId: sharedSignInResourceId,
@@ -1144,9 +1158,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         issue,
         ...(nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),
         accepted: issue => {
-          // A deferred restart leaves the old runner active. Its exit releases the existing input hold.
-          void reportFailure(issue).then(deferredRestart => {
-            if (!deferredRestart) clear();
+          // When held, the runner's exit or the existing account-change path releases the hold.
+          void reportFailure(issue).then(retainInputHold => {
+            if (!retainInputHold) clear();
           }, () => {
             logger.warn('[connected-services] Could not report accepted turn failure');
             clear();

@@ -1,4 +1,3 @@
-import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveRestrictedSessionContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import {
@@ -10,6 +9,7 @@ import {
 
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { authorizeScopedSessionRuntimeCall } from '@/daemon/spawn/scopedSessionHomeCalls';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
 import { readSessionPresentationContentFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createContinuationLocalId, resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from '../continuation/continuationLocalId';
@@ -46,9 +46,9 @@ async function readEnqueuedNativeContinuation(input: Readonly<{
 }>): Promise<string | undefined> {
   const { token, sessionId, inputLocalId, issue, recovery, signal, restricted } = input;
   const authority = restricted?.signed.authority;
-  const proof = authority && await authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
+  const proof = authority && await authorizeScopedSessionRuntimeCall(authority, sessionId, signal);
   const address = { token, sessionId, serverUrl: authority?.projection.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal,
-    ...(authority ? { resolveAuthorizationHeaders: () => proof ? { ...proof, Authorization: `Bearer ${token}` } : null } : {}),
+    ...(authority ? { resolveAuthorizationHeaders: () => proof ?? null } : {}),
   };
   const lookup = async (localId: string) => {
     const outcome = await findTranscriptEncryptedMessageByLocalIdV2({ ...address, localId, includeRetainedInput: true });

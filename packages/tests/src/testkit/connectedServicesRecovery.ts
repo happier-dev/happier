@@ -394,7 +394,7 @@ export async function startConnectedServiceRecoveryProxy(params: Readonly<{
 
 /** Stores a sign-in the way the App does. */
 export async function createConnectedServiceProfile(params: Readonly<{
-  fixture: ConnectedServiceCredentialFixture;
+  fixture: ConnectedServiceCredentialFixture | (Pick<ConnectedServiceCredentialFixture, 'serverBaseUrl' | 'auth'> & Readonly<{ accountMode: 'plain' }>);
   serviceId: ConnectedServiceId;
   profileId: string;
   providerEmail: string;
@@ -431,20 +431,21 @@ export async function createConnectedServiceProfile(params: Readonly<{
       expiresAtMs: String(expiresAt),
     } : { [params.apiKeyField ?? 'token']: params.apiKey },
   });
-  const contentRoot = params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret);
-  const content = sealQualifiedConnectedAccountContentEnvelope({
-    writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
-    kind: 'credential', accountMode: 'e2ee',
-    material: params.fixture.machineKey
-      ? {
-        type: 'dataKey',
-        machineKey: params.fixture.machineKey,
-        contentRoot,
-      }
-      : { type: 'legacy', secret: params.fixture.accountSecret, contentRoot },
-    payload,
-    randomBytes: (length) => randomBytes(length),
-  });
+  const fixture = params.fixture;
+  const content = 'accountMode' in fixture
+    ? sealQualifiedConnectedAccountContentEnvelope({ accountMode: fixture.accountMode, kind: 'credential', payload, randomBytes })
+    : await (async () => {
+      const contentRoot = fixture.contentRoot ?? deriveAccountContentRootV2(fixture.accountSecret);
+      return sealQualifiedConnectedAccountContentEnvelope({
+        writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: fixture.serverBaseUrl, token: fixture.auth.token }),
+        kind: 'credential', accountMode: 'e2ee',
+        material: fixture.machineKey
+          ? { type: 'dataKey', machineKey: fixture.machineKey, contentRoot }
+          : { type: 'legacy', secret: fixture.accountSecret, contentRoot },
+        payload,
+        randomBytes,
+      });
+    })();
   const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
     ref, authenticationModeId: params.apiKey === undefined ? 'oauth' : 'api-key', content,
     ...(params.expectedQualifiedCredentialRevision

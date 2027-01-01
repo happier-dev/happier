@@ -567,7 +567,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    }',
     '    if (chatgptTurnUrl) {',
     '      const response = await fetch(chatgptTurnUrl, { method: "POST", headers: { "content-type": "application/json" },',
-    '        body: JSON.stringify({ accessToken, prompt: promptText }) });',
+    '        body: JSON.stringify({ accessToken, prompt: promptText, threadId, nativeHome: process.env.CODEX_HOME, pid: process.pid }) });',
     '      if (response.status === 429) {',
     '        const error = await response.json();',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',

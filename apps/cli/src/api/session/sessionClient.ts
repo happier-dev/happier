@@ -4785,7 +4785,11 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     /** The guest runner publishes its admitted wait using the Session's shared metadata. */
-    async publishScopedUsageLimitWait(wait: NonNullable<Metadata['usageLimitWaitV1']> | null, attemptId: string): Promise<void> {
+    async publishScopedUsageLimitWait(
+        wait: NonNullable<Metadata['usageLimitWaitV1']> | null,
+        attemptId: string,
+        keepPending = false,
+    ): Promise<void> {
         const update = (metadata: Metadata): Metadata => {
             const previous = metadata.usageLimitWaitV1;
             if (wait) {
@@ -4797,8 +4801,14 @@ export class ApiSessionClient extends EventEmitter {
             delete next.usageLimitWaitV1;
             return next;
         };
-        await (this.canWriteOwnerMetadata()
-            ? this.updateMetadata(update) : this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)));
+        if (!keepPending || wait !== null) {
+            await (this.canWriteOwnerMetadata()
+                ? this.updateMetadata(update) : this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)));
+            return;
+        }
+        await this.metadataLock.inLock(() => this.canWriteOwnerMetadata()
+            ? this.updateMetadataLocked(update, undefined, undefined, undefined, attemptId)
+            : this.updateSharedMetadataLocked(update, undefined, undefined, attemptId));
     }
 
     /** Project only the observed model into the exact Session's shared metadata. */
@@ -4918,6 +4928,7 @@ export class ApiSessionClient extends EventEmitter {
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
         publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
+        cancelledScopedWaitAttemptId?: string,
     ): Promise<void> {
         let goalChanged = false;
         let goalTransition: Readonly<{
@@ -4951,7 +4962,7 @@ export class ApiSessionClient extends EventEmitter {
                 updaterStack: new Error('Committed Goal updater').stack,
             } : undefined;
             return updated;
-        }, publisherPrecondition, expectedMetadataRevision, publisherSnapshot);
+        }, publisherPrecondition, expectedMetadataRevision, publisherSnapshot, cancelledScopedWaitAttemptId);
         // Field names only (never values): attributes each committed tuple write to its producer.
         logger.infoFile('[API] Session metadata fields changed', {
             sessionId: this.sessionId, publisher: publisherPrecondition !== undefined, fields: changedFields,
@@ -4975,6 +4986,7 @@ export class ApiSessionClient extends EventEmitter {
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
         publisherSnapshot?: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>>,
+        cancelledScopedWaitAttemptId?: string,
     ): Promise<void> {
         if (this.metadata && (this.transport.sessionDetailProof !== undefined
             || (this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()))) {
@@ -4997,7 +5009,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
         if (!this.hasOwnerMetadataAuthority()) {
-            await this.updateSharedMetadataLocked(handler, publisherPrecondition);
+            await this.updateSharedMetadataLocked(handler, publisherPrecondition, undefined, cancelledScopedWaitAttemptId);
             return;
         }
         const operation = publisherPrecondition ? 'publisher_metadata' : 'metadata';
@@ -5047,6 +5059,7 @@ export class ApiSessionClient extends EventEmitter {
                     mutation: {
                         kind: 'metadata',
                         ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
+                        ...(cancelledScopedWaitAttemptId === undefined ? {} : { cancelledScopedWaitAttemptId }),
                         update: metadataObservation.update,
                     },
                     ...(publisherPrecondition
@@ -5140,6 +5153,7 @@ export class ApiSessionClient extends EventEmitter {
         handler: (metadata: Metadata) => Metadata,
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
         expectedMetadataRevision?: number,
+        cancelledScopedWaitAttemptId?: string,
     ): Promise<void> {
         if (publisherPrecondition) {
             throw new SessionOwnerAuthorityUnavailableError(
@@ -5159,11 +5173,15 @@ export class ApiSessionClient extends EventEmitter {
         const mutation = {
             kind: 'metadata' as const,
             ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
+            ...(cancelledScopedWaitAttemptId === undefined ? {} : { cancelledScopedWaitAttemptId }),
             update: metadataObservation.update,
         };
         if (this.isSessionKeyRuntime()) {
             await this.commitSessionKeyRuntimeTuple('metadata', mutation, metadataObservation.shouldAnnounce);
             return;
+        }
+        if (cancelledScopedWaitAttemptId !== undefined) {
+            throw new SessionOwnerAuthorityUnavailableError('Scoped usage-limit Pending hold');
         }
         await this.withInFlightTupleCommit(async () => {
             const updated = await this.runSessionRequest(async () => updateSessionMetadataEnvelopeTupleWithRetry({

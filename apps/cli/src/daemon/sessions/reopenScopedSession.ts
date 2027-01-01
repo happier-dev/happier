@@ -22,7 +22,7 @@ import { logger } from '@/ui/logger';
 
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { buildSpawnSessionOptionsFromRespawnDescriptorV1 } from '../processSupervision/sessionRunnerRespawnDescriptor';
-import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
+import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSession, readKeptScopedSessionConnectedServices, type StoppedScopedSession } from '../sessionRegistry';
 import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { answeredSinceMove } from './moveRecap';
 import { readKeptStartRole } from './scopedSessionRole';
@@ -286,6 +286,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const role = readKeptStartRole(requester);
   const options: SpawnSessionOptions = {
     ...restored, ...requester.picks, environmentVariables: keptEnvironment,
+    connectedServices: readKeptScopedSessionConnectedServices(stopped),
     ...(limits ? { allowedTools: limits.allowedTools ?? undefined, unlistedTools: limits.unlistedTools ?? undefined,
       nativeSandbox: limits.nativeSandbox ?? undefined, workspaceWrites: limits.workspaceWrites ?? undefined,
       approvalProfileId: limits.approvalProfileId, approvalProfileTeamOrGroupDerived: limits.approvalProfileTeamOrGroupDerived ?? undefined,
@@ -302,6 +303,8 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     permissionModeUpdatedAt: 0,
     scopedSessionReopen: { sessionId, waitingMessageId: request.requestId, requestedAt: request.requestedAt,
       localPersonStopAt: stopped.personStoppedAt, requester, followedApprovalProfile,
+      ...(resume && stopped.retainedConversationTranscript
+        ? { retainedConversationTranscript: stopped.retainedConversationTranscript } : {}),
       readMachineRole: async () => {
         const detail = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => readScopedSessionHere(host, stopped, detailProof, host.signal));
         return detail && detail !== 'no_access' ? detail.machineRole : undefined;

@@ -3,6 +3,7 @@ import type { PermissionIntent } from '@happier-dev/agents';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { SessionConnectedAccountGrantRefV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { retireGoneLocalSessionRpcHost } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -481,6 +482,22 @@ export async function findKeptScopedWorkflowStepSession(input: Readonly<{
 /** What this scoped Session runs again from. Whether a runner is still there is for the start owner to find out. */
 export async function readKeptScopedSession(sessionId: string): Promise<StoppedScopedSession | null> {
   return (await readKeptScopedSessions()).kept.get(sessionId) ?? null;
+}
+
+/** The retained selection is what the Session reopens with. The Start only fills in an absent selection. */
+export function readKeptScopedSessionConnectedServices({
+  respawn, scopedSessionRequester,
+}: Pick<StoppedScopedSession, 'respawn' | 'scopedSessionRequester'>): unknown {
+  if (respawn.connectedServices !== undefined) return respawn.connectedServices;
+  const accounts = scopedSessionRequester.start?.binding.startConnectedAccounts?.map(entry => entry.ref)
+    ?? scopedSessionRequester.startConnectedAccounts;
+  return accounts && ({
+    v: 2,
+    bindingsByServiceId: Object.fromEntries(accounts.map(({ service, accountId }) => [
+      buildQualifiedPluginContributionKey(service),
+      { source: 'connected', selection: 'profile', profileId: accountId },
+    ])),
+  } satisfies ConnectedServicesBindingsV2);
 }
 
 /**

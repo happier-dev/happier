@@ -438,6 +438,11 @@ export async function executeSpawnSessionRequest(
     const scopedStartAuthorization = scopedSession ? options.spawnActionContext?.externalActionExecutionAuthorization : undefined;
     const scopedSessionRequester = scopedSession ? readScopedSessionRequester({ token: params.credentials.token, options }) : undefined;
     const mayUsePreviouslyLentAccounts = !!options.scopedSessionReopen && canPickScopedSessionConnectedAccount(scopedSessionRequester);
+    const scopedRequesterDirectories = scopedSession ? resolveRequesterSessionRuntimeDirectories({
+        activeServerDir: configuration.activeServerDir,
+        connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
+        attribution: { accountId: scopedSessionRequester?.attribution.accountId ?? 'unknown' },
+    }) : undefined;
     const followedApprovalProfile = scopedSessionRequester && options.scopedSessionReopen?.followedApprovalProfile;
     const suppliedStart = scopedSessionRequester?.startValues
         ?? (scopedStartAuthorization && readAdmittedSessionStartValues(scopedStartAuthorization));
@@ -495,11 +500,8 @@ export async function executeSpawnSessionRequest(
         params = { ...params,
             // The Session's own Agent home sits beside other requesters' homes: outside the owner's store and
             // its age sweep, named by the Session, and removed with it.
-            connectedServicesMaterializationBaseDir: resolveRequesterSessionRuntimeDirectories({
-                activeServerDir: configuration.activeServerDir,
-                connectedServicesMaterializationBaseDir: params.connectedServicesMaterializationBaseDir,
-                attribution: { accountId: scopedSessionRequester?.attribution.accountId ?? 'unknown' },
-            }).connectedServicesMaterializationBaseDir,
+            connectedServicesMaterializationBaseDir: scopedRequesterDirectories?.connectedServicesMaterializationBaseDir
+                ?? params.connectedServicesMaterializationBaseDir,
             connectedServiceRefreshCoordinator: null, connectedServiceQuotasCoordinator: null,
             providerAccountUsageStore: undefined, predictiveSwitchGuard: undefined,
             createConnectedServiceLaunchAuthGroupCoordinator: undefined,
@@ -1910,7 +1912,7 @@ export async function executeSpawnSessionRequest(
                     connectedAccountsOwner: requesterRuntime.connectedAccountsOwner,
                     qualifiedConnectedAccountApi: requesterRuntime.qualifiedConnectedAccountApi,
                     isAccountRuntimeCurrent: requesterRuntime.bootstrap.savedSecretOperationContext.isCurrent,
-                } : scopedSession ? { accountSettingsSnapshot: null } : {}),
+                } : scopedSession ? { accountSettingsSnapshot: null, activeServerDir: scopedRequesterDirectories?.activeServerDir } : {}),
                 ...(sessionGrantConnectedAccounts ? { sessionGrantConnectedAccounts } : {}),
                 allowNativeAccountCredentials,
                 delivery: brokerCredentialDelivery,
