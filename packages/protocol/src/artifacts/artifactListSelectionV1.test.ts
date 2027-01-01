@@ -472,6 +472,16 @@ describe('Artifact coarse selection', () => {
       coverage: 'complete', ids: ['crew', 'legacy-role'] });
   });
 
+  it('never takes a row without a stored kind for what the person chose for a Session, whatever its header says', async () => {
+    const claimed = { artifactId: 'claimed', header: { kind: 'approval_session_consents.v1', sessionId: 's1' }, createdAt: 1, updatedAt: 2 };
+    const request = { artifactId: 'request', header: { kind: 'approval_request.v1', approvalStatus: 'open', sessionId: 's1' }, createdAt: 1, updatedAt: 1 };
+    const kindCoverage = { status: 'partial', unclassifiedCount: 2, reason: 'unclassified_legacy_rows' } as const;
+    const list = async (options: Parameters<typeof listArtifactHeadersV1>[0]['options']) => (await listArtifactHeadersV1({ options, encodeCursor,
+      readPage: async page => ({ items: page?.unclassified ? [claimed, request] : [], hasUnclassified: true, kindCoverage }) })).items.map(row => row.artifactId);
+    expect(await list({ kinds: ['approval_session_consents.v1'] })).toEqual([]);
+    expect(await list({ approvalSessionIds: ['s1'] })).toEqual(['request']);
+  });
+
   it('does not confuse complete kind classification with readable content coverage', async () => {
     const kindCoverage = { status: 'complete' as const, unclassifiedCount: 0 as const };
     const result = await listArtifactHeadersV1({ options: { kinds: ['account_notice.v1'] }, encodeCursor,

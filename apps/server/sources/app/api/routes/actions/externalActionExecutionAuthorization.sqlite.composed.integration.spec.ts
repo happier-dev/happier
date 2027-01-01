@@ -26683,6 +26683,72 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)("refuses what another person's computer signs as the person's choice for a Session: %s", async mode => {
+        const { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } = await import('@happier-dev/protocol/actions/sessionApprovalConsentsV1');
+        const { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/approvals/approvalArtifactKindV1');
+        const { encodeArtifactKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { createEnrolledE2eeFixtureAccount } = await import('@/testkit/accountEncryption');
+        const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+        const theirs = await createFixture({ qualifiedPat: false });
+        const own = await createFixture({ qualifiedPat: false });
+        const enrolled = mode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : null;
+        const person = enrolled ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id } }) : own.account;
+        await db.machine.updateMany({ where: { id: { in: [theirs.machine.id, own.machine.id] } }, data: { active: true,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: theirs.account.id, machineId: theirs.machine.id,
+            principal: { kind: 'account', accountId: person.id }, level: 'view', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+        const session = await db.session.create({ data: { accountId: person.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: mode } });
+        const key = tweetnacl.randomBytes(32);
+        const seal = async (value: unknown) => enrolled ? encodeBase64(await sealSessionDataKeyBundleV0(value, key)) : encodePlainArtifactStoredContent(value);
+        const kind = encodeArtifactKindV1({ kind: 'other', kindHint: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 });
+        const choice = async (rule: 'allowed' | 'ask_first') => ({ header: await seal(buildSessionApprovalConsentsHeaderV1(session.id)),
+            body: await seal({ body: serializeSessionApprovalConsentsBodyV1(session.id, [{ actionId: 'deployments.deploy', audience: 'agent', mode: rule }]) }) });
+        const store = async (id: string, stored: Readonly<{ header: string; body: string }>, facts: object) => db.artifact.create({ data: {
+            id, accountId: person.id, header: decodeBase64(stored.header), body: decodeBase64(stored.body), headerVersion: 1, bodyVersion: 1, ...facts,
+            dataEncryptionKey: enrolled ? new Uint8Array(key) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
+        const [record, document, planted] = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+        await store(record, await choice('ask_first'), { kind, approvalSessionId: session.id });
+        await store(document, { header: await seal({ kind: 'doc.v1', title: 'Plan' }), body: await seal({ body: 'Plan' }) },
+            { kind: encodeArtifactKindV1({ kind: 'document', kindHint: 'doc.v1' }) });
+        const token = await auth.createToken(person.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const { app } = await createApp(theirs.team.id, false, undefined, undefined, false, artifactsRoutes);
+        try {
+            const signed = async (computer: typeof theirs, actionId: 'artifact.create' | 'artifact.update', artifactId: string, body: object) => {
+                const target = { kind: 'machine' as const, machineId: computer.machine.id };
+                const requestId = crypto.randomUUID();
+                const input = { artifactId, header: { kind: 'doc.v1', title: 'Plan' }, body: 'Plan',
+                    ...(actionId === 'artifact.update' ? { expectedRevision: { headerVersion: 1, bodyVersion: 1 } } : {}) };
+                const envelope = enrolled ? sealExternalActionRequestV2({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: person.accountScopedWriteV2At?.getTime() ?? null }),
+                    binding: { serverIdentityId: await getOrCreateServerIdentityId(), accountId: person.id,
+                        authentication: { kind: 'account', tokenEpoch: person.tokenEpoch }, actionId, requestId, target },
+                    input, material: enrolled.cliEncryption, randomBytes: tweetnacl.randomBytes,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                }) : { v: 1, requestId, target, input };
+                const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: computer.machine.id, envelope } });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                expect(authorization.binding).toMatchObject({ accountId: person.id, custodianAccountId: computer.account.id });
+                const path = actionId === 'artifact.create' ? '/v1/artifacts' : `/v1/artifacts/${artifactId}`;
+                const response = await app.inject({ method: 'POST', url: path, payload: body, headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                    ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target: authorization.binding.target,
+                        installationId: authorization.binding.installationId, method: 'POST', path, body, privateKey: computer.keyPair.secretKey }) } });
+                return { status: response.statusCode, body: response.json() };
+            };
+            const write = { ...await choice('allowed'), kind, approvalSessionId: session.id, expectedHeaderVersion: 1, expectedBodyVersion: 1 };
+            const refused = { status: 403, body: { error: 'artifact_access_forbidden' } };
+            expect.soft(await signed(theirs, 'artifact.update', record, write)).toEqual(refused);
+            expect.soft(await signed(theirs, 'artifact.update', document, write)).toEqual(refused);
+            if (!enrolled) expect.soft(await signed(theirs, 'artifact.create', planted,
+                { id: planted, ...await choice('allowed'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER })).toEqual(refused);
+            expect.soft(await db.artifact.findMany({ where: { approvalSessionId: session.id }, select: { id: true, bodyVersion: true } }))
+                .toEqual([{ id: record, bodyVersion: 1 }]);
+            // The person's own computer signs for them.
+            if (!enrolled) expect(await signed(own, 'artifact.update', record, write)).toMatchObject({ status: 200 });
+        } finally { await app.close(); }
+    });
+
     it("admits a Use guest's signed Fork Machine-wide, while the Session read its requester carrier makes refuses another person's Session", async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });

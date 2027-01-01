@@ -50,7 +50,7 @@ import { resolveDiscussionContextInTx } from '@/app/discussions/access';
 import { readArtifactBlob } from '@/app/artifacts/artifactBlobService';
 import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_REVISIONS_TRIM_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { requireRouteActionAuthority } from '@/app/api/utils/requireRouteActionAuthority';
-import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
+import { PresentUserRequiredResponseSchema, readPersonWriterTokenKind } from '@/app/api/utils/requirePresentUser';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { ArtifactCallerAccessV1Schema, ArtifactAccessGrantSetStorageInputV1Schema, ArtifactAccessGrantRemoveInputV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessRecipientCensusResponseV1Schema, ArtifactRecipientKeyEnvelopeCommitInputV1Schema, ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionTrimResultV1Schema, ArtifactStorageUsageV1Schema, ArtifactQuotaExceededV1Schema,
@@ -629,7 +629,7 @@ export function artifactsRoutes(app: Fastify) {
         } },
     }, async (request, reply) => {
         const result = await updateArtifactHintsBatchHttpMutation(request.userId, request.body,
-            readSessionAccessAuthenticationFromRequest(request), request.authTokenKind);
+            readSessionAccessAuthenticationFromRequest(request), readPersonWriterTokenKind(request));
         return reply.code(result.statusCode).send(result.body);
     });
 
@@ -857,7 +857,7 @@ export function artifactsRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await createArtifactHttpMutation(request.userId, request.body,
             readSessionAccessAuthenticationFromRequest(request),
-            candidateMutationGuard(request, request.body.id), request.authTokenKind);
+            candidateMutationGuard(request, request.body.id), readPersonWriterTokenKind(request));
         return reply.code(result.statusCode).send(result.body);
     });
 
@@ -907,7 +907,7 @@ export function artifactsRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await updateArtifactHttpMutation(request.userId, request.params.id, request.body,
             readSessionAccessAuthenticationFromRequest(request),
-            candidateMutationGuard(request, request.params.id), request.authTokenKind,
+            candidateMutationGuard(request, request.params.id), readPersonWriterTokenKind(request),
             request.query.approvalProfileRulesChange);
         return reply.code(result.statusCode).send(result.body);
     });
@@ -950,6 +950,7 @@ export function artifactsRoutes(app: Fastify) {
             actorUserId: userId,
             artifactId: id,
             authentication: readSessionAccessAuthenticationFromRequest(request),
+            writerAuthTokenKind: readPersonWriterTokenKind(request),
             ...(request.params.expectedHeaderVersion !== undefined && request.params.expectedBodyVersion !== undefined
                 ? { expectedRevision: { headerVersion: request.params.expectedHeaderVersion, bodyVersion: request.params.expectedBodyVersion } } : {}),
         });

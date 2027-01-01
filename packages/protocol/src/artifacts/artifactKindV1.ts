@@ -3,7 +3,7 @@ import type { DataKeySelfBindingV1 } from '../crypto/keyDerivation.js';
 import { createServerHttpRequestBodyItemBudgetV1 } from '../server/http/requestBodyBoundsV1.js';
 import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '../prompts/library/memoryDocV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, ApprovalArtifactQueryHintsV1Schema, deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1,
-  isApprovalArtifactSubjectIndexedKindV1,
+  isApprovalArtifactSubjectIndexedKindV1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
   readApprovalArtifactSubjectIndexedKindV1 } from '../approvals/approvalArtifactKindV1.js';
 
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploymentNoticeEnvironmentIndexedKindV1,
@@ -129,9 +129,12 @@ function fitsArtifactKindStorage(value: string): boolean {
   return Array.from(value).length <= 191;
 }
 
-/** Every Crew writer sends the stored kind, and no release stored a Crew before that: a row without a kind is never a Crew. */
+/**
+ * Every writer of these kinds sends the stored kind, and no release stored one before that: a row without a
+ * kind is never a Crew or a Session's approval choices. The Home checks who writes those by the stored kind.
+ */
 export function isArtifactKindAlwaysStoredV1(kind: unknown): boolean {
-  return kind === CREW_ARTIFACT_KIND_V1;
+  return kind === CREW_ARTIFACT_KIND_V1 || kind === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1;
 }
 
 /** Legacy coarse/null values remain unclassified. Exact kinds preserve the complete suffix. */
@@ -191,6 +194,7 @@ export function frameArtifactKindWriteBatchesV1(items: readonly ArtifactKindWrit
  */
 export function deriveArtifactKindWriteItemV1(row: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>;
   headerVersion: number; storedKindClassified?: boolean }>): ArtifactKindWriteBatchInputV1['items'][number] | undefined {
+  if (isArtifactKindAlwaysStoredV1(row.header.kind)) return undefined;
   // The generic legacy repair can classify a notice's family. Only a new notice
   // write publishes its page-association index.
   const kind = row.header.kind === ACCOUNT_NOTICE_ARTIFACT_KIND_V1

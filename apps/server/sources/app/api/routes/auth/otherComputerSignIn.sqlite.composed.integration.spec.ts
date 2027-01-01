@@ -10,6 +10,7 @@ import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_H
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
     QualifiedConnectedAccountGroupRefSchema,
@@ -17,6 +18,7 @@ import {
     encodeQualifiedConnectedAccountV4StructuredQueryValue,
     type QualifiedConnectedAccountGroupV4,
 } from "@happier-dev/protocol";
+import { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsBodyV1 } from "@happier-dev/protocol/actions/sessionApprovalConsentsV1";
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 } from "@happier-dev/protocol/actions/actionIds";
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 } from "@happier-dev/protocol/teams";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
@@ -173,7 +175,7 @@ describe("a sign-in made for another person's computer", () => {
             ["/v1/plugins/permissions/grants/grant", "POST", {}],
             ["/v1/plugins/permissions/grants/dismissRequest", "POST", {}],
             ["/v1/ephemeral-runners/activations", "POST", { v: 1, activationId: randomUUID(), draftId: randomUUID(),
-                homeServerIdentityId: "srv_other_computer", activationSigningPublicKey: bytes32, authoringCommitment: bytes32,
+                homeServerIdentityId: "srv_other_computer", activationSigningPublicKey: Buffer.alloc(1_952, 1).toString("base64url"), authoringCommitment: bytes32,
                 activationExpiresAt: null, workspace: { kind: "choose_on_endpoint" },
                 artifact: { product: "happier-runner", version: "0.3.0", target: "linux-x64", sha256: "a".repeat(64) },
                 endpointFactsRecipient: { mode: "plain", creatorAccountId: person.accountId } }],
@@ -253,6 +255,47 @@ describe("a sign-in made for another person's computer", () => {
             await hosted.close();
             vi.unstubAllEnvs();
         }
+    });
+
+    it("never writes or removes what the person chose for a Session, which their own computer still can", async () => {
+        const person = await createPerson();
+        const made = await make(person.app, "studio");
+        const own = await auth.createToken(person.accountId, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+        const session = await db.session.create({ data: { accountId: person.accountId, tag: randomUUID(), metadata: "{}" } });
+        const content = (mode: "allowed" | "ask_first") => ({
+            header: encodePlainArtifactStoredContent(buildSessionApprovalConsentsHeaderV1(session.id)),
+            body: encodePlainArtifactStoredContent({ body: serializeSessionApprovalConsentsBodyV1(session.id,
+                [{ actionId: "deployments.deploy", audience: "agent", mode }]) }) });
+        const send = async (token: string, method: "POST" | "DELETE", url: string, payload?: object) => {
+            const response = await app.inject({ method, url, headers: { authorization: `Bearer ${token}`,
+                "x-happier-account-stored-content-protocol": String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                ...(payload ? { payload } : {}) });
+            return { status: response.statusCode, body: response.json() };
+        };
+        const create = (token: string, id: string, mode: "allowed" | "ask_first") =>
+            send(token, "POST", "/v1/artifacts", { id, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ...content(mode) });
+        const update = (token: string, id: string, mode: "allowed" | "ask_first") => send(token, "POST", `/v1/artifacts/${id}`,
+            { ...content(mode), expectedHeaderVersion: 1, expectedBodyVersion: 1 });
+        const refused = { status: 403, body: { error: "artifact_access_forbidden" } };
+
+        const [id, planted] = [randomUUID(), randomUUID()];
+        expect((await create(own, id, "ask_first")).status).toBe(200);
+        expect.soft(await create(made, planted, "allowed")).toEqual(refused);
+        expect.soft(await update(made, id, "allowed")).toEqual(refused);
+        expect.soft(await send(made, "DELETE", `/v1/artifacts/${id}`)).toEqual(refused);
+        const socket = ioClient(origin, { path: "/v1/updates", transports: ["websocket"], reconnection: false, forceNew: true, auth: {
+            token: made, clientType: "user-scoped",
+            ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) } });
+        try {
+            await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("connect_error", reject); });
+            expect.soft(await socket.timeout(10_000).emitWithAck("artifact-delete", { artifactId: id }))
+                .toEqual({ result: "error", error: "artifact_access_forbidden" });
+        } finally { socket.disconnect(); }
+        expect(await db.artifact.findMany({ where: { approvalSessionId: session.id, deletedAt: null }, select: { id: true, bodyVersion: true } }))
+            .toEqual([{ id, bodyVersion: 1 }]);
+
+        expect((await update(own, id, "allowed")).status).toBe(200);
+        expect((await send(own, "DELETE", `/v1/artifacts/${id}`)).status).toBe(200);
     });
 
     it("writes the person's Inbox entry and finds the devices of their App", async () => {

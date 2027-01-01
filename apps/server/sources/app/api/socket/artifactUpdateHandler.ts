@@ -9,6 +9,7 @@ import { createArtifact, deleteArtifact, updateArtifact } from "@/app/artifacts/
 import { readArtifactForCallerInTx } from "@/app/artifacts/artifactAccessService";
 import { projectArtifactHttpAuthority } from "@/app/artifacts/artifactHttpRead";
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
+import { readPersonWriterTokenKind } from "@/app/api/utils/requirePresentUser";
 import { hasCurrentSocketCredential } from "./socketCredentialCurrentness";
 import { readArtifactWriteAccessRefusalV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactStoredKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -179,7 +180,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 body: body ? { bytes: privacyKit.decodeBase64(body.data), expectedVersion: body.expectedVersion } : undefined,
                 provenance: data.provenance == null ? undefined : privacyKit.decodeBase64(data.provenance),
                 provenanceDataEncryptionKey: data.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(data.provenanceDataEncryptionKey),
-                writerAuthTokenKind: socket.data.authTokenKind,
+                writerAuthTokenKind: readPersonWriterTokenKind(socket.data),
             });
 
             if (!result.ok) {
@@ -325,7 +326,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
                 provenance: data.provenance == null ? undefined : privacyKit.decodeBase64(data.provenance),
                 provenanceDataEncryptionKey: data.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(data.provenanceDataEncryptionKey),
-                writerAuthTokenKind: socket.data.authTokenKind,
+                writerAuthTokenKind: readPersonWriterTokenKind(socket.data),
                 expectedOwnerContentPublicKeyFingerprint,
             });
 
@@ -418,6 +419,7 @@ export function artifactUpdateHandler(userId: string, socket: Socket) {
                 actorUserId: userId,
                 artifactId,
                 authentication: readSessionAccessAuthenticationFromSocket(socket),
+                writerAuthTokenKind: readPersonWriterTokenKind(socket.data),
             });
             if (!result.ok) {
                 if (result.error === 'artifact_access_forbidden') {

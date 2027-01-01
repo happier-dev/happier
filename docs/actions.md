@@ -12582,7 +12582,11 @@ recipient or public link.
 admit a write whenever the current or next stored kind is the consent kind. That
 covers create, re-kind, re-bind, header and body writes. The writer's verified
 credential must be person-class, `account` or `terminal`: the same predicate as
-`requirePresentUser` and the Account rung. The record may bind only to a Session
+`requirePresentUser` and the Account rung. Another person's computer
+is refused too, with the sign-in made for it and in an Action it signs
+(`readPersonWriterTokenKind`): that computer never answers for the person. Deleting the record needs the same writer. Clients read only rows
+whose stored kind is the consent kind; a row whose private header alone says so is
+not this record. The record may bind only to a Session
 that the writer's Account owns. API tokens, Account Directory credentials and
 ephemeral runners are refused, and so is binding to another Account's Session.
 HTTP routes, the query-hint batch and the socket `artifact-create` /

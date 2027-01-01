@@ -34,6 +34,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { databaseAccessRefusalMessageV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { projectArtifactStoredKind } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -864,8 +865,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
         });
 
         /** Their connection in the encrypted Account, and the questions that computer asks for each change. */
-        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, shared, surface = 'agent' }: Readonly<{
-            level: string | null; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; shared?: true; surface?: 'agent' | 'ui'; }>) {
+        async function agentAsksFor(statements: readonly string[], { level, rules, ownerAccountId = accountId, inThisSession, chosenByThem = true, shared, surface = 'agent' }: Readonly<{
+            level: string | null; rules: object; ownerAccountId?: string; inThisSession?: SessionApprovalConsentRowV1; chosenByThem?: boolean; shared?: true; surface?: 'agent' | 'ui'; }>) {
             const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
             const contribution = manifest.contributes.accountCollections!.find(({ id }) => id === 'database-connections')!;
             const contract = normalizePluginAccountCollectionContractV1({ pluginId,
@@ -915,7 +916,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
             }
             if (inThisSession) await store(9, buildSessionApprovalConsentsHeaderV1('their-session'),
                 serializeSessionApprovalConsentsBodyV1('their-session', [inThisSession]),
-                { ...projectArtifactStoredKind(SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1), approvalSessionId: 'their-session' });
+                chosenByThem ? { ...projectArtifactStoredKind(encodeArtifactKindV1({ kind: 'other', kindHint: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 })),
+                    approvalSessionId: 'their-session' } : {});
             const questions = await Promise.all(statements.map(async (sql, index) => {
                 const ask = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
                     createdBy: { surface: 'agent' }, requestedSurface: 'agent', qualifiedActionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, secretInputPaths: [],
@@ -1142,6 +1144,8 @@ describe("an encrypted person's saved Capture choice on another person's compute
             { rule: 'Ask first in this Session', level: 'readWriteNoApproval', rules: allow,
                 inThisSession: { actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, audience: 'agent', mode: 'ask_first' } as const },
             { rule: "somebody else's database", level: 'readWriteNoApproval', rules: allow, ownerAccountId: 'olivia' },
+            { rule: 'Ask, beside an Allow for this Session that another computer wrote', level: 'readWriteNoApproval', rules: ownAsk,
+                inThisSession: { actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1, audience: 'agent', mode: 'allowed' } as const, chosenByThem: false },
         ])('leaves both questions to the person for $rule', async ({ rule: _rule, ...saved }) => {
             const { results, sent } = await decideDatabaseAsks(writes, saved);
             expect(results).toEqual(writes.map(() => expect.objectContaining({ ok: false, errorCode: 'present_user_required' })));

@@ -19,7 +19,8 @@ export function isSessionApprovalConsentsStoredKind(
  * The one writer rule for a Session's "allow for this Session" record, applied inside the
  * Artifact write owner whenever the current or next stored kind is the consent kind: create,
  * re-kind, re-bind, header and body writes alike (design F-3). The writer is a person-class
- * credential, the same rule as the Account rung (`requirePresentUser`, F-7), and the record binds
+ * credential, the same rule as the Account rung (`requirePresentUser`, F-7). Another
+ * person's computer never writes as one (`readPersonWriterTokenKind`), and the record binds
  * only to a Session the writer's Account owns. Signed token provenance and the Session row
  * decide it; nothing the client asserts does.
  *
@@ -62,6 +63,11 @@ export async function admitSessionApprovalConsentWriteInTx(
     select: { id: true },
   });
   return session !== null;
+}
+
+/** Deleting the record takes away what the person chose, such as "Ask first", so it has the same writer. */
+export function mayRemoveSessionApprovalConsents(kind: string | null, writerAuthTokenKind: unknown): boolean {
+  return !isSessionApprovalConsentsStoredKind(kind) || isPresentUserAuthTokenKind(writerAuthTokenKind);
 }
 
 /**

@@ -329,7 +329,8 @@ export async function listArtifactHeadersV1<T extends ArtifactListHeader>(params
       if (coarseSelection) kindCoverage = requireArtifactKindCoverageV1(page.kindCoverage);
       if (page.coverage === 'partial') coverage = 'partial';
       if (approvalSelection && coverage !== 'partial' && page.items.some(unknownApprovalStateMatches)) coverage = 'partial';
-      for (const item of await admittedHeaders(page.items.filter(item => !selectedIds.has(item.artifactId)))) {
+      for (const item of await admittedHeaders(page.items.filter(item => !selectedIds.has(item.artifactId)
+        && !isArtifactKindAlwaysStoredV1(item.header.kind)))) {
         all.push(item);
         selectedIds.add(item.artifactId);
       }

@@ -130,7 +130,7 @@ import type { ApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protoco
 import { InvalidApprovalTranscriptVisualPublicationError, settleSessionTranscriptApprovalVisualPublicationInTx } from '@/app/session/sessionTranscriptApprovalVisualPublication';
 import { isDeepStrictEqual } from 'node:util';
 import { addArtifactDesignBuildBlobIds, readArtifactDesignBuildManifestBlobReferences } from './artifactDesignBuildReferences';
-import { admitSessionApprovalConsentWriteInTx } from './sessionApprovalConsentWriteAdmission';
+import { admitSessionApprovalConsentWriteInTx, mayRemoveSessionApprovalConsents } from './sessionApprovalConsentWriteAdmission';
 import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
@@ -2611,6 +2611,7 @@ export async function deleteArtifact(params: {
     actorUserId: string;
     artifactId: string;
     authentication?: SessionAccessAuthentication;
+    writerAuthTokenKind?: unknown;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     /** The calling lifecycle owner's condition, enforced atomically when the Artifact retires. */
     artifactWhereGuard?: Prisma.ArtifactWhereInput;
@@ -2653,6 +2654,7 @@ type RetireArtifactParams = {
     actorUserId?: string;
     artifactId: string;
     authentication?: SessionAccessAuthentication;
+    writerAuthTokenKind?: unknown;
     expectedRevision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
     artifactWhereGuard?: Prisma.ArtifactWhereInput;
 };
@@ -2687,7 +2689,9 @@ async function retireArtifactInTx(tx: Tx, params: RetireArtifactParams) {
         if (!access || (access.owner.kind === 'account' && !access.canDelete)) {
             return { ok: false, error: 'not-found' } as const;
         }
-        if (!access.canDelete) return { ok: false, error: 'artifact_access_forbidden' } as const;
+        if (!access.canDelete || !mayRemoveSessionApprovalConsents(artifact.kind, params.writerAuthTokenKind)) {
+            return { ok: false, error: 'artifact_access_forbidden' } as const;
+        }
         owner = access.owner;
     } else {
         const retainedOwner = resolveArtifactOwnerFromFacts(artifact);

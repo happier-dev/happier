@@ -33,6 +33,22 @@ export function isPresentUserAuthTokenKind(authTokenKind: unknown): boolean {
 }
 
 /**
+ * The credential kind behind a write that only the person may make. Another person's computer works
+ * with an ordinary kind, under the sign-in the Home made for it or in an Action it signs, but what
+ * it writes is never the person's own. Their own computer's signed Actions are.
+ */
+export function readPersonWriterTokenKind(writer: Readonly<{
+    authTokenKind?: unknown;
+    authOtherComputer?: unknown;
+    userId?: string;
+    externalActionExecutionCustodianAccountId?: string;
+}>): unknown {
+    const signedByOtherComputer = writer.externalActionExecutionCustodianAccountId !== undefined
+        && writer.externalActionExecutionCustodianAccountId !== writer.userId;
+    return writer.authOtherComputer || signedByOtherComputer ? undefined : writer.authTokenKind;
+}
+
+/**
  * The one decision that the person themself made this request: their own current
  * Account (app) or terminal (CLI login) credential at present-user authority. An
  * agent- or plugin-originated call carries the `account_automation` ceiling, an
