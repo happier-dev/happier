@@ -13,7 +13,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import type { DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
-import { DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
+import { DESIGN_PANEL_IMPROVE_DRAFT_ID, DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { designDisplayedRevision } from './designDisplayedRevision.js';
@@ -130,6 +130,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     failedRound?: Readonly<{ code: string; message?: string; judge?: true }>;
     /** The Run waits for attention instead of finishing. */
     interrupted?: boolean;
+    pausedRound?: 'needs_attention' | 'outcome_uncertain';
     captureFailed?: boolean;
     noteFailure?: boolean;
     /** The person stopped the Run. */
@@ -159,6 +160,14 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             ...row, index: rows[1]!.index, progress: { ...row.progress, logicalInvocationRecordId: rows[1]!.index.id },
         }))];
     };
+    const paused = options.pausedRound;
+    const pendingRound = paused ? roundRows(2, [
+        { blockId: DESIGN_PANEL_IMPROVE_DRAFT_ID, result: undefined },
+        { blockId: paused === 'needs_attention' ? DESIGN_PANEL_IMPROVE_JUDGE_ID : DESIGN_PANEL_KEEP_BEST_ID, result: undefined },
+    ]).map((row, at) => at === 0 ? row : {
+        ...row, index: { ...row.index, lifecycle: paused },
+        progress: { ...row.progress, reason: { code: paused, message: 'This step needs attention.' } },
+    }) : [];
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
         invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
@@ -179,12 +188,14 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                     },
                 }),
         ] : [
-            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && at === headlines.length - 1)))).flat(),
+            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && !paused && at === headlines.length - 1)))).flat(),
+            ...pendingRound,
             ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
                 ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
                     reason: { code: options.failedRound!.code, ...(options.failedRound!.message ? { message: options.failedRound!.message } : {}) } } })) : []),
         ],
     });
+    let publishInvocations: ((value: unknown) => void) | undefined;
     let modelReads = 0;
     const element = document.createElement('div');
     document.body.append(element);
@@ -219,7 +230,11 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             },
             readInvocations: async () => rows,
             // An unfinished Run is followed through its live rows.
-            ...(options.interrupted ? { observeInvocations: async (_runId, listener) => { listener(rows); return { dispose() {} }; } } : {}),
+            ...(options.interrupted ? { observeInvocations: async (_runId, listener) => {
+                publishInvocations = listener;
+                listener(rows);
+                return { dispose() {} };
+            } } : {}),
             async readCandidate(target) {
                 await options.waitForPreview?.(target.revision);
                 const retainedWork = options.openedWorks?.get(target.revision.bodyVersion);
@@ -245,8 +260,28 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const tabs = () => [...element.querySelectorAll<HTMLButtonElement>('[role=tab]')];
     const button = (name: string) => [...element.querySelectorAll('button')].find(node => node.textContent?.trim() === name);
     await vi.waitFor(() => expect(tabs().map(tab => tab.getAttribute('aria-label'))).toEqual(['As drawn', ...headlines.map((_, at) => `Round ${at + 1}`),
-        ...(options.failedRound ? [expect.stringMatching(/^Round \d+, couldn’t be (drawn|reviewed)$/)] : [])]));
+        ...(options.failedRound ? [expect.stringMatching(/^Round \d+, couldn’t be (drawn|reviewed)$/)] : []),
+        ...(paused ? [expect.stringMatching(/^Round 2/)] : [])]));
     return { home, ref, revision, later, media, breakpointProjection, element, tabs, button, onImplement, onRefine, onPreviewDraft, saves, starts, close: disposers.at(-1)!,
+        async resumeRound() {
+            if (!publishInvocations || !pendingRound.length) throw new Error('Expected to be following a paused round');
+            const pending = pendingRound[1]!;
+            const draft = work('The resumed drawing', pinned('destination'));
+            const value = await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+                source: improve, bestRef: ref, bestRevision: revision, draft, title: 'Reviewed',
+                decision: { consumedImageCount: 0, value: { decision: 'done', better: true, reason: 'Easier to scan.', notes: [] } },
+            });
+            const resumed = { ...pending, index: { ...pending.index, lifecycle: 'completed', contentRevision: '2' },
+                progress: { ...pending.progress, reason: undefined, result: value } };
+            const evaluated = resumed.progress.invocationPath.blockId === DESIGN_PANEL_KEEP_BEST_ID ? [resumed] : [
+                resumed, roundRows(2, [
+                    { blockId: DESIGN_PANEL_IMPROVE_DRAFT_ID, result: undefined },
+                    { blockId: DESIGN_PANEL_IMPROVE_JUDGE_ID, result: undefined },
+                    { blockId: DESIGN_PANEL_KEEP_BEST_ID, result: value },
+                ])[2]!,
+            ];
+            await act(async () => publishInvocations?.({ ...rows, invocationDetails: evaluated }));
+        },
         modelReads: () => modelReads };
 }
 
@@ -363,6 +398,23 @@ it('says Keep improving stopped once a round failed, also while its Run still wa
     await act(async () => tabs().at(-1)!.click());
     await vi.waitFor(() => expect(element.textContent).toContain('The selected model does not accept image attachments.'));
     expect(element.textContent).not.toMatch(/Round \d of 3 · Improving/);
+});
+
+it.each(['needs_attention', 'outcome_uncertain'] as const)('keeps the same improving run while a round is %s', async pausedRound => {
+    const { element, tabs, starts, resumeRound } = await mountImprovement([], { interrupted: true, pausedRound });
+    await act(async () => tabs()[2]!.click());
+    expect.soft(element.textContent).toContain('This step needs attention.');
+    expect.soft(element.textContent).not.toContain('Keep improving stopped');
+    expect.soft(tabs()[2]!.getAttribute('aria-label')).toBe('Round 2');
+    expect.soft(element.textContent).not.toContain('Keep improving from round 1');
+    await act(async () => tabs()[1]!.click());
+    expect.soft(element.querySelector('button.keep')).toBeNull();
+
+    await resumeRound();
+    await act(async () => tabs()[2]!.click());
+    await vi.waitFor(() => expect(element.querySelector('[aria-label="Design review"]')?.textContent).toContain('Easier to scan.'));
+    expect(tabs()).toHaveLength(3);
+    expect(starts).toEqual([]);
 });
 
 it('still says a round failed after the person puts its waiting Run away', async () => {

@@ -797,6 +797,8 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         }
     }
 
+    const rounds = improvement ? designImprovementRounds(improvement.view, improvement.name, roundLabels, roundWords,
+        stop ? () => { void runControl(stop); } : undefined) : undefined;
     return <div className={inDetails ? 'dpc-pane' : undefined}>
         <DesignPanelCard inDetails={Boolean(inDetails)} title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
             density="B" focusVariantId={focus} partPresentation={input.feedbackPresentation}
@@ -834,8 +836,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             } } : undefined}
             mixParts={mixParts}
             mix={mixPreview}
-            rounds={improvement ? designImprovementRounds(improvement.view, improvement.name, roundLabels, roundWords,
-                stop ? () => { void runControl(stop); } : undefined) : undefined}
+            rounds={rounds}
             round={improvement ? undefined : { number: current.round,
                 ...(previousBoardItemId && input.onOpenPrevious ? { onOpenPrevious: () => { void runControl(async () => {
                     try { await input.onOpenPrevious!(previousBoardItemId); }
@@ -857,7 +858,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 });
             } : undefined}
             onStop={stop && !improvement ? () => { void runControl(stop); } : undefined}
-            onKeepImproving={id => { void openImprovement(id); }}
+            onKeepImproving={!rounds || rounds.ended ? id => { void openImprovement(id); } : undefined}
             onSelectToMix={input.prepareMix && canPick && !mixOpen ? part => {
                 if (part) togglePart(part, true);
                 else void actOn(find(focus), () => {
