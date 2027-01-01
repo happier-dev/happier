@@ -44,13 +44,13 @@ const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read bef
 // other package reads, doesn't wait for the round that all others share. The SDK builds half of the packages first, which
 // a slow worker did not manage in the time one package has there. The launcher gives the apps and the tests a large place.
 // They go before the runs that wait: what they find late, others have built upon. On 31 December 2026 five builds were red
-// for it while the readings waited 33 to 44 minutes.
+// for it while the readings waited 33 to 44 minutes, and with one hour's lead they still waited 31 to 70 the day after.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
 export const LARGE = [...APPS, 'packages/tests', 'packages/protocol', 'packages/sdk'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 // Who builds needs these at one commit. So each reads that one first, and on its own newer ones until all have.
 const BUILT = ['apps/cli', 'packages/protocol', 'packages/sdk', undefined];
-const MEASURED = '--queue-first --env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
+const MEASURED = '--queue-first=always --env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes

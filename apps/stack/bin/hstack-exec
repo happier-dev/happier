@@ -13,7 +13,8 @@
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
 # Compatible runs wait in arrival order with a six-minute lead for a single small test file.
-# --queue-first and --queue-last override that order by one hour in either direction.
+# --queue-first and --queue-last override that order by one hour in either direction. --queue-first=always is for the
+# type checks of what has landed: a few runs that everybody reads.
 # --repo=CHECKOUT runs it in another checkout. 0.2, installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
@@ -48,6 +49,7 @@ parse() {
 " base=${base:-HEAD} ;;
       --large) large=1 ;;
       --queue-first) shift_by=-3600 ;;
+      --queue-first=always) shift_by=-864000 ;;
       --queue-last) shift_by=3600 ;;
       --arch=x64) arch=x86_64 ;;
       --arch=arm64) arch=aarch64 ;;

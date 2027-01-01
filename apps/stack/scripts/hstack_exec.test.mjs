@@ -1052,7 +1052,7 @@ case "$*" in *MemAvailable*/proc/meminfo) echo ${10 + 2 * usual} ;; *MemTotal*/p
   assert.equal(started.size, 3);
 });
 
-test('runs go in the order they came; --queue-first counts as an hour earlier and --queue-last as an hour later', { skip, timeout: 60_000 }, async t => {
+test('runs go in the order they came; --queue-first counts as an hour earlier, --queue-last as an hour later, and always goes before all', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -1070,10 +1070,12 @@ test('runs go in the order they came; --queue-first counts as an hour earlier an
   runs.push(small('earlier'));
   await sleep(1500);
   runs.push(small('later', '--queue-first'));
+  await sleep(1500);
+  runs.push(small('always', '--queue-first=always'));
   await sleep(3000);
   holder.kill();
-  assert.deepEqual(await Promise.all(runs), [0, 0, 0]);
-  assert.deepEqual(order, ['later', 'earlier', 'last']);
+  assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0]);
+  assert.deepEqual(order, ['always', 'later', 'earlier', 'last']);
 });
 
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
