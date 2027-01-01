@@ -237,6 +237,7 @@ export const experiments: ExperimentsCopy = {
   compareTitle: "哪些版本",
   compareLine: "每个版本都用同样的方式测量。",
   compareMissing: "请至少选择两个版本。",
+  compareElsewhere: ({ folder }) => `只能在文件夹“${folder}”中比较版本。`,
   compareWith: "与哪个比较",
   compareAdd: "添加版本",
   compareSearch: "搜索版本",

@@ -8287,6 +8287,7 @@ const ca: typeof en = {
         addFirst: 'Afegeix com sabrem que ha funcionat',
         notKnown: 'Encara no se sap',
         noMeasurement: 'no hi ha cap mesura',
+        notReadYet: 'la comprovació de l’objectiu encara no ha llegit aquest número',
         needsPerson: 'una persona ho ha de confirmar',
         iLooked: 'Ho he mirat, funciona',
         youLooked: 'Ho has mirat',

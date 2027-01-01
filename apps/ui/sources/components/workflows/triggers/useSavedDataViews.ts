@@ -11,6 +11,8 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 export type HostedDataViewSelection = Readonly<{ artifactId: string; title: string }>;
 /** A View whose number can be read again for any period. */
 export type SavedReading = Readonly<{ title: string; binding: Extract<WorkflowReadingBindingV1, { rangeInput: string }> }>;
+/** Where a saved number is counted: a whole Environment, or one page of it. */
+export type SavedReadingPlace = Readonly<{ environmentId: string; page: string | null }>;
 const DEFINITIONS_AT_ONCE = 10;
 
 /** The Account's saved Data Views, a page at a time; nothing is read before `loadPage`. */
@@ -22,7 +24,7 @@ export function useSavedDataViews(input: Readonly<{
 }>) {
     const { access, accountLifetime, readings } = input;
     const [page, setPage] = React.useState<Readonly<{
-        items: readonly (HostedDataViewSelection & Partial<SavedReading>)[];
+        items: readonly (HostedDataViewSelection & Partial<SavedReading & { place: SavedReadingPlace }>)[];
         nextCursor?: string;
     }> | null>(null);
     const [failed, setFailed] = React.useState(false);
@@ -63,12 +65,16 @@ export function useSavedDataViews(input: Readonly<{
 }
 
 async function openReadings(views: readonly HostedDataViewSelection[], operation: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal: AbortSignal }>) {
-    const { readDataViewReadingBinding } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
-    const found: (HostedDataViewSelection & SavedReading)[] = [];
+    const { readDataViewReading } = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+    const found: (HostedDataViewSelection & SavedReading & { place: SavedReadingPlace })[] = [];
     for (let start = 0; start < views.length; start += DEFINITIONS_AT_ONCE) {
         const opened = await Promise.all(views.slice(start, start + DEFINITIONS_AT_ONCE)
-            .map(async view => ({ ...view, binding: await readDataViewReadingBinding(view.artifactId, operation) })));
-        found.push(...opened.flatMap(({ binding, ...view }) => binding ? [{ ...view, binding }] : []));
+            .map(async view => ({ ...view, reading: await readDataViewReading(view.artifactId, operation) })));
+        found.push(...opened.flatMap(({ reading, ...view }) => {
+            if (!reading) return [];
+            const { binding, ...place } = reading;
+            return [{ ...view, binding, place }];
+        }));
     }
     return found;
 }

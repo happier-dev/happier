@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { useSavedDataViews, type HostedDataViewSelection, type SavedReading } from '@/components/workflows/triggers/useSavedDataViews';
+import { useSavedDataViews, type HostedDataViewSelection, type SavedReading, type SavedReadingPlace } from '@/components/workflows/triggers/useSavedDataViews';
+import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -78,7 +79,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                     {shown.length > 0 ? (
                         <CheckSourceGroup>
                             {shown.map(view => (
-                                <CheckSourceRow key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} icon="chart-line"
+                                <SavedNumberRow key={view.artifactId} testID={`${TEST_ID}.pick.${view.artifactId}`} title={view.title} serverId={lifetime.scope.serverId} place={view.place}
                                     onPress={() => { onClose(); if (view.binding) onPickReading?.({ title: view.title, binding: view.binding }); onPick?.(view); }} />
                             ))}
                         </CheckSourceGroup>
@@ -98,6 +99,14 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                 onPick={discussion => { onClose(); onPickDiscussion(discussion); }} /> : null}
         </View>
     );
+}
+
+/** Two numbers can have the same name, so a number says where it is counted. */
+function SavedNumberRow({ serverId, place, ...row }: Pick<React.ComponentProps<typeof CheckSourceRow>, 'testID' | 'title' | 'onPress'> & Readonly<{ serverId: string; place?: SavedReadingPlace }>) {
+    const { name, settled } = useEnvironmentName(serverId, place?.environmentId ?? null);
+    const where = [name, place?.page].filter(Boolean).join(' · ');
+    // The line is there before the name is, so the rows below don't move.
+    return <CheckSourceRow {...row} icon="chart-line" subtitle={where || (place && !settled ? '\u00a0' : undefined)} />;
 }
 
 const styles = StyleSheet.create(theme => ({ body: { gap: theme.space.s12, paddingBottom: theme.space.s16 } }));

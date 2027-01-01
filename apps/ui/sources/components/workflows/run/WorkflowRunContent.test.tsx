@@ -1988,6 +1988,28 @@ describe('WorkflowRunContent', () => {
     expect(onSelectInvocation.mock.calls[0]?.[0]).toBe('held');
   });
 
+  it('asks once: the bar comes when the question above has scrolled away, and says it as it was asked there', async () => {
+    viewport.window = { width: 390, height: 844 };
+    const held = createWorkflowInvocationIndexFixture({ id: 'held', parentRecordId: 'root', lifecycle: 'waiting_for_review' });
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'held', scope: [] }, blockKind: 'wait', attempt: '0',
+      logicalInvocationRecordId: held.id, wait: {}, input: { document: { text: 'To keep a version, select its shown version ID.', references: [], attachments: [] }, input: [] } });
+    const screen = await renderContent({
+      underTitle: true, lead: React.createElement('QuestionCard'), leadAsks: { title: 'Which one should stay?' },
+      invocations: [held], invocationProgressById: new Map([[held.id, progress]]), selectedInvocationId: null,
+    });
+    const dock = () => screen.findByTestId('workflow-run-needs-you-dock');
+    expect(dock()).toBeNull();
+    const lead = screen.findByType('QuestionCard' as never).parent!;
+    const scroll = (y: number) => act(async () => screen.findAll((node) => typeof node.props.onScroll === 'function')[0]!.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y } } }));
+    await act(async () => { let node: typeof lead | null = lead; while (node && typeof node.props.onLayout !== 'function') node = node.parent; node!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 400 } } }); });
+    await scroll(420);
+    expect(dock()).not.toBeNull();
+    expect(dock()!.findAll((node) => node.props.children === 'Which one should stay?').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).not.toContain('version ID');
+    await scroll(10);
+    expect(dock()).toBeNull();
+  });
+
   it('filters a phone Run by authored wait kind and opens that exact invocation', async () => {
     viewport.window = { width: 390, height: 844 };
     const onSelectInvocation = vi.fn();
@@ -2723,7 +2745,7 @@ describe('WorkflowRunContent', () => {
     expect(screen.visibleModals()).toEqual([]);
   });
 
-  it('reopens the same phone hold with its external draft and resets dismissal for a new exact attempt', async () => {
+  it('closes a phone hold back to the Run, and reopens it with its external draft', async () => {
     viewport.window = { width: 390, height: 844 };
     const drafts = new Map<string, WorkflowReviewDraft>();
     const progress: NonNullable<ContentProps['selectedInvocationProgress']> = {
@@ -2756,13 +2778,10 @@ describe('WorkflowRunContent', () => {
         />
       );
     };
-    const screen = await renderContent({
-      active: true,
-      invocationPage: true,
-      selectedInvocationId: exactId,
-      selectedInvocationProgress: progress,
-      renderReviewCard,
-    });
+    const onDeselectInvocation = vi.fn();
+    const review = { active: true, reviewInPlace: true, onDeselectInvocation, selectedInvocationId: exactId, selectedInvocationProgress: progress, renderReviewCard };
+    const screen = await renderContent(review);
+    expect(screen.findByTestId('workflow-run-invocations')).not.toBeNull();
     expect(screen.findByTestId('workflow-run-view:flow')).toBeNull(); // Cockpit navigation belongs to the mounted phone host.
     expect(screen.findByTestId('workflow-run-selected-header')).toBeNull();
     expect(screen.visibleModals()).toHaveLength(1);
@@ -2779,7 +2798,10 @@ describe('WorkflowRunContent', () => {
     });
     expect(screen.findAllByType(WorkflowReviewCard)).toHaveLength(0);
     expect(screen.findByTestId('workflow-run-view:flow')).toBeNull(); // Cockpit navigation belongs to the mounted phone host.
-    await screen.pressByTestIdAsync('workflow-run-open-review');
+    expect(onDeselectInvocation).toHaveBeenCalledTimes(1);
+    expect(screen.findByTestId('workflow-run-open-review')).toBeNull();
+    await screen.updateContent({ ...review, selectedInvocationId: null, selectedInvocationProgress: null, renderReviewCard: undefined });
+    await screen.updateContent(review);
     expect(screen.visibleModals()).toHaveLength(1);
     const reopenedId = screen.visibleModals()[0].id;
     expect(reopenedId).not.toBe(firstId);

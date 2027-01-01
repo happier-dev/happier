@@ -49,7 +49,7 @@ export function ExperimentRunPage(props: Readonly<{
     originalCommittedRevision?: string | undefined;
     /** The Run's own page, which stands alone when the tries can't be read. */
     steps: React.ReactNode;
-    stepsUnderTitle: (lead?: React.ReactNode) => React.ReactNode;
+    stepsUnderTitle: (lead?: React.ReactNode, asks?: Readonly<{ title?: string }>) => React.ReactNode;
     /** What the Run was started with. */
     inputs: Readonly<Record<string, JsonValue>>;
     /** Starts this Run's Workflow again with other inputs and opens it. */
@@ -189,7 +189,7 @@ export function ExperimentRunPage(props: Readonly<{
     const openKeptReview = view.visitors ? undefined : bestId !== null && keptComparison !== undefined ? () => onOpenReviewHref(keptComparison, bestId)
         : !reviewProject && sessionId !== undefined ? () => hand('review', bestId) : undefined;
     return (
-        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={(lead) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={(lead, asks) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead, asks)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}

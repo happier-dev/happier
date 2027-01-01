@@ -2753,6 +2753,37 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
+    it.each([true, false])('opens what a hold asks over the page the person is on, on a phone (experiment: %s)', async (experiment) => {
+        Object.assign(platformViewport, { width: 390, height: 844 });
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const held = visitorRow(run.id, 'visitor-answer', 1, '6', 'waiting_for_review');
+        const details = [...shownRound(run.id),
+            visitorRow(run.id, 'visitor-question', 1, '5', 'completed', { question: { asks: ['winner'], favouredVersionId: 'calm', nextVersionIds: [], answerUntilMs: 9, choices: [] } }), held];
+        const [step] = DEFINITION.blocks;
+        const definition = { ...DEFINITION, ...(experiment ? { starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } : {}), blocks: [step!, { kind: 'wait' as const, id: 'visitor-answer', name: 'Choose a version or go back',
+            document: { text: 'Choose.', references: [], attachments: [] }, result: { kind: 'text' as const } }] };
+        routerSpy.push.mockClear();
+        const screen = await renderRunScreen({ run, definition, invocations: details.map(({ index }) => index), invocationDetails: details, attentionInvocations: [held.index],
+            wrap: (page) => <AppPaneProvider><ModalProvider>{page}</ModalProvider></AppPaneProvider> });
+        try {
+            if (experiment) {
+                await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+                await act(async () => screen.findAllByType(SegmentedTabBar).find((tabs) => tabs.props.activeTabId === 'path')!.props.onSelectTab('steps'));
+            }
+            await vi.waitFor(() => expect(readContentProps()?.invocationProgressById?.get(held.index.id)).toBeDefined());
+            await act(async () => { readContentProps()!.onSelectInvocation(held.index.id); });
+            await vi.waitFor(() => expect(screen.findAllByType(WorkflowInvocationReview).length + screen.findAllByType(ExperimentVisitorQuestion).length).toBe(experiment ? 2 : 1));
+            expect(routerSpy.push).not.toHaveBeenCalled();
+            expect(screen.findByTestId('experiment-page') !== null).toBe(experiment);
+            await screen.pressByTestIdAsync('modal-card-close');
+            await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBeNull());
+            expect(routerSpy.push).not.toHaveBeenCalled();
+            expect(screen.findByTestId('experiment-page') !== null).toBe(experiment);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('asks for a version among the steps as on the page, with nothing to type an ID into', async () => {
         const { WorkflowRunDetailRoute } = await import('@/app/(app)/workflows/runs/[runId]');
         const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });

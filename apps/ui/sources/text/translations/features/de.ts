@@ -8296,6 +8296,7 @@ const de: typeof en = {
         addFirst: 'Festlegen, woran wir den Erfolg erkennen',
         notKnown: 'Noch nicht bekannt',
         noMeasurement: 'es gibt keine Messung',
+        notReadYet: 'die Prüfung des Ziels hat diese Zahl noch nicht gelesen',
         needsPerson: 'eine Person muss es bestätigen',
         iLooked: 'Ich habe nachgesehen, es passt',
         youLooked: 'Du hast nachgesehen',

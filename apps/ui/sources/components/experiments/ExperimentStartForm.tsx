@@ -93,6 +93,7 @@ export function ExperimentStartForm(props: Readonly<{
     const hourChoices = EXPERIMENT_HOURS.some((hours) => hours === draft.hours) ? EXPERIMENT_HOURS : [...EXPERIMENT_HOURS, draft.hours].sort((left, right) => left - right);
     const ways = WAYS.filter((way) => way !== 'compare' || subject.versions.length > 1 || draft.way === 'compare');
     const { today } = subject;
+    const elsewhere = subject.comparesIn === undefined ? undefined : t('experiments.compareElsewhere', { folder: subject.comparesIn });
     const isChosen = (id: string) => draft.versions.includes(id);
     // Many on offer are looked through in their own list, and only what was picked stands here.
     const listed = today === undefined ? subject.versions : draft.versions.flatMap((id) => subject.versions.find((version) => version.id === id) ?? []);
@@ -185,7 +186,7 @@ export function ExperimentStartForm(props: Readonly<{
                 </>
             ) : draft.way === 'compare' ? (
                 <>
-                <FieldItem label={t('experiments.compareTitle')} supportingText={problem === 'versions_missing' ? t('experiments.compareMissing') : t('experiments.compareLine')}>
+                <FieldItem label={t('experiments.compareTitle')} supportingText={elsewhere ? elsewhere : problem === 'versions_missing' ? t('experiments.compareMissing') : t('experiments.compareLine')}>
                     <View style={styles.group}>
                     <SelectionTiles selectionMode="multiple" selectionMark="check" tileGap="tight" maximumColumns={1}
                         accessibilityLabel={t('experiments.compareTitle')} testIdPrefix="experiment-start-version" value={draft.versions}
@@ -232,7 +233,7 @@ export function ExperimentStartForm(props: Readonly<{
                 {optionsOpen ? (
                 <View style={styles.options}>
                     {byVisitors ? <ExperimentVisitorOptions {...visitorFields} place={subject.visitors?.place} /> : <>
-                    <FieldItem label={t('experiments.wayTitle')}>
+                    <FieldItem label={t('experiments.wayTitle')} supportingText={draft.way === 'compare' ? undefined : elsewhere}>
                         <ValueFieldSelect testID="experiment-start-way" label={t('experiments.wayTitle')} fill selectedId={draft.way}
                             items={ways.map((id) => ({ id, title: t(`experiments.ways.${id}.title`), subtitle: t(`experiments.ways.${id}.line`) }))}
                             onSelect={(id) => {

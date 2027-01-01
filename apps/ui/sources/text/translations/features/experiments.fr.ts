@@ -240,6 +240,7 @@ export const experiments: ExperimentsCopy = {
   compareTitle: "Quelles versions",
   compareLine: "Chacune est mesurée de la même façon.",
   compareMissing: "Choisissez au moins deux versions.",
+  compareElsewhere: ({ folder }) => `Les versions ne peuvent être comparées que dans le dossier « ${folder} ».`,
   compareWith: "Comparer avec",
   compareAdd: "Ajouter une version",
   compareSearch: "Rechercher une version",

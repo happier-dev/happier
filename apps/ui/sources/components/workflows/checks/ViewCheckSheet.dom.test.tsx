@@ -1562,6 +1562,44 @@ it('gives a Goal condition a saved chart\u2019s number, reads it only when asked
     expect(app.text()).not.toContain('412');
 });
 
+it('says of each saved number where it is counted, so that two with one name differ', async () => {
+    const orders = await restoreOrders([]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { serverId } = lifetime.scope;
+    const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const input = { serverId, since: 0, until: 7 * DAY, bucketMs: DAY };
+    for (const [environmentId, name] of [['live', 'Shop, live'], ['staging', 'Shop, staging']] as const) {
+        const detail = createDeploymentEnvironmentDetailV1();
+        const environment = { ...detail.environment, id: environmentId, serverId: 'srv_orders', contentArtifactId: `content-${environmentId}` };
+        account.home.artifacts(serverId).replaceStoredRow(createPlainArtifactHttpFixture({ header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: name }, body: JSON.stringify({ ...detail.content, name }),
+            id: environment.contentArtifactId, sourceServerId: serverId, title: name, isDecrypted: true, ownerAccountId: lifetime.scope.accountId, access: 'owner', storageMode: 'plain',
+            headerVersion: 1, bodyVersion: 1, seq: 3, createdAt: 3, updatedAt: 3 }, lifetime.scope.accountId));
+        account.home.answer(serverId, `GET /v1/deployments/environments/${environmentId}`, { body: { ok: true, environment, targetLinks: [] } });
+        orders.saveChart(environmentId, 'Unique visitors', { operation: 'trend', input: { ...input, environmentId } });
+    }
+    orders.saveChart('prices', 'Unique visitors', { operation: 'trend', input: { ...input, environmentId: 'live', filters: [{ kind: 'path', operator: 'is', value: '/prices' }] } });
+    const app = await openApp();
+    await act(async () => { showCheckNumberPickSheet({ lifetime, onPickReading: () => {} }); });
+    const said = (id: string) => app.find(`check-number.pick.${id}`)?.textContent ?? '';
+    await app.until(() => said('live').includes('Shop, live') && said('staging').includes('Shop, staging') && said('prices').includes('Shop, live · /prices'));
+    expect(said('live')).not.toContain('/prices');
+});
+
+it('takes the name first after a condition was added, so typing adds no more', async () => {
+    const { SessionGoalConditionsEditor } = await import('@/components/sessions/workState/SessionGoalConditions');
+    function Goal() {
+        const [drafts, setDrafts] = React.useState<React.ComponentProps<typeof SessionGoalConditionsEditor>['drafts']>([]);
+        return <SessionGoalConditionsEditor drafts={drafts} onChange={setDrafts} />;
+    }
+    const app = await openApp(<Goal />);
+    for (const id of ['condition-1', 'condition-2']) {
+        await app.press('session-goal-condition-add');
+        await app.until(() => app.find(`session-goal-condition-edit-${id}-name`));
+        expect(document.activeElement).toBe(app.find(`session-goal-condition-edit-${id}-name`));
+    }
+});
+
 it.each(['report', 'number page'] as const)('opens an editable experiment from the %s and accepts ordinary Start', async surface => {
     const orders = await restoreOrders([60, 41]);
     const roles = createPromptLibraryCatalogBoundary();

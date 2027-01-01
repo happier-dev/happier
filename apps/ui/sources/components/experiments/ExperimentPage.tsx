@@ -18,6 +18,7 @@ import { capitalizeExperimentWords, describeExperimentHeadline } from './experim
 import { ExperimentLadder } from './ExperimentLadder';
 import { ExperimentNow } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
+import { describeExperimentTryQuestion, describeExperimentVisitorQuestion } from './experimentQuestionTitles';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
 import { ExperimentTargetButton, type ExperimentTargetChange } from './ExperimentTargetButton';
 import { ExperimentTold } from './ExperimentTold';
@@ -48,8 +49,8 @@ const ROOMY_PX = 820;
 export function ExperimentPage(props: Readonly<{
     view: ExperimentView;
     tryEvidence?: ExperimentTryEvidenceContext | undefined;
-    /** The Run's own steps page. On a phone it scrolls under what stands above every view of this page. */
-    steps: (lead?: React.ReactNode) => React.ReactNode;
+    /** The Run's own steps page. On a phone it scrolls under what stands above every view of this page, with the question asked there. */
+    steps: (lead?: React.ReactNode, asks?: Readonly<{ title?: string }>) => React.ReactNode;
     /** The field to say something to the Session the experiment came from. */
     messageField?: React.ReactNode;
     onOpenExperiments?: () => void;
@@ -212,11 +213,15 @@ export function ExperimentPage(props: Readonly<{
             {asking && !props.approval ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} approval={props.approval} visitorQuestion={props.visitorQuestion} goBack={props.goBack} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
             <View style={styles.phoneTools}>{tabs}{controls}</View>
         </>;
+        const askedAfter = asking ? view.tries.find((item) => item.id === view.asksAfterId) : undefined;
+        const visitorsNow = view.end === null && view.hold === undefined ? view.visitors?.now : undefined;
+        const asks = props.approval ? {} : askedAfter ? { title: describeExperimentTryQuestion(view, askedAfter) }
+            : visitorsNow?.kind === 'question' ? { title: describeExperimentVisitorQuestion(visitorsNow) } : undefined;
         return (
             <View testID="experiment-page" style={styles.root}>
                 <Stack.Screen options={OWN_BAR} />
                 <PaneHeader title={view.title} subtitle={t('experiments.kind')} navigation={{ onBack: props.onBack, includeTopInset: true }} actions={<View style={styles.controls}>{spending}{session}</View>} />
-                {pageView === 'steps' ? <View style={styles.fill}>{props.steps(<View style={styles.phoneLead}>{lead}</View>)}</View> : (
+                {pageView === 'steps' ? <View style={styles.fill}>{props.steps(<View style={styles.phoneLead}>{lead}</View>, asks)}</View> : (
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         {lead}
                         {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />

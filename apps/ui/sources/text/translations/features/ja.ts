@@ -8244,6 +8244,7 @@ const ja: typeof en = {
         addFirst: '成功の見分け方を追加',
         notKnown: 'まだわかりません',
         noMeasurement: '測定値がありません',
+        notReadYet: '目標の確認ではまだこの数値を読み取っていません',
         needsPerson: '人による確認が必要です',
         iLooked: '確認しました。問題ありません',
         youLooked: 'あなたが確認しました',

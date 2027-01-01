@@ -8182,6 +8182,7 @@ const es: typeof en = {
         addFirst: 'Añadir cómo sabremos que funcionó',
         notKnown: 'Aún no se sabe',
         noMeasurement: 'no hay ninguna medición',
+        notReadYet: 'la comprobación del objetivo aún no ha leído este número',
         needsPerson: 'una persona tiene que confirmarlo',
         iLooked: 'Lo he mirado, funciona',
         youLooked: 'Lo has mirado',

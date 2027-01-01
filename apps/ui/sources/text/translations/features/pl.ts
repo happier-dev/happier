@@ -8311,6 +8311,7 @@ const pl: typeof en = {
         addFirst: 'Dodaj, po czym poznamy, że się udało',
         notKnown: 'Jeszcze nie wiadomo',
         noMeasurement: 'brak pomiaru',
+        notReadYet: 'sprawdzenie celu nie odczytało jeszcze tej liczby',
         needsPerson: 'musi to potwierdzić człowiek',
         iLooked: 'Sprawdzone, działa',
         youLooked: 'Sprawdzone przez Ciebie',

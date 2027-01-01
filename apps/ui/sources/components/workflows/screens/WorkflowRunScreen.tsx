@@ -92,6 +92,7 @@ import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAc
 import { Modal } from '@/modal';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -638,13 +639,17 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const [invocationSelection, setSelectedInvocationId] = React.useState<string | null | undefined>(requestedInvocationId ?? undefined);
     const followedOpeningIdRef = React.useRef<string | undefined>(undefined);
     const routeServerId = exactServerId ?? activeAccountScope?.serverId;
-    const selectInvocation = React.useCallback((invocationId: string) => {
+    const [reviewInPlaceId, setReviewInPlaceId] = React.useState<string | null>(null);
+    const selectInvocation = useEventCallback((invocationId: string) => {
         followedOpeningIdRef.current = undefined;
         setSelectedInvocationId(invocationId);
-        if (!detailsPaneAvailable && requestedInvocationId === null && routeTarget !== null) {
-            router.push(createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId) as never);
-        }
-    }, [detailsPaneAvailable, requestedInvocationId, routeServerId, routeTarget, router]);
+        if (detailsPaneAvailable || requestedInvocationId !== null || routeTarget === null) return;
+        // What a hold asks fits in a tray over this page; a step with more to read has a page of its own.
+        const held = [...visibleAttentionInvocations, ...allInvocations].find(({ id }) => id === invocationId);
+        const inPlace = phone && held?.lifecycle === 'waiting_for_review' && held.waitDateOnly !== true && progressByInvocationId.get(invocationId)?.blockKind === 'wait';
+        setReviewInPlaceId(inPlace ? invocationId : null);
+        if (!inPlace) router.push(createWorkflowInvocationRoute(routeTarget, invocationId, routeServerId) as never);
+    });
     const selectedInvocationId = invocationSelection ?? null;
     const [pendingOperation, setPendingOperation] = React.useState<PendingRunOperation | null>(null);
     /**
@@ -3230,6 +3235,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 active={activelyViewed}
                 serverId={activeAccountScope?.serverId ?? null}
                 invocationPage={requestedInvocationId !== null}
+                reviewInPlace={reviewInPlaceId !== null && reviewInPlaceId === selectedInvocationId}
                 reviewOffersRunStop={stopFromSelectedWait !== undefined}
                 renderReviewCard={!dateOnlySelectedWait && selectedInvocation && selectedReviewProgress && selectedInvocationContentRevision !== null
                     && ((visibleAcceptedContext && visibleDefinition) || isWorkflowAdmissionReviewInvocationV1(selectedInvocation))
@@ -3438,7 +3444,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowAccountLifetimeProvider value={accountLifetime}>{experiment === null ? runPage : <ExperimentRunPage
-                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={(lead) => React.cloneElement(runPage, { underTitle: true, lead })}
+                run={summary} initialOpenId={firstParam(params.try) ?? undefined} accountLifetime={experiment} title={runTitle.title} definition={shownDefinition} steps={runPage} stepsUnderTitle={(lead, leadAsks) => React.cloneElement(runPage, { underTitle: true, lead, leadAsks })}
                 hold={experimentHold} questionInSteps={asksVisitorChoice}
                 approval={publicationRequests.length === 0 ? undefined : publicationRequests.map((request) => (
                     <WorkflowRunPublicationRequestRow key={request.artifactId} {...request} testID={`experiment-approval-${request.artifactId}`}

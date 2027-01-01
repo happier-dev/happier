@@ -54,6 +54,7 @@ export const en = {
         addFirst: 'Add how we’ll know it worked',
         notKnown: 'Not known yet',
         noMeasurement: 'there is no measurement',
+        notReadYet: 'the goal’s check hasn’t read this number yet',
         needsPerson: 'a person has to confirm it',
         iLooked: 'I looked, it works',
         youLooked: 'You looked at it',

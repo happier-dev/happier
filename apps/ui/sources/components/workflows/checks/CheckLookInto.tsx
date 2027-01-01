@@ -24,7 +24,7 @@ import { WorkflowAccountLifetimeProvider } from '@/components/workflows/workflow
 import { t } from '@/text';
 
 import { checkImproveRecipe, type HomeCheckImprove } from './homeCheckLook';
-import { useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from '../run/WorkflowRunRoles';
+import { experimentRolesFor, useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from '../run/WorkflowRunRoles';
 import type { HomeCheckImproveSetup } from './viewCheck';
 
 /** The Agent's card brings the Workflow editor with it, so it loads with the first check that asks an Agent. */
@@ -136,7 +136,7 @@ function CheckImproveFields(props: CheckImproveStartProps & CustomModalInjectedP
     };
     return <ExperimentStartWindow subject={subject} draft={draft} onClose={onClose} setChrome={setChrome} onStart={finish} submitTitle={t('common.done')}
             blocked={project === null} problem={problem} requireProjectForAgent strictComparators requireComparator={!reopened && setup.comparator === null}
-            agents={<WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setAgentChoices} pending={false} engineOnly
+            agents={(way) => <WorkflowRunRoles roles={experimentRolesFor(way, roles)} overrides={agentChoices} onChange={setAgentChoices} pending={false} engineOnly
                 prefix="check-improve" serverId={accountLifetime.scope.serverId} machineId={target.machineId} directory={project?.directory} />}
             place={<WorkflowProjectTargetControl purpose="workflow" presentation="inline" accountLifetime={accountLifetime}
                 target={target} onChange={setTarget} machineName={machineName} directoryEditable

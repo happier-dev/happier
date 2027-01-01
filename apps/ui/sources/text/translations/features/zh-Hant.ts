@@ -8205,6 +8205,7 @@ const zhHant: typeof en = {
         addFirst: '新增如何判斷是否成功',
         notKnown: '尚不清楚',
         noMeasurement: '沒有測量值',
+        notReadYet: '目標檢查尚未讀取這個數字',
         needsPerson: '需要由人來確認',
         iLooked: '我看過了，沒問題',
         youLooked: '你已看過',

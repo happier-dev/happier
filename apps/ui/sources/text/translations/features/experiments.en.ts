@@ -250,6 +250,7 @@ export const experiments = {
   compareTitle: "Which versions",
   compareLine: "Each is measured the same way.",
   compareMissing: "Choose at least two versions.",
+  compareElsewhere: ({ folder }: Readonly<{ folder: string }>) => `Versions can be compared only in the folder “${folder}”.`,
   compareWith: "Compare them with",
   compareAdd: "Add a version",
   compareSearch: "Search versions",

@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import { describeExperimentVisitorQuestion } from './experimentQuestionTitles';
 import type { ExperimentVisitorAnswer, ExperimentVisitorNow, ExperimentVisitorShown, ExperimentVisitorVersion } from './experimentVisitorView';
 
 export type ExperimentVisitorAnswering = Readonly<{ /** With the version it is about, where one is kept. */ onAnswer: ((answer: ExperimentVisitorAnswer, versionId?: string) => void) | null; answering: ExperimentVisitorAnswer | null; problem: string | null;
@@ -30,9 +31,7 @@ export function ExperimentVisitorQuestion(props: ExperimentVisitorAnswering & Re
     // With versions to choose from and next ones too, the pictures need the whole width.
     const pictured = beside && choices.length + next.length <= 3;
     const { theme } = useUnistyles();
-    const title = favoured
-        ? showsNext ? t('experimentVisitors.question.favoursAndNext', { name: favoured.name, next: next.length }) : t('experimentVisitors.question.favours', { name: favoured.name })
-        : asksWinner ? t('experimentVisitors.question.noWinner') : t('experimentVisitors.question.ready', { count: next.length });
+    const title = describeExperimentVisitorQuestion(question);
     const brought = favoured ? favoured.numbers : asksWinner ? describeUnfair(question.readingCase)
         ?? (!choosing && question.nothingBetter ? t('experimentVisitors.question.nothingBetter') : undefined) : undefined;
     const then = next.length > 0 && question.nextResultOnMs !== null && question.nextPercent !== null

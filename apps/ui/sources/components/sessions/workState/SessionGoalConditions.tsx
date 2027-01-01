@@ -305,12 +305,14 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     }>) => React.ReactNode;
 }>) {
     const { drafts, onChange } = props;
+    const [addedId, setAddedId] = React.useState<string | null>(null);
     const change = (id: string, patch: Partial<SessionGoalConditionDraft>) =>
         onChange(drafts.map(item => item.id === id ? { ...item, ...patch } : item));
     const add = () => {
         const taken = new Set(drafts.map(draft => draft.id));
         let next = drafts.length + 1;
         while (taken.has(`condition-${next}`)) next += 1;
+        setAddedId(`condition-${next}`);
         onChange([...drafts, { id: `condition-${next}`, name: '', target: '', proof: 'self' }]);
     };
     return (
@@ -322,6 +324,7 @@ export function SessionGoalConditionsEditor(props: Readonly<{
                         key={draft.id}
                         draft={draft}
                         autoFocus={props.focusId === draft.id}
+                        autoFocusName={addedId === draft.id}
                         disabled={props.disabled === true}
                         plain={props.plain === true}
                         scripts={props.scripts ?? []}
@@ -353,9 +356,10 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     );
 }
 
-function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, reviews, pickSavedNumber, renderReading, onChange, onRemove }: Readonly<{
+function ConditionDraft({ draft, autoFocus, autoFocusName, disabled, plain, scripts, reviews, pickSavedNumber, renderReading, onChange, onRemove }: Readonly<{
     draft: SessionGoalConditionDraft;
     autoFocus: boolean;
+    autoFocusName: boolean;
     disabled: boolean;
     plain: boolean;
     scripts: readonly SessionGoalScriptSource[];
@@ -408,7 +412,7 @@ function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, reviews, p
     };
     return (
         <View style={styles.draft}>
-            <GoalConditionFields testID={testID} name={draft.name} target={source ? null : draft.target} autoFocus={autoFocus} disabled={disabled} onChange={onChange} onRemove={onRemove} />
+            <GoalConditionFields testID={testID} name={draft.name} target={source ? null : draft.target} autoFocus={autoFocus} autoFocusName={autoFocusName} disabled={disabled} onChange={onChange} onRemove={onRemove} />
             {source ? (
                 <View style={styles.comparison}>
                     <SentenceChoice

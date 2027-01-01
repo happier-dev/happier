@@ -8184,6 +8184,7 @@ const zhHans: typeof en = {
         addFirst: '添加如何判断是否成功',
         notKnown: '尚不清楚',
         noMeasurement: '没有测量值',
+        notReadYet: '目标检查尚未读取这个数字',
         needsPerson: '需要由人来确认',
         iLooked: '我看过了，没问题',
         youLooked: '你已看过',

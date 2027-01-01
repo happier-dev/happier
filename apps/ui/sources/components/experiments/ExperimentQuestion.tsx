@@ -9,15 +9,14 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import { describeExperimentReason } from './experimentCopy';
-import { isExperimentMeasuredTwice, type ExperimentTry, type ExperimentView } from './experimentView';
+import { describeExperimentTryQuestion } from './experimentQuestionTitles';
+import type { ExperimentTry, ExperimentView } from './experimentView';
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
 /** Between two tries: what the last one brought, and whether it goes on. */
 export function ExperimentQuestion(props: ExperimentAnswering & Readonly<{ view: ExperimentView; item: ExperimentTry }>) {
     const { view, item, onAnswer, answering } = props;
     const { theme } = useUnistyles();
-    const twice = isExperimentMeasuredTwice(view, item);
-    const title = item.value === null ? item.name : t('experiments.rounds.askTitle', { name: item.name, value: view.measure.format(item.value), twice });
     // Only a better try can be built on; after one that nobody could decide, the person says whether it goes on at all.
     const better = item.outcome === 'kept';
     const refusal = better ? 'leave_out' : 'finish';
@@ -26,7 +25,7 @@ export function ExperimentQuestion(props: ExperimentAnswering & Readonly<{ view:
             <View style={styles.mark}><Icon name="hand" size={ICON_SIZE.md} color={theme.colors.text.primary} /></View>
             <View style={styles.body}>
                 <View style={styles.words}>
-                    <Text variant="body" emphasis="semiBold">{title}</Text>
+                    <Text variant="body" emphasis="semiBold">{describeExperimentTryQuestion(view, item)}</Text>
                     <Text variant="body" style={styles.quiet}>{better ? t('experiments.rounds.fromThis')
                         : t('experiments.rounds.next', { reason: describeExperimentReason(item, view).replace(/[.\u3002]$/, '') })}</Text>
                     {props.problem ? <FieldErrorText testID="experiment-question-problem">{props.problem}</FieldErrorText> : null}

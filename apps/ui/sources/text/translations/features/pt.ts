@@ -8281,6 +8281,7 @@ const pt: typeof en = {
         addFirst: 'Adicionar como saberemos que funcionou',
         notKnown: 'Ainda não se sabe',
         noMeasurement: 'não há nenhuma medição',
+        notReadYet: 'a verificação da meta ainda não leu este número',
         needsPerson: 'uma pessoa precisa confirmar',
         iLooked: 'Já vi, funciona',
         youLooked: 'Já viu',

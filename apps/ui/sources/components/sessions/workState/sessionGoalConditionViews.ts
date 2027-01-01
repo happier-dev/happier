@@ -156,6 +156,7 @@ function describeAnswer(
     answer: SessionGoalCheckAnswerV1 | undefined,
     kind: ConditionWords['kind'],
     proof: WorkflowGoalConditionV1['proof'] | undefined,
+    readsSource: boolean,
 ): string | undefined {
     if (answer?.coverage) return t('goalControl.conditions.covered', { passed: answer.coverage.passed, total: answer.coverage.total });
     if (answer?.value) return describeGoalNumber(answer.value.value, answer.value.unit);
@@ -163,7 +164,8 @@ function describeAnswer(
     if (answer?.evidenceReason === 'opinion_disagreed') return t('goalControl.standing.secondOpinion');
     if (answer === undefined || answer.verdict === 'not_known') {
         if (kind === 'measure') return describeGoalReadingProblem(answer?.evidenceReason, answer?.sourceFailure?.code)
-            ?? t('goalControl.conditions.noMeasurement');
+            // Where a number comes from is known; only the first check reads it for the Goal.
+            ?? t(answer === undefined && readsSource ? 'goalControl.conditions.notReadYet' : 'goalControl.conditions.noMeasurement');
         if (proof === 'person') return t('goalControl.conditions.needsPerson');
         if (proof === 'independent' && answer) return t('goalControl.conditions.needsSecondAgent');
     }
@@ -176,6 +178,7 @@ function answerState(
     people: ConditionPeople,
     proof?: WorkflowGoalConditionV1['proof'],
     fewerCases = false,
+    readsSource = false,
 ): GoalConditionLineState {
     if (answer && isGoalPersonAnswer(answer)) {
         const { accountId, answer: said, answeredAt } = answer.person;
@@ -190,7 +193,7 @@ function answerState(
     const state = answer?.verdict === 'met' ? { kind: 'met', label: t('goalControl.conditions.met') } as const
         : answer?.verdict === 'not_met' ? { kind: 'notMet', label: t('goalControl.conditions.notMet') } as const
         : { kind: 'notKnown', label: t('goalControl.conditions.notKnown') } as const;
-    const found = describeAnswer(answer, kind, proof);
+    const found = describeAnswer(answer, kind, proof, readsSource);
     // 33 of 33 after a case was taken out isn't the 34 the Goal once asked for.
     const detail = found && fewerCases && answer?.coverage ? t('goalControl.conditions.revisedScope', { covered: found }) : found;
     return {
@@ -280,7 +283,7 @@ export function buildSessionGoalConditionViews(
         const review = reviews.find(candidate => candidate.conditionId === condition.id);
         const verdict = review?.status ?? answer?.verdict;
         const state = reviewSource ? reviewState(review ?? { status: verdict ?? 'not_known' })
-            : answerState(answer, condition.kind, people, condition.proof, fewerCases);
+            : answerState(answer, condition.kind, people, condition.proof, fewerCases, condition.kind === 'measure' && condition.source !== undefined);
         const open = areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }, metReviews) ? undefined
             : state.kind === 'met' && condition.proof !== 'person' ? 'checkedAgain' as const : 'missing' as const;
         return {

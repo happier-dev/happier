@@ -17,6 +17,7 @@ import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/managedM
 import { presentWorkflowRunMachineWait, workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { HAPPIER_PAGE_METRICS, HappierPressable, projectWorkflowWaitV1 } from '@happier-dev/plugin-ui/presentation';
 import {
+    type LayoutChangeEvent,
     Platform,
     ScrollView,
     View,
@@ -292,6 +293,13 @@ export type WorkflowRunContentProps = Readonly<{
     underTitle?: boolean;
     /** What that page says above this Run, in one scroll with it: on a phone there is no second place for it. */
     lead?: React.ReactNode;
+    /**
+     * What the Run waits for is asked in the lead itself, so the phone's bar comes only once the lead has scrolled away.
+     * `title` is the question there; without it the bar names the step.
+     */
+    leadAsks?: Readonly<{ title?: string }>;
+    /** The held step the person opened from this page: its review stands over the page, not on a page of its own. */
+    reviewInPlace?: boolean;
     /** The frozen definition this Run was admitted with, when it has been read. */
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
@@ -605,7 +613,11 @@ function WorkflowSelectedDetail(props: Readonly<{
         title: props.title, subtitle: props.subtitle ?? undefined, testID: `${props.detail.testIDPrefix}-review-modal`,
         phonePresentation: 'sheet',
         focusReturnRef: props.focusReturnRef,
-        onRequestClose: () => setReviewDismissed(true),
+        onRequestClose: () => {
+            setReviewDismissed(true);
+            // A hold with no conversation has nothing below its tray but the Run: closing it is back on the Run.
+            if (props.sessionId === null) props.onClose?.();
+        },
     });
     React.useEffect(() => {
         if (!focusRequested || reviewOpen || !active) return;
@@ -625,7 +637,7 @@ function WorkflowSelectedDetail(props: Readonly<{
         <React.Fragment key="content">{content}</React.Fragment>
         {reviewShown ? retainedCard.body : null}
     </>;
-    if (props.phone && props.sessionId === null && card !== null) return withRetainedCard(reopenReview);
+    if (props.phone && props.sessionId === null && card !== null) return withRetainedCard(null);
     return withRetainedCard(<FloatingChromeClearedFrame
         style={{ flex: 1, minHeight: 0, minWidth: 0 }}
         enabled={Platform.OS === 'web' && !props.phone && (reviewShown || props.sessionId !== null)}>
@@ -779,16 +791,28 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
      */
     const [recoveryTexts] = React.useState(() => new Map<string, Readonly<{ continuation?: string; replacement?: string }>>());
 
+    // Whether the lead, with the question it asks, has scrolled out above the page.
+    const leadHeightRef = React.useRef(0);
+    const [leadPassed, setLeadPassed] = React.useState(false);
+    const measureLead = React.useCallback((event: LayoutChangeEvent) => { leadHeightRef.current = event.nativeEvent.layout.height; }, []);
+    const followLead = React.useCallback((offset: number) => setLeadPassed(leadHeightRef.current > 0 && offset >= leadHeightRef.current), []);
+    // Another view starts at its top; one that goes back to where it was reports that scroll itself.
+    React.useLayoutEffect(() => setLeadPassed(false), [props.view]);
     const activityListRef = React.useRef<VirtualizedListRef | null>(null);
     const activityScrollOffsetRef = React.useRef(0);
     const flowScrollRef = React.useRef<ScrollView | null>(null);
     const flowScrollOffsetRef = React.useRef(0);
     const captureActivityScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         activityScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
-    }, []);
+        followLead(event.nativeEvent.contentOffset.y);
+    }, [followLead]);
     const captureFlowScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         flowScrollOffsetRef.current = event.nativeEvent.contentOffset.y;
-    }, []);
+        followLead(event.nativeEvent.contentOffset.y);
+    }, [followLead]);
+    const captureStepsScroll = React.useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+        followLead(event.nativeEvent.contentOffset.y);
+    }, [followLead]);
     React.useLayoutEffect(() => {
         // The Map now keeps its scroll container while a different Run loads.
         if (flowScrollOffsetRef.current <= 0) return;
@@ -1885,7 +1909,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     );
     const header = (
         <View style={styles.root}>
-            {props.lead}
+            {props.lead == null ? null : <View onLayout={measureLead}>{props.lead}</View>}
             {props.embedded === true ? (
                 // Inside a host pane (a Work peek, the Inbox's detail) the Run wears the pane's band
                 // header, as a peeked Session does (lab session-D): mark, name and facts on the band,
@@ -2681,7 +2705,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             </ScrollView>
         </PluginUiScrollActivityProvider>
     ) : props.view === 'steps' && props.definition !== null && props.invocationsLoaded ? (
-        <ScrollView testID={`${testIDPrefix}-steps`} style={styles.scroll}
+        <ScrollView testID={`${testIDPrefix}-steps`} style={styles.scroll} onScroll={captureStepsScroll} scrollEventThrottle={32}
             contentContainerStyle={[styles.root, outlineColumnStyle, props.contentContainerStyle]}>
             {header}
             <View style={phone ? pageSectionStyle : [pageSectionStyle, styles.documentInset]}><WorkflowRunSteps runId={props.run.id} machineId={props.run.machineId} serverId={props.serverId}
@@ -2799,15 +2823,18 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         },
     }), [hideWorkflowLabel, showWorkflowLabel, runMarkColor, runName, runPaneState]);
 
+    // One question stands on the page once: in the lead while that is in view, else in the bar.
+    const dockShown = phoneDock && (props.leadAsks === undefined || leadPassed);
     const dockProgress = phoneDock && !opensPermissionSession && dockStep?.lifecycle === 'waiting_for_review'
         ? structureProgressById?.get(dockStep.id) : undefined;
     const dockWait = dockStep && dockProgress?.wait ? projectWorkflowWaitV1({ index: dockStep, progress: dockProgress }) : null;
     const main = <View style={styles.outline}>{outline}
-        {phoneDock ? <WorkflowRunNeedsYouDock testIDPrefix={`${testIDPrefix}-needs-you-dock`}
+        {dockShown ? <WorkflowRunNeedsYouDock testIDPrefix={`${testIDPrefix}-needs-you-dock`}
             count={activeAttentionIndexRows.length + (visiblePermissionHold === null ? 0 : 1)}
             steps={[...(visiblePermissionHold === null ? [] : [visiblePermissionHold.label]),
                 ...activeAttentionIndexRows.map(({ invocation }) => invocationLabel(invocation)).filter((label): label is string => label !== null)]}
             wait={dockWait}
+            question={dockProgress?.blockKind === 'wait' ? props.leadAsks?.title : undefined}
             until={dockWait === null ? undefined : activeAttentionIndexRows[0]?.until}
             actionLabel={opensPermissionSession ? t('runs.openSession') : undefined}
             onReview={(event) => {
@@ -2824,6 +2851,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     if (standaloneInspector && inspector !== null) {
         return withRetainedInspector(showRunWithInspector ? <>{main}{inspectorSlot}</> : inspectorSlot, true);
     }
+    // The page the person is on stays under the tray.
+    if (props.reviewInPlace === true && showRunWithInspector && inspector !== null) return withRetainedInspector(<>{main}{inspectorSlot}</>, true);
     if (!detailsPaneAvailable) return withRetainedInspector(main, false);
     return withRetainedInspector(<DetailsPaneHost main={main}
         mainColumn={runMainColumn}

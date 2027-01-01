@@ -148,6 +148,8 @@ export function GoalConditionFields(props: Readonly<{
     onRemove: () => void;
     /** The person pressed this line to change it: its field is ready to type in. */
     autoFocus?: boolean;
+    /** The person just added this line: its name comes first. */
+    autoFocusName?: boolean;
     disabled?: boolean;
     testID?: string;
 }>) {
@@ -157,6 +159,7 @@ export function GoalConditionFields(props: Readonly<{
                 testID={props.testID ? `${props.testID}-name` : undefined}
                 style={styles.field}
                 value={props.name}
+                autoFocus={props.autoFocusName}
                 onChangeText={name => props.onChange({ name })}
                 accessibilityLabel={t('session.planOutput.checkName')}
                 placeholder={t('session.planOutput.checkName')}

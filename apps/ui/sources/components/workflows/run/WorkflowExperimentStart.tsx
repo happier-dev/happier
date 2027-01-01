@@ -13,6 +13,7 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { leafFolderName } from '@/utils/path/pathUtils';
 import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
 import { isWorkflowProjectTarget, isWorkflowTriggerProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { buildWorkflowRunStartInputs, projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
@@ -21,7 +22,7 @@ import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import type { WorkflowRunComposerModalProps } from './useWorkflowRunComposerModal';
-import { useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from './WorkflowRunRoles';
+import { experimentRolesFor, useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from './WorkflowRunRoles';
 import { prepareExperimentScheduleEditorEntry } from './experimentSchedule';
 import { WorkflowPendingRunApprovalNotice } from './WorkflowStartingLine';
 
@@ -69,8 +70,10 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     const router = useRouter();
     const folder = target && isWorkflowTriggerProject(target) && target.directory.trim() !== '' ? target : null;
     // They arrive after the window has opened, and count only while it still names the folder they are from.
-    const offered = !retainedRequest && start.subject.versions.length === 0 && folder?.machineId === offeredVersions?.machineId && folder?.directory === offeredVersions?.directory ? offeredVersions : undefined;
-    const subject = React.useMemo((): ExperimentStartSubject => offered ? { ...start.subject, today: offered.today, versions: offered.versions } : start.subject, [offered, start.subject]);
+    const offers = !retainedRequest && start.subject.versions.length === 0 ? offeredVersions : undefined;
+    const subject = React.useMemo((): ExperimentStartSubject => !offers ? start.subject
+        : folder?.machineId === offers.machineId && folder.directory === offers.directory ? { ...start.subject, today: offers.today, versions: offers.versions }
+            : offers.versions.length > 1 ? { ...start.subject, comparesIn: leafFolderName(offers.directory) ?? offers.directory } : start.subject, [folder?.directory, folder?.machineId, offers, start.subject]);
     // The tries fork from the last commit: what is only in the folder is left out, and it is said before the start.
     const { snapshot } = useWorkspaceScmSnapshotController(
         props.serverId && folder && isWorkflowProjectTarget(folder)
@@ -116,7 +119,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
                 strictComparators={props.experimentSeed !== undefined} requireComparator={props.experimentSeed?.requireComparator} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
                 busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? askRefusal}
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
-                agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
+                agents={roleIds.length > 0 ? (way) => <WorkflowRunRoles roles={experimentRolesFor(way, roles)} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
                     prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={directory} /> : undefined}
                 place={startPlacement ? (
                     <FieldItem label={t('experiments.placeTitle')} supportingText={uncommitted ? t('experiments.rounds.uncommitted') : undefined}>

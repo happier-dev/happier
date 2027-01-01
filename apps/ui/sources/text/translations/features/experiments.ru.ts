@@ -242,6 +242,7 @@ export const experiments: ExperimentsCopy = {
   compareTitle: "Какие версии",
   compareLine: "Каждая измеряется одинаково.",
   compareMissing: "Выберите хотя бы две версии.",
+  compareElsewhere: ({ folder }) => `Версии можно сравнить только в папке «${folder}».`,
   compareWith: "Сравнивать с",
   compareAdd: "Добавить версию",
   compareSearch: "Поиск версий",

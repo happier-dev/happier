@@ -1130,6 +1130,21 @@ describe('workflow composer admission', () => {
             onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} definition={definition} />);
         expect(screen.findByTestId('workflow-run-inputs-roles-chip')).not.toBeNull();
     });
+    it.each(['keep_trying', 'compare'] as const)('asks who builds an experiment only where something is built (%s)', async (mode) => {
+        const { IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1 } = await import('@happier-dev/protocol/workflows/builtins/improveThroughExperiments');
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const { WorkflowExperimentStart } = await import('./WorkflowExperimentStart');
+        const { WorkflowRunRoles } = await import('./WorkflowRunRoles');
+        const versions = ['a', 'b'].map((letter) => ({ revision: letter.repeat(40), name: `Version ${letter}` }));
+        const props = { definition: IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, serverId: appliedHome.serverId, inputs: [], rawTextValues: {}, onChangeValues: () => {}, onChangeRawTextValues: () => {}, onRun: () => {},
+            values: { measurement: './measure.sh', ...(mode === 'compare' ? { mode, versions } : {}) } };
+        const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={{ id: 'experiment', type: 'custom', component: WorkflowExperimentStart as never, props,
+            chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' } } }} />);
+        await screen.pressByTestIdAsync('experiment-start-options');
+        await waitForHomeGovernance(() => expect(screen.findByType(WorkflowRunRoles).props.roles.selections.map(({ roleId }: { roleId: string }) => roleId).sort())
+            .toEqual(mode === 'compare' ? ['second_opinion'] : ['builder', 'second_opinion']));
+        await screen.unmount();
+    });
     it('never asks for what the host binds: Another round fills the previous round, a trigger its fingerprint', async () => {
         const onRun = vi.fn();
         const screen = await renderScreen(<WorkflowRunComposer inputs={[{ name: 'diffFingerprint', valueType: 'string', required: false },

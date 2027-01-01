@@ -8320,6 +8320,7 @@ const fr: typeof en = {
         addFirst: 'Ajouter comment nous saurons que ça a marché',
         notKnown: 'Pas encore connu',
         noMeasurement: 'il n’y a aucune mesure',
+        notReadYet: 'la vérification de l’objectif n’a pas encore lu ce nombre',
         needsPerson: 'une personne doit le confirmer',
         iLooked: 'J’ai regardé, ça marche',
         youLooked: 'Vous avez regardé',

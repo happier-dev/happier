@@ -13,7 +13,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 
 import { ExperimentStartForm } from './ExperimentStartForm';
 import { describeExperimentVisitorNote } from './ExperimentVisitorFields';
-import { EMPTY_EXPERIMENT_START_DRAFT, readExperimentEndsAt, readExperimentStartProblem, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
+import { EMPTY_EXPERIMENT_START_DRAFT, readExperimentEndsAt, readExperimentStartProblem, type ExperimentStartDraft, type ExperimentStartSubject, type ExperimentWay } from './experimentStartDraft';
 
 export type ExperimentStartWindowInput = Readonly<{
     subject: ExperimentStartSubject;
@@ -24,8 +24,8 @@ export type ExperimentStartWindowInput = Readonly<{
     strictComparators?: boolean;
     /** Where it runs, as a field of the place owner; an experiment of a page that already has its place names none. */
     place?: React.ReactNode;
-    /** Which agent does each part, offered under Options. */
-    agents?: React.ReactNode;
+    /** Which agent does each part of this way, offered under Options. */
+    agents?: (way: ExperimentWay) => React.ReactNode;
     canSchedule?: boolean;
     /** What the button says where these choices are kept for later instead of started. */
     submitTitle?: string;
@@ -88,7 +88,7 @@ export function ExperimentStartWindow(props: ExperimentStartWindowInput & Custom
     useModalCardChrome(setChrome, chrome);
     return (
         <View style={[styles.root, { paddingHorizontal: gutter }]}>
-            <ExperimentStartForm subject={subject} draft={draft} place={props.place} agents={agent ? undefined : props.agents} canSchedule={props.canSchedule} initialOptionsOpen={props.initialOptionsOpen} directionUnchosen={!directionChosen} strictComparators={props.strictComparators} onChange={(patch) => {
+            <ExperimentStartForm subject={subject} draft={draft} place={props.place} agents={agent ? undefined : props.agents?.(draft.way)} canSchedule={props.canSchedule} initialOptionsOpen={props.initialOptionsOpen} directionUnchosen={!directionChosen} strictComparators={props.strictComparators} onChange={(patch) => {
                 if (patch.comparator !== undefined) setDirectionChosen(true);
                 setDraft((current) => ({ ...current, ...patch }));
             }} />

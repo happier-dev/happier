@@ -23,6 +23,8 @@ export function WorkflowRunNeedsYouDock(
     count: number;
     steps: readonly string[];
     wait: WorkflowWaitPresentation | null;
+    /** The question as the page asks it, where that isn't the wait's own text. */
+    question?: string;
     /** Until when the first of them waits, when it has a date. */
     until?: string;
     onReview: (event?: unknown) => void;
@@ -67,8 +69,8 @@ export function WorkflowRunNeedsYouDock(
             <Text style={styles.title} numberOfLines={1}>
               {t('workflows.a11y.needsYou', { count: props.count })}
             </Text>
-            <Text style={styles.steps} numberOfLines={props.wait ? 2 : 1}>
-              {props.wait?.title ?? props.steps.join(' · ')}
+            <Text style={styles.steps} numberOfLines={props.question || props.wait ? 2 : 1}>
+              {props.question ?? props.wait?.title ?? props.steps.join(' · ')}
             </Text>
             {props.until || props.wait?.waitKind ? (
               <Text style={styles.steps} numberOfLines={1}>{[props.until, props.wait?.waitKind].filter(Boolean).join(' · ')}</Text>

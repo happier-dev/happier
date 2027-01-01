@@ -151,6 +151,15 @@ describe('the conditions of a Goal', () => {
         ] })).toEqual([...missing, t('goalControl.conditions.covered', { passed: 33, total: 34 })]);
     });
 
+    it('says that the first check has yet to read a chosen number, and that a check found none', () => {
+        const from = { kind: 'reading' as const, binding: { action: { pluginId: 'happier.views', localId: 'read' }, inputs: {}, measure: 'orders', subject: 'spring sale', unit: 'orders', granularity: 'day' as const, rangeInput: 'range' } };
+        const chosen: WorkflowGoalConditionV1 = { ...orders, proof: 'self', source: from };
+        const detail = (saved: Partial<SessionWorkStateItem>) => buildSessionGoalConditionViews({ ...goal, conditions: [chosen], ...saved }, () => {}).items[0]!.state.detail;
+        expect(detail({})).toBe(t('goalControl.conditions.notReadYet'));
+        expect(detail({ conditionAnswers: [{ conditionId: 'orders', revision: 'r2', invocation, verdict: 'not_known', reason: 'Host words', evidenceReason: 'reading_missing',
+            condition: { kind: 'measure', name: orders.name, unit: 'orders', comparator: 'gte', target: '120' } }] })).toBe(t('goalControl.conditions.noMeasurement'));
+    });
+
     it('shows what a person said, who and when, and a no leaves the condition open', () => {
         const mine: WorkflowGoalConditionV1 = { ...words, proof: 'person' };
         const said = (answer: 'yes' | 'no') => ({

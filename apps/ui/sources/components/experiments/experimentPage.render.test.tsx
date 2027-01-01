@@ -107,6 +107,20 @@ describe('the page of one experiment', () => {
         expect((await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="fell" open={FELL} /></AppPaneProvider>)).findByTestId('experiment-keep-anyway')).not.toBeNull();
     });
 
+    it('says on the ladder by which number a try is still short of the aim', async () => {
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const fell = EXPERIMENT_SCENES.fell!;
+        const tie = fell.tries.find((item) => item.id === 'try-4')!;
+        const line = async (item: typeof tie) => (await renderScreen(<ExperimentLadder view={{ ...fell, tries: fell.tries.map((entry) => entry.id === item.id ? item : entry) }} onOpen={() => {}} />))
+            .findByTestId('experiment-rung-try-4')!.props.accessibilityLabel as string;
+        const reason = 'It isn\u2019t under 1 second yet';
+        expect(await line({ ...tie, reason })).toContain(fell.measure.format(tie.value!));
+        expect(await line({ ...tie, reason })).toContain(reason);
+        // Without a difference there is no number to say.
+        expect(await line({ ...tie, reason: undefined })).not.toContain(fell.measure.format(tie.value!));
+    });
+
     it('says of an opened try whether it was judged, was seen by too few or has no answer', async () => {
         const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const { ExperimentTryDetails } = await import('./ExperimentTryDetails');

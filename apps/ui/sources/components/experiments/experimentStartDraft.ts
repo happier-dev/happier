@@ -33,6 +33,8 @@ export type ExperimentStartSubject = Readonly<{
     versions: readonly ExperimentVersion[];
     /** The one that is checked out, among versions that are only offered: it is what the others are compared with, and the person picks those. */
     today?: string;
+    /** The only folder whose versions can be compared, while another one is named. */
+    comparesIn?: string;
     /** The site whose visitors can decide, and why they can’t now. */
     visitors?: Readonly<{ place?: string; away?: ExperimentVisitorsAway; unit?: string }>;
 }>;

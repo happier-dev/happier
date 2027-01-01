@@ -84,7 +84,8 @@ function Miss(props: Readonly<{ item: ExperimentTry; view: ExperimentView; first
     const broken = isExperimentTryBroken(item);
     const color = broken ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
     const reason = describeExperimentReason(item, view);
-    const line = item.value === null || item.outcome === 'tie' || item.outcome === 'left_out' || item.outcome === 'unresolved' && item.verdict !== undefined || readExperimentNotHeld(item) !== null ? reason : `${view.measure.format(item.value)}. ${reason}`;
+    // A tie says "no difference"; one that is still short of the aim says by which number.
+    const line = item.value === null || item.outcome === 'tie' && (item.reason === undefined || item.verdict !== undefined) || item.outcome === 'left_out' || item.outcome === 'unresolved' && item.verdict !== undefined || readExperimentNotHeld(item) !== null ? reason : `${view.measure.format(item.value)}. ${reason}`;
     return (
         <HappierPressable testID={`experiment-rung-${item.id}`} accessibilityRole="button" accessibilityLabel={`${item.name}, ${line}`} onPress={props.onPress} style={[styles.row, styles.miss]}>
             <Rail first={props.first} last={false} />

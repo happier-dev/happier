@@ -13,6 +13,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 
+import { t } from '@/text';
+
 import { WorkflowExperimentStart } from './WorkflowExperimentStart';
 
 const push = vi.hoisted(() => vi.fn());
@@ -20,11 +22,13 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 
 type Props = React.ComponentProps<typeof WorkflowExperimentStart>;
 
-async function open(input: Partial<Props>) {
+function windowOf(input: Partial<Props>) {
     const props = { inputs: [], values: {}, rawTextValues: {}, onChangeValues: vi.fn(), onChangeRawTextValues: vi.fn(), serverId: 'home', onRun: vi.fn(), ...input };
-    return renderScreen(<CustomModal visible onClose={vi.fn()} config={{ id: 'experiment', type: 'custom', component: WorkflowExperimentStart as never, props,
-        chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' } } }} />);
+    return <CustomModal visible onClose={vi.fn()} config={{ id: 'experiment', type: 'custom', component: WorkflowExperimentStart as never, props,
+        chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' } } }} />;
 }
+
+const open = (input: Partial<Props>) => renderScreen(windowOf(input));
 
 describe('starting an experiment from a place that measured something', () => {
     it('starts the Run with what the place knew and what the person added', async () => {
@@ -58,6 +62,30 @@ describe('starting an experiment from a place that measured something', () => {
         // An agent or a report already chose these: all of them stand there, chosen.
         const named = versions.map(({ id, name }) => ({ revision: id, name }));
         expect(await read({ startPlacement: place('/shop'), values: { mode: 'compare', versions: named } })).toEqual({ ways: ['keep_trying', 'compare', 'try_one_change'], picker: false, shown: 3 });
+    });
+
+    it('keeps the chosen comparison while another folder is named, and says why it can\u2019t be done there', async () => {
+        const versions = ['a', 'b'].map((letter) => ({ id: letter.repeat(40), name: `Version ${letter}` }));
+        const offeredVersions = { machineId: 'studio', directory: '/work/shop', today: versions[0]!.id, versions };
+        const place = (directory: string) => ({ target: { machineId: 'studio', directory }, machineName: 'Studio', machines: [] }) as unknown as Props['startPlacement'];
+        const screen = await open({ offeredVersions, startPlacement: place('/work/shop') });
+        await screen.pressByTestIdAsync('experiment-start-options');
+        const way = () => screen.root.findAll((node) => node.props.testID === 'experiment-start-way' && typeof node.props.onSelect === 'function')[0]!;
+        await act(async () => way().props.onSelect('compare'));
+        const why = t('experiments.compareElsewhere', { folder: 'shop' });
+        expect(screen.getTextContent()).not.toContain(why);
+        await screen.update(windowOf({ offeredVersions, startPlacement: place('/work/tea') }));
+        expect(way().props.selectedId).toBe('compare');
+        // Said once, where the versions would stand; under the way itself only while it isn't chosen.
+        expect(screen.getTextContent().split(why)).toHaveLength(2);
+        await screen.update(windowOf({ offeredVersions, startPlacement: place('/work/shop') }));
+        expect(screen.findByTestId(`experiment-start-version:${versions[0]!.id}`)).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain(why);
+        await screen.update(windowOf({ offeredVersions, startPlacement: place('/work/tea') }));
+        await act(async () => way().props.onSelect('keep_trying'));
+        expect(screen.getTextContent().split(why)).toHaveLength(2);
+        expect(way().props.items.map(({ id }: { id: string }) => id)).not.toContain('compare');
+        await screen.unmount();
     });
 
     it('ends by the time that was chosen, and does not start once that has passed', async () => {
