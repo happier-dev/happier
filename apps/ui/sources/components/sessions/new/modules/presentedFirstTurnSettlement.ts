@@ -35,8 +35,9 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
     const resolveFailureMessage = (result: SessionSpawnNewResultV1 | SessionSpawnNewActionResultV1 | null,
         operation: ReturnType<typeof params.readCanonicalOperation>): string | null => {
         if (result?.type === 'error') {
+            // The row says why in words; the draft it opens shows the technical text.
             return resolveSessionSpawnNewResultFailureMessage(
-                result, undefined, undefined, params.sharedConnection, params.startupAgentId, params.configuredAgentTitle,
+                result, undefined, 'details', params.sharedConnection, params.startupAgentId, params.configuredAgentTitle,
             );
         }
         if (lastResult?.ok) return null;

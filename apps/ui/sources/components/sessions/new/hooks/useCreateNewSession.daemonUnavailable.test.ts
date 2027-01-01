@@ -3540,7 +3540,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         expect(firstMessage()).toMatchObject({ localId: firstTurnLocalId, text: prompt,
           pendingLaunch: { state: 'failed', message: signedOut
             ? expect.stringContaining((await import('@/text')).t('session.agentAuthRequired.message', { agent: title }))
-            : resolveSessionSpawnNewResultFailureMessage(refusal), draftId } });
+            : resolveSessionSpawnNewResultFailureMessage(refusal, undefined, 'details'), draftId } });
         expect(storage.getState().markSessionOptimisticThinking).not.toHaveBeenCalled();
         const message = firstMessage()!;
         const { getPendingMessageVisualState, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn }

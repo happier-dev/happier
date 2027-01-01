@@ -34,6 +34,17 @@ describe('createPresentedFirstTurnSettlement', () => {
         expect(visual).toMatchObject({ kind: 'launch_failed', deliveryBlockedPresentation: { isUnknown: false } });
     });
 
+    it('keeps the technical text of a crashed start off the row, so its way on stays in view', () => {
+        const { settlement, write } = harness(null);
+        settlement.observe({ ok: true, result: { type: 'error', code: 'spawn_failed', retryable: true,
+            launchError: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK',
+                message: 'Child process exited before session webhook (pid=42, code=137)', childExit: { code: 137, signal: null } } } });
+        settlement.settle({ final: true, acceptedLocalId: null });
+        const pendingLaunch = write.mock.calls[0]?.[1];
+        expect(pendingLaunch).toMatchObject({ state: 'failed', draftId: 'draft-1', failure: { retryable: true } });
+        expect(pendingLaunch.message).not.toMatch(/pid=42|CHILD_EXITED_BEFORE_WEBHOOK|\n/);
+    });
+
     it('settles a launch the caller abandoned to its canonical operation from that operation (review P1 path a)', () => {
         const { settlement, write } = harness(canonical('failed', { errorCode: 'spawn_failed', error: 'spawn_failed' }));
         // The launcher adopted the canonical settlement and returned without any result.
