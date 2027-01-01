@@ -3720,6 +3720,15 @@ describe('usage query captured Resource adapter', () => {
       await expect.poll(() => withBaseline.getSnapshot().pending).toBe('idle');
       expect.soft(reads() - beforeBaseline, 'Pre-range baseline changes refresh current and comparison reads').toBe(2);
       expect.soft(decodeUsageQueryResource(withBaseline.getSnapshot().value!).results[0]?.accounting?.totals.tokens.total).toBe(7);
+
+      const beforeCurrent = reads();
+      revision = 8;
+      push({ sessionId: 'affected', observedFromMs: 800 });
+      await settled();
+      expect.soft(reads() - beforeCurrent, 'A change inside a fixed current period reads only that period').toBe(1);
+      const current = decodeUsageQueryResource(withBaseline.getSnapshot().value!).results[0]!;
+      expect.soft(current.accounting?.totals.tokens.total).toBe(8);
+      expect.soft(current.comparison?.accounting?.totals.tokens.total).toBe(7);
     } finally { held?.resolve(); releases.forEach(release => release()); }
   });
 

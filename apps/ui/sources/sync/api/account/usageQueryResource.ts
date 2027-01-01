@@ -4609,8 +4609,12 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     const projectScopeKeys = usageProjectScopeKeys(lifetime.scope.serverId, changed.flatMap(input => input.query.projects));
                     for (const { key, query, readAt } of changed) {
                         for (const read of resolveUsagePageAccountingReads([query], readAt)) {
-                            changedRequests.add(getUsageAnalyticsQueryRequestKey(usageQueryToAnalyticsRequest({ ...read.query, period: read.period },
-                                undefined, projectScopeKeys)));
+                            const resolved = { ...read.query, period: read.period };
+                            // Rolling windows retire their former coordinates when the clock advances.
+                            // A fixed comparison keeps its answer if the changed facts cannot reach it.
+                            if (query.period.relative !== undefined || usageAccountingChangeAffectsQueries([resolved], change)) {
+                                changedRequests.add(getUsageAnalyticsQueryRequestKey(usageQueryToAnalyticsRequest(resolved, undefined, projectScopeKeys)));
+                            }
                         }
                         // Relative windows advance only for affected queries;
                         // unrelated close/reopen/rebatch keeps its admitted clock.
