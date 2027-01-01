@@ -5494,6 +5494,10 @@
 | `./webhooks` | `DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1` | value | any |
 | `./webhooks` | `GITHUB_APP_WEBHOOK_CONTRIBUTION_V1` | value | any |
 | `./webhooks` | `HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1` | value | any |
+| `./webhooks` | `HostedRepositoryWebhookSetupV1` | type | any |
+| `./webhooks` | `HostedRepositoryWebhookSetupV1Schema` | value | any |
+| `./webhooks` | `HostedRepositoryWebhookTargetV1Schema` | value | any |
+| `./webhooks` | `HostedWebhookSecretV1Schema` | value | any |
 | `./webhooks` | `PluginWebhookActionInput` | type | any |
 | `./webhooks` | `PluginWebhookActionInputSchema` | value | any |
 | `./webhooks` | `PluginWebhookActionResult` | type | any |
@@ -5524,6 +5528,7 @@
 | `./webhooks` | `SLACK_APP_WEBHOOK_CONTRIBUTION_V1` | value | any |
 | `./webhooks` | `SLACK_HOME_APP_INSTALLATION_V1` | value | any |
 | `./webhooks` | `computePluginWebhookPairingCodeDigestV1` | value | any |
+| `./webhooks` | `createHostedRepositoryWebhookSealContextV1` | value | any |
 | `./webhooks` | `decodePluginWebhookActionRawBody` | value | any |
 | `./webhooks` | `definePluginWebhookTestFixture` | value | any |
 | `./webhooks` | `discordProviderInstallationIdV1` | value | any |

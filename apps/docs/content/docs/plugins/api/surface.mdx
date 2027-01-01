@@ -3,8 +3,8 @@ title: Public API surface
 description: Every symbol the Plugin SDK exports and the entrypoint it comes from — generated from the SDK's own api-surface projection.
 ---
 
-The SDK exports **5,520 symbols** across **71 entrypoints**:
-2,157 values and 3,363 types. This page is the index — it answers
+The SDK exports **5,525 symbols** across **71 entrypoints**:
+2,161 values and 3,364 types. This page is the index — it answers
 "does this exist, and where do I import it from", which is the question a type
 definition file cannot answer until you already know the answer.
 
@@ -102,7 +102,7 @@ catch.
 | `@happier-dev/plugin-sdk/voice` | author | any | 27 | 36 |
 | `@happier-dev/plugin-sdk/voice/client` | author | client | 29 | 45 |
 | `@happier-dev/plugin-sdk/voice/speech` | author | any | 0 | 11 |
-| `@happier-dev/plugin-sdk/webhooks` | author | any | 24 | 12 |
+| `@happier-dev/plugin-sdk/webhooks` | author | any | 28 | 13 |
 
 ## Every export, by entrypoint
 
@@ -784,13 +784,13 @@ Anywhere. Source: `src/voice/speech/index.ts`.
 
 </Accordion>
 
-<Accordion title="@happier-dev/plugin-sdk/webhooks — 36 exports">
+<Accordion title="@happier-dev/plugin-sdk/webhooks — 41 exports">
 
 Anywhere. Source: `src/webhooks/index.ts`.
 
-**Values** — `computePluginWebhookPairingCodeDigestV1`, `decodePluginWebhookActionRawBody`, `definePluginWebhookTestFixture`, `DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1`, `discordProviderInstallationIdV1`, `GITHUB_APP_WEBHOOK_CONTRIBUTION_V1`, `HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1`, `PluginWebhookActionInputSchema`, `PluginWebhookActionResultSchema`, `PluginWebhookConversationOriginV1Schema`, `PluginWebhookDiscordBrokerInstallationV1Schema`, `PluginWebhookDiscordInstallationScopeV1Schema`, `PluginWebhookDiscordInstallationTargetV1Schema`, `PluginWebhookEndpointBindingV1ProtocolSchema`, `PluginWebhookEndpointBindingV1Schema`, `PluginWebhookEndpointDiscordRequestInputV1Schema`, `PluginWebhookEndpointIdV1JsonSchema`, `PluginWebhookEndpointIdV1Schema`, `PluginWebhookEndpointSetupV1ProtocolSchema`, `PluginWebhookEndpointSetupV1Schema`, `PluginWebhookInstallationAuthorizationRefV1ProtocolSchema`, `PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema`, `SLACK_APP_WEBHOOK_CONTRIBUTION_V1`, `SLACK_HOME_APP_INSTALLATION_V1`
+**Values** — `computePluginWebhookPairingCodeDigestV1`, `createHostedRepositoryWebhookSealContextV1`, `decodePluginWebhookActionRawBody`, `definePluginWebhookTestFixture`, `DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1`, `discordProviderInstallationIdV1`, `GITHUB_APP_WEBHOOK_CONTRIBUTION_V1`, `HOME_CHANNEL_APP_BROKER_OAUTH_MODE_V1`, `HostedRepositoryWebhookSetupV1Schema`, `HostedRepositoryWebhookTargetV1Schema`, `HostedWebhookSecretV1Schema`, `PluginWebhookActionInputSchema`, `PluginWebhookActionResultSchema`, `PluginWebhookConversationOriginV1Schema`, `PluginWebhookDiscordBrokerInstallationV1Schema`, `PluginWebhookDiscordInstallationScopeV1Schema`, `PluginWebhookDiscordInstallationTargetV1Schema`, `PluginWebhookEndpointBindingV1ProtocolSchema`, `PluginWebhookEndpointBindingV1Schema`, `PluginWebhookEndpointDiscordRequestInputV1Schema`, `PluginWebhookEndpointIdV1JsonSchema`, `PluginWebhookEndpointIdV1Schema`, `PluginWebhookEndpointSetupV1ProtocolSchema`, `PluginWebhookEndpointSetupV1Schema`, `PluginWebhookInstallationAuthorizationRefV1ProtocolSchema`, `PluginWebhookTelegramStatusNoticeSecretV1ProtocolSchema`, `SLACK_APP_WEBHOOK_CONTRIBUTION_V1`, `SLACK_HOME_APP_INSTALLATION_V1`
 
-**Types** — `PluginWebhookActionInput`, `PluginWebhookActionResult`, `PluginWebhookContribution`, `PluginWebhookDiscordInstallationScopeV1`, `PluginWebhookDiscordRequestV1`, `PluginWebhookEndpointBindingV1`, `PluginWebhookEndpointDiscordRequestInputV1`, `PluginWebhookEndpointDiscordRequestResultV1`, `PluginWebhookEndpointIdV1`, `PluginWebhookEndpointSetupV1`, `PluginWebhookTestFixture`, `PluginWebhookVerifier`
+**Types** — `HostedRepositoryWebhookSetupV1`, `PluginWebhookActionInput`, `PluginWebhookActionResult`, `PluginWebhookContribution`, `PluginWebhookDiscordInstallationScopeV1`, `PluginWebhookDiscordRequestV1`, `PluginWebhookEndpointBindingV1`, `PluginWebhookEndpointDiscordRequestInputV1`, `PluginWebhookEndpointDiscordRequestResultV1`, `PluginWebhookEndpointIdV1`, `PluginWebhookEndpointSetupV1`, `PluginWebhookTestFixture`, `PluginWebhookVerifier`
 
 </Accordion>
 
