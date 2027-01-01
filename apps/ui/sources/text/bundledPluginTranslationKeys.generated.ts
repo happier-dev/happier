@@ -12120,6 +12120,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.column.task'
     | 'plugins.triage.tasks.complete'
     | 'plugins.triage.tasks.completed'
+    | 'plugins.triage.tasks.copyJob'
+    | 'plugins.triage.tasks.copyJob.homeAccess'
     | 'plugins.triage.tasks.create'
     | 'plugins.triage.tasks.createAndAsk'
     | 'plugins.triage.tasks.createAndStart'
@@ -24994,6 +24996,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.column.task",
   "plugins.triage.tasks.complete",
   "plugins.triage.tasks.completed",
+  "plugins.triage.tasks.copyJob",
+  "plugins.triage.tasks.copyJob.homeAccess",
   "plugins.triage.tasks.create",
   "plugins.triage.tasks.createAndAsk",
   "plugins.triage.tasks.createAndStart",

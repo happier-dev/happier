@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "Task",
   "plugins.triage.tasks.complete": "Mark as done",
   "plugins.triage.tasks.completed": "Done",
+  "plugins.triage.tasks.copyJob": "Copy job to tracker",
+  "plugins.triage.tasks.copyJob.homeAccess": "This Home can read the private material copied there.",
   "plugins.triage.tasks.create": "Create task",
   "plugins.triage.tasks.createAndAsk": "Create and ask",
   "plugins.triage.tasks.createAndStart": "Create and start",

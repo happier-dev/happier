@@ -12122,6 +12122,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.column.task": "タスク",
   "plugins.triage.tasks.complete": "完了にする",
   "plugins.triage.tasks.completed": "完了",
+  "plugins.triage.tasks.copyJob": "ジョブを課題トラッカーにコピー",
+  "plugins.triage.tasks.copyJob.homeAccess": "このホームは、コピーされた非公開の内容を読み取れます。",
   "plugins.triage.tasks.create": "タスクを作成",
   "plugins.triage.tasks.createAndAsk": "作成して依頼",
   "plugins.triage.tasks.createAndStart": "作成して開始",

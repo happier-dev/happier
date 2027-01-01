@@ -80,5 +80,6 @@ export type AccountApiTokensActionResultById = {
     };
     readonly "account.apiTokens.revokeAll": {
         revokedCount: number;
+        revokedTokenIds?: string[] | undefined;
     };
 };
