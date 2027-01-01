@@ -285,6 +285,8 @@ export function CheckRunOwnFields(props: Readonly<{
     choice: ReturnType<typeof useCheckRunOwn>;
     machineId: string | null;
     computer: string;
+    /** Another computer can be chosen for it. */
+    change?: React.ReactNode;
     lifetime: ServerAccountScopeLifetime | null;
     pending: boolean;
     /** Beside the message the column is too narrow for a label and its field on one line. */
@@ -337,7 +339,7 @@ export function CheckRunOwnFields(props: Readonly<{
         {prompts.status === 'failed' ? <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID="view-check.own.prompts" kind="error" size="line" title={t('viewChecks.promptsFailed')} action={{ label: t('common.retry'), onPress: prompts.retry }} /></HappierBodyEdgeContext.Provider> : null}
         {(script?.name || choice.prompt) && !gone ? <Text testID="view-check.own.handed" variant="meta" style={styles.quiet}>{script ? t('viewChecks.scriptGets', { names: Object.keys(choice.handedOver).join(', '), variable: 'HAPPIER_SCRIPT_INPUT' }) : t('viewChecks.promptGets')}</Text> : null}
         {script?.name && !gone ? <CheckScriptAsks lifetime={lifetime} /> : null}
-        <CheckStartsWhenOn testID="view-check.own.computer" computer={computer} />
+        <CheckStartsWhenOn testID="view-check.own.computer" computer={computer} change={props.change} />
     </View>;
 }
 

@@ -32,7 +32,7 @@ import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/work
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDatabaseStatementCheckSource } from '@happier-dev/plugins-database-workbench/statement-check';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -109,7 +109,8 @@ const ARTIFACT = 'daily-orders';
 const MACHINE = 'orders-computer';
 
 /** An Account with one saved View of daily orders and the computer that reads it. */
-async function restoreOrders(values: readonly number[], counted?: number, features?: ReturnType<typeof createRootLayoutFeaturesResponse>, moreChannels: readonly Readonly<{ value: string; label: string }>[] = []) {
+async function restoreOrders(values: readonly number[], counted?: number, features?: ReturnType<typeof createRootLayoutFeaturesResponse>, moreChannels: readonly Readonly<{ value: string; label: string }>[] = [],
+    moreMachines: readonly ReturnType<typeof createMachineFixture>[] = []) {
     const today = Math.floor(Date.now() / DAY) * DAY;
     const periods = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value,
         ...(counted === undefined ? {} : { sampleCount: counted }) }));
@@ -171,7 +172,7 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
     await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
         execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }, ...moreChannels] }) });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
-        installationId: boundary.machine.installationId, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey })]);
+        installationId: boundary.machine.installationId, installationMlDsa65PublicKey: boundary.machine.installationMlDsa65PublicKey }), ...moreMachines]);
     return { invoked, answers,
         saveChart: (id: string, title: string, query: Extract<Parameters<typeof encodeAnalyticsViewArtifact>[0]['source'], { kind: 'product-analytics' }>['query'],
             collectorMachineId?: string) =>
@@ -411,6 +412,7 @@ it('hands the crossing to the fields of a saved Automation, and shows nothing fo
 
 it('says what a further place of a Home check lacks when no computer can send there', async () => {
     await restoreOrders([60, 41]);
+    await account.publishMachines(captureActiveServerAccountScopeLifetime()!.scope.serverId, []);
     const { useCheckEdit } = await import('./useCheckEdit');
     const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
     const edit = await renderHook(() => useCheckEdit({ artifactId: ARTIFACT, name: 'Orders', record: null, homeLook: null, canApprove: true, periods: null,
@@ -548,15 +550,16 @@ it('keeps the Home as the reader when the Channels picker returns a Telegram rec
 });
 
 /** The window with numbers a Home can read, over an Account whose Channels pick `destination` for Telegram. */
-async function openHomeWindow(secrets: readonly Readonly<{ name: string; ref: string }>[], record: WindowCheckRecord | null = null) {
-    await restoreOrders([60, 62, 61, 64, 63, 47, 62], undefined, undefined, [{ value: HOME_CHANNEL, label: 'Telegram' }]);
+async function openHomeWindow(secrets: readonly Readonly<{ name: string; ref: string }>[], record: WindowCheckRecord | null = null,
+    { reader = MACHINE, moreMachines }: Readonly<{ reader?: string | null; moreMachines?: readonly ReturnType<typeof createMachineFixture>[] }> = {}) {
+    const orders = await restoreOrders([60, 62, 61, 64, 63, 47, 62], undefined, undefined, [{ value: HOME_CHANNEL, label: 'Telegram' }], moreMachines);
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     account.home.answer(lifetime.scope.serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: SharedSavedSecretListOutputV1Schema.parse({
         resources: secrets.map(secret => ({ ...secret, source: 'shared_resource', relationship: 'owner', kind: 'token', revision: 3, materialStatus: 'ready', encryptionMode: 'plain',
             capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
             hostedWorkerConsents: [{ service: 'always_on', purpose: 'telegram_automation_result' }] })) }) });
     const today = Math.floor(Date.now() / DAY) * DAY;
-    const read: React.ComponentProps<typeof CheckForm>['read'] = { kind: 'ready', homeCanLook: true, machineId: MACHINE,
+    const read: React.ComponentProps<typeof CheckForm>['read'] = { kind: 'ready', homeCanLook: true, machineId: reader,
         source: { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' },
         preview: { previewRange: { from: today - 2 * DAY, to: today }, series: { periods: [{ period: { from: today - 2 * DAY, to: today - DAY }, value: 60 }, { period: { from: today - DAY, to: today }, value: 41 }],
             provenance: { queryRef: { rowId: 'orders' }, completeness: { complete: true } } } } };
@@ -565,7 +568,7 @@ async function openHomeWindow(secrets: readonly Readonly<{ name: string; ref: st
         artifactId={ARTIFACT} name="Orders" record={record} lifetime={lifetime} read={read} homeLook={null} retry={() => {}} sealed={false} canApprove />;
     await act(async () => { Modal.show({ component: Window, ...VIEW_CHECK_SHEET }); });
     await app.until(() => app.find(`view-check.to:${HOME_CHANNEL}`));
-    return { ...app, status: () => app.find('view-check.status')?.textContent ?? null, canSave: () => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true' && !(app.find('view-check.submit') as HTMLButtonElement).disabled,
+    return { ...app, orders, lifetime, status: () => app.find('view-check.status')?.textContent ?? null, canSave: () => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true' && !(app.find('view-check.submit') as HTMLButtonElement).disabled,
         chooseTelegram: async () => {
             // The Channels plugin's own list of chats stands beyond this window; what it returns is what counts here.
             const show = vi.spyOn(Modal, 'show').mockReturnValue('chats');
@@ -618,6 +621,96 @@ it('offers the computer where no token is saved for the Home', async () => {
     await app.press('view-check.secret.instead');
     await app.until(() => app.find('view-check.computer-sends') && app.canSave());
     expect(app.find('view-check.secret.token')).toBeNull();
+});
+
+// jsdom has no scrolling; the open picker's list adjusts its own.
+HTMLElement.prototype.scrollBy = () => {};
+const STUDIO = 'studio-computer';
+const studio = () => createMachineFixture({ id: STUDIO, activeAt: Date.now(), accessClass: 'full', metadata: createMachineMetadataFixture({ host: 'studio.local', displayName: 'Studio' }) });
+
+it('lets a computer work for a check that only the Home can look at, and keeps the one that was chosen', async () => {
+    const hosted = await import('@/sync/domains/workflows/hostedDataViewAutomation');
+    // The approval stands in an installed App's own window.
+    const approved = vi.spyOn(hosted, 'saveHostedDataViewAutomation').mockResolvedValue(true);
+    try {
+        const app = await openHomeWindow([], null, { reader: null, moreMachines: [studio()] });
+        await restoreOrdersAgent(app.lifetime);
+        await restoreOrdersAgent(app.lifetime, STUDIO);
+        await app.type('view-check.limit-field', '50');
+        await app.until(() => app.find('view-check.then:look'));
+        for (const then of ['tell', 'look', 'improve', 'run_own']) expect(app.find(`view-check.then:${then}`)).not.toBeNull();
+        await app.press('view-check.then:look');
+        await app.until(() => app.find('view-check-look'));
+        // jsdom has no layout, and a picker opens only beside an anchor it can measure.
+        const measured = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 200, 160, 40));
+        try {
+            await app.press('view-check.change-computer');
+            await app.press(`view-check-computer-machine-option:${STUDIO}`);
+        } finally { measured.mockRestore(); }
+        await app.until(() => app.find('view-check.look.computer')?.textContent === 'Starts when Studio is on');
+        // It only works for the check: the Home goes on looking, and nothing offers that computer instead.
+        expect(app.find('view-check.when')?.textContent).toContain('your\u00a0Home\u00a0looks');
+        await app.until(() => app.canSave());
+        await app.press('view-check.submit');
+        await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+        expect(approved).toHaveBeenCalledTimes(1);
+
+        const [id] = [...automations.rows.keys()];
+        app.orders.answerSet(id!);
+        const list = () => listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: app.lifetime });
+        const [set] = await list();
+        const trigger = set?.triggers[0];
+        if (trigger?.kind !== 'pluginEvent' || !trigger.homeViewCheck) throw new Error('Expected the Workflow that looks into the check');
+        expect(set?.project?.machineId).toBe(STUDIO);
+
+        const check = { automationId: trigger.homeViewCheck.automationId, triggerId: trigger.homeViewCheck.triggerId };
+        const { useHomeCheckLook } = await import('./homeCheckLook');
+        const { useCheckEdit } = await import('./useCheckEdit');
+        const read = await renderHook(() => useHomeCheckLook(check, app.lifetime));
+        await vi.waitFor(async () => { await act(async () => {}); expect(read.getCurrent()).toMatchObject({ kind: 'ready', look: { machineId: STUDIO } }); });
+        const opened = read.getCurrent();
+        const homeLook = opened.kind === 'ready' ? opened.look : null;
+        await read.unmount();
+        const record = { kind: 'window', looker: 'home', triggerId: check.triggerId,
+            set: { automationId: check.automationId, revision: 1, enabled: true, triggers: [{ id: check.triggerId, enabled: true }] },
+            value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } as unknown as WindowCheckRecord;
+        const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+        const edit = await renderHook(() => useCheckEdit({ artifactId: ARTIFACT, name: 'Orders', record, homeLook, lifetime: app.lifetime, canApprove: true, periods: null,
+            read: { homeCanLook: true, machineId: null, source } }));
+        try {
+            expect(edit.getCurrent()).toMatchObject({ home: true, then: 'look', machineId: null, workMachineId: STUDIO, changed: false });
+            await act(async () => { edit.getCurrent().onWorkComputerChange(MACHINE); });
+            // Another computer changes nothing about what the Home does, so there is nothing to approve.
+            expect(edit.getCurrent()).toMatchObject({ home: true, machineId: null, workMachineId: MACHINE, changed: true, asks: null });
+            await act(async () => { await expect(edit.getCurrent().save()).resolves.toBe(true); });
+            expect(edit.getCurrent().changed).toBe(false);
+        } finally { await edit.unmount(); }
+        expect((await list()).map(({ automationId, project }) => [automationId, project?.machineId])).toEqual([[id, MACHINE]]);
+    } finally { approved.mockRestore(); }
+});
+
+it('never lets the computer that works for a check look at a View it can\'t read', async () => {
+    await restoreOrders([60, 41]);
+    const { useCheckEdit } = await import('./useCheckEdit');
+    const source = { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' as const };
+    const edit = await renderHook(() => useCheckEdit({ artifactId: ARTIFACT, name: 'Orders', record: null, homeLook: null, canApprove: true, periods: null,
+        lifetime: captureActiveServerAccountScopeLifetime()!, read: { homeCanLook: true, machineId: null, source } }));
+    try {
+        await vi.waitFor(async () => { await act(async () => {}); expect(edit.getCurrent().workMachineId).toBe(MACHINE); });
+        await act(async () => { edit.getCurrent().onLimitChange(50); edit.getCurrent().setComputerInstead(true); });
+        expect(edit.getCurrent()).toMatchObject({ home: true, machineId: null, byComputer: { ready: false }, built: { ready: true } });
+    } finally { await edit.unmount(); }
+});
+
+it('only tells of a crossing of a View the Home keeps while the person has no computer', async () => {
+    const app = await openHomeWindow([], null, { reader: null });
+    await account.publishMachines(app.lifetime.scope.serverId, []);
+    await app.type('view-check.limit-field', '50');
+    await app.until(() => !app.find('view-check.then:look'));
+    expect(app.find('view-check.message')).not.toBeNull();
+    expect(app.find('view-check.change-computer')).toBeNull();
+    expect(app.status()).toBeNull();
+    expect(app.canSave()).toBe(true);
 });
 
 it('opens a check of the Home with its Telegram chat and secret, both to change, alongside further channels', async () => {
@@ -827,9 +920,9 @@ it.each(['event-pick', 'event-no-match', 'event-none', 'event', 'event-saved', '
     if (scene === 'event-watcher-off') expect(app.text()).toContain('Studio Mac');
 });
 
-async function restoreOrdersAgent(lifetime: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>) {
+async function restoreOrdersAgent(lifetime: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>, machineId = MACHINE) {
     // Claude is ready on that computer, so it is who looks unless the person says otherwise.
-    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(lifetime.scope, 'machine-agents', MACHINE), { status: 'ready', lastCheckedAt: 1,
+    machineAgentInventoryStore.publish(serverAccountScopedResourceKey(lifetime.scope, 'machine-agents', machineId), { status: 'ready', lastCheckedAt: 1,
         items: [MachineAgentInventoryItemSchema.parse({ agentId: 'claude', title: 'Claude', installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
             signIn: { status: 'signedIn', loginSupport: 'login_terminal' }, platform: { supported: true }, install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] })] });
     account.home.answer(lifetime.scope.serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'absent' } });
@@ -850,6 +943,8 @@ it('asks an Agent to look into a crossing, and shows who and what again', async 
     await app.until(() => app.find('view-check-look'));
     expect(app.find('view-check.message')).toBeNull();
     expect(app.find('view-check.look.computer')?.textContent).toContain('Starts when');
+    // The computer that looks at the number also does the work.
+    expect(app.find('view-check.change-computer')).toBeNull();
     // Who looks is the Agent this computer offers; nobody has to choose one first.
     await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
     await app.press('view-check.no-number.switch');

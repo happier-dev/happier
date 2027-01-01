@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { WorkflowResolvedInputsV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
@@ -19,6 +21,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { Icon } from '@/components/ui/icons/Icon';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowAccountLifetimeProvider } from '@/components/workflows/workflowAccountScope';
 import { t } from '@/text';
@@ -147,15 +150,17 @@ function CheckImproveFields(props: CheckImproveStartProps & CustomModalInjectedP
 /** What comes when, the Agent that looks into it, and the computer it needs. */
 export function CheckLooksInto(props: React.ComponentProps<typeof CheckLookAgent> & Readonly<{
     computer: string;
+    /** Another computer can be chosen for it. */
+    change?: React.ReactNode;
     /** An encrypted Account's Home writes a notice without the check's name, so what was found stands with the check. */
     apart: boolean;
 }>) {
     const styles = stylesheet;
-    const { computer, apart, ...agent } = props;
+    const { computer, change, apart, ...agent } = props;
     return <>
         <Text variant="meta" style={styles.quiet}>{t(apart ? 'viewChecks.lookOrderApart' : 'viewChecks.lookOrder')}</Text>
         <CheckAgentCard {...agent} />
-        <CheckStartsWhenOn testID="view-check.look.computer" computer={computer} />
+        <CheckStartsWhenOn testID="view-check.look.computer" computer={computer} change={change} />
     </>;
 }
 
@@ -169,18 +174,31 @@ export function CheckAgentCard(agent: React.ComponentProps<typeof CheckLookAgent
 }
 
 /** An Agent works on a computer, whoever looks at the number. */
-export function CheckStartsWhenOn({ testID, computer }: Readonly<{ testID: string; computer: string }>) {
+export function CheckStartsWhenOn({ testID, computer, change }: Readonly<{ testID: string; computer: string; change?: React.ReactNode }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     return <View style={styles.line}>
         <Icon name="desktop" size={14} color={theme.colors.text.secondary} />
         <Text testID={testID} variant="meta" style={[styles.quiet, styles.words]}>{sayWithComputer(computer, name => t('viewChecks.startsWhenOn', { computer: name }))}</Text>
+        {change}
     </View>;
+}
+
+/** What a check of the Home needs a computer for, another one of the person's can do; one that is off starts it once it is on. */
+export function CheckChangeComputer(props: Readonly<{ computer: string; machineId: string; lifetime: ServerAccountScopeLifetime; onChange: (machineId: string) => void }>) {
+    const target = React.useMemo(() => ({ machineId: props.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 }), [props.machineId]);
+    return <WorkflowProjectTargetControl purpose="trigger" presentation="sentence" part="machine" waitsForOwnComputer accountLifetime={props.lifetime}
+        target={target} machineName={props.computer} machineEditable onChange={({ machineId }) => { if (machineId !== undefined) props.onChange(machineId); }} testIDPrefix="view-check-computer"
+        renderChip={({ field, anchorRef, open, disabled, onPress }) => field === 'folder' ? null : <View ref={anchorRef} collapsable={false} style={stylesheet.change}>
+            <TextLinkButton testID="view-check.change-computer" size="meta" label={t('viewChecks.change')} accessibilityLabel={joinHappierFacts(t('viewChecks.change'), props.computer)}
+                expanded={open} disabled={disabled} onPress={onPress} />
+        </View>} />;
 }
 
 const stylesheet = StyleSheet.create(theme => ({
     room: { minHeight: 200 },
     line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     words: { flexShrink: 1 },
+    change: { alignSelf: 'flex-start' },
     quiet: { color: theme.colors.text.secondary },
 }));

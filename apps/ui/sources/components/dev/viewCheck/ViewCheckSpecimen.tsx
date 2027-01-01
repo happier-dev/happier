@@ -224,7 +224,7 @@ function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: str
     const homeLook = React.useMemo(() => scene.startsWith('home-improve') ? HOME_IMPROVE(name, scene === 'home-improve-visitors') : scene.startsWith('home-look') ? HOME_LOOK(name) : isResponse(scene) && scene.startsWith('home') ? { saved: {} as never, set: HOME_CHECK_SET, machineId: 'specimen', step: null, savedResponse: ownResponse(scene, name) } : scene.startsWith('home-own') ? HOME_OWN : null, [scene, name]);
     const reads = React.useMemo(() => scene.startsWith('own') || scene.startsWith('home-own') ? ownReads(scene.startsWith('own') && scene.endsWith('-gone')) : undefined, [scene]);
     return <CheckForm {...modal} ownReads={reads} artifactId="specimen" name={name} record={record} lifetime={lifetime} onNew={() => {}} retry={() => {}}
-        homeLook={homeLook} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
+        homeLook={homeLook} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true, ...(scene === 'home-kept' ? { machineId: null } : {}) } : SCENES[scene] ?? SCENES.orders!} />;
 }
 
 const RETIRED_HOME_CHECK = { ...HOME_CHECK, rearm: {},

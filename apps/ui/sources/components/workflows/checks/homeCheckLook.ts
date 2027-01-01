@@ -107,6 +107,8 @@ export const readHomeCheckLookEdit = (edit: HomeCheckLookEdit) => {
     const { stored, step, improve, ownWorkflow, savedResponse, homeThreshold, sendTo } = edit;
     if (!step && !improve && !ownWorkflow && !savedResponse && !sendTo?.length) return stored ? 'remove' : null;
     if (!stored) return 'add';
+    // An experiment's computer stands in its own project.
+    if (!improve && stored.machineId !== edit.machineId) return 'change';
     return sameStrictJsonValue({ step: stored.step, improve: stored.improve, ownWorkflow: stored.ownWorkflow, savedResponse: stored.savedResponse,
         homeThreshold: stored.homeThreshold, sendTo: stored.sendTo, source: stored.saved.definition.homeViewCheck?.viewRef },
         { step, improve, ownWorkflow, savedResponse, homeThreshold, sendTo, source: edit.source.viewRef }, { omitUndefinedObjectMembers: true })
@@ -238,14 +240,16 @@ export async function saveHomeCheckLook(check: HomeCheckIdentity, edit: HomeChec
     const { saved, set } = stored;
     if (viewChanged || (!stored.improve && !improve)) {
         await updateWorkflowDefinition({ definitionId: saved.definitionId, expectedRevision: saved.revision, metadata, accountLifetime, definition });
-        if (viewChanged && trigger?.kind === 'pluginEvent' && trigger.sourceSelectorId) {
-            await updateWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: set.revision,
+        const rebound = viewChanged && trigger?.kind === 'pluginEvent' && trigger.sourceSelectorId
+            ? { triggerId: trigger.id, trigger: homeCheckLookResponseTrigger(check, source, trigger.sourceSelectorId) } : undefined;
+        const moved = stored.machineId !== edit.machineId;
+        const replaced = improve !== undefined || stored.improve !== undefined;
+        if (rebound || moved) {
+            await updateWorkflowTrigger({ automationId: set.automationId, ...(rebound ? { triggerId: rebound.triggerId } : {}), expectedRevision: set.revision,
                 patch: {
-                    trigger: homeCheckLookResponseTrigger(check, source, trigger.sourceSelectorId),
-                    ...((improve || stored.improve) ? {
-                        project: fixed?.project ?? { machineId: edit.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
-                        inputs: fixed?.inputs ?? {},
-                    } : {}),
+                    ...(rebound ? { trigger: rebound.trigger } : {}),
+                    ...(moved || replaced ? { project: fixed?.project ?? { machineId: edit.machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } } : {}),
+                    ...(replaced ? { inputs: fixed?.inputs ?? {} } : {}),
                 } },
                 { accountLifetime, previousSet: set });
         }

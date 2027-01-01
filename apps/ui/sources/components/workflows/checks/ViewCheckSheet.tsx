@@ -44,7 +44,7 @@ import type { ExperimentAnswerSource } from '@/components/experiments/experiment
 
 import { CheckCareFields } from './CheckCareFields';
 import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_PLOT_HEIGHT_PX } from './CheckLimitChart';
-import { CheckAgentCard, CheckLooksInto, CheckThenChoice, openCheckImproveStart, type CheckVisitorSubject } from './CheckLookInto';
+import { CheckAgentCard, CheckChangeComputer, CheckLooksInto, CheckThenChoice, openCheckImproveStart, type CheckVisitorSubject } from './CheckLookInto';
 import { CheckOwnReturns, CheckRunOwnFields, useCheckRunOwn, type CheckOwnReads } from './CheckRunOwn';
 import { CheckImproveSetup } from './CheckImproveSetup';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
@@ -238,17 +238,21 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const { source } = read;
     const periods = read.kind === 'ready' ? read.preview.series.periods : null;
     const accountLifetime = props.existing?.accountLifetime;
-    const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled, value, byComputer, built,
+    const { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, workMachineId, enabled, setEnabled, value, byComputer, built,
         asks, locked, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange, ...edit } = useCheckEdit({ artifactId, name, record, lifetime, accountLifetime, read, periods, homeLook, canApprove });
     const machineName = useServerScopedMachineLabel(lifetime?.scope.serverId, machineId) ?? t('viewChecks.thisComputer');
-    const improveMachine = useServerScopedMachineLabel(lifetime?.scope.serverId, edit.selectedImprove?.project.machineId ?? machineId) ?? t('viewChecks.thisComputer');
+    const improveMachine = useServerScopedMachineLabel(lifetime?.scope.serverId, edit.selectedImprove?.project.machineId ?? workMachineId) ?? t('viewChecks.thisComputer');
+    const workName = useServerScopedMachineLabel(lifetime?.scope.serverId, workMachineId) ?? t('viewChecks.thisComputer');
+    // Where a computer looks, it does the rest too.
+    const changeComputer = home && lifetime && workMachineId !== null
+        ? <CheckChangeComputer computer={workName} machineId={workMachineId} lifetime={lifetime} onChange={edit.onWorkComputerChange} /> : null;
     const runsOwn = edit.canLookInto && edit.then === 'run_own';
     const ownChoice = useCheckRunOwn({ own: edit.ownWorkflow, saved: edit.savedResponse, enabled: runsOwn, lifetime, onConfigure: edit.configureOwnWorkflow, onSaved: edit.configureSavedResponse,
         reads: props.ownReads, checkId: record?.set.automationId, name, home, project: record?.set.project ?? null });
     const [asked, setAsked] = React.useState(false);
     const setUpImprove = (answerFrom?: ExperimentAnswerSource) => void act('improve', async () => {
         const saved = await edit.readImproveForEdit();
-        if (lifetime?.isCurrent() && machineId !== null) openCheckImproveStart({ setup: edit.improveSetup, saved, answerFrom, machineId, accountLifetime: lifetime,
+        if (lifetime?.isCurrent() && workMachineId !== null) openCheckImproveStart({ setup: edit.improveSetup, saved, answerFrom, machineId: workMachineId, accountLifetime: lifetime,
             onConfigure: edit.configureImprove, onAsked: () => setAsked(true), visitorSubject: props.visitorSubject });
     }, t('viewChecks.saveFailed'));
     const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
@@ -347,14 +351,14 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                     {edit.canLookInto ? <CheckThenChoice value={edit.then} phone={phone} canRunOwn={edit.canRunOwn} onChange={edit.onThenChange} /> : null}
                     {edit.canLookInto && edit.then === 'improve' ? <CheckImproveSetup saved={edit.selectedImprove} apart={bare} computer={improveMachine} asked={asked} busy={pending === 'improve'}
                         noVisitors={props.visitorSubject ? props.visitorSubject.site.away ?? null : 'no_site'} onSuggest={() => edit.onThenChange('look')} onSetUp={setUpImprove} />
-                    : value.investigation && 'step' in value.investigation && source && 'viewRef' in source && machineId !== null
-                        ? <CheckLooksInto key={home ? 'home' : 'computer'} home={home} apart={bare} source={source} value={value} stepId={value.investigation.step.id} machineId={machineId} computer={machineName} lifetime={lifetime} onChange={edit.onLookStepChange} />
+                    : value.investigation && 'step' in value.investigation && source && 'viewRef' in source && workMachineId !== null
+                        ? <CheckLooksInto key={home ? 'home' : 'computer'} home={home} apart={bare} source={source} value={value} stepId={value.investigation.step.id} machineId={workMachineId} computer={workName} change={changeComputer} lifetime={lifetime} onChange={edit.onLookStepChange} />
                         : <View style={phone ? styles.stack : styles.beside}>
                             {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}
                                 label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')}
                                 curve={!bare && read.kind === 'ready' && example ? <CheckMessageCurve testID="view-check.message.curve" name={name} preview={read.preview} limit={limit} at={example.period.from} /> : null}
                                 after={runsOwn && ownChoice.chosen ? <CheckOwnReturns name={ownChoice.name ?? t('viewChecks.ownThing')} icon={ownChoice.script ? 'terminal' : ownChoice.prompt ? 'chat-circle' : 'tree-structure'} apart={bare} /> : null} />}
-                            <View style={styles.fields}>{runsOwn ? <CheckRunOwnFields choice={ownChoice} beneath={!phone} machineId={machineId} computer={machineName} lifetime={lifetime} pending={pending !== null} /> : <FieldCardRowsContext.Provider value>
+                            <View style={styles.fields}>{runsOwn ? <CheckRunOwnFields choice={ownChoice} beneath={!phone} machineId={workMachineId} computer={workName} change={changeComputer} lifetime={lifetime} pending={pending !== null} /> : <FieldCardRowsContext.Provider value>
                                 {home ? null : <><FieldValueItem testID="view-check.title" fieldTestID="view-check.title.field" title={t('viewChecks.messageTitle')} accessoryLayout="stacked"
                                     value={own.title ?? ''} committedValue={own.title ?? ''} allowEmpty placeholder={texts.title}
                                     onDraftChange={title => setOwn(current => ({ ...current, title: title || null }))}
@@ -363,18 +367,18 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                                     value={own.words ?? ''} committedValue={own.words ?? ''} allowEmpty placeholder={own.kept ? renderCheckMessage(own.kept, '…') : texts.words}
                                     onDraftChange={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))}
                                     onCommit={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))} /></>}
-                                <CheckSendTo testID="view-check.to" selected={sendTo} machineId={machineId} onChange={next => setSendTo([...next])}
+                                <CheckSendTo testID="view-check.to" selected={sendTo} machineId={workMachineId} onChange={next => setSendTo([...next])}
                                     homeTells={home || (!record && read.homeCanLook && !computerInstead)}
                                     options={channelOptions}
                                     failure={sendsFurther && channels.result?.kind === 'failed'
                                         ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
                                 {!record && !home && read.homeCanLook && machineId !== null && further.length > 0 ? <CheckComputerSends computer={machineName} />
-                                    : home && sendsFurther && edit.computerSendTo.length > 0 ? <CheckComputerSends computer={machineName} places={edit.computerSendTo.map(placeName).join(', ')} /> : null}
+                                    : home && sendsFurther && edit.computerSendTo.length > 0 ? <><CheckComputerSends computer={workName} places={edit.computerSendTo.map(placeName).join(', ')} />{changeComputer}</> : null}
                                 <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
                             </FieldCardRowsContext.Provider>}</View>
                         </View>}
-                    {runsOwn && ownChoice.prompt && source && 'viewRef' in source && machineId !== null
-                        ? <CheckAgentCard key={`${home}:${ownChoice.prompt.promptArtifactId}`} home={home} source={source} value={value} stepId={CHECK_LOOK_STEP_ID} machineId={machineId} lifetime={lifetime} onChange={ownChoice.setAgent} /> : null}
+                    {runsOwn && ownChoice.prompt && source && 'viewRef' in source && workMachineId !== null
+                        ? <CheckAgentCard key={`${home}:${ownChoice.prompt.promptArtifactId}`} home={home} source={source} value={value} stepId={CHECK_LOOK_STEP_ID} machineId={workMachineId} lifetime={lifetime} onChange={ownChoice.setAgent} /> : null}
                     {homeSecret ? <FieldCardRowsContext.Provider value>{homeSecret}</FieldCardRowsContext.Provider> : null}
                     {record && lifetime ? <TextLinkButton testID="view-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={() => {
                         onClose();
