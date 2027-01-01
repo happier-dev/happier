@@ -8,6 +8,7 @@ vi.mock('@/modal', async () => {
 
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { alertApprovalFailure, assertApprovalExecutionSucceeded, presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 
 describe('approval decision execution outcome', () => {
@@ -49,7 +50,6 @@ describe('approval decision execution outcome', () => {
         expect(presentApprovalFailure(failure).reason).toBe(t('approvals.approveWhereAsked'));
     });
     it('says the Session is stopped when Home confirms the approved effect never ran', async () => {
-        const { requireActionSuccess } = await import('@/sync/ops/actions/actionResult');
         alert.mockClear();
         try {
             requireActionSuccess({ ok: false, errorCode: 'session_not_running',

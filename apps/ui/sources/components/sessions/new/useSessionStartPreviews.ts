@@ -17,12 +17,13 @@ import { discoverEntitledTeamCredentialResources } from '@/sync/ops/teams/teamCr
 import { resolveSessionStartPreview } from '@/components/sessions/new/resolveSessionStartPreview';
 
 type Prepared = Extract<ReturnType<typeof prepareSessionSpawnStartV1>, { ok: true }>;
+type StartInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'modelSelection' | 'connectedServices' | 'teamCredentialBindings' | 'configuration'>;
 type PreviewRow = Readonly<{
     id: string;
     target: AgentExecutionTargetV1;
     agentName: string;
     computer: Readonly<{ id: string; name: string | null }> | null;
-}> & (Readonly<{ input: SessionSpawnNewActionAuthoringInputV2 }>
+}> & (Readonly<{ input: StartInput }>
     | Readonly<{ documents: SessionStartDocumentsV1; prepared: Prepared }>);
 const providerCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? null;
 
@@ -30,7 +31,7 @@ async function readRowStart(row: PreviewRow, account: LazyActionAccountContext, 
     if (!row.computer) return null;
     const execution = { machineId: row.computer.id };
     const resources: TeamCredentialResourceCatalogEntryV1[] = [];
-    let input: SessionSpawnNewActionAuthoringInputV2;
+    let input: StartInput;
     if ('input' in row) {
         input = row.input;
     } else {
@@ -45,11 +46,10 @@ async function readRowStart(row: PreviewRow, account: LazyActionAccountContext, 
     const model = input.modelSelection?.ref;
     const intent = input.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
     const teamModel = model && 'source' in model && model.source === 'team_resource' ? model : undefined;
-    const teamId = teamModel?.teamId ?? intent?.teamId;
     const resourceId = teamModel?.resourceId ?? intent?.resourceId;
-    if (teamId && resourceId && !resources.some(resource => resource.id === resourceId)) {
+    if (resourceId && !resources.some(resource => resource.id === resourceId)) {
         const outcome = await discoverEntitledTeamCredentialResources({
-            scope, teamIds: [teamId], resourceIds: [resourceId], executionMachineId: execution.machineId,
+            scope, teamIds: teamModel?.teamId ? [teamModel.teamId] : [], resourceIds: [resourceId], executionMachineId: execution.machineId,
             shouldContinue: account.accountLifetime.isCurrent, signal,
         });
         if (outcome.kind === 'succeeded') resources.push(...outcome.value.resources);
