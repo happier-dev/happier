@@ -21,6 +21,7 @@ import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/
 import { projectWorkflowTestStepCut } from '../editor/stepIo/workflowStepOccurrence';
 import { findWorkflowMainInput } from '../presentation/workflowBuiltinInputPresentation';
 import { projectWorkflowTestStepInputSeed, readWorkflowReviewCompositionInputs } from './WorkflowReviewCompositionControl';
+import { readRepositoryWorkflowCheckout } from './repositoryWorkflowRuns';
 import { readBuiltinWorkflowCatalogEntry } from './useWorkflowCatalogStart';
 
 type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' | 'definition'> & Readonly<{
@@ -28,7 +29,8 @@ type InlineStartSelection = Pick<WorkflowStartSelection, 'name' | 'description' 
 }>;
 
 type PendingStart = Readonly<{
-    entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'] }>;
+    entry: Readonly<{ definition: WorkflowPluginSourceV1['definition']; title: string; description: string; source: WorkflowRunStartRequestV1['source'];
+        repositoryBranch?: string | null }>;
     lifetime: ActiveServerAccountScopeLifetime;
     testRun?: true;
     testStep?: WorkflowTestStepRequest;
@@ -160,7 +162,8 @@ export function useWorkflowComposerStart(params: Readonly<{
             entry = readBuiltinWorkflowCatalogEntry(builtin);
         } else if ('source' in workflow) {
             // A Run… picker choice (built-in, saved or plugin) already names its exact start source.
-            entry = { definition: workflow.definition, title: workflow.name, description: workflow.description, source: workflow.source };
+            entry = { definition: workflow.definition, title: workflow.name, description: workflow.description, source: workflow.source,
+                ...('repositoryBranch' in workflow ? { repositoryBranch: workflow.repositoryBranch } : {}) };
         } else {
             entry = { definition: workflow.definition, title: workflow.title, description: workflow.description ?? '',
                 source: { kind: 'catalog', workflow: workflow.workflow, pluginVersion: workflow.version } };
@@ -243,11 +246,14 @@ export function useWorkflowComposerStart(params: Readonly<{
     // resets the id, so it never shows another selection's request; Try again keeps this one.
     const retainedRequest = runNow.retainedRequest?.input.runId === pendingRunId
         ? runNow.retainedRequest : null;
+    const repositoryCheckout = React.useMemo(() => pending?.entry.source.kind === 'repo'
+        ? readRepositoryWorkflowCheckout(pending.entry.source.workflow, pending.entry.repositoryBranch, pending.project) : null, [pending?.entry, pending?.project]);
     const modalProps = React.useMemo(() => pending === null ? null : {
         // The composer asks only for person inputs; host-bound ones keep their defaults in the submission.
         inputs: pending.reviewedInputs,
         definition: retainedRequest?.reviewedDefinition ?? pending.entry.definition,
         sourceArtifactId: readWorkflowSourceDefinitionId(pending.entry.source),
+        repositoryCheckout,
         optionsConsumer: pending.entry.source.kind === 'catalog' ? { kind: 'workflow', workflow: pending.entry.source.workflow }
             : pending.entry.source.kind === 'saved' ? { kind: 'workflow', workflow: pending.entry.source.definitionId } : undefined,
         values: pending.values,
@@ -293,7 +299,7 @@ export function useWorkflowComposerStart(params: Readonly<{
             },
         } : {}),
         startDisabled: params.project === null,
-    } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeReviewedPlacement, changeRoleOverrides, changeVisibleTeamId, changeValues, hasUnsettledAdmission, params.project, pending, pendingRunId, retainedRequest, runNow]);
+    } satisfies WorkflowRunComposerModalProps, [admit, cancel, changeRawTextValues, changeReviewedPlacement, changeRoleOverrides, changeVisibleTeamId, changeValues, hasUnsettledAdmission, params.project, pending, pendingRunId, repositoryCheckout, retainedRequest, runNow]);
     React.useEffect(() => pending?.lifetime.onRetire(cancel).dispose, [cancel, pending?.lifetime]);
     return { start, startStep, composerProps: modalProps };
 }

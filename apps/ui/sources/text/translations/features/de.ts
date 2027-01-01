@@ -27811,6 +27811,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         encryptedContentUnavailable: 'Der ausführende Computer konnte etwas Verschlüsseltes, das hier gebraucht wird, nicht öffnen oder speichern. Hat er deinen Verschlüsselungsschlüssel nicht, funktioniert dort eine Automatisierung, die vor dem Start einer Session auf deine Antwort wartet, nur, wenn du dies selbst in der Happier-App startest. Ein Schritt kann dort eine Session nur nutzen, wenn sie auf diesem Computer läuft und der Workflow sie nennt.',
         runMovedOn: 'Der Lauf ist weitergelaufen. Aktualisiere und versuche es noch einmal.',
         changedAfterStart: 'Nicht gestartet: Der Workflow wurde nach dem Start geändert. Starte ihn noch einmal, um die aktuelle Version zu verwenden.',
+        suiteChangedSinceRun: 'Die Suite wurde seit diesem Lauf geändert, daher lassen sich die fehlgeschlagenen Tests nicht mehr zuordnen. Führe stattdessen die ganze Suite aus.',
         custodyPending: 'Happier wartet noch auf die Bestätigung des Rechners.',
         executionNotStarted: 'Es wurde noch kein Schritt gestartet.',
         unavailableHere: 'Das ist gerade nicht verfügbar.',

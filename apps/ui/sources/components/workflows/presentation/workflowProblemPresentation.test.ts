@@ -872,6 +872,13 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowProblemPresentation(actionError('currentness_conflict'), 'start').message).toBe('workflows.problem.changedAfterStart');
     });
 
+    it('names the changed suite where its failed tests are asked for, and offers no refresh that would change nothing', () => {
+        expect(resolveWorkflowProblemPresentation(actionError('currentness_conflict'), 'failedTests'))
+            .toMatchObject({ code: 'currentness_conflict', message: 'workflows.problem.suiteChangedSinceRun', repair: 'none', repairLabel: null });
+        expect(resolveWorkflowProblemPresentation(actionError('target_unavailable'), 'failedTests'))
+            .toEqual(resolveWorkflowProblemPresentation(actionError('target_unavailable')));
+    });
+
     it('keeps the owner refusal code in Technical details for non-workflow machine refusal codes', () => {
         const presentation = resolveWorkflowProblemPresentation(new WorkflowActionError({
             rawCode: 'machine_unavailable',

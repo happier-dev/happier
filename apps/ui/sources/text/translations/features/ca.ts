@@ -28320,6 +28320,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió només hi funciona si ho inicies tu a l’app de Happier. Un pas només hi pot fer servir una sessió si s’executa en aquell ordinador i el flux de treball la indica.',
         runMovedOn: 'L’execució ha avançat. Actualitza i torna-ho a provar.',
         changedAfterStart: 'No ha començat: el workflow ha canviat després d’iniciar-la. Torna-la a iniciar per fer servir la versió actual.',
+        suiteChangedSinceRun: 'La suite ha canviat des de l’execució, així que no es poden reconèixer les proves que van fallar. Executa tota la suite.',
         custodyPending: 'Happier encara espera la confirmació de la màquina.',
         executionNotStarted: 'Encara no ha començat cap pas.',
         unavailableHere: 'Això no està disponible ara mateix.',

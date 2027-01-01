@@ -3425,7 +3425,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onRunAgainFromMenu={canRunAgainFromMenu
                     ? () => { void requestRunAgain(); }
                     : undefined}
-                onRunFailedTests={canRunAgain && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
+                // A suite that has changed since refuses them every time, so Run workflow again takes their place.
+                onRunFailedTests={canRunAgain && failedTestsStart.refusal?.code !== 'currentness_conflict' && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
                     ? () => { void requestFailedTests(); } : undefined}
                 onRunAgainAnyway={summary.state === 'skipped' && canOpenReuse
                     ? (canRunAgain && !sharedRun ? requestRunAgainAnyway : requestRunAgain) : undefined}

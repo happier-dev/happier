@@ -441,7 +441,7 @@ export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSumma
 /** Localize Workflow repairs and preserve shared Action refusals with their diagnostics. */
 export function resolveWorkflowProblemPresentation(
     error: unknown,
-    scope?: 'run' | 'start' | 'schedule',
+    scope?: 'run' | 'start' | 'schedule' | 'failedTests',
     target?: Readonly<{
         machineName?: string | null;
         readPresetName?: (profileId: string) => string | null;
@@ -553,7 +553,7 @@ function resolveWorkflowProblemCopy(
      * `start`: a Run its computer should have started later, for which the Workflow changed meanwhile.
      * `schedule`: a saved Data View schedule's own editor.
      */
-    scope?: 'run' | 'start' | 'schedule',
+    scope?: 'run' | 'start' | 'schedule' | 'failedTests',
     readPresetName?: (profileId: string) => string | null,
 ): WorkflowProblemPresentation {
     if (isDemoUnavailable(error)) return {
@@ -702,6 +702,10 @@ function resolveWorkflowProblemCopy(
     }
     const exactTurn = formatExactTurnAutomationError(error);
     if (exactTurn) return { ...present(code, workflowProblemShape('ineligible_state')), message: exactTurn.message };
+    // The start reads the suite as it is now, so a refresh changes nothing: its failed tests only fit the version they ran in.
+    if (scope === 'failedTests' && code === 'currentness_conflict') {
+        return present(code, { ...workflowProblemShape('currentness_conflict'), messageKey: 'workflows.problem.suiteChangedSinceRun', repair: 'none' });
+    }
     if (scope && code === 'currentness_conflict') {
         return present(code, { ...workflowProblemShape('currentness_conflict'),
             messageKey: scope === 'run' ? 'workflows.problem.runMovedOn' : 'workflows.problem.changedAfterStart' });

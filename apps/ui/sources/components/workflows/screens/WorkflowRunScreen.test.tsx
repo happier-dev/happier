@@ -4920,6 +4920,22 @@ describe('WorkflowRunScreen', () => {
         expect(request.source).not.toHaveProperty('replay');
     });
 
+    it('says that the suite has changed since, and offers the whole suite instead of its failed tests', async () => {
+        const screen = await renderRunScreen({
+            run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'failed',
+                workflowCustodyState: 'settled', origin: { kind: 'direct' }, availability: { cancel: false, pause: false }, sourceArtifactId: null }),
+            definition: { ...DEFINITION, purpose: 'suite' },
+            acceptedContext: { ...ACCEPTED_CONTEXT, source: { kind: 'repo', workflow: REPOSITORY_SUITE, digest: 'a'.repeat(64) } },
+        });
+        startResponse.mockResolvedValue({ ok: false, errorCode: 'currentness_conflict', error: 'currentness_conflict' });
+        await act(async () => requireDefined(readContentProps()?.onRunFailedTests, 'Expected the failed tests to be offered')());
+        await vi.waitFor(() => expect(screen.findHostByTestId('workflow-run-again-refused')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('workflows.problem.suiteChangedSinceRun');
+        expect(screen.getTextContent()).not.toContain('workflows.problem.conflict');
+        expect(readContentProps()?.onRunFailedTests).toBeUndefined();
+        expect(readContentProps()?.onRunAgain).toBeTypeOf('function');
+    });
+
     it('withholds both restart choices for a pull request Run with a pinned suite and checkout', async () => {
         await renderRunScreen({
             run: createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'failed',

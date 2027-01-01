@@ -28331,6 +28331,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, działa tam tylko wtedy, gdy uruchomisz to samodzielnie w aplikacji Happier. Krok może tam użyć sesji tylko wtedy, gdy działa ona na tamtym komputerze i przepływ pracy ją wskazuje.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',
         changedAfterStart: 'Nie uruchomiono: przepływ pracy zmienił się po uruchomieniu. Uruchom ponownie, aby użyć bieżącej wersji.',
+        suiteChangedSinceRun: 'Zestaw zmienił się od tego uruchomienia, więc nie da się dopasować nieudanych testów. Uruchom cały zestaw.',
         custodyPending: 'Happier wciąż czeka na potwierdzenie od maszyny.',
         executionNotStarted: 'Żaden krok jeszcze się nie zaczął.',
         unavailableHere: 'To jest teraz niedostępne.',

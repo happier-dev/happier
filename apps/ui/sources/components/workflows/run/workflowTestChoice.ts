@@ -58,6 +58,25 @@ function rowScope(blocks: readonly WorkflowBlock[], blockId: string, row: Readon
     return null;
 }
 
+/** Whether the steps repeat this test: then its last Run had a row for each size or value, and every one can run alone. */
+function repeatsTest(blocks: readonly WorkflowBlock[], blockId: string): boolean {
+    return blocks.some(block => workflowChildLists(block).some(list => {
+        if (!listWorkflowSuiteTestsV1({ blocks: list.blocks }).some(test => test.id === blockId)) return false;
+        const items = block.kind === 'loop' && block.repetition.kind === 'items' ? block.repetition.items : undefined;
+        const once = block.kind !== 'loop' || (items?.kind === 'literal' && Array.isArray(items.value) && items.value.length < 2);
+        return !once || repeatsTest(list.blocks, blockId);
+    }));
+}
+
+/**
+ * Whether a start of this suite has tests to choose from: several, or one that repeats. The suite itself says so, so the
+ * choice stands in its place from the start and the rows of the last Run join its list once they are read.
+ */
+export function offersWorkflowTestChoice(definition: WorkflowDefinitionV1, readsLastRun: boolean): boolean {
+    const tests = listWorkflowSuiteTestsV1(definition);
+    return tests.length > 1 || (readsLastRun && tests.length === 1 && repeatsTest(definition.blocks, tests[0]!.id));
+}
+
 /** Every test in authored order, each followed by the data rows its last Run had. */
 export function listWorkflowTestOptions(definition: WorkflowDefinitionV1, lastRun: WorkflowSuiteLastRun | null): readonly WorkflowTestOption[] {
     const blocks = workflowDefinitionInvocationBlocksV1(definition);

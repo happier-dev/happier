@@ -160,11 +160,11 @@ import type { WorkflowPendingRunApproval, WorkflowPendingRunStop } from './useWo
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { defaultPullRequestReviewComposition, readManualReviewSession, readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
 import { createWorkflowTestChoiceChip, WORKFLOW_START_TESTS_CHIP_KEY } from './workflowTestChoiceChip';
-import type { WorkflowTestChoice } from './workflowTestChoice';
+import { offersWorkflowTestChoice, type WorkflowTestChoice } from './workflowTestChoice';
 import { useWorkflowSuiteLastRun } from './useWorkflowSuiteLastRun';
+import type { RepositoryWorkflowCheckout } from './repositoryWorkflowRuns';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
-import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import {
   createWorkflowStartPlacementChips,
   WORKFLOW_START_WHERE_CHIP_KEY,
@@ -369,6 +369,8 @@ export type WorkflowRunComposerProps = Readonly<{
   /** A draft can fail validation before it can produce a definition. */
   draftIssue?: Readonly<{ issue: WorkflowValidationIssue; draft: WorkflowEditorDraft }> | null;
   sourceArtifactId?: string | null;
+  /** The file this starts, when it stands in a repository; the same object for as long as it is the same file. */
+  repositoryCheckout?: RepositoryWorkflowCheckout | null;
   privateTestStep?: boolean;
   testStep?: WorkflowTestStepRequest;
   /** Accepted repeat facts: their presence makes targets and Roles read-only. */
@@ -809,13 +811,13 @@ export function WorkflowRunComposer(
   const blocked = exactInputs === undefined ? fields.find((field) => field.blocking) ?? null : null;
   // A suite runs all its tests until the person asks for less. A repeat and a single step keep what they came from.
   const choosesTests = !acceptedRepeat && props.privateTestStep !== true && reviewedDefinition?.purpose === 'suite'
-    && listWorkflowSuiteTestsV1(reviewedDefinition).length > 1;
+    && offersWorkflowTestChoice(reviewedDefinition, Boolean(props.sourceArtifactId ?? props.repositoryCheckout));
   const accountLifetime = useWorkflowAccountLifetime();
   const [chosenTests, setChosenTests] = React.useState<WorkflowTestChoice>(undefined);
   const testChoice = retained ? retained.input.testSelection : choosesTests ? chosenTests : undefined;
   const noTestChosen = testChoice?.kind === 'exact' && testChoice.tests.length === 0;
   const lastSuiteRun = useWorkflowSuiteLastRun({ definition: reviewedDefinition, accountLifetime,
-    sourceArtifactId: props.sourceArtifactId ?? null, enabled: choosesTests && retained === null });
+    sourceArtifactId: props.sourceArtifactId ?? null, repositoryCheckout: props.repositoryCheckout ?? null, enabled: choosesTests && retained === null });
   const calledTestNames = useCalledWorkflowNames(choosesTests ? reviewedDefinition ?? null : null, accountLifetime);
   // A retained request was reviewed when it was first sent; the canonical admission owner re-checks it.
   const testStep = props.testStep;

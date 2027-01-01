@@ -47,37 +47,44 @@ export function createWorkflowTestChoiceChip(params: Readonly<{
     const failed = readFailedWorkflowTests(definition, lastRun);
     const title = t('workflows.start.tests.title');
     const chosen = choice?.kind === 'exact' ? new Set(choice.tests.map(test => test.blockId)).size : failed.length;
-    const label = choice === undefined ? t('workflows.start.tests.all', { count: total })
+    const testOptions = listWorkflowTestOptions(definition, lastRun);
+    // One test is called by its name; what there is to choose are its sizes or rows.
+    const only = total === 1 ? [...names.values()][0]! : undefined;
+    const all = only ?? t('workflows.start.tests.all', { count: total });
+    const rowName = ({ rowIndex, rowLabel }: typeof testOptions[number]) => rowLabel ?? t('workflowSuites.row', { number: rowIndex! + 1 });
+    const chosenIds = new Set(choice?.kind === 'exact' ? choice.tests.map(workflowTestOptionId) : []);
+    const label = choice === undefined ? all
         : choice.kind === 'exact' && chosen === 0 ? t('workflows.start.tests.choose')
             // What an earlier press asked for keeps its words when this device no longer knows the count.
-            : choice.kind !== 'exact' && chosen === 0 ? t('workflows.start.tests.failed')
+            : choice.kind !== 'exact' && (chosen === 0 || only !== undefined) ? t('workflows.start.tests.failed')
+                : only !== undefined ? testOptions.filter(({ id, rowIndex }) => rowIndex !== undefined && chosenIds.has(id)).map(rowName).join(', ') || only
                 : t('workflows.start.tests.chosen', { chosen, total });
     const option = (id: string, name: string, onSelect: () => void, more?: Partial<SelectionListOption>): SelectionListOption =>
         ({ id, testID: `${params.testID}:${id}`, label: name, disabled: params.locked, onSelect, ...more } as SelectionListOption);
-    const testOptions = listWorkflowTestOptions(definition, lastRun);
     const rootStep: SelectionListStep = {
         id: 'workflow-tests',
         ...(total > SEARCHABLE_CANDIDATE_THRESHOLD ? { inputPlaceholder: t('workflows.start.tests.search') } : {}),
         sections: [{
             kind: 'static', id: 'how-many',
             options: [
-                option(ALL, t('workflows.start.tests.all', { count: total }), () => params.onChange(undefined)),
+                option(ALL, all, () => params.onChange(undefined)),
                 ...(lastRun === null || failed.length === 0 ? [] : [option(FAILED, t('workflows.start.tests.failed'),
                     () => params.onChange({ kind: 'failed_in_run', runId: lastRun.runId }),
-                    { subtitle: failed.map(blockId => names.get(blockId)!).join(', ') })]),
+                    only !== undefined ? undefined : { subtitle: failed.map(blockId => names.get(blockId)!).join(', ') })]),
             ],
         }, {
-            kind: 'static', id: 'tests', title: t('workflowSuites.tests'),
-            options: testOptions.map(({ id, test, rowIndex, rowLabel }) => {
+            kind: 'static', id: 'tests', ...(only === undefined ? { title: t('workflowSuites.tests') } : {}),
+            options: testOptions.filter(({ rowIndex }) => only === undefined || rowIndex !== undefined).map((testOption) => {
+                const { id, test, rowIndex } = testOption;
                 const name = names.get(test.blockId)!;
                 const toggle = () => params.onChange(toggleWorkflowTest(choice, test));
                 if (rowIndex === undefined) return option(id, name, toggle);
-                const row = rowLabel ?? t('workflowSuites.row', { number: rowIndex + 1 });
-                return option(id, row, toggle, { treeDepth: 1, searchText: name, accessibilityLabel: `${name}, ${row}` });
+                const row = rowName(testOption);
+                return option(id, row, toggle, { ...(only === undefined ? { treeDepth: 1 } : {}), searchText: name, accessibilityLabel: `${name}, ${row}` });
             }),
         }],
     };
-    const selectedIds = new Set(choice === undefined ? [ALL] : choice.kind === 'exact' ? choice.tests.map(workflowTestOptionId) : [FAILED]);
+    const selectedIds = new Set(choice === undefined ? [ALL] : choice.kind === 'exact' ? [...chosenIds] : [FAILED]);
     return {
         key: WORKFLOW_START_TESTS_CHIP_KEY,
         controlId: 'workflowInputs',

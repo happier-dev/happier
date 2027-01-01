@@ -56,7 +56,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
             id: result.definitionId, name: result.metadata.title, description: result.metadata.description ?? '', definition: result.definition,
             source: { ...source, revision: result.revision },
         })) : getRepositoryWorkflow({ ...request, project: project!, workflow: source.workflow }).then((result): WorkflowStartSelection => ({
-            id: result.workflow, name: result.document.title ?? repositoryWorkflowTitle(result.path), description: result.document.description ?? '', definition: result.document.definition, source,
+            id: result.workflow, name: result.document.title ?? repositoryWorkflowTitle(result.path), description: result.document.description ?? '', definition: result.document.definition, source, repositoryBranch: result.branch,
         }));
         void loaded.then(selection => {
             if (controller.signal.aborted) return;

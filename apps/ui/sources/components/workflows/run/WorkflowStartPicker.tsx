@@ -97,6 +97,8 @@ export type WorkflowStartSelection = Readonly<{
     definition: WorkflowDefinitionV1;
     source: WorkflowStartSource;
     repositoryProject?: WorkflowProjectTargetV1;
+    /** The branch a repository's file was read on, as its read says it. */
+    repositoryBranch?: string | null;
 }>;
 export type WorkflowStartReference = Pick<WorkflowStartSelection, 'source' | 'name' | 'repositoryProject'>;
 /** How the host opens the chosen Start: passed to its Details opener (`openDetailsTab` options). */
@@ -331,7 +333,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
                     try {
                         const result = await getRepositoryWorkflow({ project: repositoryProject, workflow: id, signal, accountLifetime: repositoryLifetime });
                         if (!current()) return;
-                        selection = { ...repositoryReference, id, description: '', definition: result.document.definition };
+                        selection = { ...repositoryReference, id, description: '', definition: result.document.definition, repositoryBranch: result.branch };
                     } catch (error) {
                         if (current()) setSelectionFailure(resolveWorkflowProblemPresentation(error).message);
                         return;

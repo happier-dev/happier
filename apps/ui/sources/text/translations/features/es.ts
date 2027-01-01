@@ -28242,6 +28242,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         encryptedContentUnavailable: 'El ordenador que ejecuta esto no pudo abrir o guardar algo cifrado que hace falta aquí. Si ese ordenador no tiene tu clave de cifrado, una automatización que espera tu respuesta antes de iniciar una sesión solo funciona ahí si inicias esto tú en la app de Happier. Un paso solo puede usar allí una sesión si se ejecuta en ese ordenador y el flujo de trabajo la indica.',
         runMovedOn: 'La ejecución avanzó. Actualiza e inténtalo de nuevo.',
         changedAfterStart: 'No ha empezado: el workflow cambió después de iniciarla. Iníciala de nuevo para usar la versión actual.',
+        suiteChangedSinceRun: 'La suite ha cambiado desde la ejecución, así que no se pueden reconocer las pruebas que fallaron. Ejecuta la suite completa.',
         custodyPending: 'Happier sigue esperando la confirmación de la máquina.',
         executionNotStarted: 'Todavía no ha empezado ningún paso.',
         unavailableHere: 'Esto no está disponible ahora mismo.',

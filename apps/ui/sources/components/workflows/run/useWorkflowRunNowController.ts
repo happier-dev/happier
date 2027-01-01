@@ -853,7 +853,8 @@ export function useWorkflowRunNowController(
                     const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
                     const machineName = machine ? getMachineDisplayName(machine) : null;
                     const described = nameMissingAgentProblem(resolveWorkflowProblemPresentation(
-                        admission.unresolved ? unresolvedAdmission() : error, undefined, {
+                        admission.unresolved ? unresolvedAdmission() : error,
+                        submitted?.input.testSelection?.kind === 'failed_in_run' ? 'failedTests' : undefined, {
                             machineName,
                             readPresetName: profileId => readSessionPresetName(getProfileCatalogSnapshot(requestLifetime.scope), profileId),
                         }),

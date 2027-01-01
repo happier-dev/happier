@@ -1621,6 +1621,7 @@ export const en = {
         encryptedContentUnavailable: 'The computer running this couldn’t open or save something encrypted that this needs. If that computer doesn’t have your encryption key, an Automation that waits for your answer before a Session starts works there only when you start this yourself in the Happier App. A step there can use a Session only if it runs on that computer and the Workflow names it.',
         runMovedOn: 'The run moved on. Refresh and try again.',
         changedAfterStart: 'Not started: the workflow was changed after you started it. Start it again to use the current version.',
+        suiteChangedSinceRun: 'The suite has changed since the run, so its failed tests can’t be matched. Run the whole suite instead.',
         custodyPending: 'Happier is still waiting for the machine to confirm.',
         executionNotStarted: 'No step has started yet.',
         unavailableHere: 'This is not available right now.',

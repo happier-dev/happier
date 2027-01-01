@@ -152,9 +152,9 @@ function RepositoryStartReview(props: Readonly<{ file: RepositoryWorkflowDefinit
         onStarted: (result, serverId) => router.push(createWorkflowRunRoute(result.run.id, serverId) as never) });
     const open = React.useRef(start);
     React.useEffect(() => {
-        const { document, path, workflow } = file;
+        const { branch, document, path, workflow } = file;
         open.current({ id: workflow, name: document.title ?? repositoryWorkflowTitle(path), description: document.description ?? '',
-            definition: document.definition, source: { kind: 'repo', workflow } });
+            definition: document.definition, source: { kind: 'repo', workflow }, repositoryBranch: branch });
         onSettled();
     }, [file, onSettled]);
     const review = React.useMemo(() => composerProps && { ...composerProps, choosingTests }, [choosingTests, composerProps]);

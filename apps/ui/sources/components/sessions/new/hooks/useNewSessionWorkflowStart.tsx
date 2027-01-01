@@ -11,6 +11,7 @@ import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/cr
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createWorkflowRunActionChip } from '@/components/sessions/agentInput/sessionActions/createWorkflowRunActionChip';
 import { WorkflowStartPicker, type WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
+import { readRepositoryWorkflowCheckout } from '@/components/workflows/run/repositoryWorkflowRuns';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from '@/components/workflows/run/WorkflowRunComposer';
 import { findWorkflowMainInput } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { readWorkflowRunStartForNewComputer, useWorkflowRunNowController, withWorkflowStartVisibility } from '@/components/workflows/run/useWorkflowRunNowController';
@@ -203,12 +204,13 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         roleOverrides?: readonly RoleOverrideV1[];
         visibleTeamId?: string;
         directory?: string;
+        testSelection?: Parameters<WorkflowRunComposerProps['onRun']>[4];
         workflowStartFormDisclosure?: Parameters<WorkflowRunComposerProps['onRun']>[6];
     }>;
     const submittedValues = React.useRef<ReviewedRunValues | null>(null);
     const submit = useEventCallback(async (review: ReviewedRunValues,
         recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>): Promise<void> => {
-        const { inputs, roleOverrides, visibleTeamId, directory } = review;
+        const { inputs, roleOverrides, visibleTeamId, directory, testSelection } = review;
         if (!selection || !workflowEnabled || !targetIsCurrent || managedAbort.current) return;
         const managed = props.managedMachineDraft;
         const draft = selection.repositoryProject ? undefined : managed?.selection;
@@ -252,7 +254,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             source: withWorkflowStartVisibility(selection.source, visibleTeamId),
             metadata: { title: selection.name, description: selection.description },
             ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
-            ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }) };
+            ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
+            ...(testSelection === undefined ? {} : { testSelection }) };
         const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1, acquiredWorkflowComputer?: true) => {
             if (retained === null) {
                 submittedPlacement.current = { project: target, managedIntent: managedMachineCreationIntent(draft) };
@@ -401,9 +404,12 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         testID: 'new-session-workflow-where-chip', testIDPrefix: 'new-session-workflow-where',
     } : undefined, [placedMachine.homeDir, placedMachine.name, recoveryProject,
         replaceMachine, selected?.lifetime, shownProject]);
+    const repositoryCheckout = React.useMemo(() => selection?.source.kind === 'repo'
+        ? readRepositoryWorkflowCheckout(selection.source.workflow, selection.repositoryBranch, selection.repositoryProject) : null, [selection]);
     const composer = selection === null ? null : <WorkflowPromptLeaf key={selection.id} source={promptSource} render={prompt => <WorkflowRunComposer
         surfaceGroup={params.surfaceGroup} {...params.host}
         definition={selection.definition} sourceArtifactId={selection.source.kind === 'saved' ? selection.source.definitionId : null}
+        repositoryCheckout={repositoryCheckout}
         inputs={selection.definition.inputs} values={main ? { ...values, [main.name]: prompt } : values}
         optionsConsumer={selection.source.kind === 'saved' ? { kind: 'workflow', workflow: selection.source.definitionId }
             : selection.source.kind === 'catalog' ? { kind: 'workflow', workflow: selection.source.workflow } : undefined}
@@ -415,8 +421,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         onChangeDirectory={retained || selection.repositoryProject || props.managedMachineDraft?.selection ? undefined : props.onChangeDirectory}
         retainedRequest={retained}
         serverId={props.targetServerId}
-        onRun={(inputs, roleOverrides, visibleTeamId, directory, _testSelection, _resolvedTestStep, workflowStartFormDisclosure) => {
-            void submit({ inputs, roleOverrides, visibleTeamId, directory, workflowStartFormDisclosure });
+        onRun={(inputs, roleOverrides, visibleTeamId, directory, testSelection, _resolvedTestStep, workflowStartFormDisclosure) => {
+            void submit({ inputs, roleOverrides, visibleTeamId, directory, testSelection, workflowStartFormDisclosure });
         }}
         onCancel={remove}
         startDisabled={(!selection.repositoryProject && (props.managedMachineDraft?.selection
