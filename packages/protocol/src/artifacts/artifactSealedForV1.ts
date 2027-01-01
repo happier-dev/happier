@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { isWorkflowPublicationHeaderV1, PUBLIC_PAGE_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1 } from './artifactKindV1.js';
 import { readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
 
 /**
@@ -16,7 +17,14 @@ export type ArtifactSealedForV1 = z.infer<typeof ArtifactSealedForV1Schema>;
 export type ArtifactHeaderRecordV1 = Readonly<Record<string, unknown>>;
 
 /** The header to encrypt. A `sealedFor` that arrives with the document is never kept. */
-export const sealArtifactHeaderForV1 = (header: ArtifactHeaderRecordV1, sealedFor: ArtifactSealedForV1): ArtifactHeaderRecordV1 => ({ ...header, sealedFor });
+export function sealArtifactHeaderForV1(header: ArtifactHeaderRecordV1, sealedFor: ArtifactSealedForV1): ArtifactHeaderRecordV1 {
+  const visitorCopy = header.kind === PUBLIC_PAGE_ARTIFACT_KIND_V1 || isWorkflowPublicationHeaderV1(header) || readDesignPreviewFrozenV1(header) !== undefined;
+  if (visitorCopy && !readArtifactProjectSourceV1(header)) {
+    const { ownerAccountId: _ownerAccountId, ...copySeal } = sealedFor;
+    return { ...header, sealedFor: copySeal };
+  }
+  return { ...header, sealedFor };
+}
 
 /**
  * Splits a decrypted header into the document's own header and what it was sealed for; null when it belongs to

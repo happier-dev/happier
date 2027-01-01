@@ -24,6 +24,7 @@ import { openPublicShareDataKeyV1, readPublicPageV1 } from '@happier-dev/protoco
 import { StoredContentPublicShareReadResponseV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
 import tweetnacl from 'tweetnacl';
 
 import { resolveArtifactQueryHintsFeature } from '@/app/features/artifactQueryHintsFeature';
@@ -451,7 +452,12 @@ it.each(['plain', 'e2ee'] as const)('opens only published fields of structured A
                         return decoded.value;
                     };
                     const openedHeader = await open(wire.content.header);
-                    const guestHeader = key ? openArtifactSealedHeaderV1(openedHeader, wire.subject.id)?.header : openedHeader;
+                    const openedSeal = key ? openArtifactSealedHeaderV1(openedHeader, wire.subject.id) : null;
+                    if (key && kind === 'memory') {
+                        expect.soft(openedSeal?.sealedFor).toEqual({ artifactId: wire.subject.id });
+                        expect(openArtifactSealedHeaderV1(openedHeader, artifactId)).toBeNull();
+                    }
+                    const guestHeader = key ? openedSeal?.header : openedHeader;
                     const value = await open(wire.content.body);
                     if (!value || typeof value !== 'object' || !('body' in value)) throw new Error('Expected Artifact body');
                     return { header: guestHeader, body: value.body, version: wire.content.bodyVersion };
@@ -498,6 +504,37 @@ it.each(['plain', 'e2ee'] as const)('opens only published fields of structured A
     } finally {
         await f.app.close();
     }
+});
+
+it.each(['workflow', 'design', 'markdown'] as const)('opens the encrypted %s link with the correct item seal', async kind => {
+    await withPublicationOwner('e2ee', async ({ f, owner, open }) => {
+        const artifactId = randomUUID();
+        const designWork = {
+            v: 1, kind: 'design_work.v1', roots: ['frame'],
+            nodes: { frame: { kind: 'frame', title: 'Review', children: [] } },
+            viewports: [], themeModes: [], assets: [],
+            frames: { frame: { frameId: 'frame', frameRevision: 1, styles: {}, stylesheet: '',
+                layerTree: { roots: [], nodes: {} } } },
+        };
+        const source = kind === 'workflow' ? workflow(artifactId, 'Workflow link') : kind === 'design' ? {
+            artifactId, header: { kind: 'design_preview.v1', title: 'Frozen design', frozenAt: Date.now() },
+            body: new TextDecoder().decode(freezePublishedDesignArtifactV1('designTemplate', {
+                header: { kind: designWork.kind }, body: JSON.stringify(designWork),
+            })),
+        } : { artifactId, header: { kind: 'markdown', title: 'Direct link' }, body: 'Direct content' };
+        await owner.create(source);
+        const wire = await open(artifactId, async (wire, link) => {
+            if (wire.content.kind !== 'artifact' || !wire.encryptedDataKey) throw new Error('Expected an encrypted Artifact');
+            const key = openPublicShareDataKeyV1({ encryptedDataKey: wire.encryptedDataKey, secret: link.secret });
+            if (!key) throw new Error('Expected a guest key');
+            const decoded = await openSessionDataKeyBundleV0(decodeBase64(wire.content.header), key);
+            if (decoded.status !== 'authenticated') throw new Error('Guest could not open the header');
+            expect(openArtifactSealedHeaderV1(decoded.value, randomUUID())).toBeNull();
+            expect(openArtifactSealedHeaderV1(decoded.value, wire.subject.id)?.sealedFor)
+                .toEqual({ artifactId: wire.subject.id, ...(kind === 'markdown' ? { ownerAccountId: f.account.id } : {}) });
+        });
+        expect(wire.subject.id === artifactId).toBe(kind !== 'workflow');
+    });
 });
 
 it.each(['prompt', 'prompt_bundle'] as const)('shares an unclassified encrypted %s through Home', async kind => {
@@ -593,7 +630,8 @@ async function withPublicationOwner(
         f: Awaited<ReturnType<typeof createReviewedChildAuthorizationFixture>>;
         owner: ReturnType<typeof createAccountArtifactStore>;
         headers: { authorization: string };
-        open: (artifactId: string) => Promise<ReturnType<typeof StoredContentPublicShareReadResponseV1Schema.parse>>;
+        open: (artifactId: string, inspect?: (wire: ReturnType<typeof StoredContentPublicShareReadResponseV1Schema.parse>,
+            link: ArtifactPublicLinkIssuedV1) => Promise<void>) => Promise<ReturnType<typeof StoredContentPublicShareReadResponseV1Schema.parse>>;
     }) => Promise<void>,
 ) {
     const f = await createReviewedChildAuthorizationFixture({ artifactReads: true, publicShares: true });
@@ -612,13 +650,15 @@ async function withPublicationOwner(
             resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
                 features: FeaturesResponseSchema.parse({ ...resolveArtifactQueryHintsFeature(), capabilities: {} }) }),
             getAccountEncryptionMode: async () => mode, serverIdentityId: await getOrCreateServerIdentityId() });
-        const open = async (artifactId: string) => {
+        const open: Parameters<typeof run>[0]['open'] = async (artifactId, inspect) => {
             const issued: ArtifactPublicLinkIssuedV1[] = [];
             await owner.publicLinks({ actionId: 'artifact.public_link.create', input: { artifactId, commentMode: 'off' } }, link => { issued.push(link); });
             const link = issued[0]!;
             const response = await f.app.inject({ url: `${sharePath}/${link.lookupId}/content`, headers: { host: new URL(link.url).host } });
             expect(response.statusCode, response.body).toBe(200);
-            return StoredContentPublicShareReadResponseV1Schema.parse(response.json());
+            const wire = StoredContentPublicShareReadResponseV1Schema.parse(response.json());
+            await inspect?.(wire, link);
+            return wire;
         };
         await runWithServerHttpBaseUrl(f.origin, () => run({ f, owner, headers, open }));
     } finally {
