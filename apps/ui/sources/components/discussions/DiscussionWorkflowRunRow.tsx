@@ -116,7 +116,7 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
   const runId = props.run.id;
   const pending = controls.start.pendingRunId !== null && controls.start.isPending(controls.start.pendingRunId);
   const anotherRound = controls.anotherRound;
-  const runAgain = controls.canRunAgain ? () => {
+  const runAgain = controls.canOpenReuse ? () => {
     if (props.accountLifetime.isCurrent()) {
       router.push(createWorkflowRunAgainRoute(runId, props.accountLifetime.scope.serverId) as Href);
     }

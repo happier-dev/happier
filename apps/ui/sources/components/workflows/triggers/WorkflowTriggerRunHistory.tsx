@@ -48,7 +48,7 @@ import { WorkflowSkippedReasonV1Schema, type WorkflowInvocationDetailV1, type Wo
 import { formatQuietSkippedRunRowSubtitle, formatWorkflowRunStateLabel } from '../run/workflowRunDetailPresentation';
 import { workflowRunEndShowsFailedSteps } from '@/components/work/status/workflowWorkStatusFacts';
 import { useWorkflowInlineRunInvocations } from '../run/useWorkflowInlineRunControls';
-import { canStartWorkflowRunAgain, describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
+import { describeWorkflowInvocationLifecycle, resolveWorkflowRunReuseAvailability } from '../presentation/workflowLifecyclePresentation';
 import { useOpenedWorkflowRunDetail } from '../run/useOpenedWorkflowRunDetail';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { formatWorkflowInputValue } from '@/sync/domains/workflows/workflowInputText';
@@ -507,7 +507,7 @@ function DispositionEventContent(props: Readonly<{
 
 /**
  * A failed arrival's recovery, through the Run's own owners: Edit step opens the Run's failed step, and
- * Retry opens Run again for the exact failed managed Run.
+ * Retry opens the failed Run’s reuse review.
  */
 function DispositionFailedRecovery(props: Readonly<{
     automationId: string;
@@ -521,7 +521,7 @@ function DispositionFailedRecovery(props: Readonly<{
     const reachability = useMachinePresenceSummary(props.accountLifetime.scope.serverId, run.machineId, props.accountLifetime,
         (left, right) => left.reachability === right.reachability).reachability;
     const canEdit = props.accountLifetime.isCurrent() && callerAccess.canEdit;
-    const canRunAgain = canStartWorkflowRunAgain({
+    const { canOpenReuse } = resolveWorkflowRunReuseAvailability({
         run, canEdit, hasAcceptedContext: acceptedContext != null, source: acceptedContext?.source, ...(testStep ? { testStep } : {}),
         repeatExactly: acceptedContext?.repeatSettings?.repeatExactly,
         ...(reachability === 'unknown' ? {} : { machineReachable: reachability === 'reachable' }),
@@ -537,13 +537,13 @@ function DispositionFailedRecovery(props: Readonly<{
             router.push(createWorkflowRunAgainRoute(run.id, props.accountLifetime.scope.serverId) as never);
         }
     });
-    return editHref !== null || canRunAgain ? (
+    return editHref !== null || canOpenReuse ? (
         <View style={dispositionStyles.recovery}>
             {editHref !== null ? (
                 <ToolbarButton testID={`${props.testID}-edit-step`} label={t('workflows.triggers.activity.history.editStep')}
                     onPress={editStep} />
             ) : null}
-            {canRunAgain ? (
+            {canOpenReuse ? (
                 <ToolbarButton testID={`${props.testID}-retry`} label={t('workflows.triggers.activity.history.retry')}
                     onPress={reviewAgain} />
             ) : null}

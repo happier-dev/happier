@@ -21,7 +21,7 @@ import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, Wor
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowActionApprovalIdV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import {
     openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowProgressStoredEnvelopeV1,
-    sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+    sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import {
     SOCKET_RPC_EVENTS} from '@happier-dev/protocol/socketRpc';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -212,6 +212,7 @@ const actionTransport = vi.hoisted(() => vi.fn());
 const startResponse = vi.hoisted(() => vi.fn());
 const sourceAccessResponse = vi.hoisted(() => vi.fn());
 const catalogResponse = vi.hoisted(() => vi.fn());
+const expoRouterMock = vi.hoisted(() => ({ resetParams: () => {} }));
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn(), setParams: vi.fn<(params: Record<string, unknown>) => void>() }));
 const routeState = vi.hoisted((): { runId: string; invocationId?: string; invocationAttempt?: string; serverId?: string; editFailedStep?: string; review?: string; runAgain?: string; try?: string } => ({ runId: '11111111-1111-4111-8111-111111111111' }));
 const workspaceRoute = vi.hoisted(() => ({ pathname: '/' }));
@@ -333,7 +334,9 @@ vi.mock('@/utils/web/radixCjs', async () =>
     (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: routerSpy, pathname: () => workspaceRoute.pathname, params: () => ({ ...routeState }) }).module;
+    const mock = createExpoRouterMock({ router: routerSpy, pathname: () => workspaceRoute.pathname, params: () => ({ ...routeState }) });
+    expoRouterMock.resetParams = mock.resetParams;
+    return mock.module;
 });
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
 // Clipboard is an OS boundary; keep the UI helper and Action admission real.
@@ -560,6 +563,7 @@ async function renderRunScreen(overrides: Readonly<{
     attentionNextCursor?: string;
     acceptedContext?: unknown;
     acceptedSnapshot?: WorkflowAcceptedSnapshotV1;
+    checkpoint?: WorkflowRunGetResultV1['checkpoint'];
     invocationListFailure?: Error;
     getRunFailure?: Error;
     canEdit?: boolean;
@@ -595,7 +599,7 @@ async function renderRunScreen(overrides: Readonly<{
         definition: overrides.definition ?? DEFINITION,
         authoredDefinition: overrides.authoredDefinition ?? overrides.definition ?? DEFINITION,
         acceptedContext: overrides.acceptedContext ?? ACCEPTED_CONTEXT,
-        checkpoint: null,
+        checkpoint: overrides.checkpoint ?? null,
         ...(Object.prototype.hasOwnProperty.call(overrides, 'result') ? { result: overrides.result } : {}),
         ...(overrides.usage === undefined ? {} : { usage: overrides.usage }),
         ...(overrides.finalOutputInvocationId === undefined
@@ -1112,7 +1116,10 @@ async function acceptedStorage(value: unknown) {
     const run = detail.run;
     storedRunDetails.set(run.id, fixtureRecord(detail));
     return { run, acceptedEnvelope: storedRunAcceptedEnvelopes.get(run.id) ?? await materializeRunFixtureEnvelope(detail),
-        checkpointEnvelope: null, resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
+        checkpointEnvelope: detail.checkpoint === null ? null : serializeWorkflowStoredContentEnvelopeV1(
+            sealWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: run.ownerAccountId, runId: run.id },
+                checkpoint: detail.checkpoint })),
+        resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, purpose: 'final_result', accountId: run.ownerAccountId, runId: run.id },
                 finalResult: WorkflowFinalResultV1Schema.parse({ kind: 'happier.workflow-final-result.v1', result: { kind: typeof detail.result === 'string' ? 'text' : 'json', value: detail.result },
                     ...(detail.finalOutputSource ? { producerRunId: detail.finalOutputSource.runId } : {}),
@@ -1230,6 +1237,7 @@ beforeEach(async (context) => {
     routeState.serverId = undefined;
     routeState.runAgain = undefined;
     workspaceRoute.pathname = '/';
+    expoRouterMock.resetParams();
     Object.assign(platformViewport, { width: 800, height: 600 });
     accountScopeHarness.reset();
     storeState.reset();
@@ -5269,6 +5277,46 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId('workflow-run-another-round')).toBeNull();
         expect(screen.findByTestId('workflow-run-inputs-preview')).toBeNull();
         expect(runStartCalls()).toHaveLength(0);
+    });
+
+    it.each(['detail', 'history intent'] as const)('starts a new period after a finished Run was edited, from %s', async entry => {
+        routeState.runId = entry === 'detail'
+            ? 'aaaaaa01-1111-4111-8111-111111111111'
+            : 'aaaaaa02-1111-4111-8111-111111111111';
+        if (entry === 'history intent') routeState.runAgain = '1';
+        const then = { startDate: '2025-01-01', endDate: '2025-01-31' };
+        const now = requireDefined(previousCalendarMonth(Date.now(), 'UTC'), 'Expected the month before this one');
+        const definition = createWorkflowDefinitionFixture({
+            ...DEFINITION,
+            inputs: [{ name: 'period', valueType: 'json', required: true,
+                defaultFrom: { kind: 'previous_calendar_month', timeZone: 'UTC' } }],
+        });
+        const screen = await renderRunScreen({
+            run: createWorkflowRunSummaryFixture({
+                id: routeState.runId, state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' },
+            }),
+            definition,
+            acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { period: then } },
+            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'root', nextSequence: '1',
+                frontier: { nextBlockOrdinal: 1, paused: false }, definitionRevision: 2 },
+        });
+        if (entry === 'detail') {
+            await vi.waitFor(() => expect(screen.findByTestId('workflow-run-run-again')).not.toBeNull());
+            await screen.pressByTestIdAsync('workflow-run-run-again');
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-reuse-private')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-reuse-repeat')).toBeNull();
+        expect(screen.findByTestId('workflow-run-reuse-again')).toBeNull();
+        expect(screen.findByTestId('workflow-run-reuse-changed')).toBeNull();
+        expect(runStartCalls()).toHaveLength(0);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request).toMatchObject({ inputs: { period: now }, source: { kind: 'inline' } });
+        expect(request.source).not.toHaveProperty('replay');
+        await vi.waitFor(() => expect(routerSpy.push).toHaveBeenCalledWith(
+            `/workflows/runs/${request.runId}?serverId=${encodeURIComponent(storeState.state.profileScope!.serverId)}`,
+        ));
     });
 
     it('opens the Run again route intent seeded, and sends the same reviewed request after a lost reply', async () => {

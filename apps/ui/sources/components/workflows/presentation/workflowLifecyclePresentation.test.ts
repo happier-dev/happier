@@ -21,7 +21,7 @@ import {
     isWorkflowAttentionInvocation,
     resolveWorkflowRunPrimaryAction,
     canStartWorkflowAnotherRound,
-    canStartWorkflowRunAgain,
+    resolveWorkflowRunReuseAvailability,
 } from './workflowLifecyclePresentation';
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -280,16 +280,16 @@ describe('summarizeWorkflowInvocationCoverage', () => {
     });
 });
 
-describe('canStartWorkflowRunAgain', () => {
+describe('resolveWorkflowRunReuseAvailability', () => {
     it('withholds Run again while the Run\'s Machine is unreachable: it repeats on that Machine (offline Run, one next step)', () => {
         const base = { run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
             canEdit: true, hasAcceptedContext: true };
-        expect(canStartWorkflowRunAgain(base)).toBe(true);
-        expect(canStartWorkflowRunAgain({ ...base, repeatExactly: false })).toBe(false);
-        expect(canStartWorkflowRunAgain({ ...base, machineReachable: true })).toBe(true);
-        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false })).toBe(false);
+        expect(resolveWorkflowRunReuseAvailability(base).canRepeatExactly).toBe(true);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, repeatExactly: false })).toEqual({ canOpenReuse: true, canRepeatExactly: false });
+        expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: true }).canRepeatExactly).toBe(true);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: false }).canRepeatExactly).toBe(false);
         // A Run whose own computer is gone gets a new one, so there is nothing to reconnect first.
-        expect(canStartWorkflowRunAgain({ ...base, machineReachable: false, makesNewMachine: true })).toBe(true);
+        expect(resolveWorkflowRunReuseAvailability({ ...base, machineReachable: false, makesNewMachine: true }).canRepeatExactly).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true })).toBe(true);
         expect(canStartWorkflowAnotherRound({ ...base, definition: null, supportsAnotherRound: true, machineReachable: false })).toBe(false);
     });

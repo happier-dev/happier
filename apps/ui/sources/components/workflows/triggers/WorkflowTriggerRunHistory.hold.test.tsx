@@ -23,6 +23,7 @@ import {
   createWorkflowRunSummaryFixture,
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import {
+  sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -109,6 +110,7 @@ function answerDispositions(
   triggerDispositions: readonly AutomationTriggerDispositionEntryV1[],
   runs: readonly ReturnType<typeof createWorkflowRunSummaryFixture>[] = [],
   access: 'owner' | 'view' = 'owner',
+  definitionRevision?: number,
 ) {
   home.answer(serverId, route, { select: async input => {
     const direct = input as Record<string, unknown>;
@@ -121,7 +123,13 @@ function answerDispositions(
         }] });
         const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition });
         const detail = runDetailBody(run, stored);
-        return { body: { ...detail, keyCensus: { ...detail.keyCensus, access } } };
+        const checkpointEnvelope = definitionRevision === undefined ? null
+          : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: run.ownerAccountId, runId: run.id },
+            checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'root', nextSequence: '1',
+              frontier: { nextBlockOrdinal: 1, paused: false }, definitionRevision },
+          }));
+        return { body: { ...detail, checkpointEnvelope, keyCensus: { ...detail.keyCensus, access } } };
       }
     }
     if (request.operation === 'invocations.list') {
@@ -1454,13 +1462,13 @@ it('keeps Open Run and hides Retry from a History reader without Run edit access
   });
 });
 
-it('opens the exact managed Run for repeat review from trigger history without starting', async () => {
+it.each([undefined, 2])('opens repeat review from History for a Run with definition revision %s', async definitionRevision => {
   const run = createWorkflowRunSummaryFixture({ id: 'failed-run', ownerAccountId: 'account-a', state: 'failed',
     origin: { kind: 'automation', automationId: 'hourly' } });
   answerDispositions([{
     v: 1, id: 'failed-retry', triggerId, automationId: 'hourly', disposition: 'failed',
     observedAt: 10_000, runId: run.id, contentLocked: true,
-  }], [run]);
+  }], [run], 'owner', definitionRevision);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
 
   const row = 'session-work-trigger-history:hourly-disposition:failed-retry';

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { View } from 'react-native';
@@ -346,8 +346,8 @@ export function WorkflowRunSpecimen(
         view={view}
         onChangeView={setView}
         // The offline scene offers Run again exactly when the Run-again owner would: never while its Machine is away.
-        {...(offline && canStartWorkflowRunAgain({ run: data.run, canEdit: true, hasAcceptedContext: true,
-          machineReachable: !offline }) ? { onRunAgain: () => {} } : {})}
+        {...(offline && resolveWorkflowRunReuseAvailability({ run: data.run, canEdit: true, hasAcceptedContext: true,
+          machineReachable: !offline }).canRepeatExactly ? { onRunAgain: () => {} } : {})}
       />
     </View>
   );

@@ -47,7 +47,7 @@ import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipbo
 import { WorkflowResultContractSchema, workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { deriveWorkflowDestinationsV1, parseWorkflowDefinitionRefV1, preparePrivateWorkflowRunStartV1, prepareWorkflowRunStartV1, projectWorkflowRepeatedEffectsV1, resolveBuiltinWorkflowDefinitionV1, type PrivateWorkflowRunStartReviewV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
-import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, canStartWorkflowRunAgain } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { canStartRunningWorkflowRunAgain, canStartWorkflowAnotherRound, resolveWorkflowRunReuseAvailability } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { resolveTriggerEditorHref } from '../triggers/triggerEditorDestination';
@@ -2537,12 +2537,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         repeatExactly: visibleAcceptedContext?.repeatSettings?.repeatExactly,
         machineReachable: runMachineReachable, makesNewMachine: runMachineGone?.runAgainMakesNew === true, testStep: visibleTestStep,
     };
-    const canRunAgain = summary !== null && canStartWorkflowRunAgain({ run: summary, ...replayAvailability });
+    const terminalReuse = summary === null ? null : resolveWorkflowRunReuseAvailability({ run: summary, ...replayAvailability });
+    const canRunAgain = terminalReuse?.canRepeatExactly === true;
     const canRunAgainFromMenu = summary !== null && canStartRunningWorkflowRunAgain({ run: summary, ...replayAvailability });
     const canReuseSharedRun = props.workflowsEnabled && summary !== null && sharedRun && isTerminalWorkflowRunState(summary.state)
         && visibleTestStep === undefined && visibleAuthoredDefinition != null && visibleAcceptedContext !== null
         && visibleDefinition !== null;
-    const canOpenReuse = canRunAgain || canReuseSharedRun || privateStart.retainedRequest !== null;
+    const canOpenReuse = terminalReuse?.canOpenReuse === true || canReuseSharedRun || privateStart.retainedRequest !== null;
     const repeatAvailable = canRunAgain || canRunAgainFromMenu;
     // A person's own Run starts where it ran; what others saw may have run on a computer that isn't theirs.
     const ownPlace = React.useMemo(() => {
@@ -3413,7 +3414,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     : undefined}
                 onRunFailedTests={canRunAgain && (summary.sourceArtifactId !== null || acceptedSource?.kind === 'repo')
                     ? () => { void requestFailedTests(); } : undefined}
-                onRunAgainAnyway={summary.state === 'skipped' && canOpenReuse ? (sharedRun ? requestRunAgain : requestRunAgainAnyway) : undefined}
+                onRunAgainAnyway={summary.state === 'skipped' && canOpenReuse
+                    ? (canRunAgain && !sharedRun ? requestRunAgainAnyway : requestRunAgain) : undefined}
                 onOpenFailureInSideChat={!historyOnly && props.workflowsEnabled && canOpenWorkflowRunFailureInSideChat(summary.state, failurePresentation) && sideChat && accountLifetime
                     ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;

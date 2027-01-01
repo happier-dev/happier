@@ -61,9 +61,18 @@ function canReplayWorkflowRun(params: WorkflowRunReplayAvailability): boolean {
         && !isWorkflowRunStopPending({ ...params.run, cancelRequested: params.cancelRequested });
 }
 
-/** The full Run page and inline band offer the same accepted replay. */
-export function canStartWorkflowRunAgain(params: WorkflowRunReplayAvailability): boolean {
-    return params.repeatExactly !== false && isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
+export type WorkflowRunReuseAvailability = Readonly<{
+    /** The terminal Run can open the reuse review, including a fresh private period. */
+    canOpenReuse: boolean;
+    /** The reuse review can offer the accepted Run as an exact repeat. */
+    canRepeatExactly: boolean;
+}>;
+
+export function resolveWorkflowRunReuseAvailability(
+    params: WorkflowRunReplayAvailability,
+): WorkflowRunReuseAvailability {
+    const canOpenReuse = isTerminalWorkflowRunState(params.run.state) && canReplayWorkflowRun(params);
+    return { canOpenReuse, canRepeatExactly: canOpenReuse && params.repeatExactly !== false };
 }
 
 /** A Run in progress offers a replay only in its menu. */
