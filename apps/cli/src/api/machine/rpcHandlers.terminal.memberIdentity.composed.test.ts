@@ -65,7 +65,7 @@ import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/inv
 import { executeProjectFiniteProcess } from '@/workspaces/projectSetup/projectSetupExecution';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import * as scmProcess from '@/scm/runtime';
 
@@ -133,6 +133,7 @@ vi.mock('@happier-dev/cli-common/process', async original => {
       && nativeOs.sharedHome) return Promise.resolve({ stdout: `happier-agent:x:2402:2402::${nativeOs.sharedHome}:/usr/sbin/nologin\n`, stderr: '' });
     const readiness = await runAgentIsolationMemberReadinessBoundary({ request: args, nativeHome: nativeOs.home });
     if (readiness) return readiness;
+    if (args[0] === 'sudo') throw new Error('Unmodeled elevated test boundary');
     return actual.execFileWithDeadline(...args);
   } };
 });
@@ -150,6 +151,7 @@ vi.mock('node:child_process', async original => {
       child.stderr?.on('data', chunk => nativeOs.memberEffectErrors.push(String(chunk)));
       return child;
     }
+    if (args[0] === 'sudo') throw new Error('Unmodeled elevated test boundary');
     // The member filesystem already uses this real temporary backing. Translate
     // the same OS cwd boundary for real Git children; SCM/plugin logic stays real.
     const mapped = home && typeof cwd === 'string' && (cwd === home.workspaceRoot || cwd.startsWith(`${home.workspaceRoot}/`))
@@ -495,14 +497,26 @@ const recordSessionStart = async (sessionId: string, accountId: string | null, s
     respawn: { version: 1, ...start } });
 }
 
+async function publishTerminalPlugin(pluginId: string) {
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: [pluginId] } });
+  // Each test owns its plugin declarations. Retire them before releasing the
+  // fixture so the next installed Machine does not inherit bundled sign-ins.
+  onTestFinished(async () => {
+    try {
+      await retireAdmittedPluginRuntimeRegistry({ controller: runtime.controller, registry: runtime.registry,
+        happyHomeDir: runtime.happyHomeDir });
+    } finally { await runtime.dispose(); }
+  });
+  return runtime;
+}
+
 describe.skipIf(process.platform !== 'linux')('installed host-composed member terminal native identity', () => {
   it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('launches an interactive GitHub sign-in with its declared environment through %s', async method => {
     const tokenKeys = ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'gh_token'];
     for (const key of tokenKeys) vi.stubEnv(key, 'fixture-token');
     vi.stubEnv('HAPPIER_TEST_TERMINAL_ENV', 'fixture-value');
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
-    onTestFinished(() => plugins.dispose());
+    await publishTerminalPlugin('happier.scm.forge.github');
     const f = await fixture({ accountId: 'requester', acceptedWorkspace: false });
     const opened = await f.invokeInstalledTerminal(method, { terminalKey: 'custodian-provider-login:gh',
       launch: { kind: 'agent_login', agentId: 'happier.scm.forge.github/gh' } });
@@ -516,9 +530,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   });
 
   it.each([RPC_METHODS.DAEMON_TERMINAL_ENSURE, RPC_METHODS.DAEMON_TERMINAL_RESTART])('refuses a guest terminal through %s while the isolation policy is unread, as Session launch does, and starts nothing', async method => {
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
-    onTestFinished(() => plugins.dispose());
+    await publishTerminalPlugin('happier.scm.forge.github');
     const guest = await fixture({ policyUnread: true, acceptedWorkspace: false });
     const login = { terminalKey: 'provider-login:gh', launch: { kind: 'agent_login', agentId: 'happier.scm.forge.github/gh', launchId: 'device_code' } };
     for (const input of [login, { terminalKey: 'machine-shell' }]) {
@@ -531,9 +543,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   });
 
   it('opens the owner terminal while the isolation policy is unread', async () => {
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
-    onTestFinished(() => plugins.dispose());
+    await publishTerminalPlugin('happier.scm.forge.github');
     const owner = await fixture({ accountId: 'requester', policyUnread: true, acceptedWorkspace: false });
     expect(await owner.invokeInstalledTerminal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, { terminalKey: 'custodian-provider-login:gh',
       launch: { kind: 'agent_login', agentId: 'happier.scm.forge.github/gh' } })).toMatchObject({ ok: true, terminalId: expect.any(String) });
@@ -542,9 +552,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   });
 
   it('opens member Agent CLI sign-in with the CLI installed in the member home, not the daemon environment', async () => {
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
-    onTestFinished(() => plugins.dispose());
+    await publishTerminalPlugin('happier.agent.opencode');
     const f = await fixture({ acceptedWorkspace: false });
     // The member-scoped install left OpenCode only in the member's own home.
     const memberBin = join(f.directory, 'native-home', '.opencode', 'bin');
@@ -562,9 +570,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   it.each([['member', 'terminal'], ['member', 'finite'], ['owner', 'terminal']] as const)('prepares admitted %s %s without awaiting display-only status', async (actor, kind) => {
     // Activate daemon-owned SCM before the fixture persists its separate
     // requester Account bearer; plugin startup does not own that credential.
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
-    onTestFinished(() => plugins.dispose());
+    await publishTerminalPlugin('happier.scm.backend.git');
     const f = await fixture({ ...(kind === 'finite' ? { finite: true, setup: true } : {}),
       ...(actor === 'owner' ? { accountId: 'requester' } : {}) });
     const git = promisify(execFile);
@@ -1025,9 +1031,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
 
   it('prepares an encrypted guest’s retained Script environment with the computer’s ordinary tools', async () => {
     const { prepareRequesterOperationMaterial } = await import('@/daemon/connectedServices/purposeBindings/requesterOperationMaterial');
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
-    onTestFinished(plugins.dispose);
+    const plugins = await publishTerminalPlugin('happier.scm.forge.github');
     expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
     const f = await fixture({ finite: true, encryptedGuest: true });
 
@@ -1049,9 +1053,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   });
 
   it('prepares an encrypted guest’s reviewed Setup step with the computer’s ordinary tools', async () => {
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
-    onTestFinished(plugins.dispose);
+    const plugins = await publishTerminalPlugin('happier.scm.forge.github');
     expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
     const f = await fixture({ finite: true, encryptedGuest: true, reviewedSetupLeaf: true });
     const signal = new AbortController().signal;
@@ -1067,9 +1069,7 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
   });
 
   it('runs another person’s Setup step from their own computer’s Run with this computer’s ordinary tools', async () => {
-    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
-      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
-    onTestFinished(plugins.dispose);
+    const plugins = await publishTerminalPlugin('happier.scm.forge.github');
     expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
     const f = await fixture({ finite: true });
     const signal = new AbortController().signal;
