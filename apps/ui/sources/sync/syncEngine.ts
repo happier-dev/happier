@@ -10441,8 +10441,8 @@ class Sync {
 
       /**
        * After a share whose item other Artifacts follow (a deployment target and its receipts): the owner's record names
-       * the person now, so what the Home still owes them goes out. A failed run changes nothing about the share; the next
-       * ordinary wake takes it.
+       * the person now, so what the Home still owes them goes out. The Account deletion review asks for the same before it
+       * names the items only this person can open. A failed run changes nothing; the next ordinary wake takes it.
        */
       public deliverArtifactKeysAfterShare = async (scope: ServerAccountScope): Promise<void> => {
           const context = this.captureTeamEnvelopeRepairContext();

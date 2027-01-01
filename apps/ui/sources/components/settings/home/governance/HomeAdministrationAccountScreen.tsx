@@ -322,7 +322,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                             }));
                             const lines = [...byTeam].map(([teamId, teamItems]) => {
                                 const readable = teamItems.flatMap(({ artifactId }) => titles.get(artifactId) ?? []);
-                                return t('homeGovernance.erasureTeamItemsRemoval', {
+                                return t('homeGovernance.erasureTeamItemsLock', {
                                     team: teamNames.get(teamId) ?? teamId, count: teamItems.length,
                                     names: readable.length ? joinList(readable) : '',
                                 });

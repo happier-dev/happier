@@ -180,7 +180,7 @@ async function liveTeamDeploymentFixture(otherRole: 'owner' | 'member', contentO
 }
 
 export function deploymentAccountPurgeCases() {
-    it.each(['admin', 'member'] as const)('erases a Team %s, keeping items another member can open and retiring the rest', async departingRole => {
+    it.each(['admin', 'member'] as const)('erases a Team %s, keeping its items: those nobody else can open stay locked', async departingRole => {
         const f = await liveTeamDeploymentFixture('owner');
         const { accountId } = await createRotatedE2eeAccount();
         const { accountId: continuingMemberId } = await createRotatedE2eeAccount();
@@ -276,7 +276,6 @@ export function deploymentAccountPurgeCases() {
             const review = AccountErasurePreviewResponseV1Schema.parse(preview.json());
             expect.soft(review.erasureBlocked).toBe(false);
             expect.soft(review.teamEnvironmentsLosingContent).toEqual(expect.arrayContaining([
-                { environmentId: f.environmentId, environmentRemoved: true, projectName: f.source.name, environmentContent: settings },
                 { artifactId: itemId, teamName: f.team.name },
                 { artifactId: settingsId, teamName: f.team.name },
             ]));
@@ -285,9 +284,8 @@ export function deploymentAccountPurgeCases() {
             expect.soft(warned).not.toContainEqual({ artifactId: guestItemId, teamName: f.team.name });
             const legacy = await app.inject({ method: 'GET', url: `${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}?teamContentLoss=v1`, headers });
             expect(legacy.statusCode, legacy.body).toBe(200);
-            expect.soft(legacy.json().teamEnvironmentsLosingContent).toEqual([
-                { environmentId: f.environmentId, environmentRemoved: true, projectName: f.source.name, environmentContent: settings },
-            ]);
+            // The Environment stays with its locked settings, so it is not listed as ending.
+            expect.soft(legacy.json().teamEnvironmentsLosingContent ?? []).toEqual([]);
             // The account can still create an item between preview and confirmation. A Team
             // admin is used to write it, then the original departure role is restored.
             await db.teamMembership.update({ where: { id: departingMembership.id }, data: { role: 'admin' } });
@@ -302,12 +300,13 @@ export function deploymentAccountPurgeCases() {
             expect(deleted.json()).toMatchObject({ status: 'deleted' });
         });
         await expect(db.account.findUnique({ where: { id: accountId } })).resolves.toBeNull();
-        await expect.soft(db.artifact.count({ where: { id: { in: [settingsId, itemId, newItemId!] } } })).resolves.toBe(0);
+        await expect.soft(db.artifact.count({ where: { id: { in: [settingsId, itemId, newItemId!] },
+            ownerTeamId: f.team.id, accountId: null, deletedAt: null, keyEnvelopes: { none: {} } } })).resolves.toBe(3);
         await expect(db.deploymentEnvironment.findUnique({ where: { id: f.environmentId } })).resolves.toMatchObject({
-            deletedAt: expect.any(Date), revision: before.revision + 1, contentArtifactId: null,
+            deletedAt: null, revision: before.revision, contentArtifactId: settingsId,
         });
         await expect(db.deploymentTargetLink.findUnique({ where: { id: f.targetLinkId } })).resolves.toMatchObject({
-            deletedAt: expect.any(Date), ...f.targetContent,
+            deletedAt: null, ...f.targetContent,
         });
         await expect(db.artifact.findUnique({ where: { id: sharedItemId } })).resolves.toMatchObject({
             accountId: null, ownerTeamId: f.team.id, deletedAt: null, bodyVersion: 1,

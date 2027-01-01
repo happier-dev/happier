@@ -181,9 +181,10 @@ export async function presentCliActionApproval(
     else if (options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1) console.error(OTHER_PERSON_DEPLOYMENTS_NOTICE);
     if (erasure.success && erasure.data.teamItemsEnding?.length) {
       for (const { name } of erasure.data.teamItemsEnding) {
-        console.error(`${terminalText(name)} will be removed because nobody else can open it.`);
+        console.error(`After this, nobody can open ${terminalText(name)}. It stays in the Team, locked.`);
       }
       console.error('To keep an item, go back and share it with someone in the Team. Suspended Team members do not count.');
+      if (options.actionId === ACCOUNT_DELETE_ACTION_ID_V1) console.error('Deleting your Account in the Happier app first passes the keys on to Team members who can take them.');
     }
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }

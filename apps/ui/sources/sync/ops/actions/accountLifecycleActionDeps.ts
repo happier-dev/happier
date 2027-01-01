@@ -22,6 +22,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { SavedListsRemovalError } from '@/sync/domains/state/forgetStoredAccounts';
+import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { prepareInstalledBrokerRentalClosePress } from './actionAccountAutomationArming';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -29,7 +30,7 @@ import type { LazyActionAccountContext } from './actionAccountContext';
 const accountProfileAnswer = answerReader(AccountProfileSchema);
 
 export function createUiAccountErasureReviewReader(
-    account: Pick<LazyActionAccountContext, 'accountId' | 'assertCurrent' | 'request' | 'readArtifactHeaders'>,
+    account: Pick<LazyActionAccountContext, 'accountId' | 'serverId' | 'assertCurrent' | 'request' | 'readArtifactHeaders'>,
 ):
     NonNullable<ActionExecutorDeps['readAccountErasureReview']> {
     return async ({ accountId, context: { signal } }) => {
@@ -39,6 +40,8 @@ export function createUiAccountErasureReviewReader(
         };
         try {
             account.assertCurrent();
+            // Whoever can still take a Team item's key gets it first, so the review names only what really locks.
+            await sync.deliverArtifactKeysAfterShare({ serverId: account.serverId, accountId });
             const query = new URLSearchParams({
                 detail: ACCOUNT_ERASURE_SHARED_ENVIRONMENTS_DETAIL_V1,
                 teamComputerLoss: ACCOUNT_ERASURE_TEAM_COMPUTER_LOSS_DETAIL_V1,

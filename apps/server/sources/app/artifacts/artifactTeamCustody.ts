@@ -12,10 +12,7 @@ import { artifactRecipientEnvelopeSuite, isPlainArtifactDataKeyBytes } from './a
 import type { TeamRole } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { lockArtifactWriteRowsInTx, resolveArtifactAudiencesInTx } from './artifactAccessService';
-import { publishArtifactRetirementInTx } from './artifactWriteService';
 
 type AccountCustodyTransition = Readonly<{
     accountId: string;
@@ -146,27 +143,6 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
         }
     }
     return loss;
-}
-
-/** Hand already-retired ciphertext to the Account's existing row and file cleanup. */
-export async function retireTeamArtifactsForAccountErasureInTx(
-    tx: Tx, accountId: string, losses: readonly TeamArtifactCustodyLossV1[],
-): Promise<void> {
-    if (!losses.length) return;
-    const ids = losses.map(({ artifactId }) => artifactId);
-    const audiences = await resolveArtifactAudiencesInTx(tx, ids);
-    const deletedAt = await readTransactionDatabaseTime(tx);
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
-        const rows = await tx.artifact.findMany({ where: { id: { in: [...chunk] } },
-            select: { id: true, ownerTeamId: true, bodyVersion: true } });
-        for (const row of rows) {
-            const recipients = await markAccountsChanged(tx, { accountIds: (audiences.get(row.id) ?? []).filter(id => id !== accountId),
-                kind: 'artifact', entityId: row.id });
-            await tx.artifact.update({ where: { id: row.id, ownerTeamId: row.ownerTeamId, deletedAt: null, teamEncryptionMode: 'e2ee' },
-                data: { accountId, ownerTeamId: null, teamEncryptionMode: null, deletedAt } });
-            await publishArtifactRetirementInTx(tx, { artifactId: row.id, bodyVersion: row.bodyVersion, recipients });
-        }
-    }
 }
 
 export async function readTeamArtifactCustodyRefusalInTx(tx: Tx, input: AccountCustodyTransition): Promise<TeamArtifactKeyHandoffRefusal | null> {

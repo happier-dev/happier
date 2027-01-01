@@ -76,6 +76,14 @@ describe('last managing keyholder of encrypted Team items', () => {
             readMembership: () => db.teamMembership.findUnique({ where: { id: membership.id }, select: { role: true, status: true } }) };
     }
 
+    async function readTeamList(actorAccountId: string, teamId: string) {
+        const credential = createPresentUserSessionAccessAuthentication();
+        return (await listArtifactHeaderPageForCaller({
+            actorAccountId, sharedWithTeamId: teamId, limit: 3, cursor: null,
+            authentication: teamOperationAuthenticationFromSessionAccess(credential), credential,
+        })).items;
+    }
+
     it('names the items a person’s own refused step would strand', async () => {
         const team = await soleKeyholderTeam();
         const target = { v: 1, teamId: team.teamId, membershipId: team.membershipId };
@@ -135,18 +143,27 @@ describe('last managing keyholder of encrypted Team items', () => {
     });
 
     it.each([['active', null], ['archived', new Date()]] as const)(
-        'erases the last keyholder and stranded items while somebody else is in the %s Team', async (_case, archivedAt) => {
+        'deletes the last keyholder\'s own Account and keeps the %s Team\'s items, locked for everybody else', async (_case, archivedAt) => {
         const team = await soleKeyholderTeam();
         await db.team.update({ where: { id: team.teamId }, data: { archivedAt } });
         // A guest counts: they would lose the Team's items as well.
-        await db.teamMembership.updateMany({ where: { teamId: team.teamId, accountId: team.owner.id }, data: { role: 'guest' } });
+        const guest = { teamId: team.teamId, accountId: team.owner.id };
+        await db.teamMembership.updateMany({ where: guest, data: { role: 'guest' } });
         await db.teamMembership.create({ data: { teamId: team.teamId, accountId: (await createEnrolledE2eeFixtureAccount()).id, role: 'owner', status: 'suspended' } });
         expect(await deleteAccountForErasure({ accountId: team.admin.id })).toMatchObject({ status: 'failed',
             code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId }] });
         expect(await deleteAccountForErasure({ accountId: team.admin.id, reviewedTeamArtifactIds: [team.artifactId] }))
             .toMatchObject({ status: 'deleted' });
         expect(await team.readMembership()).toBeNull();
-        expect(await db.artifact.findUnique({ where: { id: team.artifactId } })).toBeNull();
+        expect(await db.artifact.findUnique({ where: { id: team.artifactId }, select: { ownerTeamId: true, accountId: true, deletedAt: true } }))
+            .toEqual({ ownerTeamId: team.teamId, accountId: null, deletedAt: null });
+        expect(await db.artifactKeyEnvelope.count({ where: { artifactId: team.artifactId } })).toBe(0);
+        // Somebody who manages the Team still finds the item in its list, locked.
+        await db.teamMembership.updateMany({ where: guest, data: { role: 'admin' } });
+        await db.team.update({ where: { id: team.teamId }, data: { archivedAt: null } });
+        expect(await readTeamList(team.owner.id, team.teamId)).toContainEqual(expect.objectContaining({
+            id: team.artifactId, availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+        }));
     });
 
     it('keeps Team items visible and locked after a confirmed recovery reset', async () => {
@@ -167,12 +184,7 @@ describe('last managing keyholder of encrypted Team items', () => {
         expect(await reset(0)).toEqual(confirmation);
         expect(await db.account.findUnique({ where: { id: replacement.accountId } })).toBeNull();
         expect(await reset(1)).toMatchObject({ status: "replaced", replacementAccountId: replacement.accountId });
-        const credential = createPresentUserSessionAccessAuthentication();
-        const page = await listArtifactHeaderPageForCaller({
-            actorAccountId: replacement.accountId, sharedWithTeamId: team.teamId, limit: 3, cursor: null,
-            authentication: teamOperationAuthenticationFromSessionAccess(credential), credential,
-        });
-        expect(page.items).toContainEqual(expect.objectContaining({
+        expect(await readTeamList(replacement.accountId, team.teamId)).toContainEqual(expect.objectContaining({
             id: team.artifactId, availability: { kind: "locked", reason: "encryption_material_unavailable" },
         }));
     });

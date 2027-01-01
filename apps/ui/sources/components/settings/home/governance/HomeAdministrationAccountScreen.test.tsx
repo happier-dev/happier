@@ -727,8 +727,8 @@ describe('HomeAdministrationAccountScreen', () => {
             { accountId: 'ada', reviewedTeamArtifactIds: ['private-first', 'private-next'] },
         ]);
         expect(modalState.confirms.slice(1).map(confirmation => confirmation.body)).toEqual([
-            expect.stringContaining('erasureTeamItemsRemoval(team=Studio,count=1,names='),
-            expect.stringContaining('erasureTeamItemsRemoval(team=Studio,count=2,names='),
+            expect.stringContaining('erasureTeamItemsLock(team=Studio,count=1,names='),
+            expect.stringContaining('erasureTeamItemsLock(team=Studio,count=2,names='),
         ]);
         expect(modalState.confirms[2]?.options?.confirmText).toBe('homeGovernance.erasureDeleteAnyway');
         expect(routerBack).toHaveBeenCalled();

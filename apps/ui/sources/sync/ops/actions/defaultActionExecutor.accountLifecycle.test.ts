@@ -4,9 +4,13 @@ import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1 } from '@happier-dev/protocol/
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
 import { t } from '@/text';
 import { createUiAccountErasureReviewReader } from './accountLifecycleActionDeps';
+
+// The review asks the real engine to pass keys on; signed out here, it has none to pass.
+await loadSyncSingletonForTests();
 
 describe('Account leaving Action admission', () => {
     it('sends recovery rotation to the approving client and preserves its typed outcome', async () => {
@@ -87,7 +91,7 @@ describe('Account leaving Action admission', () => {
         const steps: string[] = [];
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             readAccountErasureReview: createUiAccountErasureReviewReader({
-                accountId: actionArgs.accountId,
+                ...actionArgs,
                 assertCurrent: () => {},
                 request: async () => new Response(null, { status: 503 }),
                 readArtifactHeaders: async () => [],
@@ -115,7 +119,7 @@ describe('Account leaving Action admission', () => {
         const ref = (contentArtifactId: string) => ({ contentArtifactId, contentHeaderVersion: 3, contentBodyVersion: 2 });
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             readAccountErasureReview: createUiAccountErasureReviewReader({
-                accountId: actionArgs.accountId,
+                ...actionArgs,
                 assertCurrent: () => {},
                 request: async path => {
                     const query = new URL(path, 'https://home.example.test').searchParams;
@@ -149,7 +153,7 @@ describe('Account leaving Action admission', () => {
                 expect(shown.summary).toContain('Store will be removed from the Team, because nobody else can open its settings. What it runs stays on its computer or platform.');
                 expect(shown.summary).not.toContain('Store will lose some deployment content');
                 expect(shown.summary).toContain('go back and share access with a member who can manage the Project Source');
-                expect(shown.summary).toContain('On-call · Runbook will be deleted from the Team because nobody else can open it.');
+                expect(shown.summary).toContain('After this, nobody can open On-call · Runbook. It stays in the Team, locked.');
                 expect(shown.summary).toContain('To keep an item, go back and share it with someone in the Team.');
                 expect(shown.summary).toContain('Store will lose its connection to your computer.');
                 expect(shown.summary).toContain('A Team Environment will lose its connection to your computer.');

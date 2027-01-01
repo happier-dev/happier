@@ -9297,12 +9297,12 @@ const ja: typeof en = {
     erasureTeamEnvironmentContentLossRemoval: ({ name }: { name: string }) =>
         `${name || "チームの環境"}は設定を開ける人がほかにいないため、チームから削除されます。実行中のものはそのコンピューターやプラットフォームに残ります。`,
     erasureTeamEnvironmentContentLossHelp: "コンテンツを残すには、前に戻り、プロジェクトソースを管理できるメンバーにアクセスを共有してください。このまま続けると、チームがまだ開けないコンテンツは削除されます。",
-    erasureTeamItemRemoval: ({ name }: { name: string }) => `ほかに開ける人がいないため、${name} はチームから削除されます。`,
+    erasureTeamItemLock: ({ name }: { name: string }) => `この操作の後、${name} は誰も開けなくなります。ロックされたままチームに残ります。`,
     erasureTeamItemRemovalHelp: "アイテムを残すには、前に戻り、チームの誰かと共有してください。",
     erasureSuspendedTeamMembers: "利用停止中のチームメンバーは、これらのアイテムを開ける人に含まれません。",
     erasureDeleteAnyway: "削除する",
-    erasureTeamItemsRemoval: ({ team, count, names }: { team: string; count: number; names: string }) =>
-        `チーム「${team}」の暗号化されたアイテム ${count} 件は、ほかに開ける人がいないため削除されます。${names ? ` (${names})` : ''}`,
+    erasureTeamItemsLock: ({ team, count, names }: { team: string; count: number; names: string }) =>
+        `この操作の後、チーム「${team}」の暗号化された項目${count}件${names ? `（${names}）` : ''}は誰も開けなくなります。ロックされたままチームに残ります。`,
     erasureReviewUnavailableTitle: "削除される内容を確認できませんでした",
     erasureReviewUnavailable: "削除される共有環境を確認できませんでした。もう一度お試しください。",
     erasureDeploymentTarget: ({ name,platform }: { name: string; platform: string }) => `${name} は ${platform} で動いています。`,

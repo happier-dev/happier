@@ -8,7 +8,7 @@ import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, type TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { AccountErasureRequestV1Schema } from '@happier-dev/protocol/auth/accountErasure';
-import { readTeamArtifactCustodyLossInTx, retireTeamArtifactsForAccountErasureInTx } from '@/app/artifacts/artifactTeamCustody';
+import { readTeamArtifactCustodyLossInTx } from '@/app/artifacts/artifactTeamCustody';
 import { z } from 'zod';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
@@ -1000,7 +1000,6 @@ export async function readAccountErasureBlockingPreconditionInTx(
     const deploymentCleanup = await purgeRetiredAccountDeploymentGraphInTx(tx, {
         accountId, preflight: true, endingTeamIds: await readTeamsBecomingEmptyInTx(tx, accountId),
         previewSharedEnvironments, previewTeamComputerLoss, previewTeamContentLoss, captureErasedEnvironmentAudiences,
-        strandedTeamArtifactIds: teamArtifactsLosingCustody.map(({ artifactId }) => artifactId),
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
@@ -1139,7 +1138,6 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
                 ? { status: "rejected" as const, code: "home_owner_transfer_required" as const }
                 : { status: "already-deleted" as const };
         }
-        await retireTeamArtifactsForAccountErasureInTx(tx, input.accountId, precondition.teamArtifactsLosingCustody);
         // Retirement can commit even when external cleanup leaves the Account in place.
         await clearManagedServerEnrollmentsInTx(tx, input.accountId);
         await withdrawHostedEscrowArmsInTx(tx, input.accountId, input.now ?? new Date(), 'hosted_escrow');

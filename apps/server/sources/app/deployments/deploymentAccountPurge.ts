@@ -117,7 +117,6 @@ async function forIds(values: readonly string[], mutate: (ids: string[]) => Prom
  */
 export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Readonly<{
     accountId: string; preflight?: boolean; endingTeamIds?: ReadonlySet<string>;
-    strandedTeamArtifactIds?: readonly string[];
     previewSharedEnvironments?: SharedEnvironmentPreview;
     captureErasedEnvironmentAudiences?: boolean;
     erasedEnvironmentAudiences?: readonly ErasedEnvironmentAudience[];
@@ -134,7 +133,7 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
     if (requested) return refused('running_work', { deploymentId: requested.id });
     const artifacts = await tx.artifact.findMany({ where: { accountId },
         select: { id: true } });
-    const artifactIds = new Set([...artifacts.map(row => row.id), ...(input.strandedTeamArtifactIds ?? [])]);
+    const artifactIds = new Set(artifacts.map(row => row.id));
     const references = await readProjectSourceContentReferencesInTx(tx, { artifactIds: [...artifactIds] });
     const authored = await tx.deploymentEnvironment.findMany({ where: { createdByAccountId: accountId },
         select: { projectSourceId: true } });

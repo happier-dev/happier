@@ -85,7 +85,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                 recipientEnvelope = commit.recipientKeyEnvelopes[0]!.encryptedDataKey;
                 return jsonResponse({ appliedRecipientAccountIds: [readerId], skippedRecipientAccountIds: [] });
             }
-            return jsonResponse({ error: 'discussion_not_found' }, 404);
+            return Response.json({ error: 'discussion_not_found' }, { status: 404 });
         };
         const discussionReads: string[] = [];
         const restoreOwner = () => restoreTestAccount({ credentials, accountMode: 'e2ee', serverIdentityId: homeId, physicalRequest: (url, init) => {
@@ -205,6 +205,63 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         } finally {
             await hook.unmount();
         }
+    });
+
+    it('passes a missed key on to the other Team member before the Account deletion review names what will lock', async () => {
+        const homeId = 'srv_deletion_review';
+        const secret = new Uint8Array(32).fill(77);
+        const credentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(secret, 'base64url') };
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: ACCOUNT_ID, homeId, secret });
+        const home = await createArtifactShareHome({ homeId, ownerAccountId: ACCOUNT_ID, currentness });
+        const kv = createAccountKvHttpFixture();
+        let owedReads = 0;
+        let homeAnswers = true;
+        await restoreTestAccount({ credentials, accountMode: 'e2ee', serverIdentityId: homeId, physicalRequest: (url, init) => {
+            const { pathname: path } = new URL(url);
+            if (path === '/v1/account/encryption/currentness') return Promise.resolve(jsonResponse(currentness));
+            if (path === '/v1/account/profile') return Promise.resolve(jsonResponse({ id: ACCOUNT_ID, repairCandidates: {
+                artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false } }));
+            if (path.startsWith('/v1/kv')) return kv.handleFetch(url, init).then(response => response ?? jsonResponse({}));
+            if (path === '/v1/artifacts/access/recipients/owed') {
+                owedReads += 1;
+                if (!homeAnswers) return Promise.resolve(Response.json({}, { status: 503 }));
+            }
+            return path.startsWith('/v1/artifacts/') ? home.request(path, init) : undefined;
+        } });
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        await waitForHomeGovernance(() => expect(getActiveServerAccountScope()).not.toBeNull());
+        const scope = getActiveServerAccountScope()!;
+        const queue = (syncRuntime as unknown as { teamResourceEnvelopeSync: { awaitQueue(): Promise<void> } }).teamResourceEnvelopeSync;
+        await queue.awaitQueue();
+        const { createArtifactWithHeaderViaApi } = await import('./engine/artifacts/syncArtifacts');
+        await captureFixtureServerCredentialScope(scope.serverId);
+        const runbook = await createArtifactWithHeaderViaApi({ credentials, serverId: scope.serverId,
+            encryption: await createEncryptionFromAuthCredentials(credentials), artifactDataKeys: new Map(), request: home.request,
+            header: { kind: 'note', title: 'Runbook' }, body: '{}', owner: { kind: 'team', teamId: 'team-1' },
+            savedBy: { kind: 'person', accountId: ACCOUNT_ID }, addArtifact: () => {} });
+
+        // Carol can take the key from now on, but the Home doesn't answer the one background run her promotion starts.
+        home.grants.add('carol');
+        homeAnswers = false;
+        owedReads = 0;
+        changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
+            entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
+        await (syncRuntime as unknown as SyncAccountChangeCatchUpHarness).resumeViaChanges({ accountId: ACCOUNT_ID, waitController: new AbortController() });
+        await waitForHomeGovernance(() => expect(owedReads).toBeGreaterThan(0));
+        await queue.awaitQueue();
+        homeAnswers = true;
+        expect(home.holders(runbook)).toEqual([]);
+
+        const { createUiAccountErasureReviewReader } = await import('./ops/actions/accountLifecycleActionDeps');
+        const review = await createUiAccountErasureReviewReader({ accountId: ACCOUNT_ID, serverId: scope.serverId, assertCurrent: () => {},
+            readArtifactHeaders: async () => [],
+            // The Home names an item only while nobody else holds its key.
+            request: async () => Response.json({ sharedEnvironments: [], sharedEnvironmentsUnavailable: false,
+                teamEnvironmentsLosingContent: home.holders(runbook).length ? [] : [{ artifactId: runbook, teamName: 'On-call' }] }),
+        })({ accountId: ACCOUNT_ID, context: { surface: 'ui' } } as never);
+        expect(home.holders(runbook)).toEqual(['carol']);
+        expect(review).toMatchObject({ sharedEnvironments: [] });
+        expect(review).not.toHaveProperty('teamItemsEnding');
     });
 
     it.each([

@@ -770,7 +770,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     if (teamContentLoss.length) teamContentLoss.push(t('homeGovernance.erasureTeamEnvironmentContentLossHelp'));
     const teamItemsEnding = erasure.success ? erasure.data.teamItemsEnding ?? [] : [];
     if (teamItemsEnding.length) {
-        teamContentLoss.push(...teamItemsEnding.map(({ name }) => t('homeGovernance.erasureTeamItemRemoval', { name })),
+        teamContentLoss.push(...teamItemsEnding.map(({ name }) => t('homeGovernance.erasureTeamItemLock', { name })),
             t('homeGovernance.erasureTeamItemRemovalHelp'), t('homeGovernance.erasureSuspendedTeamMembers'));
     }
     const remaining = erasure.success ? erasure.data.remainingDeployments ?? [] : [];
