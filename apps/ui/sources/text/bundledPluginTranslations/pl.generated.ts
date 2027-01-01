@@ -12482,12 +12482,11 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.job.tracker.refused.computer": "Nic nie wysłano do {place}: komputer nie jest połączony.",
   "plugins.triage.tasks.job.tracker.refused.permission": "Odmowa z {place}: Twoje konto nie może tam tworzyć zgłoszeń.",
   "plugins.triage.tasks.job.tracker.refused.rateLimit": "Odmowa z {place}: zbyt wiele naraz.",
-  "plugins.triage.tasks.job.tracker.send": "Wyślij ponownie",
   "plugins.triage.tasks.job.tracker.sentDetail": "Nie ma jeszcze odpowiedzi, więc drugie zgłoszenie nie powstanie.",
   "plugins.triage.tasks.job.tracker.sentPartsTo": "Zgłoszenia wysłane już do {place}: {count}",
   "plugins.triage.tasks.job.tracker.sentTo": "„{title}” wysłano już do {place}",
   "plugins.triage.tasks.job.tracker.unsure": "„{title}” może już mieć zgłoszenie",
-  "plugins.triage.tasks.job.tracker.unsureDetail": "Brak odpowiedzi z {place}. Najpierw sprawdź tam i wyślij ponownie tylko wtedy, gdy zgłoszenia brakuje.",
+  "plugins.triage.tasks.job.tracker.unsureDetail": "Brak odpowiedzi z {place}. Poszukaj tam zgłoszenia.",
   "plugins.triage.tasks.job.tracker.unsureParts": "Zgłoszenia, które mogą już istnieć: {count}",
   "plugins.triage.tasks.job.tracker.waiting": "Czeka na Twoją zgodę",
   "plugins.triage.tasks.job.tracker.waitingDetail": "Wcześniej w {place} nie powstanie żadne zgłoszenie.",
@@ -13032,16 +13031,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2237
     ],
     [
-      12862,
-      12868
+      12861,
+      12867
     ],
     [
-      12881,
-      12949
+      12880,
+      12948
     ],
     [
-      12991,
-      12994
+      12990,
+      12993
     ]
   ],
   "happier.agent.codebuddy": [
@@ -13050,16 +13049,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       0
     ],
     [
-      12855,
-      12855
+      12854,
+      12854
     ],
     [
-      12869,
-      12870
+      12868,
+      12869
     ],
     [
-      12950,
-      12950
+      12949,
+      12949
     ]
   ],
   "happier.agent.codex": [
@@ -13076,8 +13075,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       2254
     ],
     [
-      12965,
-      12966
+      12964,
+      12965
     ]
   ],
   "happier.agent.copilot": [
@@ -13110,16 +13109,16 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5572
     ],
     [
-      12856,
-      12856
+      12855,
+      12855
     ],
     [
-      12871,
-      12872
+      12870,
+      12871
     ],
     [
-      12951,
-      12951
+      12950,
+      12950
     ]
   ],
   "happier.agent.droid": [
@@ -13136,12 +13135,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5792
     ],
     [
-      12857,
-      12857
+      12856,
+      12856
     ],
     [
-      12873,
-      12874
+      12872,
+      12873
     ]
   ],
   "happier.agent.fx": [
@@ -13154,12 +13153,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       540
     ],
     [
-      12858,
-      12858
+      12857,
+      12857
     ],
     [
-      12875,
-      12876
+      12874,
+      12875
     ]
   ],
   "happier.agent.gemini": [
@@ -13182,12 +13181,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7221
     ],
     [
-      12859,
-      12859
+      12858,
+      12858
     ],
     [
-      12877,
-      12878
+      12876,
+      12877
     ]
   ],
   "happier.agent.kimi": [
@@ -13200,12 +13199,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7338
     ],
     [
-      12860,
-      12860
+      12859,
+      12859
     ],
     [
-      12879,
-      12880
+      12878,
+      12879
     ]
   ],
   "happier.agent.muse": [
@@ -13222,8 +13221,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8134
     ],
     [
-      12861,
-      12861
+      12860,
+      12860
     ]
   ],
   "happier.agent.ohmypi": [
@@ -13232,8 +13231,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       592
     ],
     [
-      12952,
-      12956
+      12951,
+      12955
     ]
   ],
   "happier.agent.pi": [
@@ -13242,8 +13241,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8155
     ],
     [
-      12957,
-      12964
+      12956,
+      12963
     ]
   ],
   "happier.analytics-views": [
@@ -13382,8 +13381,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       3196
     ],
     [
-      12995,
-      13002
+      12994,
+      13001
     ]
   ],
   "happier.design": [
@@ -14173,7 +14172,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
     ],
     [
       11290,
-      12847
+      12846
     ]
   ],
   "happier.voice.elevenlabs": [
@@ -14186,8 +14185,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       5807
     ],
     [
-      12967,
-      12983
+      12966,
+      12982
     ]
   ],
   "happier.voice.google": [
@@ -14200,8 +14199,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       7218
     ],
     [
-      12984,
-      12985
+      12983,
+      12984
     ]
   ],
   "happier.voice.openai": [
@@ -14214,8 +14213,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8144
     ],
     [
-      12986,
-      12987
+      12985,
+      12986
     ]
   ],
   "happier.voice.openai-compat": [
@@ -14228,8 +14227,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       8154
     ],
     [
-      12988,
-      12989
+      12987,
+      12988
     ]
   ],
   "happier.voice.xai": [
@@ -14238,12 +14237,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID: Readonly<Record
       629
     ],
     [
-      12848,
-      12854
+      12847,
+      12853
     ],
     [
-      12990,
-      12990
+      12989,
+      12989
     ]
   ]
 });
