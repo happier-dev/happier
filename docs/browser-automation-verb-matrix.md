@@ -781,6 +781,9 @@ agent snapshots use the masking projection above. Missing or failed CDP privacy 
 closed. Linux sandbox setup and recovery are described in
 [managed browser acquisition](./binary-runtime.md#managed-browser-acquisition-03-development).
 
+A connected Chromium Open with emulation attaches to a blank tab and sets the viewport
+before the first navigation to the destination.
+
 For an unattended screenshot in 0.3 development source, use
 `browser.view.open` with a fresh view ID and `focus: false`, then
 `browser.view.setViewport` with `emulation: { kind: 'custom', width, height }`.

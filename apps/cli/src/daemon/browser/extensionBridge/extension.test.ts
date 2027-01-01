@@ -328,6 +328,79 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }
   });
 
+  it('sets phone emulation before the first destination navigation on Open', async () => {
+    const accountId = 'browser-owner';
+    const mock = createMockChrome();
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: accountId });
+    const broker = createBrowserDaemonControlBroker();
+    const unregister = broker.registerAdapter(adapter);
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const steps: string[] = [];
+    let failAt: 'viewport' | 'navigation' | undefined;
+    const createTab = mock.chrome.tabs.create.getMockImplementation()!;
+    mock.chrome.tabs.create.mockImplementation(async options => {
+      steps.push('create:' + options.url);
+      return createTab(options);
+    });
+    mock.chrome.debugger.attach.mockImplementation(async () => { steps.push('attach'); });
+    const originalSend = mock.chrome.debugger.sendCommand.getMockImplementation()!;
+    mock.chrome.debugger.sendCommand.mockImplementation(async (target, method, params) => {
+      if (method.startsWith('Emulation.')) steps.push(method);
+      if (method === 'Page.navigate') {
+        steps.push('navigate:' + params?.url);
+        if (failAt === 'navigation') return { errorText: 'net::ERR_NAME_NOT_RESOLVED' };
+      }
+      if (failAt === 'viewport' && method === 'Emulation.setDeviceMetricsOverride') {
+        throw new Error('Chrome refused device metrics');
+      }
+      if (method === 'Runtime.evaluate') return { result: { value: 'Mozilla/5.0 Chrome/130.0.0.0' } };
+      return originalSend(target, method, params);
+    });
+    mock.nativePort.postMessage.mockImplementation(bridge.handleIncomingBridgeMessage);
+    const disconnect = bridge.attachBridgeWriter(mock.emitNativeMessage);
+    const requester = { actorAccountId: accountId, custodianAccountId: accountId };
+    const url = 'https://example.test/';
+    const open = (viewId: string, phone: boolean) => broker.dispatchCommand({
+      kind: 'openView', commandId: viewId, browserSessionId: 'browser-session',
+      viewId, platform: 'web', focus: true, engineOverride: 'userBrowser',
+      target: { kind: 'externalUrl', targetId: viewId, url },
+      ...(phone ? { emulation: { kind: 'preset', presetId: 'phone' } } as const : {}),
+    }, { requester });
+    try {
+      await controller.init();
+      await mock.sendPopupMessage({ kind: 'popup_connect' });
+      await expect(open('plain', false)).resolves.toMatchObject({ status: 'dispatched' });
+      expect(steps.filter(step => step.startsWith('create:') || step.startsWith('navigate:'))).toEqual(['create:' + url]);
+      steps.length = 0;
+      await expect(open('phone', true)).resolves.toMatchObject({ status: 'dispatched' });
+      expect(steps.filter(step => step !== 'Emulation.setFocusEmulationEnabled')).toEqual([
+        'create:about:blank', 'attach', 'Emulation.setUserAgentOverride', 'Emulation.setTouchEmulationEnabled',
+        'Emulation.setDeviceMetricsOverride', 'navigate:' + url,
+      ]);
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([
+        { viewId: 'plain' }, { viewId: 'phone' },
+      ]);
+      const currentTabs = Array.from(mock.tabs.keys());
+      failAt = 'viewport';
+      steps.length = 0;
+      await expect(open('viewport-rejected', true)).resolves.toMatchObject({ status: 'failed' });
+      expect(steps.some(step => step.startsWith('navigate:'))).toBe(false);
+      expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
+      failAt = 'navigation';
+      steps.length = 0;
+      await expect(open('unreachable', true)).resolves.toMatchObject({ status: 'failed' });
+      expect(steps.filter(step => step.startsWith('navigate:'))).toEqual(['navigate:' + url]);
+      expect(Array.from(mock.tabs.keys())).toEqual(currentTabs);
+      expect(broker.listViews('browser-session', { requester })).toMatchObject([
+        { viewId: 'plain' }, { viewId: 'phone' },
+      ]);
+    } finally {
+      controller.disconnect(); disconnect(); unregister(); adapter.dispose(); bridge.dispose();
+    }
+  });
+
   it.each(['cancel', 'abort'] as const)('settles an interrupted open during debugger setup (%s)', async (interruption) => {
     const accountId = 'browser-owner';
     const mock = createMockChrome();

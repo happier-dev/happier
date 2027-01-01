@@ -653,22 +653,27 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         assertAllowedExtensionNavigationUrl(url);
         const handle = await input.bridge.openPage({
           ...scope,
-          url,
+          url: command.emulation ? 'about:blank' : url,
           focus: command.focus,
           browserSessionId: command.browserSessionId,
           viewId: command.viewId,
         });
-        const commitEmulation = command.emulation
-          ? await viewportOwner.prepareOpenEmulation(handle, command.emulation, scope).catch(async (error: unknown) => {
+        let commitEmulation: Awaited<ReturnType<typeof viewportOwner.prepareOpenEmulation>> | undefined;
+        if (command.emulation) {
+          try {
+            commitEmulation = await viewportOwner.prepareOpenEmulation(handle, command.emulation, scope);
+            await input.bridge.dispatchPageCommand({ ...scope, ...handle, method: 'Page.navigate', params: { url } });
+          } catch (error) {
             try {
               await input.bridge.closeTab({ ...scope, ...handle, signal: undefined, deadlineMs: undefined });
             } catch (cleanupError) {
-              logger.warn('[browser] Could not close a tab after viewport setup failed', {
+              logger.warn('[browser] Could not close a tab after emulated open failed', {
                 code: mapBridgeErrorToCommandFailure(command.commandId, cleanupError).error.code,
               });
             }
             throw error;
-          }) : undefined;
+          }
+        }
         const replaced = viewsByKey.get(browserViewKey(command));
         const replacedHold = replaced && input.resolveInputControl?.(replaced)?.hasConfidentialityHold();
         if (replaced) unbindView(replaced);
