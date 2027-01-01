@@ -4100,8 +4100,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  function activeEditSettlement() {
-    return writes > 0 ? pending : undefined;
+  async function activeEditSettlement() {
+    const settling = writes > 0;
+    const refusal = await pending;
+    return settling || refusal?.retry?.writes[0]?.write.reopenSaved ? refusal : undefined;
   }
 
   /**
@@ -4652,13 +4654,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!observed) {
         // Reopen to load IDs materialized by the Action before making its inverse available.
         const accepted = { frameId, frameRevision };
-        if (draft?.keepReopen) {
+        const reopenLayer = keepReopen ?? draft?.keepReopen;
+        if (reopenLayer) {
           const revision = readRevision(result);
           const finishReopen = async () => {
             await reopen(accepted, revision);
             return !stopped() && committed?.frames[frameId]?.frameRevision === frameRevision ? finish() : false;
           };
-          draft.keepReopen(async () => { await finishReopen(); });
+          reopenLayer(async () => { await finishReopen(); });
           await adoptMutation(result);
           return finishReopen();
         }
@@ -4697,6 +4700,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         } else if (agentEdit && replaying?.entry === agentEdit.entry) {
           offerAgentEdit(entry, frameRevision, agentEdit.published.title, replaying.direction === 'undo' ? 'undone' : 'applied',
             agentEdit.published.observedSessionId);
+        }
+        if (cutoutNodeId && !replaying) {
+          input.onStatus(say('plugins.design.ui.backgroundRemoved', 'Background removed.'),
+            { label: say('plugins.design.ui.undo', 'Undo'), run: async () => { await replay('undo', entry); } });
+          return true;
         }
       } else {
         layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
@@ -5110,7 +5118,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     render();
     let disposeOperationWatch: (() => void | Promise<void>) | undefined;
     const runSignal = AbortSignal.any([observationSignal, controller.signal]);
-    let entry: DesignLayerHistoryEntry | undefined;
     const showFailure = async (error: unknown) => {
       if (!root || input.signal.aborted || controller.signal.aborted
           || (isPluginError(error) && (error.code === 'plugin_operation_aborted' || error.code === 'cancelled'))) return;
@@ -5166,19 +5173,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         nodeId,
       }, { signal: runSignal, requestId, ...(bgRemovalTarget ? { externalActionTarget: bgRemovalTarget } : {}) });
       if (!root || runSignal.aborted) return undefined;
-      const refusal = await enqueue(async (_snapshot, refuse) => {
-        if (runSignal.aborted) return;
-        if (!awaitingApproval(result, 'background removal', refuse) && await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId })) {
-          const recorded = layerHistory.peek('undo');
-          if (recorded && 'frameId' in recorded) entry = recorded;
-        }
-      }, false, showFailure);
+      const refusal = await enqueue(async (_snapshot, refuse, _retrying, keepReopen) => {
+        if (runSignal.aborted || awaitingApproval(result, 'background removal', refuse)) return;
+        await adoptLayerWrite(frameId, result, false, undefined, { cutoutNodeId: nodeId, keepReopen });
+      });
       if (!root || input.signal.aborted) return refusal;
       if (bgRemovalState?.busy) bgRemovalState = null;
       render();
-      if (entry?.cutoutNodeId === nodeId) {
-        input.onStatus(say('plugins.design.ui.backgroundRemoved', 'Background removed.'), { label: say('plugins.design.ui.undo', 'Undo'), run: async () => { await replay('undo', entry); } });
-      }
       return refusal;
     } catch (error) {
       await showFailure(error);

@@ -6919,6 +6919,33 @@ describe('Studio editing commands', () => {
             .toMatchObject({ text: 'Peer headline' });
     });
 
+    it('retries opening a committed cutout without running inference again', async () => {
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'), char => char.charCodeAt(0));
+        const source = createDesignPackageAssetV1('image/gif', gif);
+        const cutout = createDesignPackageAssetV1('image/png', png);
+        const infer = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: png } }));
+        const f = await studio({ image: source, infer, observeSaves: 'plain' });
+        const button = (label: string) => [...f.host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === label)!;
+        await act(async () => button('Style').click());
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => button('Remove background').click());
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+        expect(f.media()?.assets.get(cutout.assetId)?.bytes).toEqual(png);
+        await act(async () => button('Remove background').click());
+        expect(infer).toHaveBeenCalledOnce();
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(infer).toHaveBeenCalledOnce();
+        expect(f.persist).toHaveBeenCalledOnce();
+        const shown = () => [...f.host.querySelectorAll('[data-dce-placement]')].map(placement =>
+            placement.shadowRoot?.querySelector<HTMLImageElement>(`img[data-sc-layer="${f.layerId}"]`)).find(Boolean)?.src;
+        expect(shown()).toMatch(/^data:image\/png;base64,/u);
+        await act(async () => button('Undo').click());
+        expect(f.nodes()[f.layerId]).toMatchObject({ assetId: source.assetId });
+    });
+
     it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
         const first = Promise.withResolvers<void>();
         const started = vi.fn();
