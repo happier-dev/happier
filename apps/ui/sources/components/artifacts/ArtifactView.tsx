@@ -57,7 +57,7 @@ import {
 } from './artifactBrowserModel';
 import { artifactKindFact, artifactKindLabel } from './artifactKindPresentation';
 import { presentLockedArtifact } from './presentLockedArtifact';
-import { ArtifactFileProvenance, ArtifactProvenanceLabel, readArtifactProvenanceFallback, ResultTaskLink, useResultTask, type ArtifactFileProvenanceAddress } from './ArtifactProvenance';
+import { ArtifactFileProvenance, ArtifactProvenanceLabel, isSharedReader, readArtifactProvenanceFallback, ResultTaskLink, useResultTask, type ArtifactFileProvenanceAddress } from './ArtifactProvenance';
 import { useArtifactAudience } from './useArtifactAudience';
 import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
@@ -363,7 +363,9 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         revision: artifact?.bodyVersion === undefined ? null : { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }, onOpenVersion: openVersion });
     const activeLifetime = useActiveServerAccountScopeLifetime();
     // The Tasks page shows the Home the app is on, so only a result from there leads to its Task.
-    const task = useResultTask(areServerAccountScopesEqual(scope, activeScope) ? activeLifetime : null, props.artifactId, openedVersion);
+    const returnedBy = artifact === null || isSharedReader(artifact.access) ? undefined : readReturnedMark(artifact)?.by.kind;
+    const mayHaveTask = returnedBy !== undefined && returnedBy !== 'account' && areServerAccountScopesEqual(scope, activeScope);
+    const task = useResultTask(mayHaveTask ? activeLifetime : null, props.artifactId, openedVersion);
     const [accepted, setAccepted] = React.useState<Readonly<{ read: typeof body.result; acceptance: ArtifactRevisionAcceptanceV1 }> | null>(null);
     const styles = stylesheet;
     // Back from a passage's thread lands where the reader was (lab K1-Ap/Rp).

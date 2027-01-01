@@ -20,7 +20,7 @@ import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/componen
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { useHeldAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
+import { useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -32,7 +32,7 @@ import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRec
 
 import type { ArtifactProvenance as Provenance } from './artifactBrowserModel';
 
-const isSharedReader = (access: string | null | undefined) => Boolean(access && access !== 'owner');
+export const isSharedReader = (access: string | null | undefined) => Boolean(access && access !== 'owner');
 
 /**
  * What to say about an artifact no producer recorded a source for: that someone shared it, or nothing when
@@ -126,10 +126,12 @@ type ResultTask = Readonly<{ title: string; href: string }>;
 
 /**
  * The Task an opened result was returned to, as the App's own list of Tasks has it now: the one that holds this version,
- * else the newest that holds the document. Null without that list, and for anyone whose list has no such Task.
+ * else the newest that holds the document. The Inbox uses the same list, so it is read once. Null without that list, and
+ * for anyone whose list has no such Task.
  */
 export function useResultTask(lifetime: ServerAccountScopeLifetime | null, artifactId: string, bodyVersion: number | undefined): ResultTask | null {
-    const inventory = useHeldAccountTaskInventory(bodyVersion === undefined ? null : lifetime);
+    const read = useAccountTaskInventory(bodyVersion === undefined ? null : lifetime);
+    const inventory = 'inventory' in read ? read.inventory : null;
     return React.useMemo(() => {
         if (!inventory) return null;
         const holding = inventory.todos.filter(task => task.results?.some(result => result.artifactId === artifactId));

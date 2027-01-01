@@ -33,7 +33,6 @@ function mergeRefresh(previous: Refresh | undefined, change: Refresh): Refresh {
 function createReader(lifetime: ServerAccountScopeLifetime) {
     const listeners = new Set<() => void>();
     /** Told what the list says, without being a reason to read it. */
-    const observers = new Set<() => void>();
     const controller = new AbortController();
     const execute = scopedHomeActionExecutor(lifetime.scope);
     let snapshot: InventoryRead = LOADING;
@@ -45,7 +44,7 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
         const retained = retainDeep(snapshot, next);
         if (retained === snapshot) return;
         snapshot = retained;
-        for (const listener of [...listeners, ...observers]) listener();
+        for (const listener of listeners) listener();
     }
 
     async function read(selection: Refresh): Promise<InternalTaskListOutput | null> {
@@ -141,10 +140,6 @@ function createReader(lifetime: ServerAccountScopeLifetime) {
             void refresh();
             return () => { listeners.delete(listener); };
         },
-        observe(listener: () => void) {
-            observers.add(listener);
-            return () => { observers.delete(listener); };
-        },
     };
 }
 
@@ -156,16 +151,6 @@ export function retryAccountTaskInventory(binding: ServerAccountScopeLifetime): 
 }
 
 export function useAccountTaskInventory(binding: ServerAccountScopeLifetime | null): InventoryRead {
-    return useInventoryRead(binding, 'subscribe');
-}
-
-/** The list as another surface has read it, for a place that names a Task in passing: it never asks the Home itself. */
-export function useHeldAccountTaskInventory(binding: ServerAccountScopeLifetime | null): AccountTaskInventory | null {
-    const read = useInventoryRead(binding, 'observe');
-    return 'inventory' in read ? read.inventory : null;
-}
-
-function useInventoryRead(binding: ServerAccountScopeLifetime | null, join: 'subscribe' | 'observe'): InventoryRead {
     const lifetime = binding && readServerAccountScopeOwnerLifetime(binding);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!lifetime?.isCurrent()) return () => {};
@@ -174,8 +159,8 @@ function useInventoryRead(binding: ServerAccountScopeLifetime | null, join: 'sub
             reader = createReader(lifetime);
             readers.set(lifetime, reader);
         }
-        return reader[join](listener);
-    }, [join, lifetime]);
+        return reader.subscribe(listener);
+    }, [lifetime]);
     const getSnapshot = React.useCallback(() =>
         lifetime?.isCurrent() ? readers.get(lifetime)?.getSnapshot() ?? LOADING : IDLE, [lifetime]);
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

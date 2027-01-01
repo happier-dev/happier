@@ -120,7 +120,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     mime?: string;
     otherHome?: boolean;
     /** Somebody else's Document, open to this reader for looking only. */ access?: 'view';
-    /** The Tasks this person may read on that Home. */ tasks?: readonly ReadableTask[];
+    /** The Tasks this person may read on that Home, or that it can't say them. */ tasks?: readonly ReadableTask[] | 'fails';
 }>) {
     const provenance = (sessionId: string, bodyVersion: number, returnedSessionId?: string) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
@@ -150,7 +150,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
                 return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
             }
             if (connection.lost && request.path.startsWith('/v1/artifacts/')) throw new TypeError('Failed to fetch');
-            if (request.path === '/v1/tasks' && input.tasks) return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: input.tasks.map(taskRow) }));
+            if (request.path === '/v1/tasks' && input.tasks) return input.tasks === 'fails' ? Response.json({ error: 'internal' }, { status: 500 }) : Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: input.tasks.map(taskRow) }));
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
                 { bodyVersion, body: encodePlainArtifactStoredContent({ body }), createdAt: 2_000, sizeBytes: 10 })) });
@@ -672,39 +672,31 @@ describe('What can be done with an opened result', () => {
 });
 
 describe('The Task an opened result was returned to', () => {
-    // Another surface of the App, such as the Inbox, that reads the person's Tasks once it is there.
-    let readTasksElsewhere = () => {};
-    let listStatus: string | undefined;
+    // Another surface of the App, such as the Inbox, that shows the same Tasks.
+    let openInbox = () => {};
+    let inboxStatus: string | undefined;
     function ElsewhereInTheApp() {
         const [reads, setReads] = React.useState(false);
-        readTasksElsewhere = () => setReads(true);
+        openInbox = () => setReads(true);
         const lifetime = useActiveServerAccountScopeLifetime();
-        listStatus = useAccountTaskInventory(reads ? lifetime : null).status;
+        inboxStatus = useAccountTaskInventory(reads ? lifetime : null).status;
         return null;
     }
-    const open = async (input: Partial<Parameters<typeof openVersion>[0]> & Readonly<{ tasks: readonly ReadableTask[] }>) => {
+    const open = async (input: Partial<Parameters<typeof openVersion>[0]>) => {
         const opened = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', bodyVersion: 3,
             returns: { earlier: 'maker', later: 'maker' }, render: () => <><ElsewhereInTheApp /><ArtifactDetailScreen /></>, ...input });
-        await waitForHomeGovernance(() => expect(opened.screen.findByTestId('artifact:madeBy')).not.toBeNull());
-        return { ...opened, taskReads: () => opened.paths.filter(path => path.startsWith('GET /v1/tasks')).length,
-            readTasks: async () => {
-                await act(async () => readTasksElsewhere());
-                await waitForHomeGovernance(() => expect(listStatus).toBe('ready'));
-            } };
+        await waitForHomeGovernance(() => expect(opened.screen.getTextContent()).toContain(input.bodyVersion === 2 ? 'Two customers replied.' : 'Nine customers replied.'));
+        return { ...opened, taskReads: () => opened.paths.filter(path => path.startsWith('GET /v1/tasks')).length };
     };
     const report = (bodyVersion: number) => ({ artifactId: 'report', bodyVersion });
     const taskHref = (id: string, owner?: string) => buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) }));
     const links = (screen: Awaited<ReturnType<typeof open>>['screen']) => screen.findAllHostsByTestId('artifact:task:open');
 
-    it.each([[1440, undefined], [390, 'nora']] as const)('stands beside who made it once the App has the Tasks, and opens it, at %s', async (width, owner) => {
+    it.each([[1440, undefined], [390, 'nora']] as const)('stands beside who made it at its own address, and opens it, at %s', async (width, owner) => {
         const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
         const title = 'Ask every customer of the last three months what the new checkout still lacks';
-        const { screen, taskReads, readTasks } = await open({ tasks: [{ id: 'ask', title, owner, results: [report(3)] }] });
+        const { screen, taskReads } = await open({ tasks: [{ id: 'ask', title, owner, results: [report(3)] }] });
         try {
-            expect(links(screen)).toHaveLength(0);
-            expect(taskReads(), 'opening a document reads no Tasks').toBe(0);
-
-            await readTasks();
             await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
             expect(taskReads()).toBe(1);
             expect(screen.getTextContent(screen.findByTestId('artifact:madeBy')!)).toContain(title);
@@ -714,30 +706,57 @@ describe('The Task an opened result was returned to', () => {
         } finally { dimensions.mockRestore(); await screen.unmount(); }
     });
 
+    it('reads the Tasks once for every result and the Inbox', async () => {
+        const { screen, taskReads } = await open({ tasks: [{ id: 'ask', title: 'Ask the customers', results: [report(3)] }] });
+        await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
+        await screen.unmount();
+
+        const second = await renderScreen(<><ElsewhereInTheApp /><ArtifactDetailScreen /></>);
+        await waitForHomeGovernance(() => expect(links(second)).toHaveLength(1));
+        await act(async () => openInbox());
+        await waitForHomeGovernance(() => expect(inboxStatus).toBe('ready'));
+        expect(taskReads()).toBe(1);
+        await second.unmount();
+    });
+
+    it('leaves the page as it is when the Tasks cannot be read', async () => {
+        const { screen, taskReads } = await open({ tasks: 'fails' });
+        await waitForHomeGovernance(() => expect(taskReads()).toBeGreaterThan(0));
+        await act(async () => openInbox());
+        await waitForHomeGovernance(() => expect(inboxStatus).toBe('unavailable'));
+        expect(screen.findByTestId('artifact:madeBy')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Nine customers replied.');
+        expect(links(screen)).toHaveLength(0);
+        await screen.unmount();
+    });
+
+    it.each([
+        ['somebody the document is shared with', { access: 'view' }],
+        ['a document nobody returned', { returns: undefined }],
+    ] as const)('reads no Tasks and names none for %s', async (_who, input) => {
+        const { screen, taskReads } = await open({ ...input, tasks: [{ id: 'launch', title: 'Secret launch', results: [report(3)] }] });
+        expect(taskReads()).toBe(0);
+        // Not even when the App holds them already.
+        await act(async () => openInbox());
+        await waitForHomeGovernance(() => expect(inboxStatus).toBe('ready'));
+        expect(links(screen)).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('Secret launch');
+        await screen.unmount();
+    });
+
     it.each([
         ['the one that holds this version', [{ id: 'this', title: 'This version', updatedAt: 5, results: [report(3)] }, { id: 'later', title: 'Later Task', updatedAt: 9, results: [report(2)] }], 'this'],
         ['the newest when none holds it', [{ id: 'old', title: 'Old Task', updatedAt: 5, results: [report(1)] }, { id: 'later', title: 'Later Task', updatedAt: 9, results: [report(2)] }], 'later'],
     ] as const)('names one of several Tasks: %s', async (_which, tasks, expected) => {
-        const { screen, readTasks } = await open({ tasks });
-        await readTasks();
+        const { screen } = await open({ tasks });
         await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
         await screen.pressByTestIdAsync('artifact:task:open');
         expect(navigation.push).toHaveBeenLastCalledWith(taskHref(expected));
         await screen.unmount();
     });
 
-    it('says nothing of a Task to a reader whose own Tasks do not hold this document, as with a copy of it', async () => {
-        const { screen, readTasks } = await open({ access: 'view', tasks: [{ id: 'original', title: 'Secret launch', results: [{ artifactId: 'original-report', bodyVersion: 3 }] }] });
-        await readTasks();
-        expect(screen.findByTestId('artifact:task')).toBeNull();
-        expect(links(screen)).toHaveLength(0);
-        expect(screen.getTextContent()).not.toContain('Secret launch');
-        await screen.unmount();
-    });
-
     it('keeps the Task out of the saved file', async () => {
-        const { screen, readTasks } = await open({ bodyVersion: 2, tasks: [{ id: 'ask', title: 'Ask the customers', results: [report(2)] }] });
-        await readTasks();
+        const { screen } = await open({ bodyVersion: 2, tasks: [{ id: 'ask', title: 'Ask the customers', results: [report(2)] }] });
         await waitForHomeGovernance(() => expect(links(screen)).toHaveLength(1));
         await screen.pressByTestIdAsync('artifact:download');
         await waitForHomeGovernance(() => expect(saved).toHaveLength(1));
