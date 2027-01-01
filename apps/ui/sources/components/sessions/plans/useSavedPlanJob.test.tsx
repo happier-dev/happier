@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { SavedJobTrackerDestination } from '@happier-dev/triage-protocol/v1';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
@@ -41,7 +42,7 @@ it('reads tracked and untracked saved jobs from the same existing Work subscript
             }),
             categoryLabel: 'Done', page: { pageId: 'tasks', subPath: 'selected-task' },
         }],
-        ['local', workTask('local', 'Never-sent plan part', { savedPlanJobTaskId: 'tracked', parent: { itemId: 'tracked', title: 'Tracked job' } })],
+        ['local', workTask('local', 'Never-sent plan part', { creationIntent: 'tracker_copy', savedPlanJobTaskId: 'tracked', parent: { itemId: 'tracked', title: 'Tracked job' } })],
         ['manual', workTask('manual', 'Hand-added part', { parent: { itemId: 'tracked', title: 'Tracked job' } })],
         [issueId, { title: 'Outside job', category: null, linkedSessions: [], source: { tracker: 'Linear', designation: 'SHOP-44', url: 'https://linear.app/happier/issue/SHOP-44' } }],
     ]);
@@ -52,10 +53,12 @@ it('reads tracked and untracked saved jobs from the same existing Work subscript
             complete: true, settled: true },
     };
     const trackerPress = { press: null, send: vi.fn() };
+    const ordinary: Readonly<{ jobTaskId: string; trackerDestination?: SavedJobTrackerDestination }> = { jobTaskId: 'ordinary' };
     const { getCurrent, rerender } = await renderHook(
-        (jobTaskId: string) => useSavedPlanJob({ sessionId: 'chat', account, jobTaskId, trackerPress }),
+        ({ jobTaskId, trackerDestination }: typeof ordinary) =>
+            useSavedPlanJob({ sessionId: 'chat', account, jobTaskId, trackerDestination, trackerPress }),
         {
-            initialProps: 'ordinary',
+            initialProps: ordinary,
             wrapper: ({ children }) => <PresentedSessionTaskItemsContext.Provider value={value}>{children}</PresentedSessionTaskItemsContext.Provider>,
         },
     );
@@ -64,14 +67,24 @@ it('reads tracked and untracked saved jobs from the same existing Work subscript
         parts: [{ taskId: 'ordinary-part', title: 'Ordinary part', issue: undefined }],
         tracker: undefined,
     });
-    const tracked = await rerender('tracked');
+    const tracked = await rerender({ jobTaskId: 'tracked' });
     expect(tracked).toMatchObject({
         job: { taskId: 'tracked', title: 'Tracked job', issue: { kind: 'made', number: 'SHOP-44' } },
         parts: [{ taskId: 'tracked-part', title: 'Tracked part', workState: 'done', statusLine: 'Done',
             href: expect.stringContaining('/tasks/selected-task'), issue: { kind: 'unknown' } },
-        { taskId: 'local', title: 'Never-sent plan part', issue: undefined },
+        { taskId: 'local', title: 'Never-sent plan part', issue: { kind: 'missing' } },
         { taskId: 'manual', title: 'Hand-added part', issue: undefined }],
-        tracker: { place: 'Linear', pluginId: 'happier.linear', total: 3, made: 1, news: [{ kind: 'unknown', titles: ['Tracked part'], url: 'https://linear.app/happier/issue/SHOP-44' }] },
+        tracker: { place: 'Linear', pluginId: 'happier.linear', total: 3, made: 1, news: [{ kind: 'unsent', titles: ['Never-sent plan part'] }, { kind: 'unknown', titles: ['Tracked part'], url: 'https://linear.app/happier/issue/SHOP-44' }] },
     });
-    expect(tracked?.tracker?.news?.[0]).not.toEqual(expect.objectContaining({ onSend: expect.any(Function) }));
+    // Without the offer nobody knows the place to send to, and a part without an answer is never offered again.
+    const pressable = (job: typeof tracked) => job?.tracker?.news?.filter(news => 'onSend' in news).map(news => news.kind);
+    expect(pressable(tracked)).toEqual([]);
+    const other = await rerender({ jobTaskId: 'tracked', trackerDestination: { ...destination, sourceInstanceId: '23beeb3e-d5db-45c5-ab66-1915f6462011' } });
+    expect(pressable(other)).toEqual([]);
+    const offer = { ...destination, placeId: 'shop' };
+    const offered = await rerender({ jobTaskId: 'tracked', trackerDestination: offer });
+    expect(pressable(offered)).toEqual(['unsent']);
+    const notice = offered?.tracker?.news?.[0];
+    if (notice?.kind === 'unsent') notice.onSend?.();
+    expect(trackerPress.send).toHaveBeenCalledExactlyOnceWith(account, 'tracked', offer, { confirmed: [], taskIds: ['local'] });
 });

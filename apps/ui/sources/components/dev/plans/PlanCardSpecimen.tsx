@@ -12,7 +12,7 @@ import { PlanSavedJobCard } from '@/components/sessions/plans/PlanSavedJobCard';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
 import type { PlanCardContent, PlanCardModel, PlanCardState, PlanCardStep, PlanTrackerCopy, PlanTrackerIssue } from '@/components/sessions/plans/planCardModel';
 
-export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen', 'trackerPlan', 'trackerMaking', 'trackerMade', 'trackerRefused', 'trackerRetry', 'trackerUnknown', 'trackerElsewhere', 'trackerWaiting', 'trackerLongGerman', 'tasksMaking', 'tasksMade', 'tasksRefused', 'tasksRetry', 'tasksUnknown', 'tasksWaiting', 'tasksPlain'] as const;
+export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen', 'trackerPlan', 'trackerMaking', 'trackerMade', 'trackerRefused', 'trackerRetry', 'trackerUnknown', 'trackerUnsent', 'trackerUnsentOne', 'trackerMany', 'trackerElsewhere', 'trackerWaiting', 'trackerLongGerman', 'tasksMaking', 'tasksMade', 'tasksRefused', 'tasksRetry', 'tasksUnknown', 'tasksWaiting', 'tasksPlain'] as const;
 export type PlanCardScene = typeof PLAN_CARD_SCENES[number];
 
 const SALE: PlanCardContent = {
@@ -72,6 +72,10 @@ function trackerFor(scene: PlanCardScene): PlanTrackerCopy | undefined {
         case 'trackerRefused': case 'trackerRetry': return { ...copy, made: 4,
             news: [{ kind: 'refused', titles: email, reason: 'rateLimit', sending: scene === 'trackerRetry', onSend: noop }] };
         case 'trackerUnknown': return { ...copy, made: 4, news: [{ kind: 'unknown', titles: email, onOpenPlace: noop, onSend: noop }] };
+        case 'trackerUnsent': return { ...copy, made: 2, news: [{ kind: 'unsent', titles: ['Draft the email', 'Write the help article', 'Make twelve pictures'], onSend: noop }] };
+        case 'trackerUnsentOne': return { ...copy, made: 4, news: [{ kind: 'unsent', titles: email, onSend: noop }] };
+        case 'trackerMany': return { ...copy, made: 1, news: [{ kind: 'refused', titles: ['Spring sale', 'Make twelve pictures'], reason: 'computer', onSend: noop },
+            { kind: 'unknown', titles: ['Draft the email', 'Write the help article'], onOpenPlace: noop, onSend: noop }] };
         case 'trackerElsewhere': return { ...copy, made: 4, news: [{ kind: 'alreadyCopying', titles: email, place: 'Linear (Shop)' }] };
         case 'trackerWaiting': return { ...copy, news: [{ kind: 'waiting' }] };
         case 'trackerLongGerman': return { ...copy, place: 'Linear, Vertrieb und Kundendienst', made: 4, news: [{ kind: 'unknown', titles: ['Die E-Mail an alle Kundinnen und Kunden schreiben'], onOpenPlace: noop, onSend: noop }] };

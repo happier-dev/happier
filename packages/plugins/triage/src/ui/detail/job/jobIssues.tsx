@@ -7,7 +7,7 @@ import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { TriageRowBylinePublication, usePublishedTriageDesignation } from '../../list/rowBylinePublication.js';
 import { projectTriageEntryDisplay } from '../../window/entryDisplay.js';
 import { reobserveTriagePostMutationRow } from '../postMutationReobservation.js';
-import type { TriageJobModel, TriageJobTask } from './jobModel.js';
+import type { TriageJobTask } from './jobModel.js';
 
 /** The issue fact in a job row, regardless of how the Task came to name its issue. */
 export type TriageJobIssue = Readonly<{ source: TriageEntryRefV1['source']; designation?: string }>;
@@ -76,18 +76,17 @@ function JobIssueRead({ entryRef, entryKey, setDesignation }: Readonly<{
   return null;
 }
 
-/** One mounted reader per address in the shown job, shared by all its presentations. */
-export function TriageJobIssueScope({ model, children }: React.PropsWithChildren<{ model: TriageJobModel | null }>): React.ReactElement {
+/** One mounted reader per address among the given Tasks, shared by all its presentations. */
+export function TriageJobIssueScope({ tasks, children }: React.PropsWithChildren<{ tasks: readonly TriageJobTask[] | undefined }>): React.ReactElement {
   const visible = usePluginSurfaceVisible();
   const { accountScope } = useSurfaceContext();
-  const pieces = model?.pieces;
   const refs = React.useMemo(() => {
     const distinct = new Map<string, TriageEntryRefV1>();
-    for (const { outsideRef } of pieces ?? []) {
+    for (const { outsideRef } of tasks ?? []) {
       if (outsideRef !== undefined) distinct.set(triageEntryRowKey(outsideRef), outsideRef);
     }
     return distinct;
-  }, [pieces]);
+  }, [tasks]);
   const [designations, setDesignations] = React.useState(NO_DESIGNATIONS);
   const setDesignation = React.useCallback<SetDesignation>((key, designation) => {
     setDesignations(current => {

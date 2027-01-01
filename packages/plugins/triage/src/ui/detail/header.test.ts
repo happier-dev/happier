@@ -158,6 +158,10 @@ describe('projectTriageDetailHeaderV1', () => {
         expect(words('basket', taskList).slice(-2)).toEqual(['Part of New checkout', 'Falling sales']);
         expect(words('basket').at(-1)).toBe('Falling sales');
         expect(words('basket').join()).not.toContain('opened');
+        // A job with its own issue lives where that issue is; who opened it still follows.
+        const issue = { key: 'issue:shop-43', text: 'SHOP-43 in Linear', onPress: () => {} };
+        const plain = readTriageDetailContextSegmentsV1(read('job', taskList), english, { locale: 'en', nowMs: 2_000 });
+        expect(readTriageDetailContextSegmentsV1(read('job', taskList), english, { locale: 'en', nowMs: 2_000 }, null, issue)).toEqual([issue, ...plain.slice(1)]);
     });
 
     it('gives the attention chip the same mark as its row chip', () => {

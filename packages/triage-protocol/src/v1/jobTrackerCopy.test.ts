@@ -146,6 +146,37 @@ describe('saved job tracker copy', () => {
         expect(result.copy.news).toMatchObject([{ kind: 'refused', titles: ['A'] }, { kind: 'unknown', titles: ['B'], url }]);
     });
 
+    it('sends what was refused or never sent after reopening, and leaves an unanswered part to the person', () => {
+        const send = vi.fn();
+        const unsent = { creationIntent: 'tracker_copy' as const };
+        const input = { destination, job: 'The job', place: 'Linear', send, tasks: [
+            { ...tasks[0], ...unsent }, { ...tasks[1], ...unsent }, { ...tasks[2], ...unsent },
+            { taskId: 'part-c', title: 'C', ...unsent }, { taskId: 'part-d', title: 'D', ...unsent }, { taskId: 'manual', title: 'By hand' },
+        ] };
+        const reopened = projectSavedJobTrackerCopy(input);
+        expect(reopened.copy.news).toEqual([
+            { kind: 'refused', titles: ['A'], onSend: expect.any(Function) },
+            { kind: 'unsent', titles: ['C', 'D'], onSend: expect.any(Function) },
+            { kind: 'unknown', titles: ['B'] },
+        ]);
+        expect(reopened.issues.get('part-c')).toEqual({ kind: 'missing' });
+        expect(reopened.issues.get('manual')).toBeUndefined();
+        const notice = reopened.copy.news?.[1];
+        if (notice?.kind !== 'unsent') throw new Error('Expected the parts that were never sent');
+        notice.onSend?.();
+        expect(send).toHaveBeenCalledExactlyOnceWith([], ['part-c', 'part-d']);
+        const refused = reopened.copy.news?.[0];
+        if (refused?.kind !== 'refused') throw new Error('Expected the refused part');
+        refused.onSend?.();
+        expect(send).toHaveBeenLastCalledWith([], ['part-a']);
+        // One of them has its attempt by now: both still belong to the press that is running.
+        const sending = projectSavedJobTrackerCopy({ ...input, tasks: input.tasks.map(task => task.taskId === 'part-c' ? { ...task, trackerCopyAttempt: destination } : task),
+            press: { kind: 'making', repeat: true, targets: ['part-c', 'part-d'] } });
+        expect(sending.copy.news).toContainEqual({ kind: 'unsent', titles: ['C', 'D'], sending: true });
+        const lost = projectSavedJobTrackerCopy({ ...input, press: { kind: 'unknown', targets: ['part-c', 'part-d'] } });
+        expect(lost.issues.get('part-c')).toEqual({ kind: 'unknown' });
+    });
+
     it('waits for live approval and restores the known refusal and unanswered part after reopening', () => {
         const input = { destination, job: 'The job', place: 'Linear', tasks };
         const waiting = projectSavedJobTrackerCopy({ ...input, press: { kind: 'waiting', targets: ['part-a', 'part-b'] } });

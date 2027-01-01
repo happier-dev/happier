@@ -1,7 +1,7 @@
 import * as React from 'react';
-import { Button, Collection, Icon, Row, Stack, Text, useHappierCollection, usePluginTheme, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Button, Collection, Icon, Row, Spinner, Stack, Text, useHappierCollection, usePluginTheme, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, PieceMark } from '@happier-dev/plugin-ui/components';
-import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobDoer, TriageJobWords } from './jobWords.js';
 import type { TriageJobTracker } from './JobTracker.js';
 import { TriageSourceMark } from '../../list/sourceMark.js';
@@ -9,6 +9,12 @@ import { useTriageJobIssue, type TriageJobIssue } from './jobIssues.js';
 
 export const TRIAGE_JOB_ROW_MARK_PX = 16;
 /** The mark stands on the page's own edge, in the middle of its row's two lines. */
+/** A Task's mark in front of its name. A few Tasks turn while somebody works on them (lab 3); a large job stays still (lab 13). */
+export function TriageJobPieceMark({ model, piece }: Readonly<{ model: TriageJobModel; piece: TriageJobPiece }>): React.ReactElement {
+  return piece.group === 'working' && isShortTriageJob(model) ? <Spinner size={TRIAGE_JOB_ROW_MARK_PX} variant="work" />
+    : <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />;
+}
+
 export const TRIAGE_JOB_ROW_MARK = Object.freeze({ widthPx: TRIAGE_JOB_ROW_MARK_PX, heightPx: TRIAGE_JOB_ROW_MARK_PX });
 
 type RowsProps = Readonly<{
@@ -89,7 +95,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, trac
       );
     };
     return {
-      glyph: piece => <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />,
+      glyph: piece => <TriageJobPieceMark model={model} piece={piece} />,
       glyphPicture: TRIAGE_JOB_ROW_MARK,
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
@@ -104,7 +110,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, trac
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
       accessibilityLabel: piece => [piece.title, piece.issue?.designation, words.group[piece.group], line(piece)].filter(Boolean).join(', '),
     };
-  }, [doerOf, onOpen, phases, renderWho, text, tracker, words]);
+  }, [doerOf, model, onOpen, phases, renderWho, text, tracker, words]);
 }
 
 /** Some Tasks of a job, named once above them, with the rest one press away. */

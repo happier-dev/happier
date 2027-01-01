@@ -12,7 +12,7 @@ import { useTriageMachineReadRecovery } from './detail/useTriageMachineReadRecov
 import { useTriagePostMutationRow } from './detail/useTriagePostMutationRow.js';
 import { renderTriageDetailHeaderV1, TriageDetailReadFailure, TriageDetailRegion, TriageIssueWorkWithoutTracker } from './detail/region.js';
 import { createTriageEntryActionHeadPlaceV1, TriageEntryActionHeadSlot, TriagePaneMenuContext, useTriageEntryActionHeadTaken } from './header/entryActionControls.js';
-import type { TriageTaskOriginFactV1 } from './detail/taskDiscussionLink.js';
+import type { TriageTaskOriginsV1 } from './detail/taskDiscussionLink.js';
 import { projectTriageDetailHeaderV1 } from './detail/header.js';
 import { readTriageSourceDescriptorV1 } from './detail/sourceSurface.js';
 import { useTriagePaneMinimumWidthsV1 } from './shell/usePaneMinimumWidths.js';
@@ -150,7 +150,7 @@ export function TriageEntryDetail({ launch, resource, publication, resolutionFai
   const identity = launch === null ? null : JSON.stringify(launch.entryRef);
   const sourcePanel = useTriageSourcePanelActionsV1(scope, mountId, identity, activity.active, host);
   const [tab, setTab] = React.useState('overview');
-  const [origin, setOrigin] = React.useState<TriageTaskOriginFactV1 | null>(null);
+  const [origin, setOrigin] = React.useState<TriageTaskOriginsV1 | null>(null);
   const [sessionId, setSessionId] = React.useState<string | null>(null);
   const [sessions, setSessions] = React.useState<readonly TriageLinkedSessionProjectionV1[]>([]);
   const [loadMore, setLoadMore] = React.useState<(() => void) | null>(null);

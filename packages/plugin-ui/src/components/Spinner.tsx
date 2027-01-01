@@ -17,6 +17,8 @@ export type SpinnerProps = Readonly<{
    * the surface is busy.
    */
   accessibilityLabel?: string;
+  /** `work`: somebody works on the thing it stands beside. Always the turning arc, whatever style the person chose for loading. */
+  variant?: 'work';
   testID?: string;
 }>;
 
@@ -27,7 +29,7 @@ export type SpinnerProps = Readonly<{
  * handling all live in the shared presentation owner Happier core renders too
  * (UI-T27). This adapter only projects the semantic tone onto a theme colour.
  */
-export function Spinner({ size, tone, accessibilityLabel, testID }: SpinnerProps): ReactElement {
+export function Spinner({ size, tone, accessibilityLabel, variant, testID }: SpinnerProps): ReactElement {
   const theme = usePluginTheme();
 
   return (
@@ -35,6 +37,7 @@ export function Spinner({ size, tone, accessibilityLabel, testID }: SpinnerProps
       size={size}
       color={theme.colors[HAPPIER_TONE_COLOR_TOKEN[tone ?? 'secondary']]}
       accessibilityLabel={accessibilityLabel}
+      {...(variant === 'work' ? { variant: 'classicRing' as const } : {})}
       testID={testID}
     />
   );

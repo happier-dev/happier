@@ -9,7 +9,7 @@ import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { useTriageJobStartHere } from './JobStart.js';
 import { presentTriageJobStartPiece } from './useTriageJobStart.js';
-import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy, useTriageJobPieceRow, type TriageJobPieceRow } from './JobRows.js';
+import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy, useTriageJobPieceRow, type TriageJobPieceRow, TriageJobPieceMark } from './JobRows.js';
 import { TriageJobTrackerNotices, type TriageJobTracker } from './JobTracker.js';
 import { triageJobPhaseMark, triageJobPhaseMarks, triageJobPhaseStatus, type TriageJobDoer, type TriageJobWords } from './jobWords.js';
 
@@ -333,12 +333,12 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
   const row = useTriageJobPieceAnatomy(props);
   const anatomy = React.useMemo<CollectionAnatomy<TriageJobPieceRow>>(() => ({ ...row,
     wrapItem: (piece, content) => {
-      const drawn = wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content);
+      const drawn = wrapJobRow(at, piece.key, <TriageJobPieceMark model={model} piece={piece} />, content);
       const more = rest.get(piece.key);
       return more === undefined ? drawn : <Stack gap="xsmall">{drawn}<TriageJobQuietRow underCards={view === 'board'}
         title={text('plugins.triage.widget.more', '{count} more', { count: more.count })}
         onPress={() => setUnfolded(open => new Set([...open, more.group]))} /></Stack>;
-    } }), [at, rest, row, text, view]);
+    } }), [at, model, rest, row, text, view]);
   const useRowActions = React.useCallback((piece: TriageJobPiece): CollectionRowActions => {
     // A row says its step at its end; a card carries it under its facts, and a phone's row is pressed itself.
     const step = view === 'list' && !narrow && (piece.group === 'ready_for_review' || piece.group === 'needs_you')

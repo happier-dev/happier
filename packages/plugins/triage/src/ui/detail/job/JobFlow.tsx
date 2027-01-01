@@ -7,7 +7,7 @@ import { taskWriteMessage } from '../../taskWriteMessage.js';
 import { previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { useTriageJobIssue, type TriageJobIssue } from './jobIssues.js';
-import { TRIAGE_JOB_ROW_MARK_PX, TriageJobOutsideMark, TriageJobQuietRow } from './JobRows.js';
+import { TRIAGE_JOB_ROW_MARK_PX, TriageJobOutsideMark, TriageJobPieceMark, TriageJobQuietRow } from './JobRows.js';
 import { triageJobPhaseMarks, type TriageJobWords } from './jobWords.js';
 
 type FlowItem = Readonly<{ issue?: TriageJobIssue }> & (Readonly<{ kind: 'phase'; phase: TriageJobPhase; task: TriageJobTask }> | Readonly<{ kind: 'piece'; task: TriageJobPiece }>);
@@ -78,7 +78,7 @@ export function TriageJobFlow(props: Readonly<{
   const anatomy = React.useMemo<CollectionAnatomy<FlowItem>>(() => ({
     glyph: (item, layout) => {
       if (item.kind === 'phase') return null;
-      const mark = <PieceMark state={item.task.group} size={TRIAGE_JOB_ROW_MARK_PX} />;
+      const mark = <TriageJobPieceMark model={model} piece={item.task} />;
       return layout?.narrow === true || item.issue === undefined ? mark : <Row gap="small" align="center">
         {mark}
         <TriageJobOutsideMark issue={item.issue} followed />
@@ -89,7 +89,7 @@ export function TriageJobFlow(props: Readonly<{
     titleMeta: item => item.kind !== 'phase' ? renderWho(item.task) : readTriageJobProgressPieces(item.phase).length === 0 ? null : <PhaseMini phase={item.phase} />,
     accessibilityLabel: item => [item.task.title, item.issue?.designation, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
       .filter(Boolean).join(', '),
-  }), [renderWho, text, words]);
+  }), [model, renderWho, text, words]);
   const connect = editing?.connect;
   const flow = React.useMemo<NonNullable<CollectionProps<FlowItem>['flow']>>(() => ({
     nodeForItem: item => item.kind === 'phase' ? { group: true, foot: words.phaseNeed(item.phase) !== null,

@@ -195,7 +195,7 @@ import { mergeAbortSignals } from '@happier-dev/plugin-sdk/async';
 import { readTriageActionPromptV1 } from '../../sessions/actionResolution.js';
 import { writeTriageTaskHandoverTextV1 } from '../../internalTasks/handoverText.js';
 import { TriageTaskOrigin } from './taskOrigin.js';
-import { TriageTaskDiscussionOrigin, TriageTaskOriginText, type TriageTaskOriginFactV1 } from './taskDiscussionLink.js';
+import { TriageTaskOrigins, TriageTaskOriginText, type TriageTaskOriginFactV1, type TriageTaskOriginsV1 } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { TriageJobPath } from './job/JobPath.js';
 import { TriageJobStartScope, useTriageJobLead } from './job/JobStart.js';
@@ -262,7 +262,7 @@ export type TriageDetailRegionProps = Readonly<{
   }>;
   headerHosted?: boolean;
   /** Tells a host that draws this detail's header where its Task came from; `null` when it has no such place. */
-  onOriginChange?: (origin: TriageTaskOriginFactV1 | null) => void;
+  onOriginChange?: (origin: TriageTaskOriginsV1 | null) => void;
   /**
    * The detail is the page (a phone): the Collection hands the detail's one primary a pinned footer through the
    * shared `DetailsPaneFooter`, so the entry's actions end the column instead of scrolling with the header.
@@ -370,7 +370,7 @@ const NO_ENTRY_ACTIONS: readonly TriageActionV1[] = Object.freeze([]);
 
 export type TriageDetailHeaderViewProps = Readonly<{
   /** Where a Task came from, for its line. */
-  origin?: TriageTaskOriginFactV1 | null;
+  origin?: TriageTaskOriginsV1 | null;
   /** The Collection's host band already renders identity, actions and Close. */
   headerHosted?: boolean;
   header: TriageDetailHeaderV1;
@@ -1359,10 +1359,10 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
   pin?: TriageDetailPinActionV1;
   host: PluginUiHostApi;
   /** Where a Task came from, once its detail has said it (`onOriginChange`). */
-  origin?: TriageTaskOriginFactV1 | null;
+  origin?: TriageTaskOriginsV1 | null;
 }>): CollectionDetailHeader {
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
-  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input, input.origin).map(fact => typeof fact === 'string' || 'onPress' in fact ? fact
+  const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input, input.origin?.discussion, input.origin?.issue).map(fact => typeof fact === 'string' || 'onPress' in fact ? fact
     : { key: triageEntryRowKey(fact.opens), text: fact.text, place: true as const, onPress: () => { void openTriageLinkedEntry(input.host, fact.opens); } });
   // A reason that adds information, else the source's speaking status, leads the line as one word with its dot
   // (owner decision 4, polish-1130; lab p7Issues/issue).
@@ -1376,7 +1376,7 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
     ...(lead === null ? {} : { subtitleAttention: lead }),
     ...(subtitle.length === 0 ? {} : {
       subtitle,
-      subtitleLeading: <TriageSourceMark source={{ pluginId: input.header.sourcePluginId }} />,
+      subtitleLeading: <TriageSourceMark source={{ pluginId: input.origin?.issue?.source.pluginId ?? input.header.sourcePluginId }} />,
     }),
     actions: <TriageDetailHeaderActions header={input.header} pin={input.pin} />,
   };
@@ -1405,15 +1405,18 @@ export function TriageInlineDetailIdentity({ identity, controls }: Readonly<{
   </>;
 }
 
-/** The facts in one line, then where a Task came from, which leads back there. */
+/** The issue a job has in its tracker, the facts in one line, then where a Task came from; the first and the last lead there. */
 function TriageInlineDetailFacts({ subtitle }: Readonly<{ subtitle: NonNullable<CollectionDetailHeader['subtitle']> }>): React.ReactElement {
   const facts = typeof subtitle === 'string' ? [subtitle] : subtitle;
-  const origin = facts.find((fact): fact is TriageTaskOriginFactV1 => typeof fact !== 'string' && fact.key.startsWith('discussion:'));
-  const words = facts.filter(fact => fact !== origin).map(fact => typeof fact === 'string' ? fact : fact.text).join(' · ');
-  if (origin === undefined) return <Stack grow><Text variant="micro" tone="secondary" value={words} numberOfLines={1} /></Stack>;
+  const linked = (kind: string) => facts.find((fact): fact is TriageTaskOriginFactV1 => typeof fact !== 'string' && fact.key.startsWith(kind));
+  const origin = linked('discussion:');
+  const issue = linked('issue:');
+  const words = facts.filter(fact => fact !== origin && fact !== issue).map(fact => typeof fact === 'string' ? fact : fact.text).join(' · ');
+  if (origin === undefined && issue === undefined) return <Stack grow><Text variant="micro" tone="secondary" value={words} numberOfLines={1} /></Stack>;
   return <Row gap="xsmall" align="center" wrap>
-    {words === '' ? null : <Text variant="micro" tone="secondary" value={`${words} ·`} numberOfLines={1} />}
-    <TriageTaskOriginText origin={origin} />
+    {issue === undefined ? null : <TriageTaskOriginText origin={issue} />}
+    {words === '' ? null : <Text variant="micro" tone="secondary" value={`${issue === undefined ? '' : '· '}${words}${origin === undefined ? '' : ' ·'}`} numberOfLines={1} />}
+    {origin === undefined ? null : <TriageTaskOriginText origin={origin} />}
   </Row>;
 }
 
@@ -1639,9 +1642,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const sharedScope = usePluginUiEphemeralSharedScope();
   const row = props.row;
   const rowKey = triageEntryRowKey(row.entryRef);
-  const [origin, setOrigin] = React.useState<TriageTaskOriginFactV1 | null>(null);
+  const [origin, setOrigin] = React.useState<TriageTaskOriginsV1 | null>(null);
   const { onOriginChange } = props;
-  const reportOrigin = React.useCallback((next: TriageTaskOriginFactV1 | null) => { setOrigin(next); onOriginChange?.(next); }, [onOriginChange]);
+  const reportOrigin = React.useCallback((next: TriageTaskOriginsV1 | null) => { setOrigin(next); onOriginChange?.(next); }, [onOriginChange]);
   const sessionSelection = props.sessionSelection;
   const selectedSessionId = sessionSelection.value;
   const tabSelection = props.tabSelection;
@@ -1827,6 +1830,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     props.exactRead?.taskVersion, props.exactRead?.taskFields);
   const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
     inventory: props.taskInventory });
+  // The opened Task is the whole job, and its tracker made an issue of it.
+  const jobRoot = job.parent === null ? job.model?.root : undefined;
+  const trackedJob = jobRoot?.outsideRef !== undefined && jobRoot.outsideRef.source.pluginId === job.tracker?.copy.pluginId ? jobRoot : undefined;
   const prepareJobAccept = React.useRef<TriageJobEditing['prepareOwnAccept']>(undefined);
   const prepareAccept = (signal: AbortSignal) => {
     const piece = job.job?.pieces.find(({ key }) => key === job.key);
@@ -2745,7 +2751,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   ) : (
     <Stack gap="none" style={DETAIL_FILL_STYLE_V1}>
     {/* Said once for the whole detail: on a phone each tab draws its own copy of the header above its story. */}
-    {task.linkedDiscussion === undefined ? null : <TriageTaskDiscussionOrigin discussion={task.linkedDiscussion} onChange={reportOrigin} />}
+    <TriageTaskOrigins discussion={task.linkedDiscussion} trackedJob={trackedJob} place={job.tracker?.copy.place} onChange={reportOrigin} />
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={(answering || pinned) && sessionFocus && openTask === null ? DETAIL_ABOVE_FOOT_STYLE_V1 : DETAIL_FILL_STYLE_V1}>

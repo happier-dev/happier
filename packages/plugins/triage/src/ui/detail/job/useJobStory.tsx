@@ -90,7 +90,7 @@ export function TriageJobStory(props: StoryProps): React.ReactElement {
   const { ownDelete, entryRef } = props;
   useArrivedTaskDeletion(showStory ? undefined : ownDelete, entryRef, read, undefined);
   return shown === null || key === null ? <>{props.children(null)}</>
-    : <TriageJobIssueScope model={model}>
+    : <TriageJobIssueScope tasks={model?.pieces}>
       <JobStory {...props} shown={shown} model={model} around={parent} path={path} activity={read.activity} entryKey={key} />
     </TriageJobIssueScope>;
 }

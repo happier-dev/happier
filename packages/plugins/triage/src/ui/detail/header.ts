@@ -338,6 +338,8 @@ export function readTriageDetailContextSegmentsV1(
   clock: Readonly<{ locale: string; nowMs: number }>,
   /** Where a Task came from; like its job, it says more than who opened it. */
   origin: TriageTaskOriginFactV1 | null = null,
+  /** The issue this job has in its tracker. That is where it lives for its people, so it stands in the address's place. */
+  issue: TriageTaskOriginFactV1 | null = null,
 ): readonly (TriageDetailContextFactV1 | TriageTaskOriginFactV1)[] {
   const age = header.openedAtMs === null
     ? null
@@ -348,7 +350,7 @@ export function readTriageDetailContextSegmentsV1(
       ? text('plugins.triage.surface.detail.openedAt', 'Opened {age}', { age })
       : text('plugins.triage.surface.detail.openedBy', '{author} opened it {age}', { author: header.authorLabel, age });
   const parts = [
-    header.addressLabel,
+    issue ?? header.addressLabel,
     header.place === null ? origin === null ? opened : null : { text: readTriageTaskPlaceWords(header.place, text, clock.locale), opens: header.place.ref },
     origin,
     header.connectionLabel === null || header.sourceConnections < 2

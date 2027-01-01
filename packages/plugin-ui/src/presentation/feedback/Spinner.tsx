@@ -20,6 +20,7 @@ import {
   type DotSpinnerStyleId,
   type HappierSpinnerPauseId,
   type HappierSpinnerSpeedId,
+  type HappierSpinnerStyleId,
 } from './spinnerStyles.js';
 
 /**
@@ -124,6 +125,8 @@ export type HappierSpinnerPresentation =
   | Readonly<{ kind: 'nativeRing'; color: string | undefined; animating?: boolean; hidesWhenStopped?: boolean }>;
 
 export type HappierSpinnerProps = HappierActivityIndicatorHostProps & Readonly<{
+  /** Draw this style instead of the one the host's theme carries. */
+  variant?: HappierSpinnerStyleId;
   size?: HappierActivityIndicatorHostProps['size'];
   /** Keep the spinner visible but hold it still: the full chosen mark at rest, or a ring that stops turning. */
   animationEnabled?: boolean;
@@ -411,6 +414,7 @@ export function HappierSpinner(props: HappierSpinnerProps) {
     reducedMotion,
     size,
     style,
+    variant,
     ...hostProps
   } = props;
 
@@ -419,7 +423,7 @@ export function HappierSpinner(props: HappierSpinnerProps) {
     defaultColor: theme?.colors[HAPPIER_TONE_COLOR_TOKEN.secondary],
     color,
     size,
-    indicatorStyle: theme?.spinner?.style,
+    indicatorStyle: variant ?? theme?.spinner?.style,
     indicatorSpeed: theme?.spinner?.speed,
     indicatorPause: theme?.spinner?.pause,
     animating,

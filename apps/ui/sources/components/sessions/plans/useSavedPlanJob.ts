@@ -3,7 +3,7 @@ import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV
 import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import { resolvePieceGroup } from '@happier-dev/plugin-ui/presentation';
 import {
-    projectSavedJobTrackerCopy, readSavedJobTrackerSource, readTriageEntryRouteSegmentV1, type SavedJobTrackerDestination,
+    isSavedJobTrackerCopyDestination, projectSavedJobTrackerCopy, readSavedJobTrackerSource, readTriageEntryRouteSegmentV1, type SavedJobTrackerDestination,
 } from '@happier-dev/triage-protocol/v1';
 
 import { projectSessionWorkTaskPiece, readSavedJobTaskKeys, readWorkItemTaskHref, useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
@@ -59,8 +59,11 @@ export function useSavedPlanJob({ sessionId, account, jobTaskId, trackerDestinat
             || part.savedPlanJobTaskId === jobTaskId)];
         const ownsJob = job.task.address.ownerAccountId === work.scope.accountId;
         const currentPress = readPlanTrackerPress(press, account, jobTaskId);
-        const retryDestination = currentPress?.destination;
-        const trackerSource = ownsJob ? retryDestination ?? trackerDestination ?? readSavedJobTrackerSource(facts).source : undefined;
+        const saved = readSavedJobTrackerSource(facts);
+        const offered = trackerDestination && (!saved.attempt || isSavedJobTrackerCopyDestination(saved.attempt, trackerDestination))
+            ? trackerDestination : undefined;
+        const retryDestination = currentPress?.destination ?? offered;
+        const trackerSource = ownsJob ? retryDestination ?? trackerDestination ?? saved.source : undefined;
         const tracker = trackerSource && account ? projectSavedJobTrackerCopy({
             destination: trackerSource, job: job.item.title,
             place: trackerPlace ?? facts.find(task => task.trackerLabel !== undefined)?.trackerLabel ?? '',

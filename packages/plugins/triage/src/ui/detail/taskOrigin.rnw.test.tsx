@@ -17,7 +17,8 @@ import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusColle
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
-import { TriageTaskOriginText, useTaskDiscussion, useTriageTaskDiscussionDirectory, useTriageTaskDiscussionOrigin, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
+import { TriageRowBylinePublication } from '../list/rowBylinePublication.js';
+import { TriageTaskOrigins, TriageTaskOriginText, type TriageTaskOriginsV1, useTaskDiscussion, useTriageTaskDiscussionDirectory, useTriageTaskDiscussionOrigin, type TriageLinkedTaskDiscussion } from './taskDiscussionLink.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -349,6 +350,31 @@ it.each([
   await act(async () => { await fixture.press(link); });
   expect(asked).toHaveLength(reads);
   expect(opens).toEqual([{ kind: 'discussion', serverId, discussionId: 'thread-1' }]);
+});
+
+it('tells the header a job\'s own issue once its number is known, and takes it back with the page', async () => {
+  const outsideRef = testkitEntryRef({ kindId: 'issue', entryId: 'shop-43' });
+  const job = { outsideRef } as NonNullable<React.ComponentProps<typeof TriageTaskOrigins>['trackedJob']>;
+  // The list publication is the boundary: it holds the issue's number once its row arrived.
+  let designation: string | null = null;
+  const listeners = new Set<() => void>();
+  const rows = { configuredSources: [], readRow: () => designation === null ? null : { designation },
+    subscribeRow: (_key: string, listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+  } as unknown as React.ContextType<typeof TriageRowBylinePublication>;
+  const told: (TriageTaskOriginsV1 | null)[] = [];
+  const onChange = (next: TriageTaskOriginsV1 | null) => { told.push(next); };
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job-issue', mountNonce: 'one' }, authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <TriageRowBylinePublication.Provider value={rows}>
+      <TriageTaskOrigins discussion={undefined} trackedJob={job} place="Linear" onChange={onChange} /></TriageRowBylinePublication.Provider>),
+    surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
+  });
+  expect(told.at(-1)).toBeNull();
+  designation = 'SHOP-43';
+  await act(async () => { for (const listener of [...listeners]) listener(); });
+  expect(told.at(-1)).toMatchObject({ discussion: null, issue: { text: 'SHOP-43 in Linear', source: outsideRef.source } });
+  await fixture.dispose();
+  expect(told.at(-1)).toBeNull();
 });
 
 it('links one Discussion, replaces it in one press and unlinks it, reading the list only when the picker opens', async () => {

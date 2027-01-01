@@ -11,7 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { PlanSavedJob, PlanSavedPart, PlanTrackerIssue } from './planCardModel';
-import { PlanTrackerNotice } from './PlanTrackerCopy';
+import { PlanTrackerNotice, PlanWorkingMark } from './PlanTrackerCopy';
 
 const MARK_PX = 16;
 
@@ -19,13 +19,12 @@ const MARK_PX = 16;
 export function PlanSavedJobCard({ job, testID }: Readonly<{ job: PlanSavedJob; testID: string }>) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
-    const workTheme = useWorkTheme();
     const { parts, tracker, onOpen } = job;
     const making = job.issue?.kind === 'making';
     return (
         <SurfaceCard padding="none" testID={testID} style={styles.card}>
             <View style={styles.head}>
-                <View style={styles.mark}>{making ? <PieceMark state="working" size={MARK_PX} theme={workTheme} />
+                <View style={styles.mark}>{making ? <PlanWorkingMark />
                     : tracker?.mark ?? <Icon name="check-square" size={MARK_PX} color={theme.colors.text.primary} />}</View>
                 <Issue issue={job.issue} job />
                 <Text accessibilityRole="header" style={styles.job} numberOfLines={1}>{job.title}</Text>
@@ -50,7 +49,7 @@ function PartRow({ part, branch, testID }: Readonly<{ part: PlanSavedPart; branc
     const workTheme = useWorkTheme();
     const row = <>
         {branch ? <View style={[styles.branch, branch === 'end' ? styles.branchEnd : null]} /> : null}
-        {part.state ? <PieceMark state={part.state} size={MARK_PX} theme={workTheme} /> : null}
+        {part.state === 'working' ? <PlanWorkingMark /> : part.state ? <PieceMark state={part.state} size={MARK_PX} theme={workTheme} /> : null}
         <Issue issue={part.issue} />
         <Text style={styles.part} numberOfLines={1}>{part.title}</Text>
         <Text style={[styles.quiet, styles.line]} numberOfLines={1}>{part.line}</Text>

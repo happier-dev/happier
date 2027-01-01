@@ -50,6 +50,16 @@ it.each(['Linear (Shop)', undefined])('offers no second send for a part that alr
     expect(screen.findByTestId('plan-card-tracker-alreadyCopying-send')).toBeNull();
 });
 
+it('counts several missing issues and names their Tasks, with one press for them', async () => {
+    const onSend = vi.fn();
+    const screen = await mount({ made: 1, news: [{ kind: 'unsent', titles: ['Sale', 'Email'], onSend }] });
+    const notice = screen.getTextContent();
+    expect(notice.split(t('session.planOutput.trackerMade', { made: 1, total: 3, place: 'Linear' }))).toHaveLength(2);
+    expect(notice).toContain('Sale · Email');
+    await pressTestInstanceAsync(screen.findByTestId('plan-card-tracker-unsent-send')!);
+    expect(onSend).toHaveBeenCalledOnce();
+});
+
 it('offers no second send while the question is open, and does not say that issues are being made', async () => {
     const screen = await mount({ news: [{ kind: 'waiting' }] });
     expect(screen.findByTestId('plan-card-tracker-waiting')).not.toBeNull();

@@ -169,7 +169,7 @@ import {
   type TriageRouteLensV1,
 } from '../navigation/location.js';
 import { TriageActionsEditor } from '../actions/ActionsEditor.js';
-import type { TriageTaskOriginFactV1 } from '../detail/taskDiscussionLink.js';
+import type { TriageTaskOriginsV1 } from '../detail/taskDiscussionLink.js';
 import { TriageCreateTaskFields, TriageTaskControlsPlacementContext } from '../detail/taskFields.js';
 import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraftCrumbSlotContext } from '../detail/taskDraftCrumb.js';
 import { useTriageTaskInventory } from '../detail/job/useTriageTaskInventory.js';
@@ -2966,8 +2966,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     [chooseLinkedSession, detailSessionValue, loadMoreLinkedSessions, reportDetailSessions],
   );
   // Where the open Task came from; its detail reads it, and the header over the detail says it.
-  const [detailOrigin, setDetailOrigin] = React.useState<Readonly<{ key: string; origin: TriageTaskOriginFactV1 }> | null>(null);
-  const reportDetailOrigin = React.useCallback((origin: TriageTaskOriginFactV1 | null) => {
+  const [detailOrigin, setDetailOrigin] = React.useState<Readonly<{ key: string; origin: TriageTaskOriginsV1 }> | null>(null);
+  const reportDetailOrigin = React.useCallback((origin: TriageTaskOriginsV1 | null) => {
     setDetailOrigin(origin === null || selectedKey === null ? null : { key: selectedKey, origin });
   }, [selectedKey]);
   const detailPinAction = React.useMemo(

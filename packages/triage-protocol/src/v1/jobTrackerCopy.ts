@@ -124,7 +124,8 @@ export type SavedJobTrackerRefusal = 'computer' | 'authentication' | 'permission
 type TrackerConfirmation = { taskId: string; expectedVersion: number };
 type TrackerNews = Readonly<{ kind: 'waiting' }>
     | Readonly<{ kind: 'alreadyCopying'; titles: readonly string[]; place?: string }>
-    | Readonly<{ kind: 'refused' | 'unknown'; titles: readonly string[]; reason?: SavedJobTrackerRefusal; url?: string; sending?: boolean; onSend?: () => void }>;
+    /** `unsent`: saved for the tracker, but the press ended before it reached them, so no issue can be there. */
+    | Readonly<{ kind: 'refused' | 'unsent' | 'unknown'; titles: readonly string[]; reason?: SavedJobTrackerRefusal; url?: string; sending?: boolean; onSend?: () => void }>;
 
 function readIssueUrl(value: string | undefined) {
     if (!value) return undefined;
@@ -150,6 +151,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
     const outcomes = new Map(result?.kind === 'copied' ? result.items.map(item => [item.taskId, item.outcome]) : []);
     const issues = new Map<string, SavedJobTrackerIssue>();
     const refused: SavedJobTrackerTask[] = [];
+    const unsent: SavedJobTrackerTask[] = [];
     const uncertain: SavedJobTrackerTask[] = [];
     const otherPlaces = new Map<string | undefined, string[]>();
     const confirmed: TrackerConfirmation[] = [];
@@ -189,6 +191,13 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
             continue;
         }
         const pending = about === undefined && attempt !== undefined && !attempt.refused;
+        // The attempt is stored before anything is sent. One that appears while this press runs belongs to the press.
+        if (task.creationIntent === 'tracker_copy' && about === undefined && !outcome && !lostReply
+            && (attempt === undefined || (sending && pending))) {
+            unsent.push(task);
+            issues.set(task.taskId, { kind: sending && press.kind === 'making' ? 'making' : 'missing' });
+            continue;
+        }
         if ((outcome?.kind === 'refused' && (!pending || sending))
             || (!outcome && !lostReply && about === undefined && attempt?.refused)) {
             const why = outcome?.kind === 'refused' ? outcome.failure?.class : undefined;
@@ -207,10 +216,11 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
     }
     const news: TrackerNews[] = [];
     if (press?.kind === 'waiting') news.push({ kind: 'waiting' });
-    const add = (kind: 'refused' | 'unknown', rows: readonly SavedJobTrackerTask[], confirmations: readonly TrackerConfirmation[]) => {
+    const add = (kind: 'refused' | 'unsent' | 'unknown', rows: readonly SavedJobTrackerTask[], confirmations: readonly TrackerConfirmation[]) => {
         if (!rows.length) return;
         const taskIds = rows.map(task => task.taskId);
-        const onSend = input.send && !inFlight ? () => input.send?.(confirmations, taskIds) : undefined;
+        // An answer that never came may hide an issue, so only the window that pressed offers to send it again.
+        const onSend = input.send && !inFlight && (press || kind !== 'unknown') ? () => input.send?.(confirmations, taskIds) : undefined;
         news.push({ kind, titles: rows.map(task => task.title),
             ...(onSend === undefined ? {} : { onSend }),
             ...(kind === 'refused' && reason !== undefined ? { reason } : {}),
@@ -219,6 +229,7 @@ export function projectSavedJobTrackerCopy(input: Readonly<{
         });
     };
     add('refused', refused, []);
+    add('unsent', unsent, []);
     add('unknown', uncertain, confirmed);
     for (const [place, titles] of otherPlaces) {
         news.push({ kind: 'alreadyCopying', titles, ...(place === undefined ? {} : { place }) });
