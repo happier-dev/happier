@@ -102,6 +102,39 @@ it('keeps a phone sheet footer clear of the notice and pressable', async () => {
     }
 });
 
+/** The page behind a sheet keeps its composer: nobody can use it there, so it doesn't lift the notice over the sheet's head. */
+it.each([{ footer: true }, { footer: false }])('keeps the notice low on a phone sheet over a page with a composer (footer: $footer)', async ({ footer }) => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    function Composer() {
+        const report = useReportSessionCockpitComposerChromeHeight(true);
+        React.useLayoutEffect(() => { report(260, 280); }, [report]);
+        return null;
+    }
+    try {
+        await act(async () => root.render(<SessionCockpitChromeRegistryProvider><ModalProvider><Composer /><PresentationNoticeHost /></ModalProvider></SessionCockpitChromeRegistryProvider>));
+        await showNotice();
+        const before = (await measureWebLayout(document.body, options)).rect('current-session-presentation-notice');
+        expect(844 - before.bottom, 'above the composer').toBeGreaterThanOrEqual(280);
+        await act(async () => {
+            Modal.show({ component: Body, closeOnBackdrop: true, chrome: {
+                kind: 'card', title: 'Connect an account', testID: 'sheet', phonePresentation: 'sheet',
+                ...(footer ? { footer: <View style={{ height: 44 }} /> } : {}),
+            } });
+        });
+        const layout = await measureWebLayout(document.body, options);
+        const notice = layout.rect('current-session-presentation-notice');
+        const edge = footer ? layout.rect('modal-card-footer').top : 844 - 34;
+        expect(notice.height, 'the notice stays on screen').toBeGreaterThan(0);
+        expect(notice.bottom, 'clear of the footer or the window edge').toBeLessThanOrEqual(edge);
+        expect(edge - notice.bottom, 'and right above it, not where the composer pushed it').toBeLessThanOrEqual(24);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
 /** A dialog in the middle of a wide window can reach down to where the notice docks: its actions stay clear too. */
 it.each([{ body: 700, footer: 'where the notice docks' }, { body: 160, footer: 'above it' }])('keeps a centred dialog\'s actions clear of the notice when they stand $footer', async ({ body }) => {
     const viewport = { width: 1440, height: 900 };

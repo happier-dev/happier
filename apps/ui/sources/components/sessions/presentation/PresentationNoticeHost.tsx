@@ -28,6 +28,7 @@ import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { useOpenMenuRects, type OpenMenuRect } from '@/components/ui/overlays/openMenuRects';
 import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 import {
     useSessionCockpitBottomChromeHeight,
     useSessionCockpitComposerChromeHeight,
@@ -163,8 +164,9 @@ function PositionedNoticeStack(props: StackProps) {
     const desktopPane = web && column.present ? pane : null;
     // A notice docks at the bottom of the window in every case, so it never covers a page's identity, and it floats above
     // every dialog so an Undo or an error stays reachable. It stands above whatever already owns that edge and carries
-    // actions: a phone sheet's or fullscreen page's footer, the session composer, the tab bar. Behind a centred dialog
-    // nobody can use the page's composer or tab bar, so the notice stands on the window's edge, clear of the question.
+    // actions: a phone sheet's or fullscreen page's footer, the session composer, the tab bar. Behind a dialog or a
+    // sheet nobody can use the page's composer or tab bar, so those don't lift the notice over what is being read.
+    const dialogInFront = React.useContext(VisibleModalIdContext) !== null;
     const footerExtent = useBottomFooterExtent();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
@@ -203,7 +205,6 @@ function PositionedNoticeStack(props: StackProps) {
     const chromeBottom = resolveVoicePresenceContentBottom({ safeAreaBottom: safeArea.bottom, bottomChromeHeight,
         composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
     // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
-    const dialogInFront = menuRects.some((rect) => rect.dialogActions !== undefined);
     const chromeDockBottom = Math.max(safeArea.bottom + theme.space.s24,
         Math.max(footerExtent, dialogInFront ? keyboardHeight : chromeBottom) + theme.space.s12);
     const pageRects = dialogInFront ? [] : composerRects;
