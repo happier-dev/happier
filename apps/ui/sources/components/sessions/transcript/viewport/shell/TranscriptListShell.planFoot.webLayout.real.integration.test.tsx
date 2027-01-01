@@ -56,7 +56,7 @@ const model: PlanCardModel = {
     lead: { mark: null, name: 'Claude' },
     content: { text: 'Get the stall ready for the fair.', groups: [], watchOut: [], checks: [],
         steps: Array.from({ length: 14 }, (_, index) => ({ id: `s${index}`, title: `Step ${index + 1}`, detail: 'Name and price, readable from far away' })) },
-    options: [], state: { kind: 'waiting' }, onStart: noop, onSave: noop, onDecline: noop, onEdit: async () => true,
+    options: [], primary: 'start', state: { kind: 'waiting' }, onStart: noop, onSave: noop, onDecline: noop, onEdit: async () => true,
 };
 const ROWS = [{ id: 'before', height: 500 }, { id: 'plan', height: 0 }, { id: 'after', height: 900 }];
 
