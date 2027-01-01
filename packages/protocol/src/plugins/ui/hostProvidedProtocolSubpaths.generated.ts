@@ -411,6 +411,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/npmRegistryProfileActionFamily',
     '@happier-dev/protocol/actions/npmRegistryProfileActionIds',
     '@happier-dev/protocol/actions/npmRegistryProfileIdsV1',
+    '@happier-dev/protocol/actions/officeEditorActionMetadata',
     '@happier-dev/protocol/actions/operations/actionIdsV1',
     '@happier-dev/protocol/actions/operations/actionOperationFailure',
     '@happier-dev/protocol/actions/operations/addressV1',
