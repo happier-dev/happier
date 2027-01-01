@@ -132,6 +132,7 @@ describe('fake Claude CLI fixture', () => {
         tool_name: 'Write',
         input: toolUse.input,
         tool_use_id: toolUse.id,
+        decision_reason: 'This file is outside the project directory.',
       });
     } finally {
       await rm(dir, { recursive: true, force: true });
