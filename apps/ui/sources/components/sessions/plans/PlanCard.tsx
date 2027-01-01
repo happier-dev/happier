@@ -20,7 +20,7 @@ import { PlanStepAssignmentRow } from './PlanStepAssignmentRow';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { PlanCardFlow } from './PlanCardFlow';
-import { readPlanStepAgent } from './planStepPresentation';
+import { isPlanStepOutstanding, readPlanStepAgent } from './planStepPresentation';
 import { PlanPartsList, PlanPartsToggle } from './PlanStepParts';
 import { PlanCardEdge, PlanCardRule } from './PlanCardRule';
 import type { PlanCardCheck, PlanCardContent, PlanCardModel, PlanCardOption, PlanCardStep } from './planCardModel';
@@ -122,10 +122,12 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
 
     if (closable && !shown) {
         const started = props.answered?.started ?? settled;
+        const outstanding = started ? model.content.steps.filter(isPlanStepOutstanding) : [];
         const body = (
             <SurfaceCard testID={testID} padding="sm">
                 <HappierPressable accessibilityRole="button" expanded={false} onPress={() => setShown(true)} style={styles.closedRow}>
-                    {started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
+                    {outstanding.length ? <Icon name="warning-circle" size={MARK_PX} color={theme.colors.text.secondary} />
+                        : started ? <Icon name="check-circle" size={MARK_PX} color={theme.colors.state.success.textForeground} /> : null}
                     <Text style={styles.title}>{t('session.planOutput.title')}</Text>
                     <View style={styles.grow}>
                         {props.answered?.words ?? <Text style={styles.quiet} numberOfLines={1}>{footerNote(model) ?? t('session.planOutput.youStarted')}</Text>}
@@ -133,6 +135,15 @@ function PlanCardBody(props: PlanCardProps & Readonly<{
                     <Text style={styles.quiet}>{t('tools.fullView.show')}</Text>
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
+                {outstanding.length ? <View accessibilityRole="list" style={styles.outstanding}>{outstanding.map(step => (
+                    <View key={step.id} style={styles.markRow}>
+                        <View style={styles.mark}>{readPlanStepAgent(step).mark}</View>
+                        <View style={[styles.grow, styles.stepWords]}>
+                            <Text selectable style={styles.stepTitle}>{step.title}</Text>
+                            <PlanStepAssignmentRow step={step} />
+                        </View>
+                    </View>
+                ))}</View> : null}
                 {model.taskSaveNews ? props.tasks : null}
                 {props.supplement}
                 {props.settlementNotice}
@@ -649,6 +660,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     head: { gap: theme.space.s6 },
     titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28 },
     closedRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 28 },
+    outstanding: { gap: theme.space.s10, paddingTop: theme.space.s6, paddingBottom: theme.space.s12 },
     grow: { flex: 1, minWidth: 0 },
     title: { color: theme.colors.text.primary, ...Typography.variant('heading') },
     sectionTitle: { color: theme.colors.text.primary, ...Typography.variant('label', 'semiBold') },

@@ -33,6 +33,9 @@ function refusalReason(person: boolean, name: string, reason: string): string {
     }
 }
 
+/** Somebody else was given this step and doesn't have it yet, so the person may have something to do. */
+export const isPlanStepOutstanding = (step: PlanCardStep) => step.assignment?.kind !== 'given' && readPlanStepAssignment(step) !== null;
+
 /** What became of a step that somebody else was given, in one line on its row. */
 export function readPlanStepAssignment({ who, assignment }: PlanCardStep): Readonly<{ words: string; failed: boolean; openTask?: boolean }> | null {
     if (!assignment || (who?.kind !== 'person' && who?.kind !== 'bot')) return null;

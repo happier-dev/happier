@@ -7,7 +7,7 @@ import { PlanCard } from '@/components/sessions/plans/PlanCard';
 import { PlanTaskSave } from '@/components/sessions/plans/PlanTaskSave';
 import type { PlanCardContent, PlanCardModel, PlanCardState, PlanCardStep } from '@/components/sessions/plans/planCardModel';
 
-export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused'] as const;
+export const PLAN_CARD_SCENES = ['waiting', 'askMe', 'saveUnsure', 'oneText', 'small', 'overtaken', 'notSent', 'started', 'closed', 'attention', 'readOnly', 'who', 'whoGiven', 'whoRefused', 'whoOpen'] as const;
 export type PlanCardScene = typeof PLAN_CARD_SCENES[number];
 
 const SALE: PlanCardContent = {
@@ -39,6 +39,9 @@ function givenSteps(scene: PlanCardScene): PlanCardContent['steps'] {
     const pictures: PlanCardStep = { id: 'pictures', title: 'Make twelve pictures', detail: 'One for each product', who: STUDIO, blockedBy: ['page'] };
     if (scene === 'who') return [offer, page, { ...email, who: SAM }, pictures, checkout];
     const share = { kind: 'refused', reason: 'task_subject_ineligible', grantApplied: false } as const;
+    if (scene === 'whoOpen') return [offer, page, { ...email, who: SAM, assignment: { kind: 'given' } },
+        { ...pictures, assignment: { kind: 'refused', reason: 'session_input_unauthorized', grantApplied: false }, retryAssignment: nobody },
+        { ...checkout, who: STUDIO, assignment: { kind: 'blocked', reason: 'blocker_not_terminal' }, openTask: noop }];
     return scene === 'whoGiven'
         ? [offer, page, { ...email, who: SAM, assignment: { kind: 'given' } }, { ...pictures, assignment: { kind: 'blocked', reason: 'blocker_not_terminal' }, openTask: noop },
             { ...checkout, who: STUDIO, assignment: { kind: 'given' } }]
@@ -51,6 +54,7 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
     const content = edited ?? (scene === 'oneText' ? ONE_TEXT : scene === 'small' ? SMALL : scene.startsWith('who') ? { ...SALE, steps: givenSteps(scene) } : SALE);
     const state: PlanCardState = scene === 'overtaken' ? { kind: 'overtaken', onOpenCurrent: noop }
         : scene === 'notSent' ? { kind: 'notSent', reason: 'Nora’s laptop didn’t answer. Nothing has started.' }
+        : scene === 'whoOpen' ? { kind: 'started' }
         : scene === 'started' || scene === 'closed' || scene === 'readOnly' ? { kind: scene } : { kind: 'waiting' };
     const structured = scene !== 'small' && scene !== 'oneText';
     return {
@@ -63,6 +67,7 @@ function modelFor(scene: PlanCardScene, edited: PlanCardContent | null, onEdit: 
             { id: 'approvals', value: scene === 'askMe' ? 'Ask me' : 'Ask me for important things', onPress: noop },
         ],
         state,
+        taskSaveNews: scene === 'whoOpen',
         primary: scene === 'askMe' ? 'save' : 'start',
         startHeld: scene === 'saveUnsure',
         onStart: noop,
@@ -80,6 +85,7 @@ export function PlanCardSpecimen(props: Readonly<{ scene: PlanCardScene | null }
             {(props.scene ? [props.scene] : PLAN_CARD_SCENES).map(scene => (
                 <View key={scene} style={styles.column}><PlanCard model={modelFor(scene, edited, setEdited)} testID={`plan-${scene}`}
                     tasks={scene === 'overtaken' ? <PlanTaskSave state={{ kind: 'saved', count: 4, fromEarlierPlan: true }} count={4} onOpen={noop} />
+                        : scene === 'whoOpen' ? <PlanTaskSave state={{ kind: 'saved', count: 5 }} count={5} onOpen={noop} />
                         : scene === 'saveUnsure' ? <PlanTaskSave state={{ kind: 'unsure' }} count={4} onCheck={noop} /> : null} /></View>
             ))}
         </ScrollView>

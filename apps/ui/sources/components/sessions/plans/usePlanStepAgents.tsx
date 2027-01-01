@@ -22,6 +22,7 @@ import type { PlanCardStep, PlanStepAgentChoice, PlanStepAgentPicker } from './p
 import type { PlanStepAssignment, PlanStepAssignments } from './planStepAssignments';
 import { usePlanMachineAgentOptions } from './usePlanMachineAgentOptions';
 import { usePlanPageNavigation } from './OfferedPlanTasks';
+import { leadStepAgents } from './leadStepAgents';
 import { PLAN_STEP_WHO_ICON } from './planStepPresentation';
 import { canCopyPlanTasks, canSavePlanTasks } from './planTaskSaveState';
 import type { usePlanTaskSave } from './usePlanTaskSave';
@@ -170,19 +171,21 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
         agents: t('agentInput.chipPicker.agentsTitle'),
         bots: t('bots.title'),
         people: t('agentInput.suggestionGroups.people'),
-        ...Object.fromEntries(options.flatMap(({ sectionId, sectionLabel }) =>
-            sectionId && sectionLabel ? [[`agent:${sectionId}`, sectionLabel]] : [])),
     };
     const assignments = new Map<string, PlanStepAssignment>();
     const items = (): DropdownMenuItem[] => {
-        const agents = options.map(option => ({
+        const byPlan = planned === undefined ? null : agentKey(planned);
+        const { leading, more } = leadStepAgents(options, [byPlan, pickedId]);
+        const agentRow = (option: typeof options[number]): DropdownMenuItem => ({
             id: option.id, title: option.label, icon: option.icon, subtitle: option.subtitle,
             disabled: option.disabled, rightElement: option.statusMarker, accessibilityLabel: option.accessibilityLabel,
-            category: option.sectionId ? `agent:${option.sectionId}` : 'agents',
-        }));
-        const byPlan = planned === undefined ? null : agentKey(planned);
+            testID: `plan-step-agent-option:${option.id}`,
+        });
         const choices: DropdownMenuItem[] = [
-            ...agents,
+            ...leading.map(agentRow),
+            // Bots and People stay in view under a long list of Agents.
+            ...(more.length ? [{ id: 'agents:more', title: t('walkthroughSettings.moreAgents'), icon: <Icon name="dots-three" size={16} color={quiet} />,
+                submenu: { showCategoryTitles: true, items: more.map(option => ({ ...agentRow(option), category: option.sectionLabel })) } }] : []),
             { id: 'lead', title: t('session.planOutput.thisChat'), icon: <Icon name="chat-circle" size={16} color={quiet} /> },
             { id: 'at_start', title: t('session.planOutput.chosenAtStart'), subtitle: leadName ? t('session.planOutput.chosenAtStartDetail', { name: leadName }) : undefined,
                 icon: <Icon name="sparkle" size={16} color={quiet} /> },

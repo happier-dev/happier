@@ -62,4 +62,25 @@ describe('PlanStepAssignmentRow', () => {
         expect(withoutPeople).toContain('Claude leads, 2 agents help');
         expect(withoutPeople).toContain('Start work');
     });
+
+    it('shows the steps nobody has yet on the folded card, and the check only once all are given', async () => {
+        const retryAssignment = vi.fn(async () => {});
+        const render = (assignment: PlanCardStep['assignment']) => renderScreen(<PlanCard testID="plan" model={{
+            lead: { mark: null, name: 'Claude' }, state: { kind: 'started' }, options: [],
+            content: { text: '', groups: [], watchOut: [], checks: [], steps: [
+                { id: 'page', title: 'Update the sale page', who: SAM, assignment: { kind: 'given' } },
+                { id: 'email', title: 'Draft the email', who: BOT, assignment, retryAssignment }] },
+        }} />);
+        const marks = (screen: Awaited<ReturnType<typeof render>>) => screen.findAll(node => node.props.name === 'check-circle').length;
+        const refused = await render({ kind: 'refused', reason: 'session_input_unauthorized', grantApplied: false });
+        expect(refused.getTextContent()).toContain('Draft the email');
+        expect(refused.getTextContent()).toContain('Studio Bot hasn’t started.');
+        expect(refused.getTextContent()).not.toContain('Update the sale page');
+        expect(marks(refused)).toBe(0);
+        await refused.pressByTestIdAsync('plan-step-assignment-retry:email');
+        expect(retryAssignment).toHaveBeenCalledOnce();
+        const given = await render({ kind: 'given' });
+        expect(given.getTextContent()).not.toContain('Draft the email');
+        expect(marks(given)).toBeGreaterThan(0);
+    });
 });
