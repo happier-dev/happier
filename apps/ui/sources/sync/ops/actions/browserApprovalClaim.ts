@@ -2,6 +2,7 @@ import { projectApprovalExecutionOutcomeUnknownV1 } from '@happier-dev/protocol/
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { isRequesterAppSecondOpinionV1 } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 
 import { randomUUID } from '@/platform/randomUUID';
 import type { ArtifactHeader, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -75,7 +76,9 @@ export async function recoverBrowserApprovalClaim(input: Readonly<{
             if (parsed?.family !== 'built_in' || parsed.request.v !== 2 || parsed.request.status !== 'executing') return null;
 
             const executedAtMs = Math.max(Date.now(), parsed.request.updatedAtMs);
-            const request = {
+            // An interrupted second opinion keeps the IDs of everything it made, so the same approval can be posted again.
+            const request = isRequesterAppSecondOpinionV1(parsed.request)
+                ? { ...parsed.request, status: 'approved' as const, updatedAtMs: executedAtMs } : {
                 ...settleApprovalRequestReplayInputs(parsed.request),
                 status: 'outcome_unknown', updatedAtMs: executedAtMs,
                 execution: projectApprovalExecutionFailureV2({ request: parsed.request, executedAtMs,

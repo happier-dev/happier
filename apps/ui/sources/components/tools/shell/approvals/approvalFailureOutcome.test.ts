@@ -19,7 +19,8 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 import { presentActionFailureOutcome, presentActionFailureTechnicalDetails, presentApprovalFailureOutcome, readApprovalOfflineMachineId } from './approvalFailureOutcome';
-import { presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
+import { presentApprovalFailure, presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { readDeploymentActionError } from '@/components/projects/deployments/deploymentActionOutcome';
 import { HappyError } from '@/utils/errors/errors';
@@ -149,6 +150,9 @@ it.each([
 it.each([
     ['machine_offline', { failure: { ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { machineId: 'studio' } } },
         'errors.machineNotAnsweringNamed'],
+    ['target_unavailable', { failure: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+        details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId: 'studio' } } },
+        'errors.machineNotAnsweringNamed'],
     ['session_not_running', {}, 'errors.sessionNotRunning'],
 ] as const)('says why an approved second opinion stopped (%s) and that the Agent has to ask again', (errorCode, details, reason) => {
     const request = ApprovalRequestV2Schema.parse({
@@ -162,9 +166,24 @@ it.each([
     });
     const failure = readApprovalExecutionFailure(request);
     if (!failure) throw new Error('Missing second opinion refusal');
-    expect(readApprovalOfflineMachineId(failure)).toBe(errorCode === 'machine_offline' ? 'studio' : null);
+    expect(readApprovalOfflineMachineId(failure)).toBe(errorCode === 'session_not_running' ? null : 'studio');
     expect(presentApprovalFailureOutcome(request, failure, 'Studio').reason)
         .toBe(`${reason === 'errors.sessionNotRunning' ? t(reason) : t(reason, { machine: 'Studio' })} ${t('approvals.askAgentToRequestAgain')}`);
+});
+
+it('names the computer that is off when Post is pressed, without saying the outcome is unknown', () => {
+    const diagnostic = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId: 'studio' };
+    const refusal = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false } as const;
+    const pressed = (details: object) => {
+        try {
+            requireActionSuccess({ ...refusal, details: { status: 'pending', stage: 'invite', errorCode: refusal.errorCode,
+                grantedAccountIds: [], failure: { ...refusal, details } } });
+        } catch (error) { return presentApprovalFailure(error); }
+        throw new Error('Expected a refusal');
+    };
+    expect(pressed({ ...diagnostic, diagnostic, machineDisplayName: 'Studio' }))
+        .toEqual({ reason: t('errors.machineNotAnsweringNamed', { machine: 'Studio' }), code: 'target_unavailable' });
+    expect(pressed(diagnostic).reason).toBe(t('errors.machineNotAnswering'));
 });
 
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {

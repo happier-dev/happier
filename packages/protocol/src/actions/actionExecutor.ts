@@ -382,7 +382,7 @@ import { MachineAddLocalStartInputSchema } from './specs/machineConnection.js';
 import { MachineManagedInstallationRespondInputSchema } from './specs/machineConnection.js';
 import { MachineAccessActionIdSchema, machineAccessGrantSetRequiresUiConfirmation } from './specs/machine/access.js';
 import { projectRequesterSessionCredentialDisclosure } from '../sessions/creation/sessionRequesterBootstrapV1.js';
-import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResultV1Reader } from '../machines/machineAccessV1.js';
+import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResultV1Reader, readMachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { MachineWorkSummaryGetInputV1Schema } from '../machines/machineWorkSummaryV1.js';
 import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from './specs/machineVitals.js';
 import { LOCAL_HISTORY_ACTION } from './specs/localHistoryActionIdsV1.js';
@@ -3780,19 +3780,23 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ? reopenRefusedApprovalRequestV2({ ...request, updatedAtMs: Math.max(executedAtMs, request.updatedAtMs) }) : null;
     const opinion = exec.ok && request.v === 2 && isRequesterAppSecondOpinionV1(request)
       ? DiscussionSecondOpinionStartResultV1Schema.safeParse(exec.result) : null;
-    // The reserved reviewer and the question's existing local ID are reused
-    // when the person retries publication on this approval.
+    // The Discussion, the reviewer's reserved place and the question keep their
+    // IDs, so the person can press Post on this approval again.
     const pending = opinion?.success && opinion.data.status === 'pending' ? opinion.data : null;
-    const publicationDidNotRun = pending?.failure?.effectAttempted === false
+    const didNotRun = pending?.failure?.effectAttempted === false;
+    const publicationDidNotRun = didNotRun
       && (pending.errorCode === 'session_not_running' || pending.errorCode === 'discussions_unavailable');
+    const reviewerComputerIsOff = pending?.errorCode === 'machine_offline'
+      || readMachineAvailabilityDiagnosticV1(pending?.failure?.details)?.remedy === 'reconnect_machine';
     const retry = request.v === 2 && pending && (
       (pending.stage === 'create' && publicationDidNotRun)
+      || (pending.stage === 'invite' && (reviewerComputerIsOff || pending.errorCode === 'outcome_unknown'))
       || (pending.stage === 'ask' && (publicationDidNotRun
         || pending.errorCode === 'outcome_unknown' || pending.errorCode === 'discussions_unavailable')))
       ? { ...request, status: 'approved' as const, updatedAtMs: Math.max(executedAtMs, request.updatedAtMs) } : null;
     const nextExecuted = retry ?? reopened ?? settlement.request;
     const finishSettlement = (persisted: ApprovalRequest) => retry && !settledExec.ok
-      ? publicationDidNotRun ? { ...settledExec, effectAttempted: false } : settledExec
+      ? didNotRun ? { ...settledExec, effectAttempted: false } : settledExec
       : reopened && !settledExec.ok ? { ...settledExec, effectAttempted: false } : finishExecution(persisted, settledExec);
 
     // The side effect ran after the durable execution claim. If its terminal

@@ -2108,6 +2108,10 @@ the approval in the same browser profile can settle it as
 `approval_execution_outcome_unknown` when the stored executing claim matches
 that ID and the document lock has been released. This covers a tab that closes
 before the write acknowledgement arrives. Settlement does not rerun the effect.
+An interrupted second opinion that the App carries out returns to `approved`
+instead: its Discussion, reviewer places and question keep their IDs, so the person
+can press Post again and nothing is made twice. The same approval also stays
+`approved` when a reviewer's start was not confirmed or the reviewer's computer is off.
 
 In 0.3 development, a lost terminal approval-write acknowledgement triggers one
 read of the original approval receipt. Only an exact persisted terminal request

@@ -44,7 +44,7 @@ import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage 
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
 import { registerDeclineReasonPresenter } from '@/components/sessions/transcript/userMessageDisplayText';
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
-import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './approvalFailurePresentation';
+import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure, readSecondOpinionComputerRefusal } from './approvalFailurePresentation';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 
@@ -419,15 +419,14 @@ export function readFailedApprovalReason(parsed: ParsedApprovalArtifactBodyV1): 
 
 /** The reviewer's computer that was off when an approved second opinion ran. */
 export function readApprovalOfflineMachineId(failure: ActionExecuteFailure | null): string | null {
-    if (failure?.errorCode !== 'machine_offline') return null;
-    const machineId = asDetailsRecord(asDetailsRecord(asDetailsRecord(failure.details)?.failure)?.details)?.machineId;
-    return typeof machineId === 'string' ? machineId : null;
+    return failure ? readSecondOpinionComputerRefusal(failure.errorCode, failure.details)?.machineId ?? null : null;
 }
 
 /** This request is finished, so posting it again is no way out: the Agent asks again, and what exists already is used again. */
 function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): string | null {
     if (approval.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) return null;
-    const cause = failure.errorCode === 'machine_offline' ? resolveMachineAvailabilityReasonCopy(failure.errorCode, machineName)
+    const computer = readSecondOpinionComputerRefusal(failure.errorCode, failure.details);
+    const cause = computer ? resolveMachineAvailabilityReasonCopy(computer.reason, machineName ?? computer.machineName)
         : failure.errorCode === 'session_not_running' ? t('errors.sessionNotRunning') : null;
     return cause && `${cause} ${t('approvals.askAgentToRequestAgain')}`;
 }

@@ -7,6 +7,8 @@ import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approva
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '@happier-dev/protocol/machines/filesystemFailure';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { HappyError } from '@/utils/errors/errors';
+import { readMachineAvailabilityReason, resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { t } from '@/text';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -36,6 +38,17 @@ export function readApprovalDecisionAvailability(code: unknown, cause: unknown) 
     const uncertain = isActionOutcomeUnknownErrorCodeV1(code)
         || (transient?.effectMayHaveApplied ?? (code === 'unavailable' && failure.httpStatus === 503));
     return { failure, transient, uncertain };
+}
+
+/** Why the reviewer's computer could not start an approved second opinion, as its Home or the computer refused it. */
+export function readSecondOpinionComputerRefusal(code: unknown, details: unknown) {
+    const stopped = readRecord(details);
+    if (stopped.status !== 'pending' || stopped.stage !== 'invite') return null;
+    const refusal = readRecord(readRecord(stopped.failure).details);
+    const reason = readMachineAvailabilityReason(refusal) ?? (code === 'machine_offline' ? code : undefined);
+    const machineId = refusal.machineId ?? readRecord(refusal.diagnostic).machineId;
+    return reason === undefined ? null : { reason, machineId: typeof machineId === 'string' ? machineId : null,
+        machineName: typeof refusal.machineDisplayName === 'string' ? refusal.machineDisplayName : null };
 }
 
 /** The owner removed or lowered this person's access to the Machine after the Ask was made: say what changed and what to do. */
@@ -99,6 +112,9 @@ export function presentApprovalFailure(
             && typeof error.error === 'string' && /\s/.test(error.error.trim()) ? error.error : null;
         return { reason: said ?? t('approvals.accessChanged'), code };
     }
+    const computer = readSecondOpinionComputerRefusal(code, typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
+    const computerReason = computer && resolveMachineAvailabilityReasonCopy(computer.reason, computer.machineName);
+    if (computerReason) return { reason: computerReason, code: typeof code === 'string' ? code : null };
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };

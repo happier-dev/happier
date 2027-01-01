@@ -388,6 +388,48 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.posts).toHaveLength(1);
   });
 
+  it('keeps one approval available while the reviewer\'s start is unconfirmed or their computer is off', async () => {
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'approved-seat', selection: { kind: 'model', launch: {
+      executionTarget: { serverId: 'home', machineId: 'colleague' }, directory: { kind: 'path', path: '/review' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, configuration,
+    } } };
+    const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine', machineId: 'colleague' };
+    const off = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false, details };
+    const starts: Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0][] = [];
+    // The App's start: the reply is lost, the Home says twice that the computer is off, then it starts.
+    const replies: unknown[] = [{ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }, off, off];
+    const f = fixture({ reviewer, appStartsReviewers: true, publisherSessionId: 'source', deps: {
+      sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+      sessionSpawnNew: async args => {
+        starts.push(args);
+        return replies.shift() ?? { type: 'success', disposition: 'created', sessionId: 'allocated-reviewer',
+          executionTarget: args.executionTarget, organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      } } });
+    const person = { ...f.context, runtimeAccountId: 'alice', serverIdentityId: 'physical-home', actionCaller: { kind: 'host' as const } };
+    const agent = { ...person, surface: 'agent' as const, authority: 'account_automation' as const, bypassApprovals: false,
+      actionCaller: { kind: 'session' as const, sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+      actionRequestId: 'my-opinion', defaultSessionId: 'source', defaultSessionMachineId: 'machine' };
+    expect(await f.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [reviewer], intent: 'ask',
+      confirmedPreview: f.preview() }, agent)).toMatchObject({ ok: true, result: { artifactId: 'opinion-approval-1' } });
+    const post = () => f.executor.execute('approval.request.decide', { artifactId: 'opinion-approval-1', decision: 'approve' }, person);
+    const refusals = [{ errorCode: 'outcome_unknown' }, ...[1, 2].map(() => ({ errorCode: 'target_unavailable', effectAttempted: false,
+      details: { stage: 'invite', failure: { details } } }))];
+    for (const refusal of refusals) {
+      const answer = await post();
+      expect(answer, JSON.stringify(answer)).toMatchObject({ ok: false, ...refusal });
+      expect(f.approvals[0]).toMatchObject({ status: 'approved', actionArgs: { question: request.question } });
+      expect(f.approvals[0]).not.toHaveProperty('execution');
+      expect(f.posts).toHaveLength(0);
+    }
+    const answer = await post();
+    expect(answer, JSON.stringify(answer)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(f.approvals).toHaveLength(1);
+    expect(f.posts).toHaveLength(1);
+    // Every Post asked for the same reviewer under the same request.
+    expect(new Set(starts.map(start => start.creationKey))).toEqual(new Set(['approved-seat']));
+    expect(new Set(starts.map(start => start.context?.actionRequestId)).size).toBe(1);
+  });
+
   it('selects one source for preview and rereads one for fresh Ask among 210 committed messages', async () => {
     const longPath = `/work/${'nested-review-source/'.repeat(96)}answer.ts`;
     let sourceText = Array.from({ length: 2048 }, (_, index) => `Source line ${index}: ${longPath}`).join('\n');
