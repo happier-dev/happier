@@ -3055,6 +3055,7 @@ function deriveAccountUiProjection(input: Readonly<{
             resources[buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: resource.id })] = Object.freeze({
                 id: resource.id, pluginId: manifest.id, occurrenceId: custodyId, resourceKind: resource.kind,
                 scope: resource.scope, contentType: resource.contentType, execution: resource.execution,
+                ...(resource.sessionInbox ? { sessionInbox: resource.sessionInbox } : {}),
                 ...(releaseContributionId ? { releaseContributionId } : {}),
                 hostAccountOrigin, accountResourceDeclaration: resource,
             });

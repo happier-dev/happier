@@ -1650,6 +1650,26 @@ describe('Plugin Account Availability reader', () => {
             .toEqual([expect.objectContaining({ id: resourceId })]);
     });
 
+    it('keeps what an Account Resource offers the Inbox', () => {
+        const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } };
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            ...intentRead().release!.normalizedManifest,
+            contributes: { resources: [
+                { id: 'status', source: 'dynamic', scope: 'session', kind: 'config', contentType: 'application/json', execution },
+                { id: 'inbox', source: 'dynamic', scope: 'surface', kind: 'config', contentType: 'application/json', execution,
+                    sessionInbox: { detailResourceId: 'status' } },
+            ] },
+        });
+        const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            ...intentRead(), release: { ...intentRead().release!, normalizedManifest: manifest, uiSlots: [] }, uiArtifacts: [],
+        });
+        const store = createPluginAccountAvailabilityReaderStore();
+        store.replace({ scope, snapshot: snapshot({ intentReads: [{ pluginId: manifest.id, response }], materializations: [], snapshots: [] }) });
+        const resources = store.bind(scope).readAccountUiProjection()?.resourcesById;
+        expect(resources?.[`${manifest.id}/inbox`]).toMatchObject({ scope: 'surface', sessionInbox: { detailResourceId: 'status' } });
+        expect(resources?.[`${manifest.id}/status`]?.sessionInbox).toBeUndefined();
+    });
+
     it.each([
         { target: 'account', actionId: 'read', resourceSlot: 'resources/status' },
         { target: 'client', actionId: 'read', resourceSlot: 'resources/status' },
