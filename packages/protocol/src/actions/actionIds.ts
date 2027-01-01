@@ -538,7 +538,8 @@ import { MACHINE_STORAGE_ACTION_IDS } from './specs/storageActionIdsV1.js';
 import { MACHINE_RESOURCES_ACTION_IDS } from './specs/machineResourcesActionIdsV1.js';
 import { MACHINE_ROLES_ACTION_IDS } from './specs/machineRolesActionIdsV1.js';
 import { MACHINE_ISOLATION_ACTION_IDS } from './specs/machineIsolationActionIdsV1.js';
-import { MACHINE_SERVICE_ACTION_IDS } from '../local/services/actionIdsV1.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1, MACHINE_SERVICE_ACTION_IDS } from '../local/services/actionIdsV1.js';
+export { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 };
 import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
 import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from './specs/machine/agentIsolationActionIdsV1.js';
 import { MACHINE_ADMIN_ACCESS_ACTION_IDS } from '../machines/adminAccessActionIdsV1.js';
@@ -1056,7 +1057,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   ],
   machine_agent_sign_in: ['machines.agents.signIn.start', 'machines.agents.signIn.status', 'machines.agents.signIn.cancel', 'machines.agents.signIn.restart'],
   machine_connection: ['homes.connect', 'homes.reconnect', ...Object.values(HOME_DEVICE_CERTIFICATE_ACTIONS.ids), ...HOME_CLIENT_SELECTION_ACTION_IDS, PERSONAL_HOME_CREATE_ACTION_ID_V1, 'machines.add.command', 'machines.add.local.start', MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1, 'machines.pairing.create', MACHINE_PAIRING_CANCEL_ACTION_ID_V1, ...MACHINE_PAGE_ACTION_IDS, MACHINE_ACTIVITY_LIST_ACTION_ID, ...MACHINE_TERMINAL_ACTION_IDS, ...MACHINE_ADD_SSH_ACTION_IDS, ...MACHINE_MANAGED_INSTALLATION_ACTION_IDS],
-  local_daemon_services: [...LOCAL_DAEMON_SERVICE_ACTION_IDS, ...MACHINE_SERVICE_ACTION_IDS],
+  local_daemon_services: [...LOCAL_DAEMON_SERVICE_ACTION_IDS, ...MACHINE_SERVICE_ACTION_IDS, LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1],
   machine_access: MACHINE_ACCESS_ACTION_IDS,
   machine_work_summary: MACHINE_WORK_SUMMARY_ACTION_IDS,
   machine_vitals: MACHINE_VITALS_ACTION_IDS,

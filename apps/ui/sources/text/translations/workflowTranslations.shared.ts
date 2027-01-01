@@ -1501,6 +1501,7 @@ export const en = {
         projectScriptNotFound: "This project has no script with that name. Add it to the project’s scripts, or choose another one in this step.",
         databaseFindingUnreadable: "This computer could not open the database finding. If you changed your recovery key, start the Service again.",
         databaseFindingAlertsInactive: "Its alerts are not active this time.",
+        databaseFindingChangeNotDelivered: "Saved. The running service didn't get this change, so what it finds won't start this workflow yet. Restart the service to include it.",
         databaseFindingRestartForTrigger: "If this Service runs on another person’s computer, start the Service again to use this trigger.",
         databaseFindingFiltered: "The database finding did not match the saved filter.",
         borrowedDatabaseServiceDisclosure: "The owner of this computer can read what the Service and its alerts use.",

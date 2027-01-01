@@ -4,7 +4,8 @@ import tweetnacl from 'tweetnacl';
 
 import { DiscussionParticipantLaunchReservationV1Schema, type DiscussionParticipantLaunchReservationV1 } from '../discussions/modelParticipantLaunch.js';
 import { ServiceDatabaseFindingStartV1Schema, type ServiceDatabaseFindingStartV1 } from '../automations/serviceDatabaseFindingEvidenceV1.js';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, LOCAL_SERVICE_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { isServiceDatabaseFindingStartActionIdV1 } from '../local/services/actionIdsV1.js';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectExternalActionBrowserSessionIdV1 } from './executor/browser.js';
 import { projectWorkspaceSyncAdmissionInputV1 } from '../workspaces/workspaceSyncAdmissionV1.js';
@@ -169,7 +170,8 @@ const RequestSchema = lazyZodSchema(() => z.union([
     context.addIssue({ code: 'custom', path: ['reservedDiscussionParticipantLaunch'], message: 'Discussion reservation requires an Account Session Start on a Machine' });
   }
   if (value.serviceDatabaseFinding && (value.target.kind !== 'machine' || 'credentialId' in value
-    || (value.actionId !== LOCAL_SERVICE_START_ACTION_ID_V1 && (value.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+    || (!isServiceDatabaseFindingStartActionIdV1(value.actionId)
+      && value.actionId !== LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 && (value.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
       || !value.input || typeof value.input !== 'object' || !('openedAsk' in value.input)
       || !('decision' in value.input) || value.input.decision !== 'approve')))) {
     context.addIssue({ code: 'custom', path: ['serviceDatabaseFinding'], message: 'Finding material requires a machine Service Start' });

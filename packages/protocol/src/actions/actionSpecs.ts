@@ -354,7 +354,7 @@ import {
   MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1,
   type ManagedGitHubAppActionIdV1
 } from '../identity/githubApps.js';
-import { isSourceQualifiedLocalServicePreviewActionInput } from './specs/localServices.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1, isSourceQualifiedLocalServicePreviewActionInput } from './specs/localServices.js';
 import {
   type ActionContextualDefaults
 } from './contextualDefaults.js';
@@ -552,6 +552,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   | (typeof SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS)[number]
   | (typeof MACHINE_CONNECTION_ACTION_SPECS)[number]
   | (typeof LOCAL_DAEMON_SERVICE_ACTION_SPECS)[number]
+  | (typeof LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1)[number]
   | (typeof MACHINE_TERMINAL_ACTION_SPECS)[number]
   | (typeof MACHINE_ACCESS_ACTION_SPECS)[number]
   | (typeof MACHINE_VITALS_ACTION_SPECS)[number]
@@ -613,6 +614,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_FAMILIES: readonly (
   ...SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS,
   ...MACHINE_CONNECTION_ACTION_SPECS,
   ...LOCAL_DAEMON_SERVICE_ACTION_SPECS,
+  ...LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1,
   ...MACHINE_TERMINAL_ACTION_SPECS,
   ...MACHINE_ACCESS_ACTION_SPECS,
   ...MACHINE_VITALS_ACTION_SPECS,

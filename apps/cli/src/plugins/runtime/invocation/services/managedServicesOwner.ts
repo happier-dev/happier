@@ -1,3 +1,4 @@
+import type { ReplaceFindingContext } from '@/daemon/local/services/databaseFindings/openWorktreeDatabaseFindingPublication';
 import { classifyManagedProviderRequestOutage, proveManagedProviderRequestBinding } from './managedProviderRequestOutage';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
@@ -243,6 +244,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     readNativeEffectKeys?(options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly MachineNativeEffectKey[]>;
     identity?: MachineDeploymentServiceIdentityV1;
     lifecyclePurpose: 'development' | 'deployment';
+    replaceFindingContext?: ReplaceFindingContext;
     actionScope: Readonly<{ kind: 'environment'; environmentId: string } | { kind: 'machine'; machineId: string }>;
     observeHealth(listener: (snapshot: ManagedServiceProcessHealthSnapshot) => void): Readonly<{ dispose(): void }>;
     /** Host-only cached health/desired-state fact; never a native inspection. */
@@ -285,6 +287,7 @@ export type ProjectManagedServiceSupervisionInput = ProjectManagedServiceWitness
 }> & (Readonly<{ kind: 'workspace'; nativeEffects?: never; authorizeLaunch: ProjectManagedServiceLaunchAuthorizer;
     /** Restore daemon-local environment readers for an adopted process, without launching it again. */
     restoreEnvironment?(signal: AbortSignal): Promise<() => Promise<void>>;
+    replaceFindingContext?: ReplaceFindingContext;
 }>
     | Readonly<{ kind: 'environment'; authorizeLaunch?: never;
         /** Idempotent lease of the producer-bound observation IO; never native workload teardown. */
@@ -4963,6 +4966,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             const handle = Object.freeze({
                 ...wrapped,
                 ...witness,
+                ...(request.kind === 'workspace' && request.replaceFindingContext ? { replaceFindingContext: request.replaceFindingContext } : {}),
                 homeServerIdentityId,
                 get portSource() { return process.portSource ?? (witness.kind === 'workspace' ? witness.portSource : undefined); },
                 // A recovered process keeps no launch diagnostics; the one fact its record kept is that its listeners died with the old daemon.

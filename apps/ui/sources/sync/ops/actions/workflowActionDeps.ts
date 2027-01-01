@@ -814,6 +814,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
     const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
+        refreshServiceDatabaseFinding: async (sources, signal) =>
+            (await import('@/sync/api/automations/refreshServiceDatabaseFinding')).refreshServiceDatabaseFinding(account, sources, signal),
         reconcileWebhookPermissions: async (change, signal) => {
             const binding = bindUiBrokerAccount(account, signal);
             if (binding.kind !== 'bound') {

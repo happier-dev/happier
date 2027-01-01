@@ -28088,6 +28088,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         projectScriptNotFound: "Questo progetto non ha uno script con questo nome. Aggiungilo agli script del progetto o scegline un altro in questo passaggio.",
         databaseFindingUnreadable: "Questo computer non ha potuto aprire il rilevamento del database. Se hai cambiato la chiave di recupero, riavvia il servizio.",
         databaseFindingAlertsInactive: "Questa volta i suoi avvisi non sono attivi.",
+        databaseFindingChangeNotDelivered: "Salvato. Il servizio in esecuzione non ha ricevuto questa modifica, quindi ciò che trova non avvierà ancora questo workflow. Riavvia il servizio per includerla.",
         databaseFindingRestartForTrigger: "Se questo servizio è in esecuzione sul computer di un’altra persona, riavvialo per usare questo trigger.",
         databaseFindingFiltered: "Il rilevamento del database non corrispondeva al filtro salvato.",
         borrowedDatabaseServiceDisclosure: "Chi possiede questo computer può leggere i dati che usano il servizio e i suoi avvisi.",

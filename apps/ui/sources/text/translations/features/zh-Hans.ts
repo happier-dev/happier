@@ -27964,6 +27964,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         projectScriptNotFound: "此项目没有这个名称的脚本。请将它添加到项目的脚本中，或在此步骤中选择其他脚本。",
         databaseFindingUnreadable: "这台电脑无法打开数据库检测结果。如果你更改了恢复密钥，请再次启动服务。",
         databaseFindingAlertsInactive: "这次服务的提醒未启用。",
+        databaseFindingChangeNotDelivered: "已保存。正在运行的服务没有收到此更改，因此它发现的问题暂时不会启动此工作流。请重启服务以使其生效。",
         databaseFindingRestartForTrigger: "如果此服务在他人的电脑上运行，请再次启动服务以使用此触发器。",
         databaseFindingFiltered: "数据库检测结果不符合已保存的筛选条件。",
         borrowedDatabaseServiceDisclosure: "这台电脑的所有者可以读取服务及其提醒使用的数据。",

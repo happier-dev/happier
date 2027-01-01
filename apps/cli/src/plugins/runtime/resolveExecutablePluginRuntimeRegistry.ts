@@ -8465,14 +8465,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         },
         activateContributionsOnDemand,
         acquireAgentCatalogEntry,
-        prepareServiceLaunchEnvironments(input, startContext) {
+        prepareServiceLaunchEnvironments(input, startContext, onFindingContext) {
             const admission = startContext?.machineAdmission;
             // Later observations use the Machine publisher. Only Start can bind an eligible member to it.
             const ownStart = admission && admission.actorAccountId === admission.custodianAccountId;
             const authorization = startContext?.callerInputAuthorization;
             const sealedFindingStart = startContext?.serviceDatabaseFinding;
             const openFindingPublication = admission && !ownStart && !input.restoreDatabaseMembersOnly && authorization
-                && (authorization.binding.accountEncryptionMode === 'plain' || sealedFindingStart)
                 ? getDaemonServiceDatabaseFindingPublisher(input.workspace.serverId)
                 : undefined;
             return prepareServiceLaunchEnvironments({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry,
@@ -8492,7 +8491,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     },
                 } : openFindingPublication && authorization ? {
                     openWorktreeDatabaseFindingPublication: openFindingPublication({
-                        workspace: input.workspace, authorization, sealedFindingStart,
+                        workspace: input.workspace, authorization, sealedFindingStart, onFindingContext,
                     }),
                 } : {}) },
             });

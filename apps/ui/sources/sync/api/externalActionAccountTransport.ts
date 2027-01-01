@@ -1,3 +1,5 @@
+import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
+import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
@@ -25,6 +27,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
+import { isServiceDatabaseFindingStartActionIdV1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { LOCAL_SERVICE_START_ACTION_ID_V1, EXECUTION_RUN_LIST_ACTION_ID_V1, AGENT_MODELS_LIST_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isKeptRunContinuationActionIdV1, isScopedDetachedRunActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
 import { readActionOperationTerminalResultV1, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -1091,6 +1094,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     requesterContext?: ActionExecutorContext;
     readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
     nativeServiceStartApproval?: ActionExecutorContext['nativeServiceStartApproval'];
+    serviceDatabaseFinding?: Parameters<typeof sealExternalActionRequestV2>[0]['serviceDatabaseFinding'];
     reviewedChild?: ReviewedActionChildHttpProofV1;
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
     workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
@@ -2630,11 +2634,12 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     else if (retainedRunStart) return failure('admission_unavailable');
     else if (material) {
         try {
-            let serviceDatabaseFinding;
-            if (runs.actionId === LOCAL_SERVICE_START_ACTION_ID_V1 && params.accountMode === 'e2ee' && foreignGuest
+            let serviceDatabaseFinding = params.serviceDatabaseFinding;
+            if (isServiceDatabaseFindingStartActionIdV1(runs.actionId) && params.accountMode === 'e2ee' && foreignGuest
                 && recipientTransport && custody) {
                 try {
-                    const direct = params.approvedAction ? undefined : DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(runs.input);
+                    const direct = runs.actionId === LOCAL_SERVICE_START_ACTION_ID_V1 && !params.approvedAction
+                        ? DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(runs.input) : undefined;
                     const request = direct?.success ? direct.data : undefined;
                     const candidate = request?.declaration && request.machineId === receivingMachineId
                         ? request : undefined;
@@ -2656,13 +2661,30 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         if (folder && members) source = { workspace, projectKey: projectWorkspaceRefV1(folder).projectKey, members, targetId: candidate.targetId };
                     }
                     if (candidate && !source) databaseFindingAlertsInactive = true;
-                    if (source?.members.length) {
+                    let targets: DatabaseWorktreeTargetV1[] = [];
+                    if (source) {
                         const { workspace, projectKey, members, targetId } = source;
-                        serviceDatabaseFinding = await (await import('./automations/readServiceDatabaseFindingStart')).readServiceDatabaseFindingStart(account,
-                            members.map(variable => ({ kind: 'worktree', accountId: account.accountId,
-                                installationId: custody.installationId, projectKey, workspace: { ...workspace, serverId: binding.serverIdentityId },
-                                source: { kind: 'service', serviceId: targetId, variable },
-                            })), params.signal);
+                        targets = members.map(variable => ({ kind: 'worktree', accountId: account.accountId,
+                            installationId: custody.installationId, projectKey, workspace: { ...workspace, serverId: binding.serverIdentityId },
+                            source: { kind: 'service', serviceId: targetId, variable },
+                        }));
+                    } else if (!nativeReview && runs.actionId === LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1) {
+                        const restart = LocalServiceActionRequestV1Schema.parse(runs.input).target;
+                        if (restart.kind === 'managed_service' && restart.machineId === receivingMachineId) {
+                            const { createUiProjectAccountRowsClient } = await import('./projects/projectAccountRowsClient');
+                            const { readRunningServiceDatabaseFinding } = await import('./automations/readRunningServiceDatabaseFinding');
+                            const rows = await createUiProjectAccountRowsClient(account).read(params.signal);
+                            const ref = rows.workspaceRefs.find(ref => ref.id === (restart.workspaceId ?? restart.declaration?.workspaceRefId)
+                                && ref.machineId === receivingMachineId && ref.serverId === account.serverIdentityId);
+                            const running = ref && await readRunningServiceDatabaseFinding(account, ref, custody.installationId, params.signal);
+                            const service = running?.find(entry => entry.managedServiceId === restart.managedServiceId);
+                            if (service) targets = service.members;
+                            else databaseFindingAlertsInactive = true;
+                        }
+                    }
+                    if (targets.length) {
+                        serviceDatabaseFinding = await (await import('./automations/readServiceDatabaseFindingStart'))
+                            .readServiceDatabaseFindingStart(account, targets, params.signal);
                     }
                 } catch (error) {
                     account.assertCurrent();
@@ -3889,6 +3911,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     if (databaseFindingAlertsInactive && initial.ok
         && (DaemonLocalServiceLauncherStartResponseV1Schema.safeParse(initial.result).data?.status === 'succeeded'
+            || LocalServiceActionResultV1Schema.safeParse(initial.result).data?.status === 'succeeded'
             || ActionApprovalRequestCreatedResultSchema.safeParse(initial.result).success)) {
         account.assertCurrent();
         params.signal?.throwIfAborted();
@@ -4597,6 +4620,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ? projectSessionSpawnHome(sessionInput, { serverId: account.serverIdentityId, machineId: params.machineId }) : undefined;
     const transport: OriginalAccountActionTransportParams = {
         account, accountMode, ...(freshAccountAuthority ? { freshAccountAuthority } : {}), ...(params.nativeServiceStartApproval ? { nativeServiceStartApproval: params.nativeServiceStartApproval } : {}), ...(params.executorKeyPin ? { executorKeyPin: params.executorKeyPin } : {}),
+        ...(params.serviceDatabaseFinding ? { serviceDatabaseFinding: params.serviceDatabaseFinding } : {}),
         input: preparedSpawnInput ?? projectPortableActionHomeInput(foreignInput ? foreignInput.input : params.input, account), authority: params.authority,
         ...(workflowPlacement ? { workflowPlacement } : {}),
         ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),

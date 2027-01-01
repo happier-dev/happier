@@ -689,7 +689,66 @@ it('opens the latest, older, and catch-up pages of a stopped Session with its ow
     }
 });
 
-it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seals only the selected %s Database trigger, its report key and the starter’s public key for borrowed Service Start', async (selection) => {
+it.each([
+    { checkouts: 2, running: false, withdrawn: false, unchanged: true },
+    { checkouts: 2, running: false, withdrawn: false },
+    { checkouts: 20, running: false, withdrawn: false },
+    { checkouts: 2, running: true, withdrawn: false },
+    { checkouts: 2, running: true, withdrawn: true },
+])('reads each checkout once and reports refused finding delivery only when enabled ($checkouts, $running, $withdrawn, $unchanged)', async ({ checkouts, running, withdrawn, unchanged }) => {
+    const { refreshServiceDatabaseFinding } = await import('./automations/refreshServiceDatabaseFinding');
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { projectAutomationDatabaseFindingSubjectV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
+    const secret = new Uint8Array(32).fill(59);
+    const starter = await captureEncryptedActionHome(secret);
+    if (!starter) throw new Error('Expected an encrypted starter');
+    const home = starter.serverIdentityId;
+    const machineId = 'machine-1';
+    const installationId = 'installation-1';
+    const workspaceId = 'workspace-0';
+    const rootPath = '/repo-0';
+    const serviceId = 'orders';
+    const projectKey = 'project-1';
+    const access = { custodian: { accountId: 'publisher', displayName: 'Machine owner' },
+        role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const };
+    const machine = { ...createPlainMachineRowFixture({ id: machineId, accountId: 'publisher' }), access,
+        accessClass: 'full', installationId, installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+        body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? machine : null).json(),
+    }) });
+    const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
+        material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, randomBytes: getRandomBytes });
+    const rows = Array.from({ length: checkouts }, (_, i) => {
+        const value = { id: `workspace-${i}`, serverId: home, machineId, rootPath: `/repo-${i}`, projectKey, createdAtMs: 1 };
+        const key = { kind: 'workspace-ref' as const, serverId: home, id: value.id };
+        return { key, revision: 0, content: cipher.seal({ key, value }) };
+    });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows } });
+    const workspace = { workspaceId, serverId: home, machineId, rootPath };
+    const snapshot = vi.fn((_request: { workspaceRoot: string }) => ({ protocolVersion: 1, snapshot: { v: 1, machineId, updatedAt: 1,
+        targets: running ? [{ id: serviceId, machineId, workspace, source: 'managed_service', startedByAccountId: starter.accountId,
+            sourceClass: { kind: 'managed_service', managedServiceId: 'running-1' }, serviceState: 'running',
+            title: 'orders', confidence: 'high', state: 'available', actions: [], databaseFindingMembers: ['DATABASE_URL'] }] : [],
+    } }));
+    launcherRpc.snapshot = snapshot;
+    const subject = projectAutomationDatabaseFindingSubjectV1(home, {
+        kind: 'worktree', installationId, accountId: starter.accountId, projectKey, workspace,
+        source: { kind: 'service', serviceId, variable: 'DATABASE_URL' },
+    });
+    const source = { v: 1 as const, subject, sourceScope: { serverId: home, machineId } };
+    const changes = unchanged ? [] : [
+        { source, warnOnFailure: !withdrawn },
+        { source: { v: 1 as const, sourceScope: source.sourceScope }, warnOnFailure: false },
+    ];
+    expect(await refreshServiceDatabaseFinding(starter, changes)).toBe(!running || withdrawn);
+    expect(snapshot.mock.calls.map(([request]) => request.workspaceRoot).sort()).toEqual(
+        unchanged ? [] : rows.map((_, i) => `/repo-${i}`).sort(),
+    );
+});
+
+it.each(['exact', 'attached machine wildcard', 'project-scoped', 'pressed restart', 'pressed restart without trigger'] as const)('seals only the selected %s Database trigger, its report key and the starter’s public key for borrowed Service launch', async (selection) => {
+    const pressedRestart = selection.startsWith('pressed restart');
+    const withoutTrigger = selection === 'pressed restart without trigger';
     const { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, databaseFindingEventSourceInstanceId } =
         await import('@happier-dev/database-protocol');
     const { projectAutomationDatabaseFindingSubjectV1 } = await import('@happier-dev/protocol/automations/automationSubjectV1');
@@ -702,6 +761,7 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seal
     const { createProjectServiceDeclarationTargetIdV1 } = await import('@happier-dev/protocol/local/services/actions/v1');
     const { LocalServiceStartApprovalReviewV1Schema } = await import('@happier-dev/protocol/local/services/launcher/v1');
     const { LOCAL_SERVICE_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 } = await import('@happier-dev/protocol/local/services/actionIdsV1');
     const { deriveServiceDatabaseFindingReportKeyV1 } = await import('@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1');
     const secret = new Uint8Array(32).fill(59);
     const starter = await captureEncryptedActionHome(secret);
@@ -720,7 +780,7 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seal
     const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
         material: { type: 'legacy', secret, contentRoot }, randomBytes: getRandomBytes });
     homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
-        rows: selection === 'project-scoped' ? [{ key, revision: 0, content: cipher.seal({ key, value: folder }) }] : [] } });
+        rows: selection === 'project-scoped' || pressedRestart ? [{ key, revision: 0, content: cipher.seal({ key, value: folder }) }] : [] } });
 
     const installationId = 'installation-1';
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
@@ -784,7 +844,7 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seal
         }
         const requestedSubject = query && typeof query === 'object' && 'subject' in query ? query.subject : undefined;
         subjects.push(requestedSubject);
-        if (!requestedSubject || JSON.stringify(requestedSubject) !== JSON.stringify(subject)) {
+        if (withoutTrigger || !requestedSubject || JSON.stringify(requestedSubject) !== JSON.stringify(subject)) {
             return { body: { automations: [], attached: [], skippedNotSharedCount: 0, nextCursor: null } };
         }
         const attachment = { automationId: 'automation-1', triggerId: triggerRows[0].row.id,
@@ -794,7 +854,7 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seal
         return { body: { automations: [], attached: [attachment, { ...attachment, automationId: 'peer-automation',
             setUpBy: { accountId: 'peer-account', displayName: 'Peer' } }], skippedNotSharedCount: 0, nextCursor: null } };
     } });
-    const route = { ...binding, actionId: LOCAL_SERVICE_START_ACTION_ID_V1, requestId: 'start-borrowed-service',
+    const route = { ...binding, actionId: pressedRestart ? LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1 : LOCAL_SERVICE_START_ACTION_ID_V1, requestId: 'start-borrowed-service',
         target: { kind: 'machine' as const, machineId: workspace.machineId } };
     const endpoint = `/v1/actions/${route.actionId}`;
     const sentRequest: import('./externalActionAccountTransport').UiActionSentRequest = {};
@@ -803,18 +863,22 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seal
         offeredEnvelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
         return { status: 503, body: { error: 'target_unavailable', requestId: route.requestId } };
     } });
-    if (selection === 'project-scoped') launcherRpc.snapshot = payload => {
+    if (selection === 'project-scoped' || pressedRestart) launcherRpc.snapshot = payload => {
         if (payload && typeof payload === 'object' && 'startReview' in payload) throw new Error('requester_credentials_unavailable');
         expect(payload).toEqual({ machineId: workspace.machineId, projection: 'database_finding_sources',
             workspaceRoot: workspace.rootPath,
-            workspaceRef: { id: workspace.workspaceId, serverId: localWorkspace.serverId } });
+            workspaceRef: { id: workspace.workspaceId, serverId: pressedRestart ? workspace.serverId : localWorkspace.serverId } });
         return { protocolVersion: 1, snapshot: { v: 1, machineId: workspace.machineId, updatedAt: 1,
-            targets: [{ id: targetId, source: 'package_script', machineId: workspace.machineId, workspace: localWorkspace,
+            targets: [{ id: targetId, source: pressedRestart ? 'managed_service' : 'package_script', machineId: workspace.machineId, workspace: localWorkspace,
+                ...(pressedRestart && { sourceClass: { kind: 'managed_service', managedServiceId: 'running-1' },
+                    startedByAccountId: starter.accountId, serviceState: 'running' }),
                 declaration: request.declaration, title: 'app', confidence: 'high', state: 'available', actions: ['start'],
                 databaseFindingMembers: ['DATABASE_URL'] }] } };
     };
     await executeOriginalAccountActionTransport({ account: starter, accountMode: 'e2ee', binding: route,
-        input: request, ...(selection !== 'project-scoped' ? { nativeServiceStartApproval: review } : {}), authority: 'present_user', sentRequest,
+        input: pressedRestart ? { requestId: route.requestId, action: 'restart_managed', force: false,
+            target: { kind: 'managed_service', managedServiceId: 'running-1', machineId: workspace.machineId, workspaceId: workspace.workspaceId } } : request,
+        ...(!pressedRestart && selection !== 'project-scoped' ? { nativeServiceStartApproval: review } : {}), authority: 'present_user', sentRequest,
         machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey,
             custodian, accessClass: 'full' },
     });
@@ -824,7 +888,7 @@ it.each(['exact', 'attached machine wildcard', 'project-scoped'] as const)('seal
     const start = openExternalActionRequestV2({ envelope, binding: route, material: sentRequest.sent.requestKey,
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
     expect(start).toMatchObject({ serviceDatabaseFinding: {
-        publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)), triggers: [triggerRows[0].transferred],
+        publicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot)), triggers: withoutTrigger ? [] : [triggerRows[0].transferred],
     } });
 });
 

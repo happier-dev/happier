@@ -1158,6 +1158,17 @@ export async function startDaemon(
       openServiceDatabaseFinding: createWorktreeDatabaseFindingPublisher(
         async (request, signal) => await apiMachineForSessions?.openServiceDatabaseFindingPublication(request, signal),
       ),
+      async replaceServiceDatabaseFinding(request) {
+        const lease = pluginReloadController.tryAcquireRuntimeRegistry();
+        if (!lease) return false;
+        try {
+          const handle = lease.registry.projectManagedServices.listProjectServices().find(service =>
+            service.kind === 'workspace' && service.instanceId === request.managedServiceId
+            && service.workspace.machineId === request.machineId && service.homeServerIdentityId === request.homeId);
+          return Boolean(handle?.requester.accountId === request.accountId && handle.isCurrent()
+            && handle.isServing() && handle.replaceFindingContext?.(request.start));
+        } finally { await lease.release(); }
+      },
       clientActionExecute: createClientActionReverseDispatcher(() => apiMachineForSessions),
       confidentialSecretFill: async (args) => confidentialSecretFill
         ? await confidentialSecretFill(args) : { status: 'refused', code: 'target_unavailable' },

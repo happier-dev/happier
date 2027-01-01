@@ -28073,6 +28073,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         projectScriptNotFound: "Este projeto não tem nenhum script com esse nome. Adicione-o aos scripts do projeto ou escolha outro neste passo.",
         databaseFindingUnreadable: "Este computador não conseguiu abrir a constatação da base de dados. Se alterou a chave de recuperação, inicie o serviço novamente.",
         databaseFindingAlertsInactive: "Desta vez, os alertas deste serviço não estão ativos.",
+        databaseFindingChangeNotDelivered: "Salvo. O serviço em execução não recebeu esta alteração, então o que ele encontrar ainda não iniciará este fluxo de trabalho. Reinicie o serviço para incluí-la.",
         databaseFindingRestartForTrigger: "Se este serviço estiver a ser executado no computador de outra pessoa, inicie-o novamente para usar este acionador.",
         databaseFindingFiltered: "A constatação da base de dados não correspondeu ao filtro guardado.",
         borrowedDatabaseServiceDisclosure: "O proprietário deste computador pode ler os dados utilizados pelo serviço e pelos seus alertas.",

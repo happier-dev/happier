@@ -439,3 +439,8 @@ export type DaemonLocalServiceLauncherHistoryClearResponseV1 = z.infer<
 
 /** Same executable snapshot parser for feature protocols admitting live targets. */
 export const LocalServiceLauncherSnapshotV1ProtocolSchema = projectZodProtocolSchema(LocalServiceLauncherSnapshotV1Schema);
+
+export const LocalServiceDatabaseFindingReplaceInputV1Schema = lazyZodSchema(() => z.strictObject({
+    machineId: LocalServiceManagedServiceActionTargetV1Schema.shape.machineId,
+    managedServiceId: LocalServiceManagedServiceActionTargetV1Schema.shape.managedServiceId,
+}));

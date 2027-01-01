@@ -28105,6 +28105,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         projectScriptNotFound: "Aquest projecte no té cap script amb aquest nom. Afegeix-lo als scripts del projecte o tria’n un altre en aquest pas.",
         databaseFindingUnreadable: "Aquest ordinador no ha pogut obrir la troballa de la base de dades. Si has canviat la clau de recuperació, torna a iniciar el servei.",
         databaseFindingAlertsInactive: "Les seves alertes no estan actives aquesta vegada.",
+        databaseFindingChangeNotDelivered: "Desat. El servei en execució no ha rebut aquest canvi, així que el que trobi encara no iniciarà aquest flux de treball. Reinicia el servei per incloure'l.",
         databaseFindingRestartForTrigger: "Si aquest servei s’executa a l’ordinador d’una altra persona, torna a iniciar-lo per utilitzar aquest desencadenador.",
         databaseFindingFiltered: "La troballa de la base de dades no coincidia amb el filtre desat.",
         borrowedDatabaseServiceDisclosure: "La persona propietària d’aquest ordinador pot llegir les dades que utilitzen el servei i les seves alertes.",

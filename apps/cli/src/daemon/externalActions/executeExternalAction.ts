@@ -1,3 +1,6 @@
+import { LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LocalServiceDatabaseFindingReplaceInputV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { getDaemonServiceDatabaseFindingReplacement } from '@/daemon/machineAdmissionTransport';
 import { continueAfterSocketRpcCallerAbort } from '@happier-dev/protocol/rpc/errorIdentity';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol';
@@ -2112,6 +2115,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   try {
     trace('action_execution.begin');
     internalExecution = await withWebLatencyTrace(envelope.data.requestId, () => timeWebLatencyPhase('daemon.action.execute', async () => {
+      if (actionId.data === LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1) {
+        const request = LocalServiceDatabaseFindingReplaceInputV1Schema.safeParse(decodedInput);
+        const admission = input.machineAdmission;
+        if (!request.success) return { ok: false, errorCode: 'invalid_input', error: 'invalid_input' };
+        if (!serviceDatabaseFinding || admittedBinding?.accountEncryptionMode !== 'e2ee' || target.kind !== 'machine'
+          || request.data.machineId !== target.machineId || !admission || admission.actorAccountId === admission.custodianAccountId
+          || !await getDaemonServiceDatabaseFindingReplacement(admittedBinding.serverIdentityId)?.({
+            ...request.data, homeId: admittedBinding.serverIdentityId, accountId: admission.actorAccountId, start: serviceDatabaseFinding,
+          })) {
+          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+        }
+        return { ok: true, result: {} };
+      }
       const executor = requesterContext?.executor ?? input.executor;
       const sessionStartBinding = admittedAuthorization?.binding;
       if (sessionStartBinding?.workflowActionOrigin?.sessionStartLeaf !== undefined) {

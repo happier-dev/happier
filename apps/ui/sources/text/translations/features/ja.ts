@@ -28024,6 +28024,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         projectScriptNotFound: "このプロジェクトには、その名前のスクリプトがありません。プロジェクトのスクリプトに追加するか、このステップで別のスクリプトを選んでください。",
         databaseFindingUnreadable: "このコンピューターではデータベースの検出結果を開けませんでした。復旧キーを変更した場合は、サービスを再起動してください。",
         databaseFindingAlertsInactive: "今回はこのサービスのアラートが無効です。",
+        databaseFindingChangeNotDelivered: "保存しました。実行中のサービスにはこの変更が届いていないため、検出された問題でこのワークフローはまだ開始されません。反映するにはサービスを再起動してください。",
         databaseFindingRestartForTrigger: "このサービスが他の人のコンピューターで動作している場合は、このトリガーを使用するためにサービスを再起動してください。",
         databaseFindingFiltered: "データベースの検出結果が保存済みのフィルターと一致しませんでした。",
         borrowedDatabaseServiceDisclosure: "このコンピューターの所有者は、サービスとそのアラートが使うデータを読むことができます。",

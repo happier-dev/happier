@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '../../crypto/accountScopedCipher.js';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, databaseFindingEventSourceInstanceId } from '../../automations/serviceDatabaseFindingEvidenceV1.js';
 import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
 import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../../auth/recoveryHistoryV1.js';
 import crypto from 'node:crypto';
@@ -140,7 +141,12 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
       if (item.kind === 'new') return convertTrigger(item, 0);
       const existing = prev.triggers.find(t => t.id === item.triggerId)!;
       if (item.trigger) return convertTrigger({ triggerId: item.triggerId, trigger: { ...item.trigger, enabled: item.enabled ?? existing.enabled } }, existing.revision + 1);
-      return { ...existing, enabled: item.enabled ?? existing.enabled, revision: item.enabled !== undefined && item.enabled !== existing.enabled ? existing.revision + 1 : existing.revision };
+      return {
+        ...existing,
+        enabled: item.enabled ?? existing.enabled,
+        revision: item.enabled !== undefined && item.enabled !== existing.enabled ? existing.revision + 1 : existing.revision,
+        ...(item.triggerDefinitionEnvelope && { triggerDefinitionEnvelope: JSON.stringify(item.triggerDefinitionEnvelope) }),
+      };
     });
     const row = buildDetail(automationId, prev.templateVersion + 1, {
       name: input.name,
@@ -534,5 +540,60 @@ describe('workflowTriggerAccountHost perf contracts (W2-06)', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+});
+
+describe('database finding trigger saves', () => {
+  it('delivers source changes after create, disable and remove, and keeps the save when delivery fails', async () => {
+    const { rows, createActionsWithOverrides } = createInMemoryHost();
+    const source = { v: 1 as const, sourceScope: { serverId: 'home', machineId: 'machine-one' } };
+    const seen: Array<{ sourceIds: string[]; state: boolean | undefined }> = [];
+    const actions = createActionsWithOverrides({
+      refreshServiceDatabaseFinding: async sources => {
+        seen.push({
+          sourceIds: sources.map(({ source }) => databaseFindingEventSourceInstanceId(source)),
+          state: [...rows.values()][0]?.triggers[0]?.enabled,
+        });
+        return false;
+      },
+    });
+    const saved = await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: {
+        ...createPluginEventTrigger({ sourceInstanceId: databaseFindingEventSourceInstanceId(source), sourceConfig: source }),
+        eventRef: DATABASE_FINDING_EVENT_REF,
+        sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+        observationTransport: {
+          kind: 'checkpointedPull',
+          watcherMaterializationRef: { machineId: 'machine-one', pluginId: DATABASE_FINDING_EVENT_REF.pluginId, materializationId: 'services' },
+        },
+      },
+    });
+    expect(saved).toMatchObject({ databaseFindingAlertsInactive: true });
+    const unrelated = await actions.add({
+      target: { kind: 'inline', definition },
+      project: { machineId: 'machine-one', directory: '/workspace' },
+      trigger: createPluginEventTrigger({ sourceInstanceId: 'unrelated', sourceConfig: {} }),
+    });
+    expect(unrelated).not.toHaveProperty('databaseFindingAlertsInactive');
+    expect(seen).toHaveLength(1);
+    const row = [...rows.values()][0]!;
+    const trigger = row.triggers[0]!;
+    const disabled = await actions.update({
+      automationId: row.id, triggerId: trigger.id, expectedRevision: row.templateVersion, patch: { enabled: false },
+    });
+    expect(disabled).not.toHaveProperty("databaseFindingAlertsInactive");
+    const disabledTrigger = rows.get(row.id)!.triggers[0]!;
+    const removed = await actions.remove({
+      automationId: row.id, triggerId: disabledTrigger.id, expectedRevision: disabledTrigger.revision,
+    });
+    expect(removed).not.toHaveProperty("databaseFindingAlertsInactive");
+    const sourceIds = [databaseFindingEventSourceInstanceId(source)];
+    expect(seen).toEqual([
+      { sourceIds, state: true },
+      { sourceIds, state: false },
+      { sourceIds, state: undefined },
+    ]);
   });
 });

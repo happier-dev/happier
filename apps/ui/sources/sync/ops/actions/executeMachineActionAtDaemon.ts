@@ -61,7 +61,7 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
 }
 
 /** Runs the Machine-owned Action; a review digest means the person confirmed the review the Machine carried back. */
-type ExecuteAction = (input: unknown, reviewDigest?: string, reviewedDeploymentInput?: unknown) => Promise<unknown>;
+type ExecuteAction = (input: unknown, reviewDigest?: string, reviewedDeploymentInput?: unknown, preview?: unknown) => Promise<unknown>;
 
 type ConfirmPresentUserAction = NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
 /** The person's executor's own approval preview builder: the one owner of facts only this device knows (requester custody). */
@@ -176,6 +176,6 @@ export async function executeMachineActionAtDaemon(
         ? settleActionOutput(actionId, result, undefined, 'answer') : result;
     const result = completeActionResult(await execute(parsed.data));
     return result.ok ? settle(result) : confirmOwnUiRefusal(actionId, parsed.data, context, result, confirm,
-        async (confirmedInput, reviewDigest, reviewedDeploymentInput) =>
-            settle(completeActionResult(await execute(confirmedInput, reviewDigest, reviewedDeploymentInput))), buildPreview, decline);
+        async (confirmedInput, reviewDigest, reviewedDeploymentInput, preview) =>
+            settle(completeActionResult(await execute(confirmedInput, reviewDigest, reviewedDeploymentInput, preview))), buildPreview, decline);
 }

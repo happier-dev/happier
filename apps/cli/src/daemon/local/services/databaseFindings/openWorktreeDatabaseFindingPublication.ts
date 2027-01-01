@@ -7,6 +7,8 @@ import type { ServiceDatabaseFindingStartV1 } from '@happier-dev/protocol/automa
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { bindServiceDatabaseFindingEvidence } from './serviceDatabaseFindingEvidence';
 
+export type ReplaceFindingContext = (start: ServiceDatabaseFindingStartV1) => boolean;
+
 type PublicationStart = Readonly<{
     workspace: Pick<PluginServiceLaunchEnvironmentInputV1['workspace'], 'serverId' | 'machineId'>;
     authorization: Readonly<{
@@ -14,12 +16,13 @@ type PublicationStart = Readonly<{
         binding: Pick<ExternalActionExecutionAuthorizationV1['binding'], 'accountId' | 'accountEncryptionMode' | 'requestId'>;
     }>;
     sealedFindingStart: ServiceDatabaseFindingStartV1 | undefined;
+    onFindingContext?: (replace: ReplaceFindingContext) => void;
 }>;
 
 export function createWorktreeDatabaseFindingPublisher(
     openFindingPublication: ApiMachineClient['openServiceDatabaseFindingPublication'],
 ) {
-    return ({ workspace, authorization, sealedFindingStart }: PublicationStart):
+    return ({ workspace, authorization, sealedFindingStart, onFindingContext }: PublicationStart):
         NonNullable<PluginServiceLaunchEnvironmentInputV1['openWorktreeDatabaseFindingPublication']> =>
         async (member, signal) => {
             const report = await openFindingPublication({ kind: 'open', member,
@@ -28,16 +31,17 @@ export function createWorktreeDatabaseFindingPublisher(
             if (authorization.binding.accountEncryptionMode === 'plain' && !sealedFindingStart) {
                 return async finding => { await report(finding); };
             }
-            if (!sealedFindingStart) return;
             const sourceScope = { serverId: workspace.serverId, machineId: workspace.machineId };
             const sourceInstanceId = databaseFindingEventSourceInstanceId({ v: 1, sourceScope,
                 subject: projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, member) });
             const seal = bindServiceDatabaseFindingEvidence({
-                accountId: authorization.binding.accountId, sourceInstanceId, sourceScope, start: sealedFindingStart, signal: report.signal,
+                accountId: authorization.binding.accountId, sourceInstanceId, sourceScope, ...(sealedFindingStart ? { start: sealedFindingStart } : {}), signal: report.signal,
             });
-            return seal && (async (finding, normalizedShape) => {
+            if (!seal) return;
+            onFindingContext?.(seal.replace);
+            return async (finding, normalizedShape) => {
                 const sealed = await seal(finding, normalizedShape);
                 if (sealed) await report(sealed);
-            });
+            };
         };
 }

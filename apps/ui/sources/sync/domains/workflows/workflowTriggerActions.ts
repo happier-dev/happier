@@ -1,3 +1,5 @@
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import type { z } from 'zod/mini';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { readHeldStartRenewalV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -164,10 +166,14 @@ async function callTriggerAction<TResult>(
     throwIfAborted(options.signal);
     const request = typeof input === 'object' && input !== null ? input : {};
     const workflow = 'workflow' in request && typeof request.workflow === 'string' ? request.workflow : null;
-    const written = !actionId.endsWith('.list') && typeof result === 'object' && result !== null && 'set' in result
-        ? WorkflowTriggerWriteResultV1Schema.parse(result).set : null;
+    const write = !actionId.endsWith('.list') && typeof result === 'object' && result !== null && 'set' in result
+        ? WorkflowTriggerWriteResultV1Schema.parse(result) : null;
+    const written = write?.set ?? null;
     const removed = actionId === 'workflow.trigger.remove' && typeof result === 'object' && result !== null && 'deleted' in result
         ? WorkflowTriggerRemoveResultV1Schema.parse(result) : null;
+    if (write?.databaseFindingAlertsInactive || removed?.databaseFindingAlertsInactive) {
+        Modal.alert(t('workflows.problem.databaseFindingChangeNotDelivered'));
+    }
     const mutatedId = written?.automationId ?? (removed && 'deleted' in removed ? removed.automationId : null);
     if (accountScope && mutatedId) {
         // Reads already in flight can predate this successful write, including

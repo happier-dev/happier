@@ -313,6 +313,7 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     prepareServiceLaunchEnvironments?(
         input: import('../lifecycle/contributions/targetServiceLaunchEnvironments').ServiceLaunchEnvironmentHostInput,
         startContext?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutorContext & Readonly<{ signal: AbortSignal }>,
+        onFindingContext?: (replace: import('@/daemon/local/services/databaseFindings/openWorktreeDatabaseFindingPublication').ReplaceFindingContext) => void,
     ): Promise<readonly import('../lifecycle/contributions/targetServiceLaunchEnvironments').PreparedServiceLaunchEnvironmentContribution[]>;
     secretSources?: import('../lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
     resolveDevicePools?(installationId: string): Promise<readonly import('@/daemon/devices/simulator/adapter').SimulatorPlatformPreviewAdapter[]>;

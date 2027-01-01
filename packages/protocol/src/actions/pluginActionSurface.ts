@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import {
-  ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
+  ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
   REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
@@ -120,6 +120,7 @@ export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
   [ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1]: 'Only the present person in the app may let a Home read encrypted Workflows.',
   'secrets.shared.reveal': 'Only the present person in the app may display a Saved Secret.',
   ...INTERNAL_ACTION_REASONS,
+  [LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1]: 'Private Workflow trigger save delivery to the Service starter.',
   'plugin.webhook.delivery.movePending': 'Host-requestable delivery control through UI/CLI/Agent/MCP; direct plugin admission stays withheld.',
   'sessions.external.candidates.list': 'Machine/source-scoped discovery seam; authors use SessionsService.external.list, which delegates to this same candidate-query owner.',
   'sessions.external.candidate.delete': 'Host-synthesized destructive control over an Agent-owned session record; the External Sessions contribution deliberately owns discovery and transcripts only, never Agent session lifecycle.',

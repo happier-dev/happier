@@ -1,3 +1,4 @@
+import type { ReplaceFindingContext } from './local/services/databaseFindings/openWorktreeDatabaseFindingPublication';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import type { RequesterConfidentialActionInputsExecutor } from './surfaces/confidentialSecretFill';
@@ -20,6 +21,10 @@ type DaemonMachineAdmissionBinding = Readonly<{
   transport: CliActionMachineAdmissionTransport;
   resolveServiceFindingHomeIdentity?: () => string | null;
   openServiceDatabaseFinding?: ReturnType<typeof createWorktreeDatabaseFindingPublisher>;
+  replaceServiceDatabaseFinding?(request: Readonly<{
+    homeId: string; machineId: string; managedServiceId: string; accountId: string;
+    start: Parameters<ReplaceFindingContext>[0];
+  }>): Promise<boolean>;
   clientActionExecute?: ActionExecutorDeps['clientActionExecute'];
   confidentialSecretFill?: ActionExecutorDeps['confidentialSecretFill'];
   confidentialActionInputs?: RequesterConfidentialActionInputsExecutor;
@@ -49,6 +54,12 @@ export function getDaemonServiceDatabaseFindingPublisher(
 ): DaemonMachineAdmissionBinding['openServiceDatabaseFinding'] {
   return currentTransport?.resolveServiceFindingHomeIdentity?.() === homeIdentityId
     ? currentTransport.openServiceDatabaseFinding
+    : undefined;
+}
+
+export function getDaemonServiceDatabaseFindingReplacement(homeIdentityId: string) {
+  return currentTransport?.resolveServiceFindingHomeIdentity?.() === homeIdentityId
+    ? currentTransport.replaceServiceDatabaseFinding
     : undefined;
 }
 

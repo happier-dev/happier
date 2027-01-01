@@ -28116,6 +28116,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         projectScriptNotFound: "Ten projekt nie ma skryptu o tej nazwie. Dodaj go do skryptów projektu albo wybierz inny w tym kroku.",
         databaseFindingUnreadable: "Ten komputer nie mógł otworzyć wyniku analizy bazy danych. Jeśli zmieniono klucz odzyskiwania, uruchom usługę ponownie.",
         databaseFindingAlertsInactive: "Tym razem alerty tej usługi są nieaktywne.",
+        databaseFindingChangeNotDelivered: "Zapisano. Działająca usługa nie otrzymała tej zmiany, więc to, co znajdzie, jeszcze nie uruchomi tego przepływu pracy. Uruchom usługę ponownie, aby ją uwzględnić.",
         databaseFindingRestartForTrigger: "Jeśli ta usługa działa na komputerze innej osoby, uruchom ją ponownie, aby użyć tego wyzwalacza.",
         databaseFindingFiltered: "Wynik analizy bazy danych nie pasował do zapisanego filtra.",
         borrowedDatabaseServiceDisclosure: "Właściciel tego komputera może odczytywać dane używane przez usługę i jej alerty.",

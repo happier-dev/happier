@@ -66,6 +66,7 @@ import { MANAGED_GITHUB_APP_ACTION_SPECS } from './specs/identity/githubApps.js'
 import { MANAGED_IDENTITY_PROVIDER_ACTION_SPECS } from './specs/identityProviders.js';
 import { RUNTIME_ACTION_SPECS } from './specs/index.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_SPECS } from './specs/localDaemonService.js';
+import { LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1 } from './specs/localServices.js';
 import { MACHINE_ACCESS_ACTION_SPECS } from './specs/machine/access.js';
 import { MACHINE_ADMIN_ACCESS_ACTION_SPECS } from './specs/machine/adminAccess.js';
 import { MACHINE_AGENT_ISOLATION_ACTION_SPECS } from './specs/machine/agentIsolation.js';
@@ -245,6 +246,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
   () => SESSION_ORGANIZATION_RESOURCE_ACTION_SPECS,
   () => MACHINE_CONNECTION_ACTION_SPECS,
   () => LOCAL_DAEMON_SERVICE_ACTION_SPECS,
+  () => LOCAL_SERVICE_DATABASE_FINDING_ACTION_SPECS_V1,
   () => MACHINE_TERMINAL_ACTION_SPECS,
   () => MACHINE_ACCESS_ACTION_SPECS,
   () => MACHINE_VITALS_ACTION_SPECS,
@@ -435,6 +437,7 @@ export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
   ["collection.space.membership.set", "session.folders.list", "session.folders.create", "session.folders.update", "session.folders.reorder", "session.folders.delete", "session.folders.archive", "session.tags.list", "session.tags.create", "session.tags.rename", "session.tags.delete"],
   ["machines.security.inspect", "machines.doctor.snapshot", "machines.activity.list", "machines.capabilities.detect", "machines.runs.list", "machines.metadata.update", "machines.homeClientCertificate.set", "machines.daemon.stop", "machines.remove", "machines.cli.updateRemote", "machines.capabilities.install", "machines.replacement.set", "machines.replacement.clear", "machines.add.local.start", "machines.add.local.cancel", "machines.add.ssh.start", "machines.add.ssh.status", "machines.add.ssh.respond", "machines.add.ssh.cancel", "homes.reconnect", "homes.connect", "homes.clientCertificate.replace", "homes.clientCertificate.remove", "homes.switch", "homes.forget", "homes.connect_and_focus", "homes.personal.create", "machines.add.command", "machines.pairing.create", "machines.pairing.cancel", "machines.managed.bootstrap.respond"],
   ["machines.local.service.status", "machines.local.service.start", "machines.local.service.stop", "machines.local.service.restart", "machines.local.service.autostart.set", "machines.local.service.update", "machines.local.service.disconnect", "machines.local.service.cancel", "machines.local.service.pathExposure.set"],
+  ["localServices.databaseFinding.replace"],
   ["machines.terminal.open", "machines.terminal.list", "machines.terminal.read", "machines.terminal.write", "machines.terminal.close", "machines.terminal.restart"],
   ["machines.work.summary.get", "machines.access.grants.list", "machines.access.grant.set", "machines.access.grant.remove", "machines.access.leave", "machines.access.prepareKeys"],
   ["machines.vitals.get", "machines.vitals.history.get", "machines.vitals.summaries.list"],

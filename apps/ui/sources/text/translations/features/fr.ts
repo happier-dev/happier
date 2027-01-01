@@ -28165,6 +28165,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         projectScriptNotFound: "Ce projet n’a pas de script portant ce nom. Ajoutez-le aux scripts du projet ou choisissez-en un autre dans cette étape.",
         databaseFindingUnreadable: "Cet ordinateur n’a pas pu ouvrir le constat de la base de données. Si vous avez changé votre clé de récupération, redémarrez le service.",
         databaseFindingAlertsInactive: "Ses alertes ne sont pas actives cette fois.",
+        databaseFindingChangeNotDelivered: "Enregistré. Le service en cours n'a pas reçu ce changement : ce qu'il trouve ne lancera pas encore ce workflow. Redémarre le service pour l'inclure.",
         databaseFindingRestartForTrigger: "Si ce service s’exécute sur l’ordinateur d’une autre personne, redémarrez-le pour utiliser ce déclencheur.",
         databaseFindingFiltered: "Le constat de la base de données ne correspondait pas au filtre enregistré.",
         borrowedDatabaseServiceDisclosure: "La personne propriétaire de cet ordinateur peut lire les données utilisées par le service et ses alertes.",

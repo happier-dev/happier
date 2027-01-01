@@ -1,5 +1,5 @@
 import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
-import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, PROJECT_SERVICE_RESTART_START_ROLE } from '../local/services/actionIdsV1.js';
 import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
 import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1 } from './actionIds.js';
@@ -883,9 +883,16 @@ function widgetRemovalDeletesStoredContent(instance: ReturnType<typeof WidgetIns
 }
 
 export function readNativeServiceStartApproval(actionId: string, actionArgs: unknown, preview: unknown) {
-  if (actionId !== 'localServices.launcher.start' || readRecord(actionArgs).declaration === undefined) return null;
-  const review = LocalServiceStartApprovalReviewV1Schema.safeParse(readRecord(preview).serviceStartReview);
-  if (!review.success || !sameStrictJsonValue(review.data.request, actionArgs)) {
+  const { hostReviewedChildren, hostReviewedContent, serviceStartReview } = readRecord(preview);
+  const start = actionId === LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1
+    ? readHostReviewedChildrenPlanV1(hostReviewedChildren)?.children.find(child =>
+      child.action === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 && child.role === PROJECT_SERVICE_RESTART_START_ROLE)
+    : undefined;
+  const direct = actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 && readRecord(actionArgs).declaration !== undefined;
+  if (!direct && !start) return null;
+  const review = LocalServiceStartApprovalReviewV1Schema.safeParse(start
+    ? readRecord(hostReviewedContent).serviceStartReview : serviceStartReview);
+  if (!review.success || !sameStrictJsonValue(review.data.request, start ? start.input : actionArgs)) {
     return { ok: false as const, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
   }
   return { ok: true as const, review: review.data };

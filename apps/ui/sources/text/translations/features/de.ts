@@ -27596,6 +27596,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         projectScriptNotFound: "Dieses Projekt hat kein Skript mit diesem Namen. Füge es zu den Skripten des Projekts hinzu oder wähle in diesem Schritt ein anderes.",
         databaseFindingUnreadable: "Dieser Computer konnte den Datenbankbefund nicht öffnen. Starte den Dienst erneut, wenn du deinen Wiederherstellungsschlüssel geändert hast.",
         databaseFindingAlertsInactive: "Die Benachrichtigungen für diesen Dienst sind diesmal nicht aktiv.",
+        databaseFindingChangeNotDelivered: "Gespeichert. Der laufende Dienst hat diese Änderung nicht erhalten. Was er findet, startet diesen Workflow deshalb noch nicht. Starte den Dienst neu, damit sie gilt.",
         databaseFindingRestartForTrigger: "Wenn dieser Dienst auf dem Computer einer anderen Person läuft, starte ihn erneut, um diesen Auslöser zu verwenden.",
         databaseFindingFiltered: "Der Datenbankbefund entsprach nicht dem gespeicherten Filter.",
         borrowedDatabaseServiceDisclosure: "Wer diesen Computer besitzt, kann die Daten lesen, die der Dienst und seine Warnmeldungen verwenden.",

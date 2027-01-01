@@ -1,8 +1,7 @@
-import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
-    DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
-import { deriveServiceDatabaseFindingReportKeyV1, type ServiceDatabaseFindingStartV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema,
+    databaseFindingEventSourceInstanceId, deriveServiceDatabaseFindingReportKeyV1, type ServiceDatabaseFindingStartV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
 import { AccountScopedContentRootRequiredError } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -13,11 +12,21 @@ import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountSto
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { listAutomationDefinitionDetails, listAutomationDefinitions } from './apiAutomations';
 
+export function serviceDatabaseFindingSourceIds(target: DatabaseWorktreeTargetV1) {
+    const sourceScope = { serverId: target.workspace.serverId, machineId: target.workspace.machineId };
+    const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, target);
+    return { subject,
+        exact: databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope }),
+        wildcard: databaseFindingEventSourceInstanceId({ v: 1, sourceScope }),
+    };
+}
+
 export async function readServiceDatabaseFindingStart(
     account: LazyActionAccountContext,
     targets: readonly DatabaseWorktreeTargetV1[],
     signal?: AbortSignal,
 ): Promise<ServiceDatabaseFindingStartV1 | undefined> {
+    if (!targets.length) return undefined;
     const read = await resolveAccountScopedStorageContext(account.credentials, {
         request: account.request, serverId: account.serverId, serverUrl: account.endpointUrl, usage: 'fresh-authority', signal,
     });
@@ -29,10 +38,7 @@ export async function readServiceDatabaseFindingStart(
     try {
         for (const target of targets) {
             if (typeof target.workspace.machineId !== 'string') continue;
-            const sourceScope = { serverId: target.workspace.serverId, machineId: target.workspace.machineId };
-            const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, target);
-            const exact = databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope });
-            const wildcard = databaseFindingEventSourceInstanceId({ v: 1, sourceScope });
+            const { subject, exact, wildcard } = serviceDatabaseFindingSourceIds(target);
             let cursor: string | null = null;
             do {
                 account.assertCurrent();
@@ -85,7 +91,6 @@ export async function readServiceDatabaseFindingStart(
         }
         account.assertCurrent();
         signal?.throwIfAborted();
-        if (!triggers.size) return undefined;
         const publicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot));
         account.assertCurrent();
         signal?.throwIfAborted();

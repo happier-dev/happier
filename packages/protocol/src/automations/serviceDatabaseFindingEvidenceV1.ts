@@ -3,10 +3,32 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AutomationPluginEventOccurrenceEvidenceV1Schema } from './automationOccurrenceV1.js';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from './automationEventV1.js';
 import { AutomationTriggerDefinitionBindingV1Schema } from './automationTriggerDefinitionStoredContent.js';
-import { computeCanonicalDomainSeparatedKeyedDigest } from '../crypto/canonicalDigest.js';
+import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedKeyedDigest } from '../crypto/canonicalDigest.js';
 import { deriveKey } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { readXWingDraft11PublicKeyBase64 } from '../crypto/xWingDraft11.js';
+
+import { AutomationDatabaseFindingSubjectV1Schema, automationSubjectKeyV1 } from './automationSubjectV1.js';
+import { MachineTargetV1Schema } from '../machines/machineAccessV1.js';
+import { defineProtocolLiteral, defineProtocolObject } from '../plugins/actions/protocolComposableSchema.js';
+import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+
+export const DATABASE_FINDING_EVENT_REF = { pluginId: 'happier.database', localId: 'finding-observed' } as const;
+export const DATABASE_FINDING_SOURCE_CONTRACT_VERSION = 2;
+export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
+    v: defineProtocolLiteral(1), subject: projectZodProtocolSchema(AutomationDatabaseFindingSubjectV1Schema).optional(),
+    sourceScope: projectZodProtocolSchema(MachineTargetV1Schema),
+}, { policy: 'closed' });
+export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEventSourceV1Schema.parse>;
+export type ServiceDatabaseFindingSourceChange = { source: DatabaseFindingEventSourceV1; warnOnFailure: boolean };
+
+/** A source identifies this Machine's observations, not a global database incident. */
+export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEventSourceV1): string {
+    return computeCanonicalDomainSeparatedDigest('happier.database.finding-source.v1', [
+        source.subject === undefined ? '' : automationSubjectKeyV1(source.subject),
+        createCanonicalJsonSigningInput(source.sourceScope),
+    ]);
+}
 
 const marker = 'happier.service-database-finding.v1:';
 export const SERVICE_DATABASE_FINDING_EVIDENCE_BOX_PURPOSE = 'database-finding-event' as const;

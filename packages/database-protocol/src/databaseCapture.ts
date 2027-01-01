@@ -7,7 +7,7 @@ import {
     type DatabaseFindingObservationV1,
     type PluginWorktreeDatabaseMemberV1,
 } from '@happier-dev/plugin-sdk/database';
-import { AutomationDatabaseFindingSubjectV1ProtocolSchema, automationSubjectKeyV1, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { AutomationDatabaseFindingSubjectV1ProtocolSchema, DATABASE_FINDING_EVENT_REF, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 export {
@@ -64,21 +64,8 @@ export type OpenServiceDatabaseFindingPublication = Readonly<{
     member: PluginWorktreeDatabaseMemberV1;
 }>;
 
-export const DATABASE_FINDING_EVENT_REF = { pluginId: 'happier.database', localId: 'finding-observed' } as const;
-export const DATABASE_FINDING_SOURCE_CONTRACT_VERSION = 2;
-export const DatabaseFindingEventSourceV1Schema = defineProtocolObject({
-    v: defineProtocolLiteral(1), subject: AutomationDatabaseFindingSubjectV1ProtocolSchema.optional(),
-    sourceScope: DatabaseFindingSourceScopeV1ProtocolSchema,
-}, { policy: 'closed' });
-export type DatabaseFindingEventSourceV1 = ReturnType<typeof DatabaseFindingEventSourceV1Schema.parse>;
-
-/** A source identifies this Machine's observations, not a global database incident. */
-export function databaseFindingEventSourceInstanceId(source: DatabaseFindingEventSourceV1): string {
-    return computeCanonicalDomainSeparatedDigest('happier.database.finding-source.v1', [
-        source.subject === undefined ? '' : automationSubjectKeyV1(source.subject),
-        createCanonicalJsonSigningInput(source.sourceScope),
-    ]);
-}
+export { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId } from '@happier-dev/plugin-sdk/events';
+export type { DatabaseFindingEventSourceV1 } from '@happier-dev/plugin-sdk/events';
 
 export const DatabaseFindingEventPayloadV1Schema = defineProtocolObject({
     subject: AutomationDatabaseFindingSubjectV1ProtocolSchema, observation: DatabaseFindingObservationV1ProtocolSchema,

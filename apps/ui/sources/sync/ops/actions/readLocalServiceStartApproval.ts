@@ -38,7 +38,7 @@ export async function readLocalServiceDatabaseFindingMembers(
     return target ? target.databaseFindingMembers ?? [] : undefined;
 }
 
-async function readLauncherSnapshot(
+export async function readLauncherSnapshot(
     account: LazyActionAccountContext,
     payload: DaemonLocalServiceLauncherSnapshotRequestV1,
     signal?: AbortSignal,

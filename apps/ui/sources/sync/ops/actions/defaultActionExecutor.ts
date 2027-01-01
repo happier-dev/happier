@@ -1625,6 +1625,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const executeMachineOwnedAction = async (args: Readonly<{
     actionId: string; input: unknown; context: UiActionExecutorContext; confirmInFlow?: boolean; reviewDigest?: string;
     reviewedDeploymentInput?: unknown;
+    nativeServiceStartApproval?: Parameters<typeof executeOriginalAccountMachineAction>[0]['nativeServiceStartApproval'];
     requesterDisclosure?: ReturnType<typeof readConfirmedRequesterDisclosureV1>;
     agreedWorkflowFiles?: Readonly<Record<string, string>>;
     deploymentReview?: Parameters<typeof executeOriginalAccountMachineAction>[0]['deploymentReview'];
@@ -1873,6 +1874,7 @@ function deferActionPort<T>(create: () => T): () => T {
       ...(sessionTarget ? { sessionTarget } : {}),
       ...(invocation ? { invocation } : {}),
       ...(args.deploymentReview ? { deploymentReview: args.deploymentReview } : {}),
+      ...(args.nativeServiceStartApproval ? { nativeServiceStartApproval: args.nativeServiceStartApproval } : {}),
       ...(args.onDeploymentCandidateAuthorized ? { onDeploymentCandidateAuthorized: args.onDeploymentCandidateAuthorized } : {}),
       ...(context.invocationServices?.managedContinuation ? { managedContinuation: context.invocationServices.managedContinuation } : {}),
       ...(args.actionId === 'machines.services.logs.read' && args.context.machineServiceLogsResource
@@ -7722,7 +7724,7 @@ function deferActionPort<T>(create: () => T): () => T {
     }
     let originalDeploymentAuthorization: string | undefined;
     let preparedSpawnInput: SessionSpawnNewActionAuthoringInputV2 | undefined;
-    return executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput) => {
+    return executeMachineActionAtDaemon(actionId, input, context, async (actionInput, reviewDigest, reviewedDeploymentInput, preview) => {
       // The relay's boundary has admitted the caller and parsed authoring input.
       // Settle omissions once; a carried review reuses these same captured facts.
       if (!reviewDigest && isSessionSpawnNewActionIdV1(actionId)) {
@@ -7769,8 +7771,10 @@ function deferActionPort<T>(create: () => T): () => T {
       if (candidate && !originalDeploymentAuthorization) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
       }
+      const serviceStartReview = readNativeServiceStartApproval(actionId, actionInput, preview);
       return executeMachineOwnedAction({ actionId, input: dispatchedInput, context: confirmationRequest(actionId, context), confirmInFlow: true,
         reviewDigest, reviewedDeploymentInput,
+        ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
         ...(candidate && originalDeploymentAuthorization ? { deploymentReview: { candidate,
           originalAuthorizationToken: originalDeploymentAuthorization } } : {}) });
     }, deps.presentUserActionConfirmation, deps.buildApprovalPreview,

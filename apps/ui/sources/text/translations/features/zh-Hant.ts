@@ -27985,6 +27985,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         projectScriptNotFound: "此專案沒有這個名稱的指令碼。請將它加入專案的指令碼，或在此步驟中選擇其他指令碼。",
         databaseFindingUnreadable: "這部電腦無法開啟資料庫偵測結果。如果你更改了復原金鑰，請再次啟動服務。",
         databaseFindingAlertsInactive: "這次服務的提醒未啟用。",
+        databaseFindingChangeNotDelivered: "已儲存。執行中的服務沒有收到此變更，因此它發現的問題暫時不會啟動此工作流程。請重新啟動服務以使其生效。",
         databaseFindingRestartForTrigger: "如果此服務在他人的電腦上執行，請再次啟動服務以使用此觸發條件。",
         databaseFindingFiltered: "資料庫偵測結果不符合已儲存的篩選條件。",
         borrowedDatabaseServiceDisclosure: "這部電腦的擁有者可以讀取服務及其提醒使用的資料。",

@@ -869,6 +869,7 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
     managedGithubRepositoryHook: z.ZodMiniOptional<typeof ManagedGithubRepositoryHookSaveResultV1Schema>;
     managedSep3415Webhook: z.ZodMiniOptional<typeof ManagedSep3415WebhookSaveResultV1Schema>;
     postWriteFailure: z.ZodMiniOptional<typeof ActionExecuteFailureSchema>;
+    databaseFindingAlertsInactive: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     triggerDefinition: z.ZodMiniOptional<typeof WorkflowTriggerEventDefinitionV1Schema>;
     brokerPermissionWithdrawal: z.ZodMiniOptional<typeof brokerPermissionWithdrawalSchema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
@@ -879,6 +880,7 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
   managedSep3415Webhook: z.optional(ManagedSep3415WebhookSaveResultV1Schema),
   // The Automation mutation committed even when a follow-up could not settle.
   postWriteFailure: z.optional(ActionExecuteFailureSchema),
+  databaseFindingAlertsInactive: z.optional(z.literal(true)),
   triggerDefinition: z.optional(WorkflowTriggerEventDefinitionV1Schema),
   brokerPermissionWithdrawal: z.optional(brokerPermissionWithdrawalSchema),
 }));
@@ -886,6 +888,7 @@ export const WorkflowTriggerRemoveResultV1Schema = lazyZodSchema(() => z.union([
   WorkflowTriggerWriteResultV1Schema,
   z.strictObject({ automationId: asProtocolZod(AutomationIdV1Schema), deleted: z.literal(true),
     removedRevision: z.optional(Revision), postWriteFailure: z.optional(ActionExecuteFailureSchema),
+    databaseFindingAlertsInactive: z.optional(z.literal(true)),
     brokerPermissionWithdrawal: z.optional(brokerPermissionWithdrawalSchema) }),
 ]));
 export type WorkflowTriggerListRequestV1 = z.infer<typeof WorkflowTriggerListRequestV1Schema>;

@@ -1,3 +1,5 @@
+export { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION, DatabaseFindingEventSourceV1Schema, databaseFindingEventSourceInstanceId } from './databaseFindings.js';
+export type { DatabaseFindingEventSourceV1 } from './databaseFindings.js';
 export type { EventContribution } from '../events.js';
 export { AutomationDatabaseSubjectV1ProtocolSchema, projectAutomationDatabaseSubjectV1, automationSubjectKeyV1 } from './databaseSubjects.js';
 export type { AutomationDatabaseSubjectV1 } from './databaseSubjects.js';
