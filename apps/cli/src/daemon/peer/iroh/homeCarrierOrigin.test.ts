@@ -3,8 +3,10 @@ import { once } from 'node:events';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
-import type { Socket } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { join } from 'node:path';
+import type { Duplex } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { HOME_HTTPS_LOCAL_ADMISSION_HEADER } from '@happier-dev/iroh-native/node';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -359,6 +361,41 @@ describe('Home carrier client lifetime', () => {
       await carrier.release();
       await io.close();
       await new Promise<void>(resolve => proxy.close(() => resolve()));
+    }
+  });
+
+  it.each(['resets', 'closes'] as const)('survives a client that %s before the Home has answered its WebSocket request', async leaving => {
+    const upgrading = Promise.withResolvers<Duplex>();
+    const home = createServer((_request, response) => response.end('home'));
+    home.on('upgrade', (_request, socket) => {
+      socket.on('error', () => { /* The carrier may drop this request with its client. */ });
+      upgrading.resolve(socket);
+    });
+    const homeOrigin = await listen(home);
+    const carrier = await createHomeCarrierOrigin(homeOrigin);
+    const escaped: unknown[] = [];
+    const onEscaped = (error: unknown) => { escaped.push(error); };
+    process.on('uncaughtException', onEscaped);
+    try {
+      const client = connect(Number(new URL(carrier.origin).port), '127.0.0.1');
+      client.on('error', () => { /* The client resets its own connection. */ });
+      client.write(['GET /v1/updates/ HTTP/1.1', 'host: 127.0.0.1', 'connection: Upgrade', 'upgrade: websocket',
+        ...Object.entries(readHomeCarrierAdmissionHeaders(carrier.origin) ?? {}).map(([name, value]) => `${name}: ${value}`),
+        '', ''].join('\r\n'));
+      const waiting = await upgrading.promise;
+      if (leaving === 'resets') client.resetAndDestroy(); else client.destroy();
+      await once(client, 'close');
+      // The late refusal goes to a client that no longer reads.
+      waiting.write('HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\nrestarting');
+      await delay(50);
+      waiting.end('restarting');
+      await once(waiting, 'close');
+      expect(await (await fetchWithConfiguredHomeTransport(`${carrier.origin}/v1/features`)).text()).toBe('home');
+      expect(escaped).toEqual([]);
+    } finally {
+      process.removeListener('uncaughtException', onEscaped);
+      await carrier.release();
+      await new Promise<void>(resolve => { home.close(() => resolve()); home.closeAllConnections(); });
     }
   });
 
