@@ -66,13 +66,18 @@ export function resolveSubprocessArtifactsDir(params: Readonly<{
   return join(configuration.happyHomeDir, 'cli', 'logs', 'subprocess', agentName);
 }
 
-export async function createBoundedTextFileAppender(params: Readonly<{
+type TextFileAppenderOptions = Readonly<{
   filePath: string;
   maxBytes: number;
   redactLine?: (line: string) => string;
-}>): Promise<BoundedTextFileAppender> {
-  await mkdir(dirname(params.filePath), { recursive: true, mode: 0o700 });
+}>;
 
+export async function createBoundedTextFileAppender(params: TextFileAppenderOptions): Promise<BoundedTextFileAppender> {
+  await mkdir(dirname(params.filePath), { recursive: true, mode: 0o700 });
+  return openBoundedTextFileAppender(params);
+}
+
+function openBoundedTextFileAppender(params: TextFileAppenderOptions): BoundedTextFileAppender {
   const stream = createWriteStream(params.filePath, { flags: 'a', mode: 0o600 });
   const settled = finished(stream, { cleanup: true }).catch(() => {
     // Diagnostic capture is optional.
@@ -161,12 +166,14 @@ export async function createBoundedTextFileAppender(params: Readonly<{
   return { path: params.filePath, append, close };
 }
 
-export async function createSubprocessStderrAppender(params: Readonly<{
+type OpenSubprocessStderrAppender = (pid: number | null) => BoundedTextFileAppender;
+
+// Prepare the directory before spawning so opening the log never yields while stderr is flowing.
+export async function prepareSubprocessStderrAppender(params: Readonly<{
   agentName: string;
-  pid: number | null;
   label: string;
   envOverrides?: ReadonlyArray<string>;
-}>): Promise<BoundedTextFileAppender | null> {
+}>): Promise<OpenSubprocessStderrAppender | null> {
   const enabledRaw = sessionProcessEnvironment().HAPPIER_SUBPROCESS_ARTIFACTS_ENABLED;
   if (typeof enabledRaw === 'string' && ['0', 'false', 'no'].includes(enabledRaw.trim().toLowerCase())) {
     return null;
@@ -174,8 +181,8 @@ export async function createSubprocessStderrAppender(params: Readonly<{
 
   const maxBytes = parseEnvBoundedInt('HAPPIER_SUBPROCESS_STDERR_MAX_BYTES', { min: 0, max: 10_000_000, fallback: 1_000_000 });
   if (maxBytes === 0) return null;
-  const dir = resolveSubprocessArtifactsDir({ agentName: params.agentName, envOverrides: params.envOverrides });
   try {
+    const dir = resolveSubprocessArtifactsDir({ agentName: params.agentName, envOverrides: params.envOverrides });
     if (dir === join(configuration.happyHomeDir, 'cli', 'logs', 'subprocess', sanitizePathSegment(params.agentName))) {
       const cliRoot = join(configuration.happyHomeDir, 'cli');
       await mkdir(cliRoot, { recursive: true, mode: 0o711 });
@@ -183,10 +190,26 @@ export async function createSubprocessStderrAppender(params: Readonly<{
       await ensureProtectedLocalStateDirectory(join(cliRoot, 'logs'), { authority: 'owned' });
     }
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const stamp = Date.now();
-    const pidSuffix = typeof params.pid === 'number' && Number.isFinite(params.pid) ? `-pid-${params.pid}` : '';
-    const filePath = join(dir, `${sanitizePathSegment(params.label)}-stderr-${stamp}${pidSuffix}.log`);
-    return await createBoundedTextFileAppender({ filePath, maxBytes, redactLine: redactBugReportSensitiveText });
+    return pid => {
+      const pidSuffix = typeof pid === 'number' && Number.isFinite(pid) ? `-pid-${pid}` : '';
+      const filePath = join(dir, `${sanitizePathSegment(params.label)}-stderr-${Date.now()}${pidSuffix}.log`);
+      return openBoundedTextFileAppender({ filePath, maxBytes, redactLine: redactBugReportSensitiveText });
+    };
+  } catch (error) {
+    logger.debug('[subprocessArtifacts] Failed to create stderr appender (non-fatal)', error);
+    return null;
+  }
+}
+
+export async function createSubprocessStderrAppender(params: Readonly<{
+  agentName: string;
+  pid: number | null;
+  label: string;
+  envOverrides?: ReadonlyArray<string>;
+}>): Promise<BoundedTextFileAppender | null> {
+  try {
+    const openAppender = await prepareSubprocessStderrAppender(params);
+    return openAppender?.(params.pid) ?? null;
   } catch (error) {
     logger.debug('[subprocessArtifacts] Failed to create stderr appender (non-fatal)', error);
     return null;
