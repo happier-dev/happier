@@ -14,6 +14,7 @@ import { installSessionAttachmentCommonModuleMocks } from '../attachments/sessio
 const flashListCompatMockState = vi.hoisted(() => ({
     mappingKeyCalls: [] as Array<Readonly<{ index: number; itemKey: string | number | bigint }>>,
 }));
+const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' }));
 const useSessionImagePreviewSpy = vi.hoisted(() => vi.fn((): SessionImagePreviewState => ({
     status: 'loaded',
     uri: 'blob:preview',
@@ -22,7 +23,13 @@ const useSessionImagePreviewSpy = vi.hoisted(() => vi.fn((): SessionImagePreview
 })));
 
 installSessionAttachmentCommonModuleMocks({
-    reactNative: installReactNativeWebMock(),
+    reactNative: installReactNativeWebMock({
+        Platform: {
+            get OS() {
+                return platformState.os;
+            },
+        },
+    }),
     unistyles: installUnistylesMock({
         theme: { colors: { textSecondary: '#bbb', divider: '#222', surfaceHighest: '#111' } },
     }),
@@ -33,6 +40,12 @@ installSessionAttachmentCommonModuleMocks({
 
 vi.mock('@expo/vector-icons', () => ({
     Ionicons: 'Ionicons',
+}));
+
+// Parsing stays real; only the native drawing view is replaced.
+vi.mock('react-native-svg', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('react-native-svg')>()),
+    SvgAst: 'SvgAst',
 }));
 
 vi.mock('@/components/sessions/attachments/preview/AttachmentImagePreviewModal', () => ({
@@ -63,6 +76,7 @@ function flattenStyle(style: unknown): Record<string, unknown> {
 describe('SessionMediaInlineImages', () => {
     beforeEach(() => {
         flashListCompatMockState.mappingKeyCalls = [];
+        platformState.os = 'web';
         useSessionImagePreviewSpy.mockClear();
     });
 
@@ -323,6 +337,37 @@ describe('SessionMediaInlineImages', () => {
 
         const loaded = await renderTile({ status: 'loaded', uri: 'blob:photo', svgXml: null, error: null });
         expect(loaded.findAllHostsByTestId(spinnerTestID)).toHaveLength(0);
+    });
+
+    it('explains an SVG that cannot be drawn safely on native instead of leaving its tile empty', async () => {
+        platformState.os = 'ios';
+        const { SessionMediaInlineImages } = await import('./SessionMediaInlineImages');
+        const media = [{
+            name: 'chart.svg',
+            path: '.happier/uploads/messages/message-1/chart.svg',
+            mimeType: 'image/svg+xml',
+            sizeBytes: 64,
+            category: 'attachment' as const,
+            role: 'input' as const,
+        }];
+        const onOpenPath = vi.fn();
+        const renderTile = async (svgXml: string) => {
+            useSessionImagePreviewSpy.mockReturnValueOnce({ status: 'loaded', uri: 'file:///cache/chart.svg', svgXml, error: null });
+            return await renderScreen(
+                <SessionMediaInlineImages sessionId="s1" media={media} onOpenPath={onOpenPath} fileOpenEnabled mediaPreviewEnabled />,
+            );
+        };
+        const tileTestID = `message-session-media-inline-image:${media[0].path}`;
+        const unavailable = 'files.sessionMedia.imageUnavailable';
+
+        const drawable = await renderTile('<svg><rect width="1" height="1"/></svg>');
+        expect(drawable.getTextContent()).not.toContain(unavailable);
+
+        const rejected = await renderTile('<svg><foreignObject/></svg>');
+        expect(rejected.getTextContent()).toContain(unavailable);
+        expect(rejected.findByTestId(tileTestID)?.props.accessibilityLabel).toContain(unavailable);
+        await act(async () => { rejected.pressByTestId(tileTestID); });
+        expect(onOpenPath).toHaveBeenCalledWith(media[0].path);
     });
 
     it('renders public media as inert metadata without invoking the preview hook', async () => {

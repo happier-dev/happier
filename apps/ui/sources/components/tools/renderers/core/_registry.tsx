@@ -45,6 +45,8 @@ export type ToolViewProps = {
     sessionId?: string;
     messageId?: string;
     detailLevel?: ToolViewDetailLevel;
+    /** The transcript row shows this result's media itself, so a result without text is still complete. */
+    hasResultMedia?: boolean;
     interaction?: TranscriptInteraction;
 }
 

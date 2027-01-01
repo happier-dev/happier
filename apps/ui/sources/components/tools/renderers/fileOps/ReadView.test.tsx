@@ -19,12 +19,16 @@ vi.mock('../../shell/presentation/ToolSectionView', () => ({
 }));
 
 describe('ReadView', () => {
-    async function renderView(tool: ToolCall, detailLevel?: 'title' | 'summary' | 'full') {
+    async function renderView(
+        tool: ToolCall,
+        detailLevel?: 'title' | 'summary' | 'full',
+        overrides?: Readonly<{ hasResultMedia?: boolean }>,
+    ) {
         const { ReadView } = await import('./ReadView');
         let tree!: renderer.ReactTestRenderer;
         tree = (await renderScreen(React.createElement(
                     ReadView,
-                    makeToolViewProps(tool, detailLevel ? { detailLevel } : {}),
+                    makeToolViewProps(tool, { ...(detailLevel ? { detailLevel } : {}), ...overrides }),
                 ))).tree;
         return tree;
     }
@@ -77,5 +81,26 @@ describe('ReadView', () => {
         );
         expect(findTestInstanceByTypeWithProps(malformedTree, 'CodeView' as any, {})).toBeUndefined();
         expect(normalizedHostText(malformedTree)).toContain('Details unavailable');
+    });
+
+    it('does not call details unavailable when the result is the media shown with the tool', async () => {
+        const imageRead = makeCompletedTool(
+            'Read',
+            { file_path: '/tmp/screenshot.jpg' },
+            { type: 'image', file: { type: 'image/jpeg', originalSize: 1024 } },
+        );
+
+        expect(normalizedHostText(await renderView(imageRead, undefined, { hasResultMedia: true }))).toBe('');
+        expect(normalizedHostText(await renderView(imageRead))).toContain('Details unavailable');
+    });
+
+    it('keeps the text of a read that also returned media', async () => {
+        const tree = await renderView(
+            makeCompletedTool('Read', { file_path: '/tmp/report.pdf' }, { content: 'page one' }),
+            undefined,
+            { hasResultMedia: true },
+        );
+
+        expect(findTestInstanceByTypeWithProps(tree, 'CodeView' as any, {})?.props.code).toContain('page one');
     });
 });

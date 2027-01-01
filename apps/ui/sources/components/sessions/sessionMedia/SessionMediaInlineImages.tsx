@@ -6,6 +6,7 @@ import {
     View,
     type ImageLoadEvent,
 } from 'react-native';
+import { SvgAst } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -17,10 +18,11 @@ import {
     type AttachmentImagePreviewModalImage,
 } from '@/components/sessions/attachments/preview/AttachmentImagePreviewModal';
 import * as FlashListCompat from '@/components/ui/lists/flashListCompat/FlashListCompat';
-import { SafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
+import { parseSafeNativeSvgXml } from '@/components/ui/media/SafeNativeSvgXml';
 import type { SessionMediaInlineImageSummary } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 
 import { resolveSessionMediaImageMimeType } from './sessionMediaPresentation';
+import { SessionMediaUnavailableNotice } from './SessionMediaUnavailableItems';
 import { Icon } from '@/components/ui/icons/Icon';
 
 const FALLBACK_THUMBNAIL_SIZE = 84;
@@ -148,16 +150,24 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
         mimeType: props.mimeType,
         sizeBytes: props.media.sizeBytes,
     });
+    const [failedPreviewUri, setFailedPreviewUri] = React.useState<string | null>(null);
+    const nativeSvgXml = Platform.OS !== 'web' && preview.status === 'loaded' ? preview.svgXml : null;
+    const nativeSvgAst = React.useMemo(() => nativeSvgXml ? parseSafeNativeSvgXml(nativeSvgXml) : null, [nativeSvgXml]);
+    const previewUnavailable = preview.status === 'error'
+        || (nativeSvgXml !== null && nativeSvgAst === null)
+        || (preview.status === 'loaded' && preview.uri === failedPreviewUri);
     const accessibilityLabel = resolveSessionMediaAccessibilityLabel(props.media);
 
     return (
         <Pressable
             testID={`${props.imageTestIDPrefix}:${props.media.path}`}
             accessibilityRole="imagebutton"
-            accessibilityLabel={accessibilityLabel}
+            accessibilityLabel={previewUnavailable
+                ? `${accessibilityLabel}. ${t('files.sessionMedia.imageUnavailable')}`
+                : accessibilityLabel}
             accessibilityState={{ busy: preview.status === 'loading' }}
             onPress={() => {
-                if (preview.status === 'error') {
+                if (previewUnavailable) {
                     if (props.fileOpenEnabled) {
                         props.onOpenPath(props.media.path);
                     }
@@ -165,22 +175,25 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
                 }
                 props.onOpenPreview(props.imageIndex);
             }}
-            style={[styles.tile, thumbnailSize]}
+            style={previewUnavailable ? undefined : [styles.tile, thumbnailSize]}
         >
-            {preview.status === 'loaded' ? (
-                Platform.OS !== 'web' && preview.svgXml ? (
+            {preview.status === 'loaded' && !previewUnavailable ? (
+                nativeSvgAst ? (
                     // SVG stays supported, but only after the daemon preview path has read an authorized session file.
                     // Never render transcript-inline XML, provider URLs, or file:// sources here.
-                    <SafeNativeSvgXml xml={preview.svgXml} width="100%" height="100%" />
+                    <SvgAst ast={nativeSvgAst} override={{ width: '100%', height: '100%' }} />
                 ) : (
                     <Image
                         testID={`${props.previewTestIDPrefix}:${props.media.path}`}
                         source={{ uri: preview.uri }}
                         resizeMode="contain"
                         onLoad={handleImageLoad}
+                        onError={() => setFailedPreviewUri(preview.uri)}
                         style={styles.image}
                     />
                 )
+            ) : previewUnavailable ? (
+                <SessionMediaUnavailableNotice />
             ) : (
                 <View style={styles.placeholder}>
                     {preview.status === 'loading' ? (
@@ -191,7 +204,7 @@ function SessionMediaInlineImagePreviewTile(props: Readonly<{
                         />
                     ) : (
                         <Icon
-                            name={preview.status === 'error' ? 'warning-circle' : 'image'}
+                            name="image"
                             size={20}
                             color={theme.colors.text.secondary}
                         />

@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { useSetting } from '@/sync/domains/state/storage';
 import { resolveToolViewDetailLevel, type ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { Text } from '@/components/ui/text/Text';
-import { ToolInlineBody } from './ToolInlineBody';
+import { ToolInlineBody, useToolInlineBodyPresentation } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
@@ -63,6 +63,8 @@ const TOOL_VIEW_STATUS_GLYPH_PX = 20;
 interface ToolViewProps {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
+    /** True when `children` show the result's media, or say why they cannot. */
+    hasResultMedia?: boolean;
     metadata: Metadata | null;
     tool: ToolCall;
     messages?: Message[];
@@ -331,13 +333,9 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
                 : null;
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
-    const isBodyVisible = effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
-    const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
-    const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
-    if (isBodyVisible) {
-        lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
-    }
-    const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
+    const { isBodyVisible, renderBodyDetailLevel, showsResultMedia } = useToolInlineBodyPresentation(
+        inlineDetailLevel, isExpanded, props.hasResultMedia,
+    );
 
     const collapsibleId =
         messageId ??
@@ -487,6 +485,7 @@ export const ToolView = React.memo<ToolViewProps>((props) => {
                         messageId={messageId}
                         interaction={props.interaction}
                         detailLevel={renderBodyDetailLevel}
+                        hasResultMedia={showsResultMedia}
                         setHeaderActions={setHeaderActions}
                     />
                     {isExpanded ? props.children : null}

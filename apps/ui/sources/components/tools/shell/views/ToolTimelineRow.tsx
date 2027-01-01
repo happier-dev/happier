@@ -10,7 +10,7 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 
 import { resolveToolViewDetailLevel, type ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import { useSetting } from '@/sync/domains/state/storage';
-import { ToolInlineBody } from '@/components/tools/shell/views/ToolInlineBody';
+import { ToolInlineBody, useToolInlineBodyPresentation } from './ToolInlineBody';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
 import { buildToolHeaderModel } from '@/components/tools/shell/presentation/buildToolHeaderModel';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
@@ -56,6 +56,8 @@ const TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS = 10;
 export const ToolTimelineRow = React.memo((props: {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
+    /** True when `children` show the result's media, or say why they cannot. */
+    hasResultMedia?: boolean;
     tool: ToolCall;
     metadata: Metadata | null;
     messages?: Message[];
@@ -250,8 +252,9 @@ export const ToolTimelineRow = React.memo((props: {
             </View>
         ) : (headerRightElements[0] ?? null);
 
-    const isBodyVisible = inlineDetailLevel !== 'title' && inlineDetailLevel !== 'compact';
-    const bodyDetailLevel: 'summary' | 'full' = inlineDetailLevel === 'full' ? 'full' : 'summary';
+    const { isBodyVisible, renderBodyDetailLevel, showsResultMedia } = useToolInlineBodyPresentation(
+        inlineDetailLevel, effectiveIsExpanded, props.hasResultMedia,
+    );
     const sidechainHydrationStatus = transcriptSidechainId
         ? sidechainHydration.bySidechainId[transcriptSidechainId]?.status ?? sidechainHydration.status
         : sidechainHydration.status;
@@ -262,12 +265,6 @@ export const ToolTimelineRow = React.memo((props: {
             sidechainId: transcriptSidechainId,
             status: sidechainHydrationStatus,
         });
-    const lastVisibleBodyDetailLevelRef = React.useRef<'summary' | 'full'>(bodyDetailLevel);
-    if (isBodyVisible) {
-        lastVisibleBodyDetailLevelRef.current = bodyDetailLevel;
-    }
-    const renderBodyDetailLevel = isBodyVisible ? bodyDetailLevel : lastVisibleBodyDetailLevelRef.current;
-
     const collapsibleId =
         props.messageId ??
         toolForRendering.id ??
@@ -371,6 +368,7 @@ export const ToolTimelineRow = React.memo((props: {
                             messageId={props.messageId}
                             interaction={props.interaction}
                             detailLevel={renderBodyDetailLevel}
+                            hasResultMedia={showsResultMedia}
                             setHeaderActions={setHeaderActions}
                         />
                         {effectiveIsExpanded ? props.children : null}
