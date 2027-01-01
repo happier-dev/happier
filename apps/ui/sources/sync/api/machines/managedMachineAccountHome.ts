@@ -89,7 +89,8 @@ qualification?: Pick<ManagedAdmissionInputV1, 'presetPolicy' | 'originalActionEn
     const body = ManagedAdmissionInputV1Schema.parse({ input: computeInput, requestId: params.requestId,
         continuationPresent: agentStart !== undefined, requestEnvelopeDigest, ...qualification });
     const postAdmission = (request: Parameters<typeof createUiManagedAccountHomeRequest>[0]) =>
-        createUiManagedAccountHomeRequest(request)('admit', body, ManagedAdmissionOutputV1Schema);
+        createUiManagedAccountHomeRequest(input.brokerRental ? { ...request, brokerRental: true } : request)
+            ('admit', body, ManagedAdmissionOutputV1Schema);
     const recovery = params.acquireResponseRecovery;
     async function admit() {
         let issued = false;

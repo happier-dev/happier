@@ -8,7 +8,7 @@ import type { Prisma } from '@prisma/client';
 import { admitsManagedTargetInTx, cancelManagedCreationInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
-import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
+import { readHeldRunStart, readManagedAdmissionState, readManagedBrokerRental, invalidateManagedMachineInTx, lockManagedCreationResourceInTx, publishManagedMachinePolicyChangeInTx,
     type StoredManagedMachine, isCurrentMachineManagedEnrollment, ManagedMachineError, readManagedCurrentRequestId, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
@@ -229,7 +229,7 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     cancelled?: boolean;
     onlyWorkflowBirth?: true;
     failedBeforeStart?: boolean;
-    refusedStart?: Readonly<{ homeId: string; publisherMachineId: string }>;
+    refusedStart?: Readonly<{ homeId: string; publisherMachineId: string; manualBrokerRental?: true }>;
 }>): Promise<true | void> {
     if (!input.managedId) return;
     // Serialize the admission write with birth and merge in any earlier controller update.
@@ -246,8 +246,13 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     if (input.onlyWorkflowBirth && !ownsWorkflowBirth) return;
     // The guest may report a refusal even if its attempted birth carried an incomplete controller binding.
     // Only the allocation's exact admitted Run, enrollment Account and signed guest can end this way.
-    if (input.refusedStart && (!ownsWorkflowBirth || row.homeId !== input.refusedStart.homeId
-        || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
+    const manualRental = input.refusedStart?.manualBrokerRental ? readManagedBrokerRental(admission) : undefined;
+    const ownsManualRental = input.source.kind === 'run' && input.source.source.kind === 'workflow_run'
+        && row.admittedActionRequestId === input.source.source.runId && row.allocation === 'bound'
+        && manualRental?.press.request.operationId === input.source.source.runId
+        && manualRental.input.workflow !== undefined && manualRental.input.retention.kind === 'run';
+    if (input.refusedStart && (!(input.refusedStart.manualBrokerRental ? ownsManualRental : ownsWorkflowBirth)
+        || row.homeId !== input.refusedStart.homeId || row.enrolledMachineId !== input.refusedStart.publisherMachineId)) return;
     if (input.endedAt !== null && ownsWorkflowBirth) {
         if (input.cancelled && row.enrolledMachineId === null) {
             await cancelManagedCreationInTx(tx, row, input.accountId, row.intentRevision, {});
@@ -268,7 +273,8 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
         const machineId = row.enrolledMachineId;
         afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
     }
-    const scope = admission.creationScopeRetention;
+    const scope = admission.creationScopeRetention ?? (ownsManualRental
+        ? { source: input.source, effect: 'stop' as const, endedAt: undefined } : undefined);
     const release = input.source.kind === 'session' && input.endedAt !== null
         && admission.acquisitionMode === 'resource-bound' && row.custodianAccountId !== input.accountId
         && !resourceBoundSessionEnded

@@ -160,6 +160,12 @@ export class WorkflowRunServiceError extends Error {
     }
 }
 
+class RefusedManualBrokerWorkflowStart extends WorkflowRunServiceError {
+    constructor(readonly rental: Parameters<typeof endRefusedManagedWorkflowRunStart>[0]) {
+        super('currentness_conflict');
+    }
+}
+
 async function withWorkflowRunAccess<T>(body: () => Promise<T>): Promise<T> {
     try { return await body(); }
     catch (error) {
@@ -866,11 +872,17 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
             && !await settleHeldRunStartInTx(tx, params.machineId, params.runId, params.heldCreation)) {
             throw new WorkflowRunServiceError('currentness_conflict');
         }
-        const rentalWorkflow = params.brokerRental && pressed ? await readPressedManualBrokerRentalWorkflowInTx(tx, {
+        const rentalAdmission = params.brokerRental && pressed ? await readPressedManualBrokerRentalWorkflowInTx(tx, {
             rental: params.brokerRental, runId: params.runId, accountId: params.accountId, machineId: params.machineId,
             installationId: pressed.installationId, homeId: pressed.serverIdentityId,
         }) : null;
-        if (params.brokerRental && !rentalWorkflow) throw new WorkflowRunServiceError('currentness_conflict');
+        if (params.brokerRental && pressed && rentalAdmission?.kind === 'refused') {
+            throw new RefusedManualBrokerWorkflowStart({ managedId: params.brokerRental.managedId, runId: params.runId,
+                accountId: params.accountId, homeId: pressed.serverIdentityId, publisherMachineId: params.machineId,
+                manualBrokerRental: true });
+        }
+        if (params.brokerRental && !rentalAdmission) throw new WorkflowRunServiceError('currentness_conflict');
+        const rentalWorkflow = rentalAdmission?.kind === 'current' ? rentalAdmission.workflow : undefined;
         const now = new Date();
         const { assignments: _omitAssignments, workflowInvocations: _omitInvocations, _count: _omitCount, ...workflowRunCreateScalarSelect } = workflowRunSelect;
         const createdScalarRow = await tx.automationRun.create({
@@ -1056,25 +1068,29 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
 }
 
 export async function admitWorkflowRun(params: AdmitWorkflowRunInput, homeEnv?: HomeConfigSource["env"]): Promise<{ kind: "created" | "existing"; run: WorkflowRunSummaryV1 }> {
+    const admit = (transactionClass: 'workflow-admit-run' | 'workflow-admit-run-rejoin') =>
+        // Ordered publication locks and mode/control/row predicates fence admission and replay.
+        inTx(tx => admitWorkflowRunTx(tx, params, homeEnv), { isolationLevel: 'ReadCommitted', transactionClass });
     try {
-        return await inTx(async (tx) => await admitWorkflowRunTx(tx, params, homeEnv), {
-            // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
-            isolationLevel: "ReadCommitted",
-            transactionClass: "workflow-admit-run",
+        return await admit('workflow-admit-run').catch(error => {
+            if (!isPrismaErrorCode(error, 'P2002')) throw error;
+            return admit('workflow-admit-run-rejoin');
         });
     } catch (error) {
-        if (!isPrismaErrorCode(error, "P2002")) throw error;
-        return await inTx(async (tx) => await admitWorkflowRunTx(tx, params, homeEnv), {
-            // Ordered publication locks/replay and mode/control/row predicates fence this mutation.
-            isolationLevel: "ReadCommitted",
-            transactionClass: "workflow-admit-run-rejoin",
+        if (!(error instanceof RefusedManualBrokerWorkflowStart)) throw error;
+        // The refusal stands either way; without this the rental ends at its paid time.
+        await endRefusedManagedWorkflowRunStart(error.rental).catch((cleanupError: unknown) => {
+            log({ module: 'workflows', level: 'warn', runId: params.runId,
+                errorName: cleanupError instanceof Error ? cleanupError.name : 'unknown' },
+            'Could not end the rental for a refused Workflow start');
         });
+        throw error;
     }
 }
 
 /** A definitive first-start refusal ends the computer the acquisition dedicated to this Run. */
 export async function endRefusedManagedWorkflowRunStart(input: Readonly<{
-    accountId: string; runId: string; homeId: string; managedId: string; publisherMachineId: string;
+    accountId: string; runId: string; homeId: string; managedId: string; publisherMachineId: string; manualBrokerRental?: true;
 }>): Promise<void> {
     await inTx(async tx => {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: input.accountId, runIds: [input.runId],

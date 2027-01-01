@@ -23,6 +23,7 @@ import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
+import { WORKFLOW_RUN_MACHINE_HOURS_USED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
@@ -760,7 +761,8 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     }
     if (options.hostedRetentionStop && row.enrolledMachineId) {
         await settleRunsOfEndedManagedMachineInTx(tx, { machineId: row.enrolledMachineId, now: new Date(),
-            lifecyclePoolSelections: options.lifecyclePoolSelections });
+            lifecyclePoolSelections: options.lifecyclePoolSelections,
+            machineEndCode: options.fundingStop === 'insufficient_credits' ? WORKFLOW_RUN_MACHINE_HOURS_USED_V1 : options.fundingStop });
         const offline = await markManagedMachineOfflineInTx(tx, row.enrolledMachineId);
         if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
     }

@@ -228,6 +228,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         : 'managedMachineId' in input ? input.managedMachineId : undefined);
     let foreignManagedCustody = false;
     let retainedMachine: ManagedMachineV1 | undefined;
+    let retainedBrokerRental = false;
     if (managedId) {
         let read: ManagedMachineActionOutputV1<'machines.managed.get'>;
         try {
@@ -248,6 +249,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         const row = unwrapManagedMachineReadV1(read);
         if (row.id !== managedId || row.homeId !== homeId) return failure('managed_response_invalid');
         retainedMachine = row;
+        retainedBrokerRental = 'brokerRental' in read && read.brokerRental !== undefined;
         foreignManagedCustody = row.custodianAccountId !== account.accountId;
         if (actionId === MANAGED_EXEC_ACTION_ID_V1 && foreignManagedCustody) {
             if (!row.controllerAccess) return failure('controller_unavailable');
@@ -295,8 +297,9 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
                 throw error;
             });
         if ('ok' in canceled) return canceled;
+        const deleteBoundRental = retainedBrokerRental && canceled.machine.allocation === 'bound';
         if (cancel.runId || canceled.machine.controller || canceled.machine.allocation === 'confirmed-absent'
-            || isManagedHomeOwnedControlV1(canceled.machine, actionId, {})) {
+            || (!deleteBoundRental && isManagedHomeOwnedControlV1(canceled.machine, actionId, {}))) {
             return validateExecution({ ok: true, result: canceled });
         }
         const deletion = await executeUiManagedAccountControl(params, { action: 'machines.managed.delete', input: {

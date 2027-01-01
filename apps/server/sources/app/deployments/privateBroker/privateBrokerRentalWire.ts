@@ -56,7 +56,9 @@ const lifecycleResult = z.strictObject({ rentals: z.array(z.union([
         pausedAt: positiveDate, deleteAt: positiveDate, nextAt: positiveDate }),
     z.strictObject({ managedId: z.uuid(), availability: z.literal('present'), power: z.literal('running'),
         ...lifecycleDates, renewAt: z.optional(positiveDate), startedAt: z.optional(positiveDate) }),
-    z.strictObject({ managedId: z.uuid(), availability: z.optional(z.enum(['absent', 'pending'])), ...lifecycleDates }),
+    z.strictObject({ managedId: z.uuid(), availability: z.literal('absent'), ...lifecycleDates,
+        pausedAt: z.optional(positiveDate) }),
+    z.strictObject({ managedId: z.uuid(), availability: z.optional(z.literal('pending')), ...lifecycleDates }),
 ])) });
 
 export const BrokerRentalHomeControlSuccessV1Schema = z.strictObject({

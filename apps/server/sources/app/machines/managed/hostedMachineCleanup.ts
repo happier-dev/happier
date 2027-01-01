@@ -250,7 +250,7 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
 }
 
 /** Apply a definitive absence through the managed deletion owner without issuing a second provider effect. */
-export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, endedAt: Date): Promise<boolean> {
+export async function reportHostedPresetProviderAbsence(row: StoredManagedMachine, observedAt: Date, endedAt = observedAt): Promise<boolean> {
     if (row.allocation === 'confirmed-absent') return true;
     if (row.allocation === 'unsubmitted') {
         const { machine } = await cancelManagedCreation({ actorAccountId: row.custodianAccountId,
@@ -276,7 +276,7 @@ export async function reportHostedPresetProviderAbsence(row: StoredManagedMachin
         ...buildSubmittedManagedIntentCorrelation(machine, outstanding),
         presetContent: snapshot.data,
         result: { kind: 'confirmed' },
-        observation: { availability: 'absent', storage: 'lost', observedAt: endedAt.getTime() },
+        observation: { availability: 'absent', storage: 'lost', observedAt: observedAt.getTime() },
     }, undefined, endedAt);
     return reported.machine.allocation === 'confirmed-absent';
 }

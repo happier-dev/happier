@@ -66,20 +66,20 @@ export async function routeHomeBrokerRentalHold(
         const details = failure?.details;
         if (response.status !== 409 || !failure || !details || typeof details !== 'object') return { response, hold, provider };
         const canTryNext = 'canTryNextEntry' in details && details.canTryNextEntry === true;
-        const terminal = failure.errorCode === 'remote_cli_update_required'
+        const updateRequired = failure.errorCode === 'remote_cli_update_required'
             && 'definiteAbsence' in details && details.definiteAbsence === true;
-        if (!canTryNext && !terminal) return { response, hold, provider };
-        const tryNext = !terminal && offered[index + 1] !== undefined;
+        if (!canTryNext && !updateRequired) return { response, hold, provider };
+        const tryNext = !updateRequired && offered[index + 1] !== undefined;
         await inTx(async tx => {
             const current = await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: hold.id } });
             if (readTerminalRentalRefusal(current.resource)) return;
             await settleLoadedHostedSandboxLeaseInTx(tx, current, { fenceToken: hold.fenceToken,
                 status: 'failed', endedAt: new Date(), confirmedAbsent: true }, { skipReadback: true });
-            if (terminal) {
+            if (!tryNext) {
                 await tx.hostedSandboxLease.update({ where: { id: hold.id },
                     data: { resource: { terminalRefusal: StrictJsonValueSchema.parse(failure) } } });
             }
-            if (terminal || tryNext) await callbacks.onDefiniteAbsenceInTx(tx, hold.managedMachineId, { tryNext });
+            await callbacks.onDefiniteAbsenceInTx(tx, hold.managedMachineId, { tryNext });
         }, sandboxReserveTx);
         if (!tryNext) return { response, hold, provider };
         nextIndex = index + 1;

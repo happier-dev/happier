@@ -59,7 +59,8 @@ export async function readPressedManualBrokerRentalWorkflowInTx(tx: Tx, input: R
         || !start?.workflow || start.retention.kind !== 'run' || start.retention.endsAt <= Date.now()
         || !admitted.brokerRentalAnswer || !admitted.brokerRentalEnrollment
         || admitted.brokerRentalEnrollment.signInId !== row.enrolledMachine?.signInId) return null;
-    return await readManualBrokerRentalWorkflowInTx(tx, {
+    if (admitted.creationScopeRetention?.endedAt !== undefined || !await readManualBrokerRentalWorkflowInTx(tx, {
         workflow: start.workflow, accountId, homeId, brokerId: press.brokerId, presetId: row.presetId,
-    }) ? start.workflow : null;
+    })) return { kind: 'refused' } as const;
+    return { kind: 'current', workflow: start.workflow } as const;
 }

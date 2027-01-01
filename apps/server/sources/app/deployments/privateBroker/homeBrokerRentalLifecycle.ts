@@ -117,7 +117,8 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 consider(lease.expiresAt.getTime());
                 if (!recoveringStart && !wakeRequestId) return;
             }
-            const finished = runEnds.get(lease.managedMachineId) === 'finished';
+            const finished = runEnds.get(lease.managedMachineId) === 'finished'
+                || admitted?.creationScopeRetention?.endedAt !== undefined && Boolean(readManagedBrokerRental(admitted)?.input.workflow);
             let heldUntil = lease.expiresAt.getTime();
             const running = lease.status === 'running';
             const funded = running && heldUntil > now;
@@ -146,7 +147,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                             });
                         } catch (error) {
                             if (!(error instanceof SandboxCreditError)) throw error;
-                            if (resource && latestEndAt === undefined
+                            if (resource
                                 && (error.code === 'insufficient_credits' || error.code === 'spend_limit_reached')
                                 && (resource.renewalRefusal?.code !== error.code || resource.renewalRefusal.heldUntil !== heldUntil)) {
                                 await tx.hostedSandboxLease.updateMany({ where: { id: lease.id, status: 'running', expiresAt: lease.expiresAt },
@@ -194,7 +195,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             const expiredFirstStart = Boolean(firstStart && heldUntil <= now);
             const absent = rental.availability === 'absent';
             const pausedAt = 'pausedAt' in rental ? rental.pausedAt : undefined;
-            const stopped = pausedAt !== undefined;
+            const stopped = !absent && pausedAt !== undefined;
             if (!absent) {
                 consider(rental.nextAt ?? undefined);
                 if ('renewAt' in rental && rental.renewAt !== undefined) consider(Math.max(now, rental.renewAt));
@@ -203,7 +204,8 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
             let parked = stopped && lease.status === 'hibernated' && machine?.desired === 'stop' && machine.archivedAt === null
                 && admitted?.hostedLifecycle?.state === 'stopped';
             if (absent || (stopped && (running || expiredWake || expiredFirstStart))) {
-                if (absent && machine && rentalAdmission && !await reportHostedPresetProviderAbsence(machine, input.now)) {
+                const endedAt = new Date(pausedAt ?? now);
+                if (absent && machine && rentalAdmission && !await reportHostedPresetProviderAbsence(machine, input.now, endedAt)) {
                     consider(input.now.getTime() + input.retryDelayMs);
                     return;
                 }
@@ -227,7 +229,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                         }
                     }
                     await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                        managedMachineId: lease.managedMachineId, endedAt: new Date(pausedAt ?? now), activeStatus: absent ? 'settled' : 'hibernated',
+                        managedMachineId: lease.managedMachineId, endedAt, activeStatus: absent ? 'settled' : 'hibernated',
                         confirmedAbsent: absent ? true : undefined,
                         confirmedProviderResource: stopped && expiredFirstStart ? resource : undefined,
                     });

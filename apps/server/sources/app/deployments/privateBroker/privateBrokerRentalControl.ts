@@ -374,12 +374,12 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             if (!provider) return brokerFailure('credential_unavailable');
             return success(await restartBrokerRentalGuest(settings, provider, rental, signal));
         }
+        const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);
         const absent = () => command === 'wake'
             ? { ...brokerFailure('managed_not_found'), details: { definiteAbsence: true } }
-            : success({ availability: 'absent' });
+            : success({ availability: 'absent', ...(retentionCommand && pausedAt !== null ? { pausedAt } : {}) });
         if (rental.gone) return absent();
         if (rental.abandoned || !entry?.envelope) return brokerFailure('credential_unavailable');
-        const pausedAt = rental.paused_at === null ? null : Number(rental.paused_at);
         const deleteAt = rental.retention.kind === 'run' ? rental.retention.endsAt
             : pausedAt === null ? null : pausedAt + rental.retention.storageMs;
         if (command === 'account-close' && pausedAt !== null) return effect(rental, entry, { command: 'due' }, signal);
