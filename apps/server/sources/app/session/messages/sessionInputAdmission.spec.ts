@@ -115,7 +115,7 @@ describe("Session input admission constraints", () => {
         expect(JSON.stringify(serializePendingMaterializedMessage(message, { nativeAdmission: true }))).not.toContain('private-rule');
     });
     it('keeps spawn-first proof on native Pending delivery and sends stable attribution to shared transcript readers', () => {
-        const attribution = { v: 1, issuer: 'authenticatedMachine', admittedTarget };
+        const attribution = { v: 1 as const, issuer: 'authenticatedMachine' as const, admittedTarget };
         const inputAdmissionReceipt = { ...attribution, sessionSpawnFirstInput: true };
         const message = { id: 'initial', seq: 1, localId: 'initial', messageRole: 'user' as const,
             content: { t: 'encrypted' as const, c: 'opaque-input' },

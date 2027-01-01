@@ -451,6 +451,7 @@ it.each(['sqlite', 'postgres'] as const)('admits joined Project, Group, Team and
       if (!project.ok) throw new Error(project.error);
       const sourceRef = { serverId, sourceId: project.source.id };
       const projectRef = { serverId, projectKey: 'joined-settings' };
+      const anchor = 'coordination.helperQuietReport';
       const choices = [
         { source: 'project', target: { kind: 'project', scope: 'shared', ...sourceRef, ...projectRef }, afterMinutes: 2 },
         { source: 'group', target: { kind: 'group', serverId, teamId, groupId }, afterMinutes: 4 },
@@ -464,7 +465,8 @@ it.each(['sqlite', 'postgres'] as const)('admits joined Project, Group, Team and
       const lead = await home.assertKnownGoodSessionControl(owner, machine);
       const cli = await owner.actionsFromEnrolledCli(machine);
       for (const { target, afterMinutes } of choices) {
-        expect(await cli.execute('settings.set', { anchor, target, value: { afterMinutes } })).toMatchObject({ ok: true });
+        const stored = await cli.execute('settings.set', { anchor, target, value: { afterMinutes } });
+        if (!stored.ok) throw new Error(`${target.kind}: ${stored.errorCode}`);
       }
       for (const { source, target, afterMinutes } of choices) {
         const started = await cli.executeReviewed('session.spawn_new', {
