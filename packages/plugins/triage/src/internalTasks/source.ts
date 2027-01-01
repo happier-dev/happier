@@ -35,7 +35,7 @@ export { INTERNAL_TASK_DRAFT_V1, isInternalTaskConfiguredInstanceV1 } from './co
 
 export type TaskList = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>;
 /** This source addresses one Task, so a saved plan's answer never comes back to it. */
-type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'unavailable' | 'plan_applied' }>;
+type TaskRead = Exclude<PluginActionResultById['tasks.internal.read'], { status: 'unavailable' | 'plan_applied' | 'task_claimed' | 'task_choices' }>;
 type Task = TaskList['todos'][number];
 export function readInternalTaskStatusFacts(task: Task | undefined): Readonly<{
   takenBySessionId: string | undefined;
@@ -782,7 +782,7 @@ export function projectInternalTaskWriteResultV1(result: HostWriteResult | Actio
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' };
   if (result.status === 'applied') {
     const retained = 'unappliedFields' in result && Array.isArray(result.unappliedFields) ? result.unappliedFields : [];
-    const unappliedFields = Object.entries(reusedTaskFieldNames).filter(([field]) => retained.includes(field)).map(([, field]) => field);
+    const unappliedFields = Object.entries(reusedTaskFieldNames).filter(([field]) => retained.some(name => name === field)).map(([, field]) => field);
     return {
       kind: 'applied', observation: observation(result.todo, result),
       ...('unappliedNotes' in result && typeof result.unappliedNotes === 'string' ? { unappliedNotes: result.unappliedNotes } : {}),

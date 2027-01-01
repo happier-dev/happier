@@ -19,7 +19,7 @@ export async function readTriageTaskGraphPreview(host: TaskActions, entryRef: Tr
   const result = await host.executeAction('tasks.internal.read', input, signal === undefined ? undefined : { signal });
   if (isPluginActionApprovalRequestCreated(result)) return { kind: 'refused', reason: 'approvalRequired' } as const;
   if (result.status === 'present_content_withheld') return { kind: 'refused', reason: result.reason } as const;
-  if (result.status !== 'applied' && result.status !== 'plan_applied') return internalTaskWriteFailure(result);
+  if ('reason' in result || result.status === 'unavailable') return internalTaskWriteFailure(result);
   return result.status !== 'applied' || result.preview === undefined ? { kind: 'failed', failure: { class: 'transient', code: 'taskDataUnavailable' } } as const
     : { kind: 'preview', expected: result.preview } as const;
 }
