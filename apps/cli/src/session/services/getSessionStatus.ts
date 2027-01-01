@@ -264,16 +264,14 @@ export async function getSessionStatus(params: Readonly<{
     ? { requestId: cause.evidence.requestId, turnId: cause.evidence.sourceTurnId,
         requestCreatedAt: cause.occurredAt, requestKind: cause.evidence.requestKind }
     : undefined;
-  const selector = workflowRequest ?? params.pendingRequest;
-  const triggeringRequestIndex = selector && openRequests
-    ? findSessionStatusPendingRequestIndex(openRequests, selector, workflowRequest?.requestKind) : -1;
-  const triggeringPendingRequest = pendingRequests?.[triggeringRequestIndex];
-  // Approval can select a different question from the Workflow's triggering question.
-  const selectedRequest = params.pendingRequest?.readQuestionCreatedAt && openRequests
-    ? openRequests[workflowRequest ? findSessionStatusPendingRequestIndex(openRequests, params.pendingRequest, 'user_action') : triggeringRequestIndex]
-    : undefined;
-  const selectedPendingQuestionCreatedAt = selectedRequest?.kind === 'user_action' ? selectedRequest.createdAt : null;
-  const triggeringQuestion = workflowRequest ? openRequests?.[triggeringRequestIndex] : undefined;
+  // Approval can look up a question independently of the Workflow's trigger.
+  const questionLookup = params.pendingRequest?.readQuestionCreatedAt ? params.pendingRequest : undefined;
+  const selector = questionLookup ?? workflowRequest ?? params.pendingRequest;
+  const requestIndex = selector && openRequests
+    ? findSessionStatusPendingRequestIndex(openRequests, selector, questionLookup ? 'user_action' : workflowRequest?.requestKind) : -1;
+  const triggeringPendingRequest = pendingRequests?.[requestIndex];
+  const selectedPendingQuestionCreatedAt = questionLookup ? openRequests?.[requestIndex]?.createdAt ?? null : null;
+  const triggeringQuestion = workflowRequest && !questionLookup ? openRequests?.[requestIndex] : undefined;
 
   const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(ownerMetadata?.connectedServices);
   const observedControls = accessRole === 'owner' ? projectSessionObservedControlsV1(ownerMetadata) : undefined;

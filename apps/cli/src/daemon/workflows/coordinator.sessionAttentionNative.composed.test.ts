@@ -955,6 +955,58 @@ describe('D3 native request producer → Workflow → registered permission owne
     } finally { await native.close(); }
   });
 
+  it('shows and settles a different dated question after the triggering question was answered', async () => {
+    const native = await createPendingNativeRequest('user_action');
+    try {
+      const first = native.session.getAgentStateSnapshot()!.requests!['native-request']!;
+      await native.humanAnswer({ id: 'native-request', turnId, approved: true, answers: { [questionId]: [noId] } });
+      await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+
+      const requestId = 'second-request';
+      const wording = 'Proceed with the second request?';
+      const requestCreatedAt = first.createdAt + 1;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(requestCreatedAt);
+      const second = native.askAgain(requestId, wording);
+      void second.catch(() => {});
+      await vi.waitFor(() => expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toMatchObject({
+        createdAt: requestCreatedAt, turnId,
+      }));
+      vi.useRealTimers();
+
+      const executeStep = createClassifierTransport('error').executeStep;
+      const workflow = createCoordinator(native, executeStep, false, true);
+      const definition: WorkflowDefinitionV1 = { version: 1, defaults: { agentTarget }, blocks: [{
+        kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+          sessionId: { kind: 'literal', value: sessionId },
+          requestId: { kind: 'literal', value: requestId },
+          turnId: { kind: 'literal', value: turnId },
+          requestCreatedAt: { kind: 'literal', value: requestCreatedAt },
+          answers: { kind: 'literal', value: [{ question: questionId, values: [yesId] }] },
+        },
+      }] };
+
+      await expect(workflow.run(definition)).resolves.toMatchObject({ state: 'paused', reason: 'approval_required' });
+      const approval = ApprovalRequestV2Schema.parse(workflow.readApproval());
+      expect(approval).toMatchObject({ status: 'open', actionArgs: { requestId, turnId, requestCreatedAt } });
+      const presentation = describeApprovalRequestFields(approval);
+      expect(presentation.unrepresentable).toBeNull();
+      expect(presentation.rows).toContainEqual(expect.objectContaining({ kind: 'structuredAnswers',
+        answers: [{ question: wording, values: ['Yes'] }],
+      }));
+      expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined();
+
+      const reopened = createCoordinator(native, executeStep, false, true, workflow.persistence);
+      await expect(reopened.approve()).resolves.toMatchObject({ ok: true });
+      expect(reopened.readApproval()).toMatchObject({ execution: { ok: true } });
+      await expect(reopened.run(definition)).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(second).resolves.toMatchObject({ answers: { [questionId]: [yesId] } });
+    } finally {
+      vi.useRealTimers();
+      await native.close();
+    }
+  });
+
   it.each(['answered', 'replaced', 'unreadable'] as const)(
     'prepares a triggering question approval after the first question was %s', async status => {
       const native = await createPendingNativeRequest('user_action');

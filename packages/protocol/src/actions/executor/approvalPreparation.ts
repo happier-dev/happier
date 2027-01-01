@@ -853,9 +853,8 @@ export async function prepareApprovalRequest(params: Readonly<{
     ? readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind) : undefined;
   const pendingRequest: SessionStatusPendingRequestLookup | undefined = triggeredRequestCreatedAt === undefined
     && isQuestionAnswer && typeof answerInput.requestId === 'string'
-    ? { requestId: answerInput.requestId,
-        ...(inputRequestCreatedAt !== undefined
-          ? { requestCreatedAt: inputRequestCreatedAt } : { readQuestionCreatedAt: true }),
+    ? { requestId: answerInput.requestId, readQuestionCreatedAt: true,
+        ...(inputRequestCreatedAt !== undefined ? { requestCreatedAt: inputRequestCreatedAt } : {}),
         ...(typeof answerInput.turnId === 'string' ? { turnId: answerInput.turnId } : {}) }
     : undefined;
   let observedQuestionCreatedAt: number | undefined;
