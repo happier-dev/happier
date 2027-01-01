@@ -7,13 +7,18 @@ import {
   InternalTaskReadOutputSchema,
 } from '@happier-dev/protocol/actions/internalTaskActions';
 import {
+  buildAccountStoredContentCompatibilityHttpHeadersV1,
+  CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import {
   SESSION_PLAN_OFFER_META_KIND_V1,
   SessionPlanOfferV1Schema,
 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import { connectUiTriageActionClient } from '@happier-tests/ui-action-client';
 import { CallToolResultSchema } from '@modelcontextprotocol/core';
-import { createElement } from 'react';
+import { act, createElement } from 'react';
 import { expect, it } from 'vitest';
 
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
@@ -30,9 +35,16 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'work-loop-session-plan-offer' });
 
-for (const mode of ['plain', 'e2ee'] as const) {
-  it(`shows the Agent’s plan, waits from the App, starts it, and reopens after its Tasks finish (${mode})`, async ({ signal }) => {
-    const testDir = run.testDir(mode);
+for (const { mode, answer } of [
+  { mode: 'plain', answer: 'continue' },
+  { mode: 'e2ee', answer: 'continue' },
+  { mode: 'e2ee', answer: 'start' },
+  { mode: 'e2ee', answer: 'decline' },
+  { mode: 'e2ee', answer: 'change' },
+  { mode: 'e2ee', answer: 'stop' },
+] as const) {
+  it(`shows and reopens a plan after ${answer} (${mode})`, async ({ signal }) => {
+    const testDir = run.testDir(`${mode}-${answer}`);
     const home = await startProjectDaemonFixture({
       testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
       ...(mode === 'plain' ? { daemonAuthentication: 'existing-terminal' } : {}),
@@ -90,11 +102,16 @@ for (const mode of ['plain', 'e2ee'] as const) {
         { id: 'verify', title: 'Verify keyboard navigation' },
       ];
       const sent = await execute('session.message.send', { sessionId, localId: commandId, reply: 'none', message: JSON.stringify({
-        id: commandId, name: 'session_plan_offer', arguments: { mode: 'continue', begunParts: [{ taskId: 'events', title: 'Handle keyboard events' }], plan: {
-          summary: 'Improve keyboard navigation',
-          sections: [{ title: 'Changes', items: authoredTasks.map(task => task.title) }],
-          tasks: authoredTasks,
-        } },
+        id: commandId, name: 'session_plan_offer', arguments: {
+          ...(answer === 'continue'
+            ? { mode: 'continue', begunParts: [{ taskId: 'events', title: 'Handle keyboard events' }] }
+            : { mode: 'wait' }),
+          plan: {
+            summary: 'Improve keyboard navigation',
+            sections: [{ title: 'Changes', items: authoredTasks.map(task => task.title) }],
+            tasks: authoredTasks,
+          },
+        },
       }) });
       expect(sent).toMatchObject({ ok: true });
 
@@ -111,6 +128,77 @@ for (const mode of ['plain', 'e2ee'] as const) {
           if (offer.status === status) return { message, offer };
         }
       };
+      if (answer !== 'continue') {
+        const { projectTranscriptTurnEnds } = await import(
+          '../../../../apps/ui/sources/components/sessions/transcript/markers/transcriptMarkers'
+        );
+        let waiting: ReturnType<typeof offerFrom>;
+        await waitFor(() => (waiting = offerFrom(opened, 'waiting')) !== undefined, {
+          context: 'App receives the held plan', timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
+        });
+        if (!waiting) throw new Error('Waiting offer is missing');
+        const readTurns = async () => {
+          const response = await fetch(`${home.server.baseUrl}/v1/sessions/${sessionId}/turns`, {
+            headers: {
+              Authorization: `Bearer ${account.auth.token}`,
+              ...buildAccountStoredContentCompatibilityHttpHeadersV1(
+                CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+              ),
+            },
+          });
+          expect(response.status).toBe(200);
+          return SessionTurnsProjectionV1Schema.parse(await response.json()).turns;
+        };
+        let sourceTurnId: string | undefined;
+        await waitFor(async () => {
+          sourceTurnId = (await readTurns()).find(turn => turn.status === 'waiting')?.turnId;
+          return sourceTurnId !== undefined;
+        }, { context: 'Home records the yielded source Turn', timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
+        expect(projectTranscriptTurnEnds(await readTurns()).find(fact => fact.turnId === sourceTurnId)).toBeUndefined();
+
+        const card = await renderOffer(waiting.message, ui.serverId);
+        cleanups.push(() => card.unmount());
+        if (answer === 'stop') {
+          expect(await execute('session.turn.cancel', { sessionId })).toMatchObject({ ok: true });
+        } else {
+          const buttonId = answer === 'change' ? 'plan-card-edit' : `plan-card-${answer}`;
+          await waitFor(() => card.findAllHostsByTestId(buttonId).some(isEnabled), {
+            context: `waiting card enables ${answer}`,
+          });
+          await card.pressByTestIdAsync(buttonId);
+          if (answer === 'change') {
+            await act(async () => {
+              card.changeTextByTestId('plan-card-edit-text', 'Improve keyboard and focus navigation');
+            });
+            await card.pressByTestIdAsync('plan-card-edit-done');
+          }
+        }
+
+        // Open a fresh App after Home stores the outcome. Both outcomes are
+        // accepted by this synchronization step so the assertion detects the bug.
+        await waitFor(async () => {
+          const settled = (await readTurns()).find(turn => turn.turnId === sourceTurnId);
+          return settled?.status === 'completed' || settled?.status === 'cancelled';
+        }, { context: `Home settles the offered Turn after ${answer}` });
+        await card.unmount();
+        cleanups.pop();
+        opened.close();
+        cleanups.pop();
+        await ui.close();
+        cleanups.pop();
+        const reopenedUi = await connect();
+        const reopened = await reopenedUi.ui.openSession(sessionId);
+        cleanups.push(() => reopened.close());
+        let outcome: ReturnType<typeof projectTranscriptTurnEnds>[number]['outcome'] | undefined;
+        await waitFor(() => {
+          const turns = storage.getState().sessions[sessionId]?.sessionTurns?.turns;
+          outcome = projectTranscriptTurnEnds(turns).find(fact => fact.turnId === sourceTurnId)?.outcome;
+          return outcome !== undefined;
+        }, { context: 'reopened App receives the settled Turn' });
+        expect(outcome).toBe(answer === 'stop' ? 'stopped' : 'worked');
+        return;
+      }
+
       let continuing: ReturnType<typeof offerFrom>;
       await waitFor(async () => {
         const call = await readFakeClaudeSessionMcpToolOutcome(vendor.logPath, commandId);
