@@ -9553,7 +9553,8 @@ definition:
   });
 
   it.each(['restore_action', 'restore_sandbox', 'retry_action', 'restore_parallel', 'restore_parallel_inherited', 'restore_denied', 'restore_cancelled', 'restore_unknown',
-    'retry_rejoin_unavailable', 'restore_rejoin_unavailable', 'retry_rejoin_cancelled', 'restore_rejoin_cancelled'] as const)(
+    'retry_rejoin_unavailable', 'restore_rejoin_unavailable', 'retry_rejoin_cancelled', 'restore_rejoin_cancelled',
+    'retry_token_start', 'retry_assistant_start', 'restore_token_start', 'restore_assistant_start'] as const)(
     'preserves non-Agent recovery outcomes and response-loss causes (%s)', async testCase => {
     const runSandbox = testCase === 'restore_sandbox';
     const rejoinFailure = testCase.includes('_rejoin_');
@@ -9583,7 +9584,10 @@ definition:
             configuredSandbox: { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
               provisioner: { pluginId: 'test.sandbox', localId: 'local' }, presetId: 'development' },
           } } : {}) },
-        origin: { kind: 'direct', originSessionId: 'origin-1' }, authorization: { principal: { kind: 'host' } },
+        origin: { kind: 'direct', originSessionId: 'origin-1' }, authorization: !testCase.endsWith('_start') ? { principal: { kind: 'host' } } : {
+          principal: { kind: 'api', accountId: 'account-1', principalId: 'account-1', credentialId: 'token-1' },
+          ...(testCase.endsWith('_assistant_start') ? { sourceAuthority: { mediatorPluginId: 'com.happier.assistant', sourceRef: 'message-1',
+            sourceRevisionOrEpoch: '1', remoteApprovalMaxScope: 'request' as const } } : {}) },
       }, admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
     });
@@ -9753,13 +9757,15 @@ definition:
         if (restoreFailure) throw failure;
         return { ok: true };
       } });
-    const context = { authority: 'present_user', callerPermissionMode: 'safe-yolo', actionRequestId: 'recover-non-agent',
+    const context = { ...(testCase.endsWith('_start') ? { surface: 'ui' as const } : {}), authority: 'present_user', callerPermissionMode: 'safe-yolo', actionRequestId: 'recover-non-agent',
       externalActionTarget: { kind: 'machine', machineId: 'machine-a' } } as const;
     const args = scenario === 'retry_action'
       ? { actionId: 'workflow.run.invocations.retry' as const, input: { runId, expectedRevision: 2,
         invocation: { recordId }, causalInvocationIds: [recordId], conversation: 'fresh_agent' as const, input: { kind: 'original' as const } }, context }
       : { actionId: 'workflow.run.resume' as const, input: { mode: 'recover' as const, runId, expectedRevision: 2,
         invocations: [{ kind: 'restore_workspace' as const, invocation: { recordId }, conversation: 'fresh_agent' as const, input: { kind: 'original' as const } }] }, context };
+    if (testCase.endsWith('_start')) await expect(owner.execute({ ...args, context: { ...context, authority: 'account_automation' } }))
+      .rejects.toMatchObject({ code: 'run_access_denied' });
     const expected = { run: { state: 'queued', revision: 3 },
       ...(scenario === 'retry_action' ? { disposition: 'accepted' } : { intent: 'resumed' }) };
     if (restoreFailure || rejoinFailure) {

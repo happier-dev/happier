@@ -10230,7 +10230,7 @@ it.each([
 });
 
 
-it.each(['the starter token is withdrawn', 'the editor loses access'] as const)(
+it.each(['the starter token is withdrawn', 'the assistant that started it is gone', 'the editor loses access'] as const)(
   'starts the changed step from a saved answer after %s', async withdrawal => {
     const runId = randomUUID();
     const directory = await projectDirectory();
@@ -10245,7 +10245,9 @@ it.each(['the starter token is withdrawn', 'the editor loses access'] as const)(
     const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition,
       authenticatedStarterV1: starter,
       authorization: { admittedPermissionCeiling: 'read-only',
-        principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'original-credential' } },
+        principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'original-credential' },
+        ...(withdrawal !== 'the assistant that started it is gone' ? {} : { sourceAuthority: { mediatorPluginId: 'com.happier.assistant',
+          sourceRef: 'message-1', sourceRevisionOrEpoch: '1', remoteApprovalMaxScope: 'request' as const } }) },
     });
     let starterTokenCurrent = true;
     const listAccountApiTokens = vi.fn(async () => ({ tokens: starterTokenCurrent ? [{
@@ -10255,7 +10257,7 @@ it.each(['the starter token is withdrawn', 'the editor loses access'] as const)(
       parentTokenId: null, activeChildCount: 0, embedConfig: null, grant: API_TOKEN_FULL_GRANT_V1,
     }] : [] }));
     const checkAuthority = createWorkflowAcceptedAuthorizationCurrentness({ accountId, listAccountApiTokens,
-      resolveCurrentPluginOccurrenceId: async () => null, isMediatedSourceCurrent: async () => false });
+      resolveCurrentPluginOccurrenceId: async () => 'installed-assistant', isMediatedSourceCurrent: async () => starterTokenCurrent });
     const storage = createWorkflowRunStorageTestkit({
       runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, answeringAccountId: editorAccountId,
     });
@@ -10275,11 +10277,22 @@ it.each(['the starter token is withdrawn', 'the editor loses access'] as const)(
       }
       return result;
     } };
+    // The App can't look up what a Run was started with; only a computer can.
     const owner = createWorkflowRunActionOwner({
       resolveAccountId: async () => editorAccountId, storage: editorStorage, definitions,
       resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
-      isAcceptedAuthorizationCurrent: checkAuthority,
     });
+    const answer = { runId, invocation: { recordId: question.id }, expectedContentRevision: question.contentRevision,
+      mode: 'use_result' as const, value: 'Continue' };
+    const person = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+    // Only the person who writes the answer: no token, Agent, approved Ask, document of an Agent, plugin page or Voice.
+    for (const notHere of [{ ...person, authority: 'account_automation' }, { ...person, surface: 'agent', authority: 'account_automation' },
+      { ...person, surface: 'voice' }, { ...person, actionCaller: { kind: 'session', sessionId } },
+      { ...person, agentAuthoredContent: true }, { ...person, approvedActionReplay: { artifactId: 'approved-ask' } },
+      { ...person, presentedActionControlRequestId: 'page-button' }] as const) {
+      await expect(owner.execute({ actionId: 'workflow.run.invocations.complete_review', input: answer, context: notHere }))
+        .rejects.toMatchObject({ code: 'run_access_denied' });
+    }
     const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true, definitions, runs: owner });
     const changed: WorkflowDefinitionV1 = { ...definition, blocks: [definition.blocks[0]!,
       step('next', { document: { text: 'Changed instructions', references: [], attachments: [] } })] };

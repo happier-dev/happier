@@ -373,7 +373,8 @@ describe('durable review coordinator', () => {
       const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(root.contentEnvelope),
         binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: root.index.id, sequence: root.index.sequence,
           parentRecordId: null, memberOrdinal: root.index.memberOrdinal, attempt: root.index.attempt } });
-      expect(opened).toMatchObject({ kind: 'available', content: { reason: { code: 'run_access_denied', message: "Couldn't resume: run_access_denied" } } });
+      expect(opened).toMatchObject({ kind: 'available', content: { reason: { code: 'run_access_denied',
+        message: 'The connection this Run was started through is gone. Stop this Run and start a new one as yourself.' } } });
       expect(boundary.rows()).toHaveLength(1);
       expect(entries).toBe(0);
     }

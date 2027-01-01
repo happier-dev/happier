@@ -4387,6 +4387,14 @@ describe('production workflow coordinator', () => {
         state: outcome === 'stop_during_preparation' ? 'cancelled'
           : outcome === 'pause_during_preparation' || outcome === 'pause_after_first_input' || outcome === 'boundary_resume_denied' ? 'paused' : 'succeeded',
         ...(outcome === 'boundary_resume_denied' ? { reason: 'run_access_denied' } : {}) });
+    if (outcome === 'boundary_resume_denied') {
+      const root = boundary.rows().find(row => row.index.parentRecordId === null)!;
+      expect(openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(root.contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: root.index.id, sequence: root.index.sequence,
+          parentRecordId: null, memberOrdinal: root.index.memberOrdinal, attempt: root.index.attempt } }))
+        .toMatchObject({ kind: 'available', content: { reason: { code: 'run_access_denied',
+          message: 'The API token that started this Run is no longer valid. Stop this Run and start a new one as yourself.' } } });
+    }
     expect(inputs).toHaveLength(outcome === 'stop_during_preparation' || outcome === 'pause_during_preparation' || outcome === 'boundary_resume_denied'
       ? 0 : outcome === 'pause_after_first_input' ? 1 : 2);
     expect(new Set(inputs).size).toBe(inputs.length);

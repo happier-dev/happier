@@ -178,6 +178,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { readWorkflowContextConsumerV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
+import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowCopyV1';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readSessionWorkSuggestionRecipeV1, readSessionWorkSuggestionSelectionV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
@@ -5001,13 +5002,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return result;
       }
     }
+    let starterTokenEnded = false;
+    let sourceEnded = false;
     const isOpenedAuthorizationCurrent = async (signal?: AbortSignal): Promise<boolean> => {
       const current = await params.resolveAccountEncryption(signal);
       return sameAutomationAccountContentIdentityV1(current.witness, runEncryption.witness)
-        && await params.isAcceptedAuthorizationCurrent({
-          authorization: accepted.authorization,
+        && !(sourceEnded = !await params.isAcceptedAuthorizationCurrent({
+          authorization: accepted.authorization, onCredentialNotCurrent: () => { starterTokenEnded = true; },
           ...(signal ? { signal } : {}),
-        });
+        }));
     };
 
     // Delivering a result to the frozen origin Discussion is admitted work: it keeps the
@@ -5190,7 +5193,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       await durableStore.commitFact({ key: root.key, lifecycle: root.lifecycle,
         reason: recoveryFailure, reasonMessage: recoveryFailure === 'workspace_unavailable'
           ? 'The retained workspace is unavailable'
-          : `Couldn't resume: ${recoveryFailure}` });
+          : sourceEnded && !starterTokenEnded && accepted.authorization.sourceAuthority
+            ? 'The connection this Run was started through is gone. Stop this Run and start a new one as yourself.'
+            : readWorkflowOperationProblemCopyV1(recoveryFailure, starterTokenEnded ? { reason: 'credential_not_current' } : undefined).text });
       const active = await durableStore.listByLifecycle({ runId: claim.runId,
         lifecycles: ['admitting', 'running', 'waiting_for_approval', 'needs_attention', 'cancel_requested', 'outcome_uncertain'] });
       const hasInputCustody = active.some(row => (row.blockKind === 'step' || row.blockKind === 'action')

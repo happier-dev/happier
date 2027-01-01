@@ -918,6 +918,13 @@ export async function assertControllerDominates(
   host: Pick<WorkflowAccountRunActionDeps, 'normalizeAbsolutePath' | 'resolveAgentStartContext'>,
 ): Promise<void> {
   await assertRunControllerAuthority(args, accepted, host);
+  // The App can't look up the token or connection a Run was started with. Home has admitted this person's right to
+  // edit, the Run keeps its own authority, and its computer checks the source again before a Resume.
+  // An answer that an Agent, an approved Ask or a plugin page prepared stays refused.
+  const { context } = args;
+  if (!isAcceptedAuthorizationCurrent && context.surface === 'ui' && isPresentUserHostInvocation(context)
+    && !context.agentAuthoredContent && !context.contentFromAnotherPerson && !context.approvedActionReplay
+    && context.presentedActionControlRequestId === undefined) return;
   await assertAcceptedAuthorizationCurrent(accepted.authorization, args.context.signal, isAcceptedAuthorizationCurrent);
 }
 

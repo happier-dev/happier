@@ -324,8 +324,6 @@ export type PluginSurfaceHostActionExecute = ((
 export type PluginSurfaceActionExecutorContext = ActionExecutorContext & AdmittedAccountActionRequester & Readonly<{
     /** The mounted Account Action awaits this exact child write until it settles. */
     mountedWriteApprovalIsCurrent?: () => boolean;
-    /** The host's physical Action Control press, scoped to the request it prepared. */
-    presentedActionControlRequestId?: string;
     /** Rebinds the mounted control to a new request issued for its accepted review. Never serialized. */
     onActionControlRequestReissued?: (requestId: string) => void;
     /** The live mount's presentation capability, carried only through this in-process invocation. */
