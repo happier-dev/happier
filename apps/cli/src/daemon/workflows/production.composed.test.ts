@@ -2096,6 +2096,13 @@ it.each([
   { mode: 'e2ee', outage: null },
   { mode: 'plain', outage: 'measurement' },
   { mode: 'plain', outage: 'completed-http-reset' },
+  { mode: 'plain', outage: 'read-admission-request' },
+  { mode: 'plain', outage: 'read-admission-answer' },
+  { mode: 'plain', outage: 'read-admission-gateway' },
+  { mode: 'plain', outage: 'read-admission-gateway-stop' },
+  { mode: 'plain', outage: 'read-admission-pause' },
+  { mode: 'plain', outage: 'read-admission-stop' },
+  { mode: 'plain', outage: 'read-admission-shutdown' },
   { mode: 'plain', outage: 'failed-measurement' },
   { mode: 'plain', outage: 'failed-measurement-named-restart' },
 ] as const)('runs the reviewed experiment recipe on the Home crossing ($mode, $outage)', async ({ mode, outage }) => {
@@ -2160,6 +2167,11 @@ it.each([
   let disconnected = false;
   let offlineRequests = 0;
   let reconnectScheduled = false;
+  let admissionAttempts = 0;
+  let admissionKept = false;
+  const admissionTimes: number[] = [];
+  const admissionWrites: string[] = [];
+  const controller = new AbortController();
   const disconnect = () => {
     disconnected = true;
     connection = { ...connection, phase: 'offline' };
@@ -2180,6 +2192,22 @@ it.each([
         throw Object.assign(new Error('HTTP connection reset'), { code: 'ECONNRESET' });
       }
     }
+    // The Home goes away while the step that only reads saved readings is being admitted.
+    const admitsRead = outage?.startsWith('read-admission') === true
+      && (operation.operation === 'invocations.admit' || operation.operation === 'invocations.fact')
+      && JSON.stringify(operation).includes('"lifecycle":"admitting"')
+      && JSON.stringify(operation).includes('workflow.experiment.evaluate');
+    if (admitsRead && !admissionKept) {
+      admissionAttempts++;
+      admissionTimes.push(performance.now());
+      admissionWrites.push(operation.operation);
+    }
+    // The Home stays connected and answers reads; only this one write is refused at the gateway.
+    if (admitsRead && outage.startsWith('read-admission-gateway')
+      && (admissionAttempts <= 3 || outage === 'read-admission-gateway-stop')) {
+      if (outage === 'read-admission-gateway-stop') setTimeout(() => stored.requestControl('cancel_requested'), 100);
+      throw createHttpStatusError(503, 'Home restarting', undefined, 'server_restarting');
+    }
     if (connection.phase === 'offline') {
       if (failedMeasurement && operation.operation === 'invocations.fact' && operation.lifecycle === 'failed'
         && typeof operation.invocationId === 'string') {
@@ -2188,17 +2216,37 @@ it.each([
       offlineRequests++;
       if (!reconnectScheduled) {
         reconnectScheduled = true;
-        setImmediate(() => {
-          connection = { ...connection, phase: 'online', lastConnectedAt: 2 };
+        const reconnect = () => {
+          reconnectScheduled = false;
+          connection = { ...connection, phase: 'online', lastConnectedAt: connection.lastConnectedAt + 1 };
           connectionListeners.forEach(listener => listener(connection));
-        });
+        };
+        if (outage === 'read-admission-shutdown') controller.abort();
+        else if (outage?.startsWith('read-admission')) {
+          if (outage === 'read-admission-pause') stored.requestControl('pause_requested');
+          if (outage === 'read-admission-stop') stored.requestControl('cancel_requested');
+          // A longer outage: nothing may be sent again before the Home is back.
+          setTimeout(reconnect, 300);
+        } else setImmediate(reconnect);
       }
       if (outage === 'failed-measurement-named-restart') {
         throw createHttpStatusError(503, 'Home restarting', undefined, 'server_restarting');
       }
       throw Object.assign(new Error('Home stopped'), { code: 'ECONNREFUSED' });
     }
+    // The second lost answer belongs to the row the first one already stored.
+    const losesAdmission = admitsRead && !outage.startsWith('read-admission-gateway')
+      && (!disconnected || (outage === 'read-admission-answer' && admissionAttempts === 2));
+    if (losesAdmission && outage === 'read-admission-request') {
+      disconnect();
+      throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    }
     const result = await stored.execute(operation, options);
+    if (losesAdmission) {
+      disconnect();
+      throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    }
+    admissionKept ||= admitsRead;
     if (failedMeasurementId !== undefined && operation.operation === 'invocations.fact'
       && operation.invocationId === failedMeasurementId && operation.lifecycle === 'failed') {
       failedMeasurementSaved.resolve(failedMeasurementId);
@@ -2322,8 +2370,19 @@ it.each([
       workflowTarget: { workflowDefinitionId: runId, owner: { kind: 'account', accountId } },
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } }),
   };
-  const controller = new AbortController();
   const coordination = coordinate({ ...claim, signal: controller.signal, storageSignal: controller.signal });
+  if (outage === 'read-admission-pause' || outage === 'read-admission-stop' || outage === 'read-admission-shutdown') {
+    await coordination.catch(() => {});
+    expect(admissionAttempts).toBe(1);
+    expect(stored.rows().filter(row => row.index.lifecycle === 'outcome_uncertain')).toEqual([]);
+    return;
+  }
+  if (outage === 'read-admission-gateway-stop') {
+    await coordination.catch(() => {});
+    expect(admissionAttempts).toBe(2);
+    expect(stored.rows().filter(row => row.index.lifecycle === 'outcome_uncertain')).toEqual([]);
+    return;
+  }
   if (failedMeasurement) {
     try {
       const id = await Promise.race([failedMeasurementSaved.promise, coordination.then(result => {
@@ -2355,8 +2414,22 @@ it.each([
     }
   }
   const result = await coordination;
-  if (outage === 'measurement') {
+  if (outage === 'measurement' || outage === 'read-admission-request' || outage === 'read-admission-answer') {
     expect(offlineRequests).toBeGreaterThan(0);
+    expect(stored.rows().filter(row => row.index.lifecycle === 'outcome_uncertain')).toEqual([]);
+  }
+  if (outage === 'read-admission-request') {
+    // One lost and one repeated admission, and one waiting read, however long the Home stays away.
+    expect({ admissionAttempts, offlineRequests }).toEqual({ admissionAttempts: 2, offlineRequests: 1 });
+  }
+  if (outage === 'read-admission-answer') {
+    // The row is already stored when its second answer is lost too; it is read again and its write repeated.
+    expect({ admissionWrites, offlineRequests }).toEqual({
+      admissionWrites: ['invocations.admit', 'invocations.fact', 'invocations.fact'], offlineRequests: 2 });
+  }
+  if (outage === 'read-admission-gateway') {
+    expect({ admissionAttempts, offlineRequests }).toEqual({ admissionAttempts: 4, offlineRequests: 0 });
+    for (const [index, at] of admissionTimes.slice(1).entries()) expect(at - admissionTimes[index]!).toBeGreaterThanOrEqual(900);
     expect(stored.rows().filter(row => row.index.lifecycle === 'outcome_uncertain')).toEqual([]);
   }
   const acceptedEnvelope = stored.acceptedEnvelope();

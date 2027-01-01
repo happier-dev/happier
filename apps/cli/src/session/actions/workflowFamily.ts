@@ -599,9 +599,21 @@ export function createCliWorkflowFamily(
     } };
   };
 
-  const readWorkflowFeatureDecision = async () => {
-    const snapshot = await readServerFeaturesSnapshot();
-    const [{ getWorkflowRuntimeFeatureDecision }, { isServerFeaturesProbeRetryable }] = await Promise.all([import("@/daemon/automation/workflowFeatureGate"), import("@/features/serverFeaturesClient")]);
+  const readWorkflowFeatureDecision = async (signal?: AbortSignal) => {
+    const [{ getWorkflowRuntimeFeatureDecision }, { isServerFeaturesProbeRetryable, readServerFeaturesProbeInterruption }] = await Promise.all([import("@/daemon/automation/workflowFeatureGate"), import("@/features/serverFeaturesClient")]);
+    const read: { snapshot?: CliServerFeaturesSnapshot; interruption: Error | null } = { interruption: null };
+    try {
+      await exchangeAfterHomeReconnect(params.workflowHomeReadConnection, signal, async () => {
+        read.snapshot = await readServerFeaturesSnapshot();
+        read.interruption = readServerFeaturesProbeInterruption(read.snapshot);
+        if (read.interruption) throw read.interruption;
+      });
+    } catch (error) {
+      // A Home that cannot be waited for keeps its failed answer as the decision's reason.
+      signal?.throwIfAborted();
+      if (!read.interruption) throw error;
+    }
+    const { snapshot } = read;
     return { decision: getWorkflowRuntimeFeatureDecision(resolveCliFeatureDecisionEnvironment(), snapshot),
       retryable: !snapshot || isServerFeaturesProbeRetryable(snapshot), snapshot };
   };
@@ -751,7 +763,7 @@ export function createCliWorkflowFamily(
         },
         onFailureDiagnostic: diagnostic => logger.infoFile(JSON.stringify(diagnostic)),
         isWorkflowFeatureEnabled: async () => {
-          const { decision, retryable, snapshot } = await readWorkflowFeatureDecision();
+          const { decision, retryable, snapshot } = await readWorkflowFeatureDecision(args.context.signal);
           if (decision.state === 'unknown' && retryable) {
             throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable',
               failureCause: readActionFailureCauseV1({

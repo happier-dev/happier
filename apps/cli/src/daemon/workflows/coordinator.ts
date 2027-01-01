@@ -1,4 +1,5 @@
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { RunBrowserSecretFillRequestV1Schema, type RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { projectWorkflowPlanSave } from './workflowActionContext';
 import { encodeWorkflowRunDefinitionRevisionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -1745,6 +1746,8 @@ export type WorkflowCoordinatorDependencies = Readonly<{
   resolveWorkspace: WorkflowWorkspaceResolver;
   /** Parks fresh effects without preventing observation of accepted native work. */
   waitForNewWorkAdmission?: (signal?: AbortSignal) => Promise<void>;
+  /** The Home connection a repeatable admission waits on. */
+  homeReadConnection?: HomeReadConnection;
   /** Takes this Run's place on the Machine again after it waited for a person; returns at once while it holds one. */
   takeStartCapacity?: (signal?: AbortSignal) => Promise<void>;
   allocateInvocationRecordId?: () => string;
@@ -6134,50 +6137,60 @@ async function executeActionBlock(
     // Only a confirmed admission authorizes this dispatch.
     const definitionRevision = readPinnedWorkflowStepRevision(row) === undefined
       ? context.selectedDefinitionRevision : undefined;
-    try {
-      // A Home Stop action is written with the admission fact, before effect dispatch.
-      if (!persisted && workflowActionOnStop(execution.actionId, execution.input)) await ensurePersisted();
-      if (!persisted) {
-        row = await context.deps.store.ensureIntent({
-          ...actionIntent,
-          blockKind: 'action',
-          lifecycle: 'admitting',
-          execution,
-          ...(definitionRevision !== undefined ? { definitionRevision, ...(context.structuralSequence && {
-            expectedDefinitionRevision: context.structuralSequence.expectedDefinitionRevision,
-          }) } : {}),
-          ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
-        });
-        persisted = true;
-      } else {
-        row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution,
-          ...(definitionRevision !== undefined ? { definitionRevision, ...(context.structuralSequence && {
-            expectedDefinitionRevision: context.structuralSequence.expectedDefinitionRevision,
-          }) } : {}),
-          ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}) });
+    let refusal: unknown;
+    const admit = async () => {
+      try {
+        // A Home Stop action is written with the admission fact, before effect dispatch.
+        if (!persisted && workflowActionOnStop(execution.actionId, execution.input)) await ensurePersisted();
+        if (!persisted || !row) {
+          row = await context.deps.store.ensureIntent({
+            ...actionIntent,
+            blockKind: 'action',
+            lifecycle: 'admitting',
+            execution,
+            ...(definitionRevision !== undefined ? { definitionRevision, ...(context.structuralSequence && {
+              expectedDefinitionRevision: context.structuralSequence.expectedDefinitionRevision,
+            }) } : {}),
+            ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
+          });
+          persisted = true;
+        } else {
+          row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'admitting', execution,
+            ...(definitionRevision !== undefined ? { definitionRevision, ...(context.structuralSequence && {
+              expectedDefinitionRevision: context.structuralSequence.expectedDefinitionRevision,
+            }) } : {}),
+            ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}) });
+        }
+      } catch (error) {
+        if (error instanceof WorkflowStepRevisionChanged
+          || (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large')) throw error;
+        // S29 refuses `admitting` after Pause/Stop. Nothing was dispatched, so
+        // park on that control state; otherwise a lost ACK stays uncertain.
+        await reconcileAdmissionRefusal(context);
+        if (!persisted || readOnlyAction) {
+          const loaded = await context.deps.store.readCurrent({
+            runId: context.runId, blockId: leaf.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}),
+          });
+          if (loaded) {
+            row = loaded;
+            persisted = true;
+          }
+        }
+        refusal = error;
+        throw error;
       }
-    }
-    catch (error) {
-      if (error instanceof WorkflowStepRevisionChanged) throw error;
+    };
+    try {
+      // A read has no effect to repeat, so its admission is asked again once the Home answers.
+      await (readOnlyAction ? exchangeAfterHomeReconnect(context.deps.homeReadConnection, context.signal, admit) : admit());
+    } catch (error) {
+      assertWorkflowAbortSignal(context);
       if (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large') {
         // The durable owner rejects this exact typed capacity error before the
         // fact transport. Attempted writes, including lost ACKs, stay uncertain.
         return await fail(error.code, 'failed', true);
       }
-      // S29 refuses `admitting` after Pause/Stop. Nothing was dispatched, so
-      // park on that control state; otherwise a lost ACK stays uncertain.
-      await reconcileAdmissionRefusal(context);
-      if (!persisted) {
-        const loaded = await context.deps.store.readCurrent({
-          runId: context.runId, blockId: leaf.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}),
-        });
-        if (loaded) {
-          row = loaded;
-          persisted = true;
-          return await fail('outcome_uncertain', 'outcome_uncertain');
-        }
-        throw error;
-      }
+      if (error !== refusal || !persisted) throw error;
       return await fail('outcome_uncertain', 'outcome_uncertain');
     }
     await context.deps.waitForNewWorkAdmission?.(context.signal);

@@ -1246,6 +1246,55 @@ describe('createCliActionDeps workflow boundary', () => {
     expect(http.post.mock.calls.some(([, body]) => body.operation === 'invocations.list')).toBe(false);
   });
 
+  it.each(['returns', 'stays away', 'refuses the sign-in'] as const)('asks a briefly absent Home once more when it %s', async outcome => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    type Connection = ReturnType<NonNullable<Parameters<typeof createCliActionDeps>[0]['workflowHomeReadConnection']>['read']>;
+    let connection: Connection = { phase: 'offline', lastConnectedAt: 1 };
+    const listeners = new Set<(state: Connection) => void>();
+    const observed = Promise.withResolvers<void>();
+    let observations = 0;
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null,
+      credentialProvenance: 'stored_session' }, sessionId: 'cli-global', mode: 'plain', ctx: null,
+      workflowHomeReadConnection: { read: () => connection, subscribe: listener => {
+        listeners.add(listener);
+        listener(connection);
+        observed.resolve();
+        return () => { listeners.delete(listener); };
+      } },
+      resolveServerFeaturesSnapshot: async () => {
+        observations++;
+        if (connection.phase !== 'online') return { status: 'error', reason: 'network' };
+        return { status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({
+          features: { automations: { enabled: true }, workflows: { enabled: true } }, capabilities: {} }) };
+      } });
+    const controller = new AbortController();
+    const reading = createActionExecutor(deps).execute('workflow.run.invocations.list', {
+      runId: '77777777-7777-4777-8777-777777777778', includeContent: true,
+    }, { surface: 'cli', signal: controller.signal });
+    await observed.promise;
+    expect(observations).toBe(1);
+    if (outcome === 'returns') {
+      connection = { phase: 'online', lastConnectedAt: 2 };
+      listeners.forEach(listener => listener(connection));
+      const result = await reading;
+      expect(observations).toBe(2);
+      expect(JSON.stringify(result)).not.toContain('workflow.feature.availability');
+    } else if (outcome === 'refuses the sign-in') {
+      connection = { phase: 'auth_failed', failure: { code: 'unauthorized', retryable: false }, lastConnectedAt: 1 };
+      listeners.forEach(listener => listener(connection));
+      const result = await reading;
+      expect(observations).toBe(1);
+      expect(result).toMatchObject({ ok: false });
+      expect(JSON.stringify(result)).toContain('workflow.feature.availability');
+    } else {
+      controller.abort();
+      const result = await reading.catch((error: unknown) => error);
+      expect(observations).toBe(1);
+      expect(result).not.toMatchObject({ ok: true });
+    }
+    expect(listeners.size).toBe(0);
+  });
+
   it.each(['timeout', 'missing'] as const)('keeps a %s feature observation out of the content-unavailable arm', async reason => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const deps = createCliActionDeps({ token, credentials: { token, encryption: null,

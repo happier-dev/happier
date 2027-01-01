@@ -5863,6 +5863,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       },
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
+      ...(params.homeReadConnection ? { homeReadConnection: params.homeReadConnection } : {}),
       ...(action ? { action, createReviewPermissionRequestStore: createPermissionRequestStore } : {}),
       ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted, hasRunConsent) ? {
         resolveActionStepWitness: ({ recordId, context: actionContext }) => {

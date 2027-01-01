@@ -10,7 +10,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeBoundedResponseText, parseFeatureResponseJson, parseServerFeatures } from './serverFeaturesParse';
-import { isHomeGatewayPageStatus, isHomeRefusalBody, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { createHttpStatusError, isHomeGatewayPageStatus, isHomeRefusalBody, readHomeGatewayPageError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { isSilentHome, recordSilentHome, resolveHomeAnswerTimeoutMs } from '@/api/client/silentHomeWait';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
@@ -128,6 +128,17 @@ export function isServerFeaturesProbeRetryable(snapshot: CliServerFeaturesSnapsh
   if (snapshot.reason === 'network' || snapshot.reason === 'timeout') return true;
   return snapshot.reason === 'response_status' && snapshot.httpStatus !== undefined
     && (snapshot.httpStatus === 408 || snapshot.httpStatus === 429 || snapshot.httpStatus >= 500);
+}
+
+/** The failed probe as the connection error it was, for the owner that waits until the Home is back. */
+export function readServerFeaturesProbeInterruption(snapshot: CliServerFeaturesSnapshot | undefined): Error | null {
+  if (snapshot?.status !== 'error' || snapshot.transportCategory !== undefined) return null;
+  const message = 'The Home did not answer what it supports.';
+  if (snapshot.reason === 'response_status') {
+    return snapshot.httpStatus === undefined ? null
+      : createHttpStatusError(snapshot.httpStatus, message, undefined, snapshot.homeRefusalCode, snapshot.retryLater?.reason);
+  }
+  return Object.assign(new Error(message), { code: snapshot.reason === 'timeout' ? 'ETIMEDOUT' : 'ECONNREFUSED' });
 }
 
 function ttlForSnapshot(snapshot: CliServerFeaturesSnapshot): number {
