@@ -38,6 +38,15 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         expect(model.subtitle).toBeNull();
     });
 
+    it.each([
+        ['a finished helper', { result: { status: 'succeeded', summary: '## Accessibility review\n\nReviewed **both pages**, including `sale.html`.' } }],
+        ['a recorded JSON answer', { description: JSON.stringify({ status: 'succeeded', summary: '## Accessibility review\n\nReviewed **both pages**, including `sale.html`.' }) }],
+    ] as const)('shows the report of %s as one plain line without Markdown', (_case, overrides) => {
+        const model = resolveToolHeaderTextPresentation({ tool: makeToolCall({ name: 'SubAgentRun',
+            input: { intent: 'delegate', runId: 'run-1' }, ...overrides }), metadata: null });
+        expect(model.subtitle).toBe('Accessibility review Reviewed both pages, including sale.html.');
+    });
+
     it('gives files handed to the person a readable title', () => {
         const model = resolveToolHeaderTextPresentation({ tool: makeToolCall({ name: 'SendUserFile', input: { files: ['/work/cake.png'] } }), metadata: null });
         expect(model.normalizedToolName).toBe('SendUserFile');

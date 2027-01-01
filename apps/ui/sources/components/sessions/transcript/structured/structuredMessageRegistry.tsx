@@ -23,6 +23,7 @@ import { SESSION_PLAN_OFFER_META_KIND_V1, SessionPlanOfferV1Schema } from '@happ
 import { SessionPlanOfferMessageCard } from '@/components/sessions/plans/messages/SessionPlanOfferMessageCard';
 import { PlanOutputMessageCard, projectPlanOutputFindText } from '@/components/sessions/plans/messages/PlanOutputMessageCard';
 import { DelegateOutputMessageCard, projectDelegateOutputFindText } from '@/components/sessions/delegations/messages/DelegateOutputMessageCard';
+import { StartedDelegateOutputCard } from '@/components/sessions/delegations/messages/StartedDelegateOutputCard';
 import type { Message } from "@happier-dev/session-core/messages";
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { readStructuredUserMessageText } from '@/components/sessions/transcript/structured/readStructuredUserMessageText';
@@ -230,9 +231,9 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
     },
     {
         ...STRUCTURED_TOOL_RESULT_CARDS.delegateOutput,
-        render: (payload) => (
-            <DelegateOutputMessageCard payload={payload} />
-        ),
+        render: (payload, params) => params.message.kind === 'tool-call'
+            ? <StartedDelegateOutputCard payload={payload} />
+            : <DelegateOutputMessageCard payload={payload} />,
         projectFindText: (payload) => projectDelegateOutputFindText(payload),
     },
     {

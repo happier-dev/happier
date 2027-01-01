@@ -2,6 +2,7 @@ import type { Message, ToolCall, TranscriptAccountActor } from "@happier-dev/ses
 import type { Metadata } from '@happier-dev/session-core/state';
 import { SessionQuestionHandlerV1Schema, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 
+import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import { knownTools } from '@/components/tools/catalog';
 import { inferToolNameForRendering } from '@/components/tools/normalization/policy/toolNameInference';
 import { formatMCPTitle, formatMCPToolSubtitle } from '@/components/tools/renderers/system/mcpToolTitle';
@@ -80,22 +81,13 @@ function parseJsonLikeSubtitle(subtitle: string): Record<string, unknown> | null
     return parseAsObject(trimmed);
 }
 
+/** The helper's report as one plain line: a one-line row shows no Markdown. */
 function compactSubAgentRunSubtitle(subtitle: string | null, normalizedToolName: string): string | null {
     if (!subtitle || normalizedToolName !== 'SubAgentRun') return subtitle;
     const parsed = parseJsonLikeSubtitle(subtitle);
-    if (!parsed) return subtitle;
-
-    const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-    if (summary) return summary;
-
-    const errorObj = asObject(parsed.error);
-    const errorMessage = typeof errorObj?.message === 'string' ? errorObj.message.trim() : '';
-    if (errorMessage) return errorMessage;
-
-    const message = typeof parsed.message === 'string' ? parsed.message.trim() : '';
-    if (message) return message;
-
-    return null;
+    const candidates = parsed ? [parsed.summary, asObject(parsed.error)?.message, parsed.message] : [subtitle];
+    const text = candidates.find((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    return text ? normalizeActivityPreviewText(text) || null : null;
 }
 
 function readToolCallPurpose(description: string | null | undefined, title: string): string | null {

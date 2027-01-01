@@ -6,7 +6,7 @@ import { createSessionFixture, flushHookEffects, renderHook, standardCleanup } f
 import { serveSessionActionHome } from '@/dev/testkit/harness/sessionActionHome';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AppSessionTranscriptSourceProvider } from './appSessionTranscriptSource';
-import { useCurrentWorkerUpdate } from './useCurrentWorkerUpdate';
+import { useCurrentWorkerUpdate, useReturnedRunReport } from './useCurrentWorkerUpdate';
 
 afterEach(standardCleanup);
 
@@ -60,6 +60,29 @@ it('keeps worker-notice currentness fresh without rereading history for text-onl
             expect(hook.getCurrent()).toBe(true);
             await act(async () => { storage.getState().applyMessages(session.id, [notice('new-notice', 103)]); });
             expect(hook.getCurrent()).toBe(false);
+        } finally { await hook.unmount(); }
+    } finally { storage.setState(previous); await home.dispose(); }
+});
+
+it('finds a helper report in the open Session as soon as the helper comes back', async () => {
+    const home = await serveSessionActionHome();
+    const previous = storage.getState();
+    const session = createSessionFixture({ id: 'helper-report', serverId: home.serverId });
+    const notice = (seq: number, facts: object): NormalizedMessage => ({ id: `notice-${seq}`, seq, localId: null, createdAt: seq,
+        role: 'event', isSidechain: false, content: { type: 'worker-update', update: { v: 1, workerKind: 'execution_run', workerId: 'run-1',
+            ownerState: 'succeeded', wake: 'finished', headline: 'Finished', canInspect: true, ...facts } } });
+    try {
+        storage.getState().applySessions([session]);
+        storage.getState().applyMessages(session.id, [notice(1, { workerId: 'run-2', result: 'Other report' })]);
+        storage.getState().applyMessagesLoaded(session.id);
+        const hook = await renderHook(() => useReturnedRunReport('run-1'), {
+            wrapper: props => <AppSessionTranscriptSourceProvider sessionId={session.id} serverId={home.serverId}>{props.children}</AppSessionTranscriptSourceProvider>,
+        });
+        try {
+            await flushHookEffects();
+            expect(hook.getCurrent()).toBe(false);
+            await act(async () => { storage.getState().applyMessages(session.id, [notice(2, { result: 'Both pages reviewed' })]); });
+            expect(hook.getCurrent()).toBe(true);
         } finally { await hook.unmount(); }
     } finally { storage.setState(previous); await home.dispose(); }
 });

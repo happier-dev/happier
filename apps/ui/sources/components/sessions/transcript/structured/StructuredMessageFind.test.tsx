@@ -5,6 +5,7 @@ import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHo
 import { createSessionFixture, createSessionMessagesFixture, createTestSessionTranscriptSource, createToolCallMessageFixture, renderScreen, wrapWithSessionTranscriptSource } from '@/dev/testkit';
 import { createMessageStructuredPresentationV1 } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
 import { ReviewCommentsV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
+import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { resolveTranscriptMessageDisplayText } from '../messageDisplayText';
@@ -115,6 +116,54 @@ describe('Structured transcript Find', () => {
                 storage.setState(initial, true);
             }
         }
+    });
+
+    describe('a helper report at the place where the helper was started', () => {
+        const base = createToolCallMessageFixture();
+        const started = (kind: Message['kind'] = 'tool-call'): Message => ({
+            ...(kind === 'tool-call'
+                ? createToolCallMessageFixture({ id: 'start', tool: { ...base.tool, name: 'SubAgentRun', input: { runId: 'run-1', intent: 'delegate' } } })
+                : { kind: 'agent-text' as const, id: 'start', localId: null, createdAt: 1, text: 'Report' }),
+            meta: { happier: { kind: 'delegate_output.v1', payload: { summary: 'Both pages reviewed', deliverables: [], generatedAtMs: 1,
+                runRef: { runId: 'run-1', callId: 'call-1', backendId: 'codex' } } } },
+        });
+        const notice = (facts: object): Message => ({ kind: 'agent-event', id: 'notice', localId: null, createdAt: 5, event: { type: 'worker-update',
+            update: WorkerUpdateV1Schema.parse({ v: 1, workerKind: 'execution_run', workerId: 'run-1', ownerState: 'succeeded',
+                wake: 'finished', headline: 'Finished', canInspect: true, ...facts }) } });
+        const show = async (start: Message, messages: readonly Message[], store = createTranscriptFindRowStore()) => {
+            const element = renderStructuredMessage({ message: start, sessionId: 's1', interaction: { canSendMessages: false, canApprovePermissions: false }, onJumpToAnchor: undefined });
+            return renderScreen(wrapWithSessionTranscriptSource(<TranscriptFindProvider store={store}>{element}</TranscriptFindProvider>,
+                createTestSessionTranscriptSource({ sessionId: 's1', messages: [start, ...messages] })));
+        };
+
+        it('leaves only the start line once the report stands where the helper came back', async () => {
+            const screen = await show(started(), [notice({ result: 'Both pages reviewed' })]);
+            expect(screen.findByTestId('delegate-output')).toBeNull();
+        });
+
+        it.each([
+            ['the lead waited for it', []],
+            ['the notice carries no report', [notice({})]],
+            ['the report belongs to another helper', [notice({ workerId: 'run-2', result: 'Other pages' })]],
+            ['it only went quiet since', [notice({ ownerState: 'running', wake: 'quiet', result: 'No output for 20 minutes' })]],
+        ] as const)('keeps the report when %s', async (_case, messages) => {
+            const screen = await show(started(), messages);
+            expect(screen.getTextContent()).toContain('Both pages reviewed');
+        });
+
+        it('keeps a report that is no start line', async () => {
+            const screen = await show(started('agent-text'), [notice({ result: 'Both pages reviewed' })]);
+            expect(screen.getTextContent()).toContain('Both pages reviewed');
+        });
+
+        it('shows the report again while Find has a match in it', async () => {
+            const store = createTranscriptFindRowStore();
+            const screen = await show(started(), [notice({ result: 'Both pages reviewed' })], store);
+            expect(screen.findByTestId('delegate-output')).toBeNull();
+            await act(async () => store.publish(new Map([['start', { blocks: [{ id: 'structured-delegate-summary',
+                sourceRanges: [{ start: 0, end: 4, current: true }] }] }]])));
+            expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['Both']);
+        });
     });
 
     it('keeps an explicit recipient label and the unknown-Run fallback without inventing a walkthrough intent', () => {
