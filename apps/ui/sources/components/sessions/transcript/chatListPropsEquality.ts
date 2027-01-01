@@ -12,6 +12,7 @@ function areChatListNonSessionPropsEqual(left: ChatListProps, right: ChatListPro
         && left.jumpToSeqAtOrBefore === right.jumpToSeqAtOrBefore
         && left.jumpToMessageId === right.jumpToMessageId
         && left.followBottomIntentKey === right.followBottomIntentKey
+        && left.transcriptViewport === right.transcriptViewport
         && left.onJumpLanded === right.onJumpLanded
         && left.onFirstPaintRevealed === right.onFirstPaintRevealed
         && left.onViewportChange === right.onViewportChange

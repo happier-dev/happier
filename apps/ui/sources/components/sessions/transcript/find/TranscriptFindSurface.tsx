@@ -41,6 +41,7 @@ import type { TranscriptFindTextContext } from './transcriptFindText';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '../_constants';
 
 type Props = Readonly<{
+    enabled?: boolean;
     model: TranscriptFindModel;
     source: SessionTranscriptSource;
     sessionId: string;
@@ -68,6 +69,10 @@ type Props = Readonly<{
 
 /** The surface stays mounted; only the bar and source reader subscribe while Find is open. */
 export function TranscriptFindSurface(props: Props) {
+    return props.enabled === false ? props.children : <EnabledTranscriptFindSurface {...props} />;
+}
+
+function EnabledTranscriptFindSurface(props: Props) {
     const { model } = props;
     const open = React.useSyncExternalStore(model.subscribe, () => model.getSnapshot().open, () => false);
     // Find belongs to the focused Session screen. Eligibility is followed by subscription (registration) and

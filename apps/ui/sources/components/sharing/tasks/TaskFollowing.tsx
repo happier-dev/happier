@@ -5,6 +5,7 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import type { SessionViewEmbeddedPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { projectSessionBlockedSurfacePresentation } from '@/components/sessions/shell/sessionBlockedSurfaceState';
 import { PaneHeaderScrollIsolation } from '@/components/appShell/panes/paneHeaderScroll';
 import { OnTaskPageContext } from '@/components/sessions/work/sessionWorkTaskItems';
@@ -138,10 +139,13 @@ export function readLeaveSentence(followers: readonly TaskFollower[] | null): st
 }
 
 /** The Session's own transcript, only to look at. */
-export function TaskSessionContent({ session: { sessionId, serverId } }: Readonly<{ session: SessionAddress }>) {
+export function TaskSessionContent({ session: { sessionId, serverId }, transcriptViewport }: Readonly<{
+    session: SessionAddress;
+    transcriptViewport?: SessionViewEmbeddedPresentation['transcriptViewport'];
+}>) {
     // Its transcript is not the Task's page: how far it has moved says nothing about the page's own head.
     return <PaneHeaderScrollIsolation><OnTaskPageContext.Provider value>
-        <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>
+        <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} transcriptViewport={transcriptViewport} /></React.Suspense>
     </OnTaskPageContext.Provider></PaneHeaderScrollIsolation>;
 }
 

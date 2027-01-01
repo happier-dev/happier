@@ -41,7 +41,7 @@ function WorkerScreen({ worker: { title, sessionId, onOpen }, scope, width }: Re
         <View style={[styles.window, { height }]} pointerEvents="none" aria-hidden>
             <View style={styles.bar}><View style={styles.dot} /><View style={styles.dot} /><View style={styles.dot} /></View>
             {worker.kind === 'open' ? <View style={[styles.session, { width: SESSION_WIDTH, height: (height - BAR) / scale, transform: [{ scale }] }]}>
-                <TaskSessionContent session={worker.session} />
+                <TaskSessionContent session={worker.session} transcriptViewport="livePreview" />
             </View> : <View style={styles.middle}>
                 {worker.kind === 'closed' || worker.kind === 'locked' ? <Icon name="lock" size={16} color={theme.colors.text.secondary} /> : null}
             </View>}

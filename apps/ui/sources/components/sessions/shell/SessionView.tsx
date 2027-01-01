@@ -593,6 +593,7 @@ type SessionTranscriptContentProps = Readonly<{
     jumpToSeqAtOrBefore?: ChatListProps['jumpToSeqAtOrBefore'];
     jumpToMessageId: ChatListProps['jumpToMessageId'];
     followBottomIntentKey: ChatListProps['followBottomIntentKey'];
+    transcriptViewport: ChatListProps['transcriptViewport'];
     onViewportChange: ChatListProps['onViewportChange'];
     onEditPendingMessage: ChatListProps['onEditPendingMessage'];
     routeHydrationPending: ChatListProps['routeHydrationPending'];
@@ -611,6 +612,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
     jumpToSeqAtOrBefore,
     jumpToMessageId,
     followBottomIntentKey,
+    transcriptViewport,
     onViewportChange,
     onEditPendingMessage,
     routeHydrationPending,
@@ -713,6 +715,7 @@ const SessionTranscriptContent = React.memo(function SessionTranscriptContent({
                     jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                     jumpToMessageId={jumpToMessageId}
                     followBottomIntentKey={followBottomIntentKey}
+                    transcriptViewport={transcriptViewport}
                     approvalRequests={approvalRequests}
                     onViewportChange={onViewportChange}
                     onEditPendingMessage={onEditPendingMessage}
@@ -2724,6 +2727,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   jumpToSeqAtOrBefore={jumpToSeqAtOrBefore}
                   jumpToMessageId={jumpToMessageId}
                   followBottomIntentKey={followBottomIntentSeq}
+                  transcriptViewport={embedded?.transcriptViewport}
                   approvalRequests={transcriptApprovalRequests}
                   onViewportChange={handleTranscriptViewportChange}
                   onEditPendingMessage={handleEditPendingMessage}

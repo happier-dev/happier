@@ -301,6 +301,7 @@ export type TranscriptJumpHostDeps = Readonly<{
     isLoaded: boolean;
     /** Existing first-paint owner has uncovered the transcript, not merely mounted its rows. */
     isTranscriptPresented: boolean;
+    livePreview?: boolean;
     isPinnedRef: MutableRef<boolean>;
     isJumpSeqLoaded(seq: number): boolean;
     jumpToSeq: number | null | undefined;
@@ -417,6 +418,7 @@ function recordTranscriptNavigationReturnTarget(
 
 export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJumpHost {
     const transcriptSource = useSessionTranscriptSource();
+    const livePreview = deps.livePreview === true;
     const {
         activeTargetWindowTargetRef,
         applyExplicitJumpTakeoverApplyEffects,
@@ -937,7 +939,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
 
     const jumpToBottomAffordance = resolveJumpToBottomAffordanceState({
         distanceFromBottom: jumpToBottomGeometry.distanceFromBottom,
-        enabled: jumpEnabled && !(platformOS === 'web' && planInView === true),
+        enabled: !livePreview && jumpEnabled && !(platformOS === 'web' && planInView === true),
         hasMoreNewerBeyondRenderedWindow: targetWindowHasNewerBeyondRenderedWindow,
         isPinned: scrollPin.isPinned,
         minNewActivityCount: jumpMinNewCount,
@@ -978,6 +980,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     const observeTranscriptNavigationVisibilityForSession = React.useCallback((
         input?: Readonly<{ genuineUserMovement?: boolean }>,
     ) => {
+        if (livePreview) return;
         const anchors = transcriptNavigationRuntimeAnchorsRef.current;
         // Retention is resolved HERE, immediately before the write, so the frame
         // that carries the reader's own movement already publishes containment.
@@ -1042,6 +1045,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         platformOS,
         resolveWebScrollMetrics,
         sessionId,
+        livePreview,
         transcriptNavigationRuntimeAnchorsRef,
         waitingPlan,
         waitingPlanSourceIndex,

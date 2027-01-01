@@ -1,3 +1,4 @@
+import type { SessionViewEmbeddedPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import type { useWaitingTranscriptPlan } from '@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { Message } from "@happier-dev/session-core/messages";
@@ -77,6 +78,7 @@ export type ChatListProps = Readonly<{
     jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     followBottomIntentKey?: string | number | null;
+    transcriptViewport?: SessionViewEmbeddedPresentation['transcriptViewport'];
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;
     onFirstPaintRevealed?: () => void;
     onViewportChange?: (state: TranscriptViewportChangeState) => void;
@@ -124,6 +126,7 @@ export type ChatListInternalProps = Readonly<{
     jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId?: string | null;
     followBottomIntentKey?: string | number | null;
+    transcriptViewport?: SessionViewEmbeddedPresentation['transcriptViewport'];
     onJumpLanded?: (result: Extract<TranscriptJumpResult, { status: 'scrolled' | 'window-rendered' }>) => void;
     onFirstPaintRevealed?: () => void;
     onViewportChange?: (state: TranscriptViewportChangeState) => void;

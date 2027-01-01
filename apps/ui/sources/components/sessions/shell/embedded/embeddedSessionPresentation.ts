@@ -27,6 +27,8 @@ export type SessionViewEmbeddedPresentation = Readonly<{
     composerControls?: 'minimal' | 'session';
     /** App panes share the composer seat. Side Chat keeps its focus local to the overlay. */
     panePlacement?: 'peek' | 'sideChat';
+    /** A passive transcript that follows the live tail independently of the reader's viewport. */
+    transcriptViewport?: 'livePreview';
     /** A shell pane can provide its own keyboard clearance and page chrome. */
     composerKeyboardLayout?: EmbeddedComposerKeyboardLayout;
     /** Retains the input and its edits while authenticated submission reconnects. */

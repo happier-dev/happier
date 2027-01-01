@@ -11,6 +11,7 @@ import { useCallback } from 'react';
 import { buildMessageRouteId, type Message } from "@happier-dev/session-core/messages";
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
+import { createInactiveSessionMessagesWindowState } from '@/sync/runtime/sessionMessagesWindowState';
 import { useSessionCatchingUpNewer, useSessionSelector, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
 import { isSessionBornAsBot } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSessionScreenIsFocused';
@@ -245,7 +246,10 @@ type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['
 type FollowBottomIntentTakeoverApplyEffect = TranscriptLifecycleHostFollowBottomIntentPlan['followBottomIntentTakeoverEffects'][number];
 const TRANSCRIPT_SCROLL_USER_INTENT_RECENT_MS = 500;
 const EMPTY_FIND_LOADED_MESSAGES: readonly Message[] = Object.freeze([]);
+const LIVE_PREVIEW_WINDOW_STATE = createInactiveSessionMessagesWindowState();
+
 export const ChatListInternal = React.memo(function ChatListInternal(props: ChatListInternalProps) {
+    const livePreview = props.transcriptViewport === 'livePreview';
     const transcriptSource = useSessionTranscriptSource();
     // Historical Agent attribution, resolved once for the whole transcript.
     // A Session can change Agent without changing identity, and every tool row
@@ -325,6 +329,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     }), []);
     const sameSessionHandoff = useTranscriptSameSessionHandoff({
         captureForHandoff: selectCurrentExitSnapshot,
+        enabled: !livePreview,
         explicitJump: props.jumpToSeq != null,
         sessionKey: props.sessionSurfaceKey,
     });
@@ -364,7 +369,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             : entryInputs && { ...entryInputs }
         : null;
     useCommittedTranscriptRef(entryPlanRef, entryPlan);
-    const canOpenAtPlan = entryPlan !== null && props.jumpToMessageId == null
+    const canOpenAtPlan = !livePreview && entryPlan !== null && props.jumpToMessageId == null
         && props.jumpToSeq == null && props.jumpToSeqAtOrBefore == null;
     // Late request hydration can identify the entry's tail, but a newly appended plan
     // must not take over a reader who was already in the Session.
@@ -374,17 +379,19 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         ? waitingPlan : null;
     const entryViewportForRender = useTranscriptEntryViewportForRender({
         handoffViewport: sameSessionHandoff.renderViewport,
+        livePreview,
         waitingPlanAtEntryTail,
         jumpToSeq: props.jumpToSeq ?? null,
         sessionId: props.sessionId,
     });
     const exitCurrentSession = React.useCallback((options?: Readonly<{ deferEmit?: boolean }>) => {
+        if (livePreview) return;
         const selection = selectCurrentExitSnapshot(options);
         pendingJumpSeqViewportPromotionRef.current = null;
         promotedJumpSeqViewportProtectionRef.current = null;
         lastRouteJumpProtectionClearingWebMovementAtMsRef.current = Number.NEGATIVE_INFINITY;
         sameSessionHandoff.refreshForDeletion(selection);
-    }, [sameSessionHandoff.refreshForDeletion, selectCurrentExitSnapshot]);
+    }, [livePreview, sameSessionHandoff.refreshForDeletion, selectCurrentExitSnapshot]);
     const commitSessionId = React.useCallback((sessionId: string) => {
         currentSessionIdRef.current = sessionId;
         viewportCommandController.setCurrentSessionId(sessionId);
@@ -614,8 +621,10 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     }, []);
     const waitForNextVisualUpdate = React.useCallback(waitForNextTranscriptVisualUpdate, []);
     const { motionConfig, reducedMotionPreferred } = useTranscriptMotionConfig();
-    const autoFollowWhenPinned = useSetting('transcriptScrollAutoFollowWhenPinned');
-    const transcriptScrollPinEnabled = useSetting('transcriptScrollPinEnabled');
+    const autoFollowPreference = useSetting('transcriptScrollAutoFollowWhenPinned');
+    const scrollPinPreference = useSetting('transcriptScrollPinEnabled');
+    const autoFollowWhenPinned = livePreview || autoFollowPreference;
+    const transcriptScrollPinEnabled = livePreview || scrollPinPreference;
     const transcriptScrollPinOffsetThresholdPx = useSetting('transcriptScrollPinOffsetThresholdPx');
     const transcriptToolCallsCollapsedPreviewCountSetting = props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount;
     const [scrollPin, setScrollPin] = React.useState<TranscriptScrollPinState>(() => ({
@@ -788,8 +797,9 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             if (!shownToolStepsTurnIds.has(turnId)) showToolSteps(turnId);
         };
     }, [props.toolChromeCommon.toolCalls, shownToolStepsTurnIds, showToolSteps]);
-    const onViewportChangeRef = React.useRef(props.onViewportChange);
-    useCommittedTranscriptRef(onViewportChangeRef, props.onViewportChange);
+    const onViewportChange = livePreview ? undefined : props.onViewportChange;
+    const onViewportChangeRef = React.useRef(onViewportChange);
+    useCommittedTranscriptRef(onViewportChangeRef, onViewportChange);
     const stampViewportAnchorForEmit = React.useCallback((
         anchor: SessionViewportAnchorSnapshot | null | undefined,
     ): SessionViewportAnchorSnapshot | null | undefined => {
@@ -806,8 +816,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         props.sessionId,
     ]);
     const emitViewportChange = React.useCallback((state: TranscriptViewportChangeState): boolean => {
-        const emit = props.onViewportChange;
-        if (!emit) return false;
+        if (!onViewportChange) return false;
         // Opening-phase virtual-list observations are not user intent. Persisting them before
         // the initial transcript fill settles can stamp a synthetic first-row anchor (often
         // seq:1) and make the next reopen restore the pre-materialization position. The same
@@ -819,12 +828,12 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         ) {
             return false;
         }
-        emit({
+        onViewportChange({
             ...state,
             anchor: stampViewportAnchorForEmit(state.anchor),
         });
         return true;
-    }, [props.onViewportChange, sessionOpenLatch, stampViewportAnchorForEmit]);
+    }, [onViewportChange, sessionOpenLatch, stampViewportAnchorForEmit]);
     const cancelScheduledViewportAnchorCapture = React.useCallback(() => {
         const scheduled = scheduledViewportAnchorCaptureRef.current;
         if (!scheduled) return;
@@ -1030,7 +1039,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         platformOS: Platform.OS,
         renderWindowIndexMapRef,
     });
-    const isCatchingUpNewer = useSessionCatchingUpNewer(props.sessionId);
+    const isCatchingUpNewer = useSessionCatchingUpNewer(props.sessionId, !livePreview);
     // Tail-reset discontinuity floor: bounds the tail display to content contiguous with
     // the live tail while an older-page walk is filling a catch-up hole.
     const tailContiguousBoundary = useSessionTailContiguousBoundary(props.sessionId);
@@ -1156,6 +1165,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         sessionWorking: props.sessionWorking,
         tailContiguousBoundary,
         targetWindowActiveRef,
+        targetWindowState: livePreview ? LIVE_PREVIEW_WINDOW_STATE : undefined,
         transcriptToolCallsCollapsedPreviewCountSetting,
         transcriptMarkers: props.transcriptMarkers,
         planSteps: props.planSteps,
@@ -1215,6 +1225,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         isPinnedRef,
         lastPinOffsetForIntentRef,
         lifecycleHost,
+        persistViewport: !livePreview,
         scrollPinRef,
         sessionId: props.sessionId,
         targetWindowHasMoreNewer: targetWindowHostFacts.hasMoreNewer,
@@ -1255,12 +1266,13 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         updateNativeViewportPaintObserved,
     ]);
     React.useEffect(() => {
+        if (livePreview) return;
         return () => {
             clearStreamingSessionUiTelemetryMarks(props.sessionId);
             clearTranscriptNavigationVisibilityStore(props.sessionId);
             clearTranscriptLeadingRowStore(props.sessionId);
         };
-    }, [props.sessionId]);
+    }, [livePreview, props.sessionId]);
     const applyBlankRecoveryEffects = React.useCallback((effects: readonly TranscriptBlankRecoveryEffect[]): void => {
         for (const effect of effects) {
             if (effect.type === 'request-bottom-follow-write') {
@@ -2024,6 +2036,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         listData,
         listLayoutHeight,
         listRef,
+        livePreview,
         messagesById: props.messagesById,
         onJumpLanded: props.onJumpLanded,
         onRouteJumpSettled,
@@ -2428,27 +2441,29 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     return (
         <SessionTranscriptAgentAttributionProvider value={agentAttributionIndex}>
         <TranscriptMotionProvider sessionKey={props.sessionSurfaceKey} config={motionConfig}>
-            <TranscriptPendingNavigationLanding
-                address={normalizeSessionAddress(props.sessionServerId ?? transcriptSource.serverId, props.sessionId)}
-                olderWaitingPlan={olderWaitingPlan}
-                isLoaded={props.isLoaded}
-                hasOlder={hasMoreOlderRef.current !== false}
-                loadOlder={transcriptSource.history.loadOlder}
-                messagesById={props.forkedTranscriptEnabled ? props.messagesById : undefined}
-                items={props.items}
-                setToolCallsGroupExpanded={setToolCallsGroupExpanded}
-                waitForVisualUpdate={waitForNextTranscriptVisualUpdate}
-                jumpToTarget={jumpToTranscriptTarget}
-            />
-            <TranscriptMessageCursorHost address={messageCursorAddress} items={props.items}
-                messagesById={props.forkedTranscriptEnabled ? props.messagesById : undefined}
-                jumpToTarget={jumpToTranscriptTarget} />
+            {!livePreview ? <>
+                <TranscriptPendingNavigationLanding
+                    address={normalizeSessionAddress(props.sessionServerId ?? transcriptSource.serverId, props.sessionId)}
+                    olderWaitingPlan={olderWaitingPlan}
+                    isLoaded={props.isLoaded}
+                    hasOlder={hasMoreOlderRef.current !== false}
+                    loadOlder={transcriptSource.history.loadOlder}
+                    messagesById={props.forkedTranscriptEnabled ? props.messagesById : undefined}
+                    items={props.items}
+                    setToolCallsGroupExpanded={setToolCallsGroupExpanded}
+                    waitForVisualUpdate={waitForNextTranscriptVisualUpdate}
+                    jumpToTarget={jumpToTranscriptTarget}
+                />
+                <TranscriptMessageCursorHost address={messageCursorAddress} items={props.items}
+                    messagesById={props.forkedTranscriptEnabled ? props.messagesById : undefined}
+                    jumpToTarget={jumpToTranscriptTarget} />
+            </> : null}
             <InitialPresentationReadinessProvider value={initialRichContentPresentationController.boundary}>
               <View
                 ref={transcriptViewportFocusRef}
                 style={{ flex: 1 }}
               >
-                <TranscriptFindSurface model={transcriptFind} source={transcriptSource} sessionId={props.sessionId}
+                <TranscriptFindSurface enabled={!livePreview} model={transcriptFind} source={transcriptSource} sessionId={props.sessionId}
                     serverId={props.sessionServerId ?? transcriptSource.serverId}
                     viewportRef={transcriptViewportFocusRef} items={props.items} readLoadedMessages={readFindLoadedMessages} publishCorpus={publishFindCorpus}
                     forkMessageMetadataById={props.forkMessageMetadataById}
@@ -2495,30 +2510,32 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onScrollToIndexFailed={onScrollToIndexFailed}
                     header={transcriptItemsEdgeSlots.edgeSlots.listHeaderNode}
                     footer={transcriptItemsEdgeSlots.edgeSlots.listFooterNode}
-                    olderLoadOverlay={transcriptItemsEdgeSlots.olderLoadOverlay ?? planStepPinOverlay}
+                    olderLoadOverlay={livePreview ? null : transcriptItemsEdgeSlots.olderLoadOverlay ?? planStepPinOverlay}
                     catchUpOverlay={transcriptItemsEdgeSlots.catchUpOverlay}
                     jumpToBottom={jumpToBottomAffordanceSlot}
                     endRoomPx={floatingClearancePx}
                 />
                 </MessageSelectionMarkPlacementHost>
                 </TranscriptMessageCursorAddressContext.Provider>
-                <TranscriptNavigationRail
-                    entries={props.transcriptNavigationEntries}
-                    onHistoryDemandChange={props.onRailHistoryDemandChange}
-                    onJumpToEntry={handleTranscriptNavigationRailJump}
-                    paneHeightPx={listLayoutHeight}
-                    paneWidthPx={listLayoutWidthPx}
-                    reducedMotion={reducedMotionPreferred}
-                    sessionId={props.sessionId}
-                    transcriptContentWidthPx={Math.min(listLayoutWidthPx, transcriptContentMaxWidth)}
-                    transcriptFitsPane={resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'fits'}
-                    transcriptMaxWidthPx={transcriptContentMaxWidth}
-                />
-                <TranscriptNavigationReturnPill
-                    sessionId={props.sessionId}
-                    entries={props.transcriptNavigationEntries}
-                    onJumpToEntry={handleTranscriptNavigationRailJump}
-                />
+                {!livePreview ? <>
+                    <TranscriptNavigationRail
+                        entries={props.transcriptNavigationEntries}
+                        onHistoryDemandChange={props.onRailHistoryDemandChange}
+                        onJumpToEntry={handleTranscriptNavigationRailJump}
+                        paneHeightPx={listLayoutHeight}
+                        paneWidthPx={listLayoutWidthPx}
+                        reducedMotion={reducedMotionPreferred}
+                        sessionId={props.sessionId}
+                        transcriptContentWidthPx={Math.min(listLayoutWidthPx, transcriptContentMaxWidth)}
+                        transcriptFitsPane={resolveTranscriptPaneFit(listContentHeight, listLayoutHeight) === 'fits'}
+                        transcriptMaxWidthPx={transcriptContentMaxWidth}
+                    />
+                    <TranscriptNavigationReturnPill
+                        sessionId={props.sessionId}
+                        entries={props.transcriptNavigationEntries}
+                        onJumpToEntry={handleTranscriptNavigationRailJump}
+                    />
+                </> : null}
                 {showFirstPaintPlaceholder ? (
                     <TranscriptFirstPaintPlaceholder reducedMotion={reducedMotionPreferred} />
                 ) : null}

@@ -295,6 +295,112 @@ describe('ChatList (jump-to-bottom)', () => {
     });
 });
 
+describe('Task live preview transcript', () => {
+    const preview = { transcriptViewport: 'livePreview' as const };
+    const session = createSessionFixture({ id: 'preview-session', serverId: 'test-server', metadata: null });
+    const surfaceKey = JSON.stringify(['test-server', session.id]);
+    const saveViewport = () => {
+        sync.onSessionViewportChange(session.id, { isPinned: false, shouldRestoreViewport: true, offsetY: 960 });
+        return sync.getSessionViewport(session.id);
+    };
+
+    it('opens at the tail and follows a new message with the reader’s auto-follow off', async () => {
+        saveViewport();
+        storage.setState({ settings: { ...storage.getState().settings, transcriptScrollAutoFollowWhenPinned: false } });
+        const message = { kind: 'agent-text', id: 'preview-1', localId: null, createdAt: 1, text: 'First line' } as const;
+        const source = createTestSessionTranscriptSource({ sessionId: session.id, messages: [message] });
+        const scroller = createChatListHarnessWebScroller({ clientHeight: 600, scrollHeight: 3000 });
+        await withChatListHarnessWebScrollerDom(scroller, async () => {
+            const screen = await renderWithSessionTranscriptSource(
+                <ChatList session={session} sessionSurfaceKey={surfaceKey} {...preview} />, source,
+            );
+            try {
+                await triggerLegendChatListInitialFill(screen, { contentHeight: 3000, layoutHeight: 600 });
+                const readProps = () => chatListHarnessState.legendListProps as LegendListProps<unknown>;
+                expect(readProps().initialScrollAtEnd).toBe(true);
+                await act(async () => readProps().onLoad?.({ elapsedTimeInMs: 0 }));
+                await act(async () => source.update({
+                    messages: [message, { ...message, id: 'preview-2', createdAt: 2, text: 'Newest line' }],
+                    metadata: null, agentState: null, reducerState: null,
+                }));
+                expect(screen.getTextContent()).toContain('Newest line');
+                expect(readProps().maintainScrollAtEnd).toMatchObject({ isMaintainingScrollAtEnd: expect.any(Function) });
+            } finally {
+                await screen.unmount();
+            }
+        });
+    });
+
+    it('preserves the reader’s viewport during observations and after preview exit', async () => {
+        const saved = saveViewport();
+        const message = { kind: 'agent-text', id: 'worker-update', localId: null, createdAt: 1, text: 'Worker update' } as const;
+        const source = createTestSessionTranscriptSource({ sessionId: session.id });
+        const scroller = createChatListHarnessWebScroller({ clientHeight: 600, scrollHeight: 3000, scrollTop: 2400 });
+        const writeViewport = (state: Parameters<typeof sync.onSessionViewportChange>[1]) => sync.onSessionViewportChange(session.id, state);
+        await withChatListHarnessWebScrollerDom(scroller, async () => {
+            const reader = await renderWithSessionTranscriptSource(<ChatList session={session} sessionSurfaceKey={surfaceKey} />, source);
+            try {
+                expect(chatListHarnessState.legendListProps?.initialScrollAtEnd).not.toBe(true);
+                const screen = await renderWithSessionTranscriptSource(
+                    <ChatList session={session} sessionSurfaceKey={surfaceKey} onViewportChange={writeViewport} {...preview} />, source,
+                );
+                try {
+                    await triggerLegendChatListInitialFill(screen, { contentHeight: 3000, layoutHeight: 600 });
+                    await act(async () => chatListHarnessState.legendListProps?.onLoad?.({ elapsedTimeInMs: 0 }));
+                    await act(async () => source.update({
+                        messages: [message], metadata: null, agentState: null, reducerState: null,
+                    }));
+                    await triggerLegendChatListScroll(2400, viewportGeometry, { turns: 1 });
+                    expect(screen.getTextContent()).toContain('Worker update');
+                    expect.soft(sync.getSessionViewport(session.id)).toEqual(saved);
+                } finally {
+                    await screen.unmount();
+                }
+                expect(sync.getSessionViewport(session.id)).toEqual(saved);
+            } finally {
+                await reader.unmount();
+            }
+
+            const fullSize = await renderWithSessionTranscriptSource(<ChatList session={session} sessionSurfaceKey={surfaceKey} />, source);
+            try {
+                expect(chatListHarnessState.legendListProps?.initialScrollAtEnd).not.toBe(true);
+            } finally {
+                await fullSize.unmount();
+            }
+        });
+    });
+
+    it('omits viewport overlays while the full Session shows catch-up and jump controls', async () => {
+        saveViewport();
+        storage.getState().beginSessionCatchUpNewer(session.id);
+        const source = createTestSessionTranscriptSource({ sessionId: session.id });
+        const scroller = createChatListHarnessWebScroller({ clientHeight: 600, scrollHeight: 3000, scrollTop: 200 });
+        await withChatListHarnessWebScrollerDom(scroller, async () => {
+            const render = (livePreview: boolean) => <ChatList session={session} sessionSurfaceKey={surfaceKey} {...livePreview ? preview : {}} />;
+            const screen = await renderWithSessionTranscriptSource(render(true), source);
+            try {
+                await triggerLegendChatListInitialFill(screen, { contentHeight: 3000, layoutHeight: 600 });
+                await detachFromTail(scroller);
+                const fullSize = await renderWithSessionTranscriptSource(render(false), source);
+                try {
+                    await triggerLegendChatListInitialFill(fullSize, { contentHeight: 3000, layoutHeight: 600 });
+                    await detachFromTail(scroller);
+                    await vi.waitFor(() => {
+                        expect(Boolean(fullSize.findByTestId('transcript-jump-to-bottom'))).toBe(true);
+                        expect(Boolean(fullSize.findByTestId('transcript-catch-up-progress-overlay'))).toBe(true);
+                    });
+                    expect.soft(Boolean(screen.findByTestId('transcript-jump-to-bottom'))).toBe(false);
+                    expect(Boolean(screen.findByTestId('transcript-catch-up-progress-overlay'))).toBe(false);
+                } finally {
+                    await fullSize.unmount();
+                }
+            } finally {
+                await screen.unmount();
+            }
+        });
+    });
+});
+
 describe('ChatList cold reload', () => {
     it.each([
         { detail: 'previous row key', delayMs: 0, rotatedKey: true, pinned: false },

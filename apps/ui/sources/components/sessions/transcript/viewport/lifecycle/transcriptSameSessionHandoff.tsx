@@ -222,13 +222,15 @@ export function useTranscriptSameSessionHandoffRoute(): TranscriptSameSessionHan
 export function useTranscriptSameSessionHandoff(deps: Readonly<{
     captureForHandoff(): TranscriptExitSnapshotSelection | null;
     explicitJump: boolean;
+    enabled?: boolean;
     sessionKey: string;
 }>): Readonly<{
     claimedViewportRef: React.MutableRefObject<TranscriptExitEntrySnapshot | null>;
     refreshForDeletion(selection: TranscriptExitSnapshotSelection | null): void;
     renderViewport: TranscriptExitEntrySnapshot | null;
 }> {
-    const route = useTranscriptSameSessionHandoffRoute();
+    const containingRoute = useTranscriptSameSessionHandoffRoute();
+    const route = deps.enabled === false ? unavailableRoute : containingRoute;
     const mountTokenRef = React.useRef<object | null>(null);
     if (mountTokenRef.current === null) {
         mountTokenRef.current = {};
