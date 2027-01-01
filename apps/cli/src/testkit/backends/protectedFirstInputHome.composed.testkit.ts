@@ -129,6 +129,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             hostReturnedAnswers?: boolean;
             transformSessionInputBeforeCommit?: import('@/api/session/sessionClient').ApiSessionClientOptions['transformSessionInputBeforeCommit'];
             dropSocketRequest?: (event: string) => boolean;
+            beforeSocketRequest?: (event: string, request: unknown) => void | Promise<void>;
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             encrypted?: boolean;
@@ -445,6 +446,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                         else if (publisher.handlers.has(event)) void getSocketHandler(publisher, event)(...args);
                     }, emitWithAck: async (event, request) => {
                     if (options.dropSocketRequest?.(event)) throw new Error('Socket request lost before reaching Home');
+                    if (options.beforeSocketRequest) await options.beforeSocketRequest(event, request);
                     if (!publisher.handlers.has(event)) return resolveApiSessionSocketDefaultAck(event, request);
                     let response: unknown;
                     await getSocketHandler(publisher, event)(request, (value: unknown) => { response = value; });

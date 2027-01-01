@@ -7,6 +7,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createHash, randomUUID } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
+import axios from 'axios';
 import nacl from 'tweetnacl';
 import { z } from 'zod/mini';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1211,8 +1213,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     }
   }, 50_000);
 
-  it('retires a claimed recovery binding when preparation rejoin loses Home', async () => {
+  it.each([
+    { title: 'returns a waiting message to the Agent after a failed rejoin without Stop', stop: false },
+    { title: 'keeps a waiting message blocked when Stop overlaps a failed rejoin', stop: true },
+  ])('$title', async ({ stop }) => {
     const home = await createProtectedFirstInputHomeHarness();
+    const blockRequested = Promise.withResolvers<void>();
+    const deliverBlock = Promise.withResolvers<void>();
+    const failRejoin = Promise.withResolvers<void>();
     try {
       const attachment = ComposerAttachmentInputV1Schema.parse({
         v: 1, instanceId: 'review-quote', attachment: { pluginId: 'happier.review', localId: 'comment' },
@@ -1221,31 +1229,29 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
         executionRunPending: true, hostReturnedAnswers: true,
         transformSessionInputBeforeCommit: async payload => ({ ...payload, preparedComposerAttachments: [attachment] }),
+        beforeSocketRequest: (event, request) => {
+          if (!stop || event !== SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2
+            || !request || typeof request !== 'object' || !('reason' in request)
+            || request.reason !== 'session_input_target_unavailable') return;
+          blockRequested.resolve();
+          return deliverBlock.promise;
+        },
       });
       let manager: ExecutionRunHostBridge | undefined;
+      const homeGet = vi.mocked(axios.get).getMockImplementation()!;
+      const http = vi.spyOn(axios, 'get');
       let notifyPendingTarget!: (runId: string) => Promise<void>;
       try {
         const { sessionId } = session;
         let preparationAttempted = false;
+        let attachmentReady = false;
         ({ manager, notifyPendingTarget } = createHarness(false, false, undefined, sessionId, session.client,
           undefined, undefined, undefined, undefined, undefined, async () => {
             preparationAttempted = true;
-            return { attachments: [{ instanceId: attachment.instanceId, status: 'unavailable', retryable: true }] };
+            return { attachments: [attachmentReady ? { instanceId: attachment.instanceId, status: 'ready', context: 'Quoted review detail' }
+              : { instanceId: attachment.instanceId, status: 'unavailable', retryable: true }] };
           }));
         session.client['executionRunPendingTargetListeners'].clear();
-        const originalList = session.client.listExecutionRunPendingDeliveryStatuses.bind(session.client);
-        let listCalls = 0;
-        let rejoinFailureConsumed = false;
-        const rejoinFailure = Promise.withResolvers<void>();
-        vi.spyOn(session.client, 'listExecutionRunPendingDeliveryStatuses').mockImplementation(async runId => {
-          listCalls += 1;
-          if (preparationAttempted && !rejoinFailureConsumed) {
-            rejoinFailureConsumed = true;
-            rejoinFailure.resolve();
-            throw new Error('Home connection lost during preparation rejoin');
-          }
-          return await originalList(runId);
-        });
         const provider = new Map<string, ReturnType<typeof createNativeSessionBoundary>>();
         nativeOpen.mockImplementation(request => {
           if (request.kind === 'resume') return provider.get(request.providerSessionId)!.open(request);
@@ -1266,31 +1272,63 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           backendTarget: { kind: 'builtInAgent', agentId: 'claude' } }, summary: 'Initial answer', deliverables: [], generatedAtMs: 1 }));
         await manager.waitForTerminal(starter.runId);
         await native!.whenDisposed();
+        const pendingPath = `/v2/sessions/${sessionId}/execution-runs/${starter.runId}/pending`;
+        const rejoinRequested = Promise.withResolvers<void>();
+        let rejoinFailed = false;
+        http.mockImplementation(async (url, ...args) => {
+          if (preparationAttempted && !rejoinFailed && new URL(String(url)).pathname === pendingPath) {
+            rejoinFailed = true;
+            rejoinRequested.resolve();
+            await failRejoin.promise;
+            throw new Error('Pending read failed during preparation rejoin');
+          }
+          return await homeGet(url, ...args);
+        });
         const localId = 'rejoin-lost';
         expect(await session.client.enqueueSessionUserMessageWithDisposition({ localId, text: localId,
           recipient: { kind: 'execution_run', runId: starter.runId }, requestedAction: { v: 2, kind: 'recover_execution_run' },
           meta: { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: { v: 1, composerAttachments: [attachment] } },
         })).toMatchObject({ status: 'accepted' });
         await notifyPendingTarget(starter.runId);
-        await vi.waitFor(() => expect(preparationAttempted).toBe(true), { timeout: 5000 });
-        await vi.waitFor(async () => expect((await session.readPending()).find(row => row.localId === localId)?.deliveryState).toBe(null));
-        const binding = (session.client as unknown as { executionRunPendingBindings: Map<string, { foregroundState?: () => string }> })
-          .executionRunPendingBindings.get(starter.runId);
-        expect(binding?.foregroundState?.()).toBe('active_unsteerable');
-        const recoveries = (manager as unknown as { boundedRecoveryInputs: Map<string, unknown> }).boundedRecoveryInputs;
-        const firstRecovery = recoveries.get(starter.runId);
-        await rejoinFailure.promise;
-        expect(listCalls).toBeGreaterThanOrEqual(3);
+        await rejoinRequested.promise;
+        expect(await session.readPending()).toEqual([expect.objectContaining({ localId, deliveryState: null })]);
+        const bindings = session.client['executionRunPendingBindings'];
+        expect(bindings.get(starter.runId)?.foregroundState?.()).toBe('active_unsteerable');
 
-        await vi.waitFor(() => expect(recoveries.has(starter.runId)).toBe(false), { timeout: 1000 });
-        expect((session.client as unknown as { executionRunPendingBindings: Map<string, unknown> })
-          .executionRunPendingBindings.has(starter.runId)).toBe(false);
+        if (stop) {
+          expect(await manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true }))
+            .toMatchObject({ ok: true });
+          await blockRequested.promise;
+        }
+        failRejoin.resolve();
+        // Drain the rejected HTTP request before replaying the Pending target notice.
+        await setImmediate();
+        expect(bindings.has(starter.runId)).toBe(false);
+        attachmentReady = true;
         session.client['notifyExecutionRunPendingTarget'](starter.runId);
         await manager.reconcilePendingExecutionRunTarget(starter.runId);
-        expect(recoveries.get(starter.runId)).not.toBe(firstRecovery);
-        expect((session.client as unknown as { executionRunPendingBindings: Map<string, unknown> })
-          .executionRunPendingBindings.get(starter.runId)).not.toBe(binding);
+
+        if (stop) {
+          expect(bindings.has(starter.runId), 'Pending target replay while the Stop block is in flight').toBe(false);
+          deliverBlock.resolve();
+          const blocked = [expect.objectContaining({ localId, deliveryState: 'blocked',
+            deliveryBlockedReason: 'session_input_target_unavailable' })];
+          await vi.waitFor(async () => expect(await session.readPending()).toEqual(blocked));
+          await manager.reconcilePendingExecutionRunTarget(starter.runId);
+          expect(await session.readPending()).toEqual(blocked);
+          expect(native!.inputs.map(input => input.inputIds)).toEqual([['start-starter']]);
+        } else {
+          await vi.waitFor(() => expect(native!.inputs.map(input => input.inputIds)).toEqual([['start-starter'], [localId]]));
+          expect(native!.inputs[1]?.input.text).toContain('Quoted review detail');
+          await vi.waitFor(async () => expect(
+            await session.client.readDurableProviderInputAcceptanceV1(localId, starter.runId),
+          ).toBe('accepted'));
+          expect(await session.readPending()).toEqual([]);
+        }
       } finally {
+        failRejoin.resolve();
+        deliverBlock.resolve();
+        http.mockImplementation(homeGet);
         await manager?.dispose();
         await session.close();
       }
