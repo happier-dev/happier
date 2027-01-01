@@ -21,7 +21,8 @@ function namespaceRoot(root, suffix) {
 
 export function getHappierTempRoot(root = tmpdir()) {
   const user = userInfo();
-  const identity = user.uid >= 0 ? String(user.uid) : createHash('sha256').update(user.homedir).digest('hex');
+  // Short on purpose: tools are installed below this folder, and Windows starts no program from a path over 259 characters.
+  const identity = user.uid >= 0 ? String(user.uid) : createHash('sha256').update(user.homedir).digest('hex').slice(0, 12);
   return namespaceRoot(root, identity);
 }
 

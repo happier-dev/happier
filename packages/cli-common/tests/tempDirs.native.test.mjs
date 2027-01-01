@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { tmpdir, userInfo } from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
+import os, { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 
@@ -22,7 +23,7 @@ test('native temporary ownership secures user root, empty payload and marker, an
     const parent = dirname(directory);
     const marker = getHappierTempDirOwnerPath(directory);
     const user = userInfo();
-    const uid = user.uid >= 0 ? String(user.uid) : createHash('sha256').update(user.homedir).digest('hex');
+    const uid = user.uid >= 0 ? String(user.uid) : createHash('sha256').update(user.homedir).digest('hex').slice(0, 12);
     assert.equal(basename(parent), `happier-${uid}`);
     assert.deepEqual(readdirSync(directory), []);
     assert.equal(statSync(root).mode, rootMode);
@@ -50,6 +51,22 @@ test('native temporary ownership secures user root, empty payload and marker, an
     assert.equal(existsSync(directory), false);
     assert.equal(existsSync(marker), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a tool installed for a Windows person with a long name stays short enough to start', (t) => {
+  const original = os.userInfo;
+  t.after(() => { os.userInfo = original; syncBuiltinESMExports(); });
+  const rootNameFor = (homedir) => {
+    os.userInfo = () => ({ ...original(), uid: -1, homedir });
+    syncBuiltinESMExports();
+    return basename(getHappierTempRoot());
+  };
+  const home = 'C:\\Users\\firstname.lastname.COMPANY';
+  // The program OpenCode's own install step starts while the package still lies in its temporary folder.
+  const program = [home, '.happier', 'tools', 'providers', 'opencode', '.tmp', rootNameFor(home), 'opencode-abcdef', 'candidate', 'workspace',
+    'node_modules', '.pnpm', '@opencode+cli@2.7.0', 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe'].join('\\');
+  assert.ok(program.length <= 259, `${program.length} characters`);
+  assert.notEqual(rootNameFor(home), rootNameFor('C:\\Users\\somebody.else'));
 });
 
 test('native start identity distinguishes a current owner from an exited creator', async () => {
