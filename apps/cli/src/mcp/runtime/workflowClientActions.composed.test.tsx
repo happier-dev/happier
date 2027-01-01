@@ -3,7 +3,7 @@ import '../../../../ui/sources/dev/vitestSetup';
 import * as React from 'react';
 import axios from 'axios';
 import Fastify from 'fastify';
-import nacl from 'tweetnacl';
+import { installationKeyPairFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { createPersistentToken } from 'privacy-kit';
 import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { act } from 'react-test-renderer';
@@ -130,7 +130,7 @@ it.each(['legacy', 'legacy-terminal', 'current', 'malformed'] as const)('routes 
   }));
   // A released paired credential has no structured provenance marker. It may
   // propose only through the authenticated Home and installed Session proof.
-  const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(42));
+  const keys = installationKeyPairFixture(new Uint8Array(32).fill(42));
   const target = { kind: 'machine' as const, machineId: machine.id };
   Object.assign(issuerStorage.state, { accountId, machineId: machine.id, sessionId: 'driver-session',
     installationId: 'installation', homeId: 'srv_workflow', bound: true, publisherBound: true,
