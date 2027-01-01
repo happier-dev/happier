@@ -55,7 +55,7 @@ export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedA
         return read.mimeType === STILL_PAGE_MIME ? { kind: 'page', html: read.text } : { kind: 'words', text: read.text, mimeType: read.mimeType };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the read's own values, not its object.
     }, [read.status, read.uri, read.status === 'loaded' ? read.text : undefined]);
-    return { picture, settled: read.status === 'loaded' || read.status === 'error' };
+    return { picture, settled: read.status === 'loaded' || read.status === 'error' || !canHavePicture(held) };
 }
 
 /** A live page has no versions: the page as it is now, which its place already holds. */

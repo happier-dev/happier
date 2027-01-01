@@ -75,6 +75,8 @@ type PictureProps = Readonly<{
     held: DecryptedArtifact | null;
     /** The width and height of a picture beside a row. Absent: it fills a card. */
     small?: Readonly<{ width: number; height: number }>;
+    /** As wide as its place and in its own shape, never higher than a page. That place stands empty until it is read. */
+    shaped?: boolean;
     /** Until there is a picture, or where none can be made. */
     fallback: React.ReactNode;
     testID?: string;
@@ -91,15 +93,15 @@ export function ArtifactPicturePreview({ entry, onWithheld, ...props }: PictureP
 }>) {
     const target = React.useRef<View>(null);
     const words = holdsWordsOf(props.held, entry.bodyVersion);
-    return <View ref={target} collapsable={false} style={pictureFrameStyle}>
+    return <View ref={target} collapsable={false} style={props.shaped ? undefined : pictureFrameStyle}>
         {words ? <Drawn {...props} picture={null} words={props.held} /> : <ReadPicture {...props} entry={entry} onWithheld={onWithheld} target={target} />}
     </View>;
 }
 
 function ReadPicture({ entry, onWithheld, target, ...props }: PictureProps & Readonly<{ entry: ArtifactPictureEntry; onWithheld?: () => void; target: React.RefObject<View | null> }>) {
     const { lifetime } = useProjectAccountLifetime(entry.serverId);
-    const { picture } = useArtifactPicture(entry, props.held, target, lifetime, onWithheld);
-    return <Drawn {...props} picture={picture} />;
+    const { picture, settled } = useArtifactPicture(entry, props.held, target, lifetime, onWithheld);
+    return props.shaped && picture === null && !settled ? <View style={pageShapeStyle} /> : <Drawn {...props} picture={picture} />;
 }
 
 /** The returned edition uses the same preview read and drawing as the Artifact browser. Returned Reviews stand below it by name. */
@@ -185,7 +187,13 @@ export function LivePagePreview({ page, ...props }: Omit<PictureProps, 'held'> &
     return <View ref={target} collapsable={false} style={pictureFrameStyle}><Drawn {...props} picture={picture} /></View>;
 }
 
-function Drawn({ picture, words, small, fallback, testID }: Omit<PictureProps, 'held'> & Readonly<{ picture: ArtifactPicture | null; words?: DecryptedArtifact | null }>) {
+function Drawn({ shaped, ...props }: Omit<PictureProps, 'held'> & Readonly<{ picture: ArtifactPicture | null; words?: DecryptedArtifact | null }>) {
+    const shape = usePictureShape(shaped ? props.picture : null);
+    if (!shaped || (!props.picture && !props.words)) return <DrawnContent {...props} />;
+    return <View style={[pageShapeStyle, { aspectRatio: props.words || props.picture?.kind === 'words' ? WORDS_SHAPE : Math.max(shape, PAGE_SHAPE) }]}><DrawnContent {...props} /></View>;
+}
+
+function DrawnContent({ picture, words, small, fallback, testID }: Omit<PictureProps, 'held' | 'shaped'> & Readonly<{ picture: ArtifactPicture | null; words?: DecryptedArtifact | null }>) {
     const read = React.useMemo(() => picture?.kind === 'words'
         ? { id: '', title: null, header: { title: null, excerpt: picture.text, ...(picture.mimeType === 'text/markdown' || picture.mimeType === 'text/csv' ? { mime: picture.mimeType } : {}) } } : null, [picture]);
     if (picture && picture.kind !== 'words') return <ArtifactPictureFill picture={picture} width={small?.width} />;
@@ -199,6 +207,8 @@ function Drawn({ picture, words, small, fallback, testID }: Omit<PictureProps, '
 
 /** A page, and a picture until its own shape is known. */
 const PAGE_SHAPE = 1.6;
+/** The first lines of a document. */
+const WORDS_SHAPE = 2;
 /** A phone's screen. */
 const TALLEST_SHAPE = 9 / 20;
 const RETURNED_PICTURE_HEIGHT = 416;
@@ -207,6 +217,7 @@ const RETURNED_FRAME_SHAPE = 308 / 337;
 const returnedFrameStyle = { aspectRatio: RETURNED_FRAME_SHAPE, maxHeight: RETURNED_PICTURE_HEIGHT, alignItems: 'center', justifyContent: 'center' } as const;
 const returnedStyle = { gap: 12 } as const;
 const returnedPictureStyle = { width: '100%', overflow: 'hidden', borderRadius: 12, borderWidth: 1 } as const;
-const returnedWordsStyle = { aspectRatio: 2, maxWidth: 480 } as const;
+const returnedWordsStyle = { aspectRatio: WORDS_SHAPE, maxWidth: 480 } as const;
+const pageShapeStyle = { width: '100%', aspectRatio: PAGE_SHAPE, overflow: 'hidden' } as const;
 const pictureFrameStyle = { flex: 1, alignSelf: 'stretch', justifyContent: 'center' } as const;
 const paperStyle = { position: 'absolute', top: 0, left: 0, width: PAPER_WIDTH, transformOrigin: 'top left' } as const;

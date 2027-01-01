@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import { readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
+import { readDiscussionReturnedEditions, readDiscussionReturnedTask, readDiscussionReturnedTaskWords } from '@happier-dev/protocol/discussions/content';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { joinHappierFacts, resolvePieceGroup, WorkflowWaitSummary } from '@happier-dev/plugin-ui/presentation';
@@ -10,10 +10,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { ReturnedEditionsCard } from '@/components/results/ReturnedEditionsCard';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
-import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
-import { Text } from '@/components/ui/text/Text';
 import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { Item } from '@/components/ui/lists/Item';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -72,7 +71,8 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
         const task = readDiscussionReturnedTask(message);
         if (!task || !message.content || !('parts' in message.content)) return [];
         const words = readDiscussionReturnedTaskWords(message.content).parts.map(part => part.t === 'text' ? part.text : '').join('');
-        return [{ id: message.id, title: splitTaskResultLead(words).lead ?? (firstMarkdownProse(words) || task.title), task: task.title, entryId: task.entry.entryId }];
+        return [{ id: message.id, title: splitTaskResultLead(words).lead ?? (firstMarkdownProse(words) || task.title), task: task.title, entryId: task.entry.entryId,
+            editions: readDiscussionReturnedEditions(message.content) }];
     }).reverse(), [props.messages]);
     const mark = (name: IconName) => <Icon name={name} color={theme.colors.text.secondary} />;
     // The mark follows the Session that supplies the Task's status.
@@ -103,11 +103,8 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
     // Records, not settings: compact rows, and in the pane each group's name close to its rows (lab agents-at-work-1227, 11-9).
     return <ListPresentationProvider value="page" sectionRhythm={phone ? 'page' : 'column'}><PageRowDensityProvider value="compact">
         {results.length > 0 ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.results')}>
-            <View style={styles.results}>{results.map(result => <SurfaceCard key={result.id} testID={`discussion-details-result-${result.id}`}
-                style={styles.result} onPress={() => props.onOpenMessage(result.id)}>
-                <Text variant="heading" numberOfLines={4}>{result.title}</Text>
-                <Text variant="meta" numberOfLines={1} style={styles.quiet}>{result.task}</Text>
-            </SurfaceCard>)}</View>
+            <View style={styles.results}>{results.map(result => <ReturnedEditionsCard key={result.id} testID={`discussion-details-result-${result.id}`}
+                serverId={serverId} editions={result.editions} title={result.title} task={result.task} onPress={() => props.onOpenMessage(result.id)} />)}</View>
         </ItemGroup> : null}
         {linked > 0 || work.status === 'unavailable' || methodsFailed || runsFailed ? <ItemGroup titleRole="label" titleStyle={titleStyle} title={t('session.collaboration.discussion.work.linked')}>
             {work.tasks.map((task, index) => {
@@ -156,8 +153,6 @@ export const DiscussionWorkGroups = React.memo(function DiscussionWorkGroups(pro
 });
 
 const styles = StyleSheet.create((theme) => ({
-    results: { gap: theme.space.s8, paddingHorizontal: theme.space.s16 },
-    result: { gap: theme.space.s4 },
+    results: { gap: theme.space.s14, paddingHorizontal: theme.space.s16 },
     phoneTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
-    quiet: { color: theme.colors.text.secondary },
 }));
