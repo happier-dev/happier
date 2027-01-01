@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
-import type { BrokerPermissionWithdrawal } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED, HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
+import type { BrokerPermissionWithdrawal, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -11,9 +11,11 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
+import { describeWebhookMayRemain } from './describeWebhookMayRemain';
 import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
 
 function formatWorkflowPostWriteFailure(postWriteFailure: ActionExecuteFailure): string {
+    if (postWriteFailure.errorCode === HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED) return describeWebhookMayRemain();
     if (isWorkflowWebhookRemovalFailure(postWriteFailure)) {
         return t(postWriteFailure.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED
             ? 'workflows.triggers.section.githubWebhookRemovalUnconfirmed' : 'workflows.triggers.section.mcpWebhookRemovalUnconfirmed');
@@ -58,10 +60,23 @@ export function publishBrokerPermissionWithdrawalNotice(receipt: Readonly<{ brok
 }
 
 /** Account trigger editors already present setup refusals separately. */
-export function publishWorkflowTriggerPostWriteFailure(receipt: Awaited<ReturnType<typeof removeWorkflowTrigger>>): void {
+export function publishWorkflowTriggerPostWriteFailure(
+    receipt: Awaited<ReturnType<typeof removeWorkflowTrigger>>,
+    /** What the person deleted; `triggerId: null` is the whole set. */
+    deleted?: Readonly<{ set: Pick<WorkflowTriggerSetV1, 'triggers'>; triggerId: string | null }>,
+): void {
     publishBrokerPermissionWithdrawalNotice(receipt);
-    if (!isWorkflowWebhookRemovalFailure(receipt.postWriteFailure)) return;
+    const failure = receipt.postWriteFailure;
+    if (!isWorkflowWebhookRemovalFailure(failure)) return;
     const key = 'set' in receipt ? `${receipt.set.automationId}:${receipt.set.revision}`
         : `${receipt.automationId}:${receipt.removedRevision ?? ''}`;
-    publishWorkflowPostWriteFailure(`workflow-trigger-follow-up:${key}`, receipt.postWriteFailure);
+    const noticeKey = `workflow-trigger-follow-up:${key}`;
+    if (deleted && failure.errorCode === HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED) {
+        const pluginIds = deleted.set.triggers.flatMap(trigger => trigger.kind === 'pluginEvent'
+            && (deleted.triggerId === null || trigger.id === deleted.triggerId) ? [trigger.eventRef.pluginId] : []);
+        publishPresentationNotice({ key: noticeKey, severity: 'warning', code: failure.errorCode,
+            message: [t('workflows.triggers.section.triggerDeleted'), describeWebhookMayRemain(pluginIds)].join(' ') });
+        return;
+    }
+    publishWorkflowPostWriteFailure(noticeKey, failure);
 }

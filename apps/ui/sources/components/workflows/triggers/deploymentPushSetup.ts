@@ -25,7 +25,7 @@ export type DeploymentPushSetupConfig = Readonly<{
   environment: DeploymentEnvironmentRefV1;
   targetLinkId: string;
 }> & (
-  Readonly<{ hosted: true; repository: string; repositoryId: string }>
+  Readonly<{ hosted: true; repository: string; repositoryId: string; provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }> }>
   | Readonly<{ hosted?: false; project: WorkflowProjectTargetV1; repository?: string;
       provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }> }>
 );
@@ -40,25 +40,19 @@ export function describeHostedDeploymentPushRefusal(facts: Readonly<{
   source: Pick<ProjectSourceV1, 'repository'> | undefined;
   /** The Git repository the platform's project is connected to; undefined while the linked target is unread. */
   platformGit: Readonly<{ type: string }> | null | undefined;
-  /** Whether this Home runs its own GitHub App; undefined until the Home has answered. */
-  homeGithubApp: boolean | undefined;
 }>): string | null {
   const { source } = facts;
   if (!facts.ownEnvironment) return t('projects.deployments.overviewStatus.pushNeeds.ownEnvironment');
   if (!requiresPrivateBrokerDeploymentCustodyV1(facts.target.pluginId, facts.target.targetKind)) return t('projects.deployments.overviewStatus.pushNeeds.vercel');
-  if (source && source.repository?.provider.kind !== 'github') return t('projects.deployments.overviewStatus.pushNeeds.github');
-  if (source?.repository && facts.platformGit !== undefined && facts.platformGit?.type !== 'github') {
+  const forge = source?.repository?.provider.kind;
+  if (source?.repository && facts.platformGit !== undefined && facts.platformGit?.type !== forge) {
     return t('projects.deployments.overviewStatus.pushNeeds.vercelGit', { repository: source.repository.repository.nameWithOwner });
   }
-  if (facts.homeGithubApp === false) return t('projects.deployments.overviewStatus.pushNeeds.homeGithubApp');
   return null;
 }
 
 /** What the Home answered when the person opened the setup, in words that fit a setup without its own approval step. */
-export function describeHostedDeploymentPushFailure(code: string, repository: string): string {
-  if (code === 'route_unavailable') return t('projects.deployments.overviewStatus.pushNeeds.homeGithubApp');
-  if (code === 'github_app_not_installed') return t('projects.deployments.overviewStatus.pushNeeds.githubAppConnection', {
-    repository, tab: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') });
+export function describeHostedDeploymentPushFailure(code: string): string {
   return resolveGithubHomeAppFailureCopy(code);
 }
 

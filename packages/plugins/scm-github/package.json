@@ -31,6 +31,16 @@
       "types": "./dist/daemon.d.ts",
       "default": "./dist/daemon.js"
     },
+    "./hosted-webhook-action-ids": {
+      "happier-source": "./src/hostedWebhookActionIds.ts",
+      "types": "./dist/hostedWebhookActionIds.d.ts",
+      "import": "./dist/hostedWebhookActionIds.js"
+    },
+    "./hosted-broker": {
+      "happier-source": "./src/hostedBroker.ts",
+      "types": "./dist/hostedBroker.d.ts",
+      "default": "./dist/hostedBroker.js"
+    },
     "./manifest": {
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
@@ -56,6 +66,15 @@
       "happier-source": "./src/observations/githubChecksWatcher.ts",
       "types": "./dist/observations/githubChecksWatcher.d.ts",
       "default": "./dist/observations/githubChecksWatcher.js"
+    }
+  },
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.scm.forge.github",
+      "entry": "./hosted-broker",
+      "actions": {
+        "repository/register-push-webhook": { "effect": "write", "authenticationModeIds": { "github-account": ["fine-grained-pat"] } }
+      }
     }
   },
   "files": [

@@ -47,6 +47,9 @@ const install = `${brokerAccountClosureSchema}
         result jsonb
     );
     ALTER TABLE broker_operation ADD COLUMN IF NOT EXISTS cloud_start jsonb;
+    ALTER TABLE broker_operation ADD COLUMN IF NOT EXISTS registration jsonb;
+    CREATE INDEX IF NOT EXISTS broker_operation_active_registration_entry ON broker_operation (resource_id)
+        WHERE registration IS NOT NULL AND NOT (registration ? 'removal');
     ${brokerRentalSchema}
     CREATE TABLE IF NOT EXISTS broker_gsc_oauth_attempt (
         resource_id text PRIMARY KEY REFERENCES broker_credential_binding(resource_id),
@@ -647,8 +650,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 'reauthRequired' in replacement]);
             return rows[0]?.storage_version ?? null;
         },
-        async readEntries(digests: readonly string[], { standingRental = false, client = pool }:
-            { standingRental?: boolean; client?: Pick<PoolClient, 'query'> } = {}) {
+        async readEntries(digests: readonly string[], { standingRental = false, exactEntry = false, client = pool }:
+            { standingRental?: boolean; exactEntry?: boolean; client?: Pick<PoolClient, 'query'> } = {}) {
             // Standing controls pass the rental's current digest for terms and credentials.
             // Withdrawal follows the provider entry's successor even for rentals staying on an older key.
             const entry = standingRental ? 'pin' : 'live';
@@ -659,7 +662,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 live.target ? 'accountCloseWithdrawal' AS account_close_withdrawal,
                 ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${entry}.target->'installation' AS installation, ${credentialFailure},
                 ARRAY(SELECT key FROM jsonb_each(live.target->'pins') WHERE value <> 'null'::jsonb) AS active_scope_keys
-                ${resolvedBrokerEntry(standingRental)} WHERE pin.entry_digest = ANY($1::text[]) ORDER BY pin.entry_digest COLLATE "C"`, [digests]);
+                ${resolvedBrokerEntry(standingRental, exactEntry)} WHERE pin.entry_digest = ANY($1::text[]) ORDER BY pin.entry_digest COLLATE "C"`, [digests]);
             return rows;
         },
         async readAccountEntryScope(entryDigest: string): Promise<BrokerEntryHeaderV1 | undefined> {
@@ -667,14 +670,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 "SELECT scope FROM broker_credential_binding WHERE entry_digest = $1 AND scope ? 'accountId'", [entryDigest]);
             return rows[0]?.scope;
         },
-        async withdrawEntry(withdrawal: Pick<BrokerWithdrawalV1, 'homeId' | 'accountId' | 'entryDigest' | 'entryVersion' | 'replacementEntryDigest'>) {
-            return inBrokerTransaction(pool, async client => {
-                await lockBrokerAccount(client, withdrawal);
-                const { rows } = await client.query<
-                    { status: 'withdrawn' | 'alreadyWithdrawn'; replacement: null }
-                    | { status: 'replaced'; replacement: BrokerWithdrawalReplacementV1 }
-                >(`WITH current AS (
-                    SELECT live.resource_id,
+        async withdrawEntry(
+            withdrawal: Pick<BrokerWithdrawalV1, 'homeId' | 'accountId' | 'entryDigest' | 'entryVersion' | 'replacementEntryDigest'>,
+            beforeErasure?: (resourceId: string, entryDigest: string) => Promise<void>,
+        ) {
+            const args = [withdrawal.entryDigest, withdrawal.entryVersion, withdrawal.replacementEntryDigest ?? null];
+            const current = `WITH current AS (
+                    SELECT live.resource_id, live.entry_digest,
                         live.withdrawn AND NOT ($3::text IS NULL AND (live.target ? 'accountCloseWithdrawal')) AS withdrawn,
                         pin.replaced_by_digest,
                         CASE WHEN $3::text IS NULL AND NOT (${followsReplacementPin}) AND pin.replaced_by_digest IS NOT NULL
@@ -693,7 +695,22 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     FROM broker_credential_binding AS pin JOIN broker_credential_binding AS live ON live.entry_digest =
                         CASE WHEN $3::text IS NULL THEN COALESCE(pin.replaced_by_digest, pin.entry_digest) ELSE pin.entry_digest END
                     WHERE pin.entry_digest = $1 AND pin.revision = $2
-                ), removed AS (
+                )`;
+            if (beforeErasure) {
+                const { rows: [entry] } = await pool.query<{ resource_id: string; entry_digest: string }>(
+                    `${current} SELECT resource_id, entry_digest FROM current
+                    WHERE can_end AND NOT withdrawn AND replacement IS NULL AND EXISTS (
+                        SELECT 1 FROM broker_operation AS operation WHERE operation.resource_id = current.resource_id
+                            AND registration IS NOT NULL AND NOT (registration ? 'removal')
+                    )`, args);
+                if (entry) await beforeErasure(entry.resource_id, entry.entry_digest);
+            }
+            return inBrokerTransaction(pool, async client => {
+                await lockBrokerAccount(client, withdrawal);
+                const { rows } = await client.query<
+                    { status: 'withdrawn' | 'alreadyWithdrawn'; replacement: null; resource_id: string }
+                    | { status: 'replaced'; replacement: BrokerWithdrawalReplacementV1; resource_id: string }
+                >(`${current}, removed AS (
                     UPDATE broker_credential_binding SET envelope = ${retainRentalEnvelope}, withdrawn = true,
                         target = broker_credential_binding.target - 'accountCloseWithdrawal',
                         replaced_by_digest = COALESCE($3::text, broker_credential_binding.replaced_by_digest)
@@ -701,12 +718,18 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                       AND NOT current.withdrawn AND current.can_end RETURNING broker_credential_binding.resource_id
                 ), cancelled AS (
                     DELETE FROM broker_gsc_oauth_attempt USING removed WHERE broker_gsc_oauth_attempt.resource_id = removed.resource_id
-                ) SELECT 'withdrawn' AS status, NULL::json AS replacement FROM removed
-                    UNION ALL SELECT 'alreadyWithdrawn', NULL::json FROM current WHERE withdrawn AND replacement IS NULL
+                ) SELECT 'withdrawn' AS status, NULL::json AS replacement, resource_id FROM removed
+                    UNION ALL SELECT 'alreadyWithdrawn', NULL::json, resource_id FROM current WHERE withdrawn AND replacement IS NULL
                         AND ($3::text IS NULL OR replaced_by_digest = $3)
-                    UNION ALL SELECT 'replaced', replacement FROM current WHERE replacement IS NOT NULL`,
-                [withdrawal.entryDigest, withdrawal.entryVersion, withdrawal.replacementEntryDigest ?? null]);
-                return rows[0];
+                    UNION ALL SELECT 'replaced', replacement, resource_id FROM current WHERE replacement IS NOT NULL`, args);
+                const outcome = rows[0];
+                if (!outcome || outcome.status === 'replaced') return outcome;
+                const { rows: failed } = await client.query<{ plugin_id: string }>(
+                    `SELECT DISTINCT registration->>'pluginId' AS plugin_id FROM broker_operation
+                    WHERE resource_id = $1 AND registration IS NOT NULL
+                        AND registration->>'removal' IS DISTINCT FROM 'removed'
+                    ORDER BY plugin_id`, [outcome.resource_id]);
+                return { ...outcome, removalUnconfirmed: failed.map(record => record.plugin_id) };
             });
         },
         consumeJobEntries,

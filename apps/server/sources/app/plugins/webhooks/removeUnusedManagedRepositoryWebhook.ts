@@ -11,6 +11,8 @@ import { inTx } from '@/storage/inTx';
 import { ensureAutomationEventCatalogStateTx } from '@/app/automations/automationEnabledTransition';
 
 import { isManagedGithubEndpointKey, livePluginWebhookConsumerWhereV1, revokePluginWebhookEndpointV1 } from './endpointStore';
+import { retireHostedRepositoryWebhook } from './hostedRepositoryWebhook';
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } from './routingKind';
 import { hasManagedSep3415PrivateVerifier, hasStoredSep3415SubscriptionWithoutFiniteExpiry, isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from './sep3415SubscriptionMetadata';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
@@ -37,11 +39,14 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
             select: {
                 id: true, revision: true, pluginId: true, webhookContributionId: true, ensureIdempotencyKey: true, sourceInstanceId: true,
                 providerRepositoryHookId: true, targetMachineId: true, targetMachineInstallationId: true,
-                targetMaterializationId: true, account: { select: { encryptionMode: true } }, routingPolicy: true,
+                targetMaterializationId: true, account: { select: { encryptionMode: true } }, routingPolicy: true, setupKind: true,
                 routeId: true, route: { select: { privateBrokerCredential: true } },
             },
         });
         if (!endpoint) return { kind: 'retained' };
+        if (endpoint.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND) {
+            return await retireHostedRepositoryWebhook(accountId, endpoint.id, new AbortController().signal);
+        }
         const managedSep3415 = isSep3415WebhookContributionV1(endpoint.pluginId, endpoint.webhookContributionId);
         if (!managedSep3415 && !isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)) return { kind: 'retained' };
         if (suspend && (!managedSep3415 || endpoint.providerRepositoryHookId === null

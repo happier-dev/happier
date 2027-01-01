@@ -398,7 +398,7 @@ describe("SEP-3415 Broker Workflow permissions", () => {
             registerHomeBrokerRoutes(app);
             if (managedMachine) registerAccountEncryptionRoutes(app);
             registerAutomationV3Routes(app);
-            registerPluginWebhookIngressRoute(app, { env: {
+            registerPluginWebhookIngressRoute(app, { env: { ...process.env,
                 HAPPIER_FEATURE_PLUGINS__ENABLED: '1', HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: '1',
             } });
             registerPluginWebhookEndpointRoutes(app, undefined, {

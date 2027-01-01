@@ -46,8 +46,12 @@ import type { ServerFetch } from '@/sync/http/client';
 import { isInstalledBrokerOAuthPin, loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
 import {
     plainBrokerSignerOnAnotherDevice, prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal,
-    publishInstalledPlainBrokerSigner, verifyInstalledBrokerWithdrawalReceipt,
+    publishInstalledPlainBrokerSigner, readInstalledBrokerWithdrawalReceipt,
 } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { describeWebhookMayRemain } from '@/components/workflows/presentation/describeWebhookMayRemain';
+import { t } from '@/text';
 import { offerTeamComputeStartPermissions } from '@/sync/ops/teams/teamComputeBrokerPermissions';
 import { TeamComputeErrorV1Schema } from '@happier-dev/protocol/home/governance';
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
@@ -644,8 +648,15 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             if (!withdrawal) return false;
             const submit = async (request: SignedBrokerWithdrawalV1) => {
                 const answer = await post(HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, request);
-                if (!await verifyInstalledBrokerWithdrawalReceipt(signer, request, answer)) {
-                    return connectedAccountBrokerFailure('broker_operation_unavailable');
+                const receipt = await readInstalledBrokerWithdrawalReceipt(signer, request, answer);
+                if (!receipt) return connectedAccountBrokerFailure('broker_operation_unavailable');
+                if (receipt.removalUnconfirmed?.length && account.accountLifetime.isCurrent()) {
+                    publishPresentationNotice({
+                        key: `provider-registration-withdrawal:${receipt.entryDigest}`,
+                        severity: 'warning',
+                        code: HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED,
+                        message: [t('workflows.triggers.section.savedKeyErased'), describeWebhookMayRemain(receipt.removalUnconfirmed)].join(' '),
+                    });
                 }
                 return true;
             };

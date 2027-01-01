@@ -7,6 +7,8 @@ export const hostedBrokerPluginImports = {
     "happier.agent.codex": { ...hostedBrokerPluginDeclarations["happier.agent.codex"], load: () => import("@happier-dev/plugins-codex/hosted-broker") },
     "happier.channel.discord": { ...hostedBrokerPluginDeclarations["happier.channel.discord"], load: () => import("@happier-dev/plugins-channel-discord/hosted-broker") },
     "happier.channel.slack": { ...hostedBrokerPluginDeclarations["happier.channel.slack"], load: () => import("@happier-dev/plugins-channel-slack/hosted-broker") },
+    "happier.scm.forge.github": { ...hostedBrokerPluginDeclarations["happier.scm.forge.github"], load: () => import("@happier-dev/plugins-scm-github/hosted-broker") },
+    "happier.scm.forge.gitlab": { ...hostedBrokerPluginDeclarations["happier.scm.forge.gitlab"], load: () => import("@happier-dev/plugins-scm-gitlab/hosted-broker") },
     "happier.seo": { ...hostedBrokerPluginDeclarations["happier.seo"], load: () => import("@happier-dev/plugins-seo/hosted-broker") },
     "happier.social": { ...hostedBrokerPluginDeclarations["happier.social"], load: () => import("@happier-dev/plugins-social/hosted-broker") },
 } as const;

@@ -21,7 +21,7 @@ import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMa
 import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
 import { hasHomeHeartbeatCheckInTx } from "./homeHeartbeatEndpoint";
 import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata";
-import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND, isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
@@ -741,13 +741,14 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
     }
     const { sourceInstanceId } = endpoint;
+    const hostedRepository = endpoint.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND;
     const homeKept = endpoint.targetMachineId === null && endpoint.setupKind === "capabilityUrlV1" && endpoint.handlerActionId === null;
     const targetMaterialization = endpoint.targetMachineId === null || endpoint.targetMaterializationId === null ? null : {
         machineId: endpoint.targetMachineId,
         materializationId: endpoint.targetMaterializationId,
         pluginId: endpoint.pluginId,
     };
-    if (!homeKept && (!targetMaterialization || endpoint.targetMachineInstallationId === null || endpoint.targetPluginVersion === null)) {
+    if (!homeKept && !hostedRepository && (!targetMaterialization || endpoint.targetMachineInstallationId === null || endpoint.targetPluginVersion === null)) {
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
     }
     const resolved = targetMaterialization && await params.resolveTarget({
@@ -757,10 +758,10 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
     // The frozen target is what a claim authenticates against, so a resolved
     // materialization that no longer carries the frozen installation/version is
     // not this endpoint's target.
-    const targetStatus = (homeKept
+    const targetStatus = (hostedRepository || (homeKept
         ? await inReadSnapshot(tx => hasHomeHeartbeatCheckInTx(tx, params.accountId, sourceInstanceId))
         : resolved?.machineInstallationId === endpoint.targetMachineInstallationId
-            && resolved?.pluginVersion === endpoint.targetPluginVersion)
+            && resolved?.pluginVersion === endpoint.targetPluginVersion))
         ? "current" as const
         : "unavailable" as const;
     const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);

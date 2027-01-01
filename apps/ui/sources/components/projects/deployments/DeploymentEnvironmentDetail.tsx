@@ -12,8 +12,6 @@ import { deploymentTargetLinkRequiresTeardownV1, isCurrentManagedDataLinkV1, isD
 import { useDeploymentReferenceFacts } from './useDeploymentReferenceFacts';
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { describeHostedDeploymentPushRefusal } from '@/components/workflows/triggers/deploymentPushSetup';
-import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
-import { HOME_CHANNEL_APP_PLUGIN_IDS_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { useResourceAutomationsSectionDeferred } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -638,13 +636,14 @@ export const DeploymentEnvironmentDetail = React.memo(
     const hostedPushTarget = hosted && detail.environment.capabilities.manage && detail.content?.definition.kind === 'repository'
       && runtime?.source.kind === 'plugin' && (detail.hostedBrokerEntry || !ownEnvironment)
       ? { pluginId: runtime.source.contribution.pluginId, targetKind: runtime.targetKind } : null;
-    const homeFeatures = useServerFeaturesSnapshotForServerId(props.serverId, { enabled: hostedPushTarget !== null && ownEnvironment });
     const hostedPushRefusal = hostedPushTarget ? describeHostedDeploymentPushRefusal({
       ownEnvironment, target: hostedPushTarget, source: projectSource.source?.source,
       platformGit: runtimeContent ? runtimeContent.preparedNative?.gitSource ?? null : undefined,
-      homeGithubApp: homeFeatures.status === 'ready'
-        ? homeFeatures.features.capabilities.plugins?.homeChannelApps?.includes(HOME_CHANNEL_APP_PLUGIN_IDS_V1.github) === true : undefined,
     }) : null;
+    const nativePushGit = runtimeContent?.preparedNative?.gitSource;
+    const hostedPushRepositoryId = sourceRepository?.provider.kind === 'github' && nativePushGit?.type === 'github'
+      ? nativePushGit.repoId : sourceRepository?.provider.kind === 'gitlab' && nativePushGit?.type === 'gitlab'
+        ? nativePushGit.projectId : null;
     // Once opened, the answer stays with the page as the draft does: a Deploy from another tab saves that draft first.
     const variablesOpened = React.useRef(false);
     if (tab === 'variables') variablesOpened.current = true;
@@ -2367,13 +2366,15 @@ export const DeploymentEnvironmentDetail = React.memo(
                     ...(sourceRepository?.provider.kind === 'gitlab'
                       ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
                   } : hostedPushTarget && !hostedPushRefusal && runtime
-                    && sourceRepository?.provider.kind === 'github' && runtimeContent?.preparedNative?.gitSource?.type === 'github' ? {
+                    && sourceRepository && hostedPushRepositoryId ? {
                     hosted: true,
                     environment: { serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
                       environmentId: detail.environment.id },
                     targetLinkId: runtime.id,
                     repository: sourceRepository.repository.nameWithOwner,
-                    repositoryId: runtimeContent.preparedNative.gitSource.repoId,
+                    repositoryId: hostedPushRepositoryId,
+                    ...(sourceRepository.provider.kind === 'gitlab'
+                      ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
                   } : undefined}
                   pushRefusal={hostedPushRefusal} />
                 </View>

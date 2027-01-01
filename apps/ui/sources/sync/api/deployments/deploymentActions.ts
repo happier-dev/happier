@@ -784,8 +784,10 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (approved && held.entry.entryDigest !== approved.credentialDigest) return failure('broker_credential_replaced');
         const repoAccess = claim.repositoryAccess;
         const gitSource = claim.preparedNative?.gitSource;
-        if (repoAccess?.status !== 'ready' || repoAccess.repository.kind !== 'github'
-            || gitSource?.type !== 'github' || gitSource.repoId !== repositoryId) return failure('source_unavailable');
+        const linkedRepositoryId = gitSource?.type === 'github' ? gitSource.repoId
+            : gitSource?.type === 'gitlab' ? gitSource.projectId : undefined;
+        if (repoAccess?.status !== 'ready' || repoAccess.repository.kind !== gitSource?.type
+            || linkedRepositoryId !== repositoryId) return failure('source_unavailable');
         const source = await createProjectSourceActionDeps(account).projectSourcesRead({
             serverId, sourceId: current.environment.projectSourceId,
         }, context);

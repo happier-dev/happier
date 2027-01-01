@@ -12,7 +12,7 @@ import { t } from '@/text';
 
 export function DeploymentPushTriggerFields(props: Readonly<{
   branch: string; onBranchChange: (value: string) => void;
-  approval: 'automatic' | 'ask'; inherited?: boolean;
+  approval: 'automatic' | 'ask'; inherited?: boolean; askOnly?: boolean;
   onApprovalChange: (value: 'automatic' | 'ask') => void;
   /** Where these deploys go. The row names it once read, since nothing asks again before one runs. */
   environment: Readonly<{ serverId: string; environmentId: string }> | null;
@@ -33,7 +33,8 @@ export function DeploymentPushTriggerFields(props: Readonly<{
     <Item title={t('projects.open.branch')} showChevron={false} rightElement={<FieldTextInput
       testID="deployment-push-branch" value={props.branch} onChangeText={props.onBranchChange}
       accessibilityLabel={t('projects.open.branch')} autoCapitalize="none" />} />
-    <SegmentedChoiceItem title={t('settingsApiTokens.grant.deployApproval.title')}
+    {props.askOnly ? <Item mode="info" title={t('settingsApiTokens.grant.deployApproval.ask')}
+      subtitle={t('settingsApiTokens.grant.deployApproval.askDescription')} /> : <SegmentedChoiceItem title={t('settingsApiTokens.grant.deployApproval.title')}
       testIDPrefix="deployment-push-approval" value={props.approval}
       valueSource={props.inherited ? 'inherited' : 'set'} onChange={props.onApprovalChange}
       options={[
@@ -42,7 +43,7 @@ export function DeploymentPushTriggerFields(props: Readonly<{
             : t('settingsApiTokens.grant.deployApproval.automaticNamedDescription', { name }) },
         { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask'),
           description: t('settingsApiTokens.grant.deployApproval.askDescription') },
-      ]} />
+      ]} />}
     {deliverySubtitle ? <Item mode="info" testID="deployment-push-trigger-setup.delivery"
       title={t('projects.deployments.pushDelivery.title')}
       subtitle={deliverySubtitle} /> : null}

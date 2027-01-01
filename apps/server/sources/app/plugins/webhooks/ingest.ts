@@ -3,7 +3,8 @@ import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
+import { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
+import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerRepositoryPushFactsV1Schema, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
     BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema,
     type BrokerHostedPushAdmissionV1, type BrokerHostedPushApprovalV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
@@ -46,6 +47,7 @@ import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 import { checkAdmittedResendDeliveryForWake } from "./resendEmailWake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
+const hostedOperations = readHostedBrokerContributions([]);
 const CONTENT_TYPE_PATTERN_V1 = /^[!#$%&'*+.^_`|~0-9a-z-]+\/[!#$%&'*+.^_`|~0-9a-z-]+$/u;
 
 
@@ -53,7 +55,7 @@ type AdmissionResultV1 = Awaited<ReturnType<typeof admitPluginWebhookDeliveryV1>
 
 export type PluginWebhookIngestDependenciesV1 = Readonly<{
     findRoute: (opaqueRouteId: string) => Promise<ActivePluginWebhookRouteV1 | null>;
-    readCredentials: (params: Readonly<{ routeId: string; now?: Date }>) => Promise<ReadonlyArray<Readonly<{
+    readCredentials: (params: Readonly<{ routeId: string; now?: Date; hostedHomeToken?: true }>) => Promise<ReadonlyArray<Readonly<{
         credentialVersionId: string;
         secret: string;
     }>>>;
@@ -260,7 +262,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
         || env.HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID?.trim() !== params.opaqueRouteId)) {
         return { kind: "rejected", statusCode: 503, code: "unavailable" };
     }
-    if (route.privateCredential !== undefined || privateSlack) {
+    if ((route.privateCredential !== undefined && !route.homeToken) || privateSlack) {
         const binding = route.privateCredential;
         const pin = binding && ('endpoint' in binding ? binding.endpoint : binding);
         if (!privateSlack && (!pin || signed.evidence.kind !== 'signed'
@@ -278,10 +280,11 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
             const pilot = !binding || ordinary ? undefined : PrivateWebhookVerificationV1Schema.safeParse({
                 ...binding, rawBodyBase64, signature: signatureHeader,
             }).data;
-            const event = !privateSlack && ordinary && route.eventPermissions
-                ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+            const eventResponse = !privateSlack && ordinary && route.eventPermissions?.length
+                ? await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
                     ...binding, rawBodyBase64, headers: signatureHeaders(), eventPermissions: route.eventPermissions,
-                }, BrokerWebhookEventResultV1Schema, signal) : undefined;
+                }, BrokerWebhookEventResultV1Schema, signal, env) : undefined;
+            const event = eventResponse?.body;
             const verified = privateSlack
                 ? (await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
                     operator: 'slack', opaqueRouteId: params.opaqueRouteId, rawBodyBase64, headers: signatureHeaders(),
@@ -302,6 +305,9 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 if (body && 'challenge' in body) return { kind: "challenge", challenge: body.challenge };
                 return { route, providerDeliveryId: verified.occurrenceId, ...(binding && !privateSlack ? { privateCredential: binding } : {}),
                     ...(ordinary ? { brokerWorkflowTriggers: event?.ok ? event.workflowTriggers : [] } : {}),
+                    ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
+                    ...(event?.ok && event.hostedPushApprovals ? { brokerHostedPushApprovals: event.hostedPushApprovals } : {}),
+                    ...(eventResponse?.status === 503 ? { brokerRetryRequired: true } : {}),
                     ...(body?.installation ? { installation: body.installation } : {}),
                     ...(body?.sender ? { sender: body.sender } : {}),
                 };
@@ -313,7 +319,8 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
     if (signed.deliveryIdHeader && (!headerDeliveryId || !PROVIDER_DELIVERY_ID_PATTERN_V1.test(headerDeliveryId))) {
         return { kind: "rejected", statusCode: 401, code: "unauthorized" };
     }
-    const credentials = await dependencies.readCredentials({ routeId: route.routeId, now });
+    const credentials = await dependencies.readCredentials({ routeId: route.routeId, now,
+        ...(route.homeToken ? { hostedHomeToken: true } : {}) });
     const afterCredentials = unavailableIfAborted();
     if (afterCredentials) return afterCredentials;
     const verifiers = credentials.map((credential) => ({
@@ -329,7 +336,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 if (finalized) throw new Error("Webhook signature verifier has already been finalized");
                 for (const candidate of verifiers) candidate.verifier.update(chunk);
             },
-            verify(rawBody) {
+            async verify(rawBody) {
                 if (finalized) return null;
                 finalized = true;
                 for (const candidate of verifiers) {
@@ -346,6 +353,10 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                             route,
                             providerDeliveryId,
                             credentialVersionId: candidate.credentialVersionId,
+                            ...(route.homeToken && route.privateCredential && 'endpoint' in route.privateCredential
+                                ? { privateCredential: route.privateCredential, ...await submitHomeTokenPush(
+                                    route, route.privateCredential, providerDeliveryId, rawBody, now.getTime(), params.signal, env,
+                                ) } : {}),
                             ...(body?.installation ? { installation: body.installation } : {}),
                             ...(body?.sender ? { sender: body.sender } : {}),
                             ...(body?.telegramStatusNoticeChatId ? { telegramStatusNoticeChatId: body.telegramStatusNoticeChatId } : {}),
@@ -355,6 +366,25 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 return null;
             },
         },
+    };
+}
+
+async function submitHomeTokenPush(
+    route: ActivePluginWebhookRouteV1, binding: Extract<StoredPrivateWebhookReferenceV1, { endpoint: unknown }>,
+    occurrenceId: string, rawBody: Uint8Array, verifiedAt: number, signal: AbortSignal | undefined, env: NodeJS.ProcessEnv,
+): Promise<Pick<VerifiedPluginWebhookSignatureV1, 'brokerHostedPushApprovals' | 'brokerRetryRequired'>> {
+    if (!route.homeToken || !route.eventPermissions?.length) return {};
+    const { contribution, repositoryOrigin } = route.homeToken;
+    const projector = await hostedOperations.readRepositoryWebhookProjector(contribution, route.verifierKind);
+    const projected = projector?.({ rawBody, occurrenceId, verifiedAt, repositoryOrigin });
+    const push = BrokerRepositoryPushFactsV1Schema.safeParse(projected?.facts).data;
+    if (projected?.kind !== 'push' || !push) return {};
+    const answer = await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+        ...binding, homeVerifiedOccurrence: occurrenceId, push, eventPermissions: route.eventPermissions,
+    }, BrokerWebhookEventResultV1Schema, signal ?? AbortSignal.timeout(PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1), env);
+    return {
+        ...(answer.body.ok && answer.body.hostedPushApprovals ? { brokerHostedPushApprovals: answer.body.hostedPushApprovals } : {}),
+        ...(answer.status === 503 ? { brokerRetryRequired: true } : {}),
     };
 }
 
@@ -564,7 +594,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         if (afterAdmission) return afterAdmission;
         if (admitted.kind === "admitted" || admitted.kind === "duplicate") {
             const hostedPush = params.verification.brokerHostedPush;
-            const broker = params.verification.sharedGithubVerifier;
+            const broker = params.verification.sharedGithubVerifier ?? params.verification.privateCredential;
             let retry = params.verification.brokerRetryRequired === true;
             if (hostedPush && broker) {
                 if (hostedPush.some(push => push.accountId !== endpoint.accountId)) {

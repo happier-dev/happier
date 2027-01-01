@@ -190,7 +190,8 @@ export const AutomationPluginEventObservationTransportInputSchema = lazyZodSchem
   z.strictObject({
     kind: z.literal('durablePush'),
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
-    endpointMaterializationRef: PluginMachineMaterializationRefV1Schema,
+    // Absent when a hosted Workflow reuses an Account endpoint that is owned by the Home.
+    endpointMaterializationRef: z.optional(PluginMachineMaterializationRefV1Schema),
     webhookRoutingSourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
     // Existing owned endpoints reuse their stored setup and installation consent.
     setup: z.optional(PluginWebhookEventEndpointSetupV1Schema),

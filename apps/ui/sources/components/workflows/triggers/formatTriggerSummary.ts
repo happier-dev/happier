@@ -382,7 +382,7 @@ function readDeclaredEventTitle(
     const watcher = transport && 'watcherMaterializationRef' in transport ? transport.watcherMaterializationRef : undefined;
     const machineId = context?.machineId ?? (observation
         ? observation.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observation.watcher?.machineId
-        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : watcher?.machineId);
+        : transport?.kind === 'durablePush' ? transport.endpointMaterializationRef?.machineId : watcher?.machineId);
     const cached = context?.projection === undefined ? readCachedDaemonMergedProjectionCacheEntry({
         machineId, serverId: context?.serverId, sections: ['automationEligibleEvents'],
     }) : null;

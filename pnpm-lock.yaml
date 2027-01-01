@@ -1278,6 +1278,9 @@ importers:
       '@happier-dev/plugins-scm-github':
         specifier: 0.0.0
         version: link:../../packages/plugins/scm-github
+      '@happier-dev/plugins-scm-gitlab':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/scm-gitlab
       '@happier-dev/plugins-seo':
         specifier: 0.0.0
         version: link:../../packages/plugins/seo

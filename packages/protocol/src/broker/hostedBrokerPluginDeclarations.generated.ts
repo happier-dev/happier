@@ -6,6 +6,8 @@ export const hostedBrokerPluginDeclarations = {
     "happier.agent.codex": {"actions":{},"oauth":{},"refresh":{"openai-codex":["oauth","device","native-import"]}},
     "happier.channel.discord": {"actions":{"discord/post-message":{"effect":"write","authenticationModeIds":{"discord/home-gateway":["homeApp"]}}},"oauth":{"discord/home-gateway":["homeApp"]},"refresh":{"discord/home-gateway":["homeApp"]},"operatorApp":"discord/home-gateway"},
     "happier.channel.slack": {"actions":{},"oauth":{"slack-bot":["homeApp"]},"operatorApp":"slack-bot"},
+    "happier.scm.forge.github": {"actions":{"repository/register-push-webhook":{"effect":"write","authenticationModeIds":{"github-account":["fine-grained-pat"]}}},"oauth":{}},
+    "happier.scm.forge.gitlab": {"actions":{"repository/read-push-webhook-signing":{"effect":"read","authenticationModeIds":{"gitlab-account":["personal-access-token","self-hosted-personal-access-token"]}},"repository/register-push-webhook":{"effect":"write","authenticationModeIds":{"gitlab-account":["personal-access-token","self-hosted-personal-access-token"]}}},"oauth":{}},
     "happier.seo": {"actions":{"gsc/sync":{"effect":"read","authenticationModeIds":{"gsc":["oauth"]}}},"oauth":{"gsc":["oauth"]},"refresh":{"gsc":["oauth"]},"operatorApp":"gsc"},
     "happier.social": {"actions":{"post-publish":{"effect":"write","authenticationModeIds":{"x":["oauth"],"linkedin":["oauth"],"bluesky":["app-password"],"instagram":["oauth"],"facebook-pages":["oauth"],"threads":["oauth"],"devto":["token"]}}},"oauth":{"x":["oauth"],"linkedin":["oauth"],"instagram":["oauth"],"facebook-pages":["oauth"],"threads":["oauth"]},"refresh":{"x":["oauth"],"linkedin":["oauth"],"instagram":["oauth"],"facebook-pages":["oauth"],"threads":["oauth"]}},
 } as const;

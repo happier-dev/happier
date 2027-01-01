@@ -74,7 +74,7 @@ const retainedHostedPushEffect = z.strictObject({
 });
 
 const pushEventFacts = z.object({
-    repository: z.object({ repositoryId: z.string(), nameWithOwner: z.string() }),
+    repository: z.object({ repositoryId: z.string(), nameWithOwner: z.string(), baseUrl: z.optional(z.string()), kind: z.optional(z.string()) }),
     ref: z.string(), after: ScmCommitOidSchema,
 });
 
@@ -82,12 +82,11 @@ export function supportsPrivatePushDeployment(permission: BrokerEventPermissionV
     const { subject, ownerAccountId, actions: [{ actionId }] } = permission;
     if ((actionId !== brokerDeploymentEffectAction.deploy && actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1)
         || (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && !subject.trigger)
-        || subject.events.length !== 1 || subject.events[0] !== 'push'
-        || (subject.trigger !== undefined && subject.githubInstallationId === undefined)) return false;
+        || subject.events.length !== 1 || subject.events[0] !== 'push') return false;
     const branch = subject.filter.ref;
     const filterSize = Object.keys(subject.filter).length;
     if (!(filterSize === 1 && typeof branch === 'string' && branch.startsWith('refs/heads/'))
-        && !(filterSize === 0 && subject.githubInstallationId !== undefined)) return false;
+        && !(filterSize === 0 && (subject.trigger || subject.githubInstallationId !== undefined))) return false;
     const input = pushDeploymentTarget.safeParse(target);
     const claim = input.data?.claim;
     return claim?.sourceMethod === 'gitIntegration' && claim.repositoryAccess?.status === 'ready'
@@ -155,18 +154,20 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const principal = claim.credentialPrincipal;
         const repositoryAccess = claim.repositoryAccess;
         if (!branch || !branch.success || /^0+$/u.test(commitSha) || repository.repositoryId !== repositoryId
-            || repositoryAccess?.status !== 'ready' || repositoryAccess.repository.kind !== 'github'
+            || repositoryAccess?.status !== 'ready'
             || !sameScmHostingRepositoryIdentity(repositoryAccess.repository, normalizeScmHostingRepositoryIdentity({
-                ...repositoryAccess.repository, repository: repository.nameWithOwner,
+                kind: repository.kind ?? 'github', deployment: repository.baseUrl ?? repositoryAccess.repository.deployment,
+                repository: repository.nameWithOwner,
             }))
             || principal.kind !== 'account' || principal.target.kind !== 'hosted') return;
         const { operationId, digest, digests, permissionResourceId } = authority;
         const credential = principal.target.hostedCredential;
+        const deploymentDigests = digests.filter(entryDigest => entryDigest !== subject.verifierEntryDigest);
         if (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1) {
             // The keyed Account entry authenticates the permission. An Ask never consumes or opens it.
-            const [credentialDigest] = digests;
+            const [credentialDigest] = deploymentDigests;
             const { targetArtifactId } = target.data;
-            if (digests.length !== 1 || !credentialDigest || !subject.trigger || !targetArtifactId) return;
+            if (deploymentDigests.length !== 1 || !credentialDigest || !subject.trigger || !targetArtifactId) return;
             const approvalId = derivePrivateBrokerOccurrenceIdV1('happier:deployment:push-approval:v1',
                 reference.homeId, reference.accountId, JSON.stringify([subject.trigger.triggerId, evidence.occurrenceId]), 0);
             return { operationId: approvalId, repositoryId, accountId: reference.accountId, endpointId: reference.endpoint.endpointId,
@@ -183,11 +184,11 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             }),
         });
         if (!effect.success || !await platformTargetSupportsRole(effect.data.target, 'deploy')) return;
-        // The Home-owned shared App records a receipt before forwarding its admitted work.
-        if (subject.githubInstallationId !== undefined) {
-            const [entryDigest] = digests;
+        // The Home records a receipt before running the admitted hosted trigger.
+        if (subject.trigger || subject.githubInstallationId !== undefined) {
+            const [entryDigest] = deploymentDigests;
             const { targetLinkId, environmentId, claim } = target.data;
-            if (digests.length !== 1 || !entryDigest) return;
+            if (deploymentDigests.length !== 1 || !entryDigest) return;
             const admission = { operationId, accountId: reference.accountId, environmentId, targetLinkId, claim,
                 source: { id: source.id }, branch: branch.data, commitSha, credential };
             const initialResult = { kind: 'hostedDeploymentPush', admission, effect: effect.data, entryDigest, permissionResourceId } as const;

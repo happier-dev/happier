@@ -113,10 +113,10 @@ export function createBrokerEntryRenewal(
     }
 
     return async function materialize<Material>(row: BrokerEntryRow, lifecycle: HostedBrokerCredentialLifecycle<Material>,
-        operationId: string, signal: AbortSignal, { exactEntry = false } = {}): Promise<Grant<Material>> {
+        operationId: string, signal: AbortSignal, { exactEntry = false, allowRefresh = true } = {}): Promise<Grant<Material>> {
         if (row.reauth_required) return brokerFailure('reauth_required');
         const { entry_digest: digest, scope } = row;
-        let pending = renewing.get(digest);
+        let pending = allowRefresh ? renewing.get(digest) : undefined;
         if (!pending) {
             const credential = await openBrokerStoredEntrySecret(keys, scope, row.envelope, brokerEntrySecret);
             if (!credential) return brokerUnavailable();
@@ -126,6 +126,7 @@ export function createBrokerEntryRenewal(
             } catch (error) {
                 if (!isPluginError(error) || error.code === 'outcome_unknown') return brokerUnavailable();
                 if (error.code !== 'reconnect_required') return brokerFailure(error.code);
+                if (!allowRefresh) return brokerFailure(error.code);
                 if (signal.aborted) return brokerUnavailable();
             }
             pending = renewing.get(digest);

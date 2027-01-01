@@ -36,6 +36,7 @@ type DeploymentOverviewTranslations = Readonly<{
   pendingRepositoryTitle: string;
   pendingDeploymentTitle: string;
   pendingStoredRevision: (params: { revision: number; digest: string }) => string;
+  pushSetupFailed: string;
   ciTitle: string;
   ciAuthority: string;
   ciCopyStep: string;
@@ -45,10 +46,7 @@ type DeploymentOverviewTranslations = Readonly<{
   pushNeeds: Readonly<{
     ownEnvironment: string;
     vercel: string;
-    github: string;
     vercelGit: (params: { repository: string }) => string;
-    homeGithubApp: string;
-    githubAppConnection: (params: { repository: string; tab: string }) => string;
   }>;
   ciDescription: (params: { name: string }) => string;
   ciTokensTitle: string;
@@ -265,6 +263,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Revision ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Needs a repository",
     definitionRepositoryRequiredBody: "Deploying on push, previews of pull requests and building from source need this app’s files in a repository.",
+    pushSetupFailed: "Couldn’t set up Deploy on push",
     ciTitle: "Deploy from CI",
     ciAuthority: "This token works only in this environment and reads the operations it starts.",
     ciCopyStep: "Copy GitHub Actions step",
@@ -273,10 +272,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Available only for Environments you own yourself, not for a Team’s.",
       vercel: "Available only for Environments on Vercel.",
-      github: "Available only when the repository is on GitHub.",
       vercelGit: ({ repository }) => `Connect this project to ${repository} in Vercel, then check the linked target again in Environment settings.`,
-      homeGithubApp: "Needs this Home’s own GitHub App, which an owner of this Home can set up.",
-      githubAppConnection: ({ repository, tab }) => `This Home’s GitHub App isn’t connected to ${repository}. To connect it, add a GitHub trigger to a Workflow and choose “${tab}”.`,
     },
     ciDescription: ({ name }) => `Let your CI deploy an exact commit to ${name} after its own checks pass.`,
     ciTokensTitle: "CI tokens",
@@ -446,6 +442,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Révision ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Un dépôt est nécessaire",
     definitionRepositoryRequiredBody: "Pour déployer à chaque push, prévisualiser des pull requests ou construire depuis le code, les fichiers de cette app doivent être dans un dépôt.",
+    pushSetupFailed: "Impossible de configurer le déploiement à chaque push",
     ciTitle: "Déployer depuis la CI",
     ciAuthority: "Ce jeton ne fonctionne que dans cet environnement et lit les opérations qu’il démarre.",
     ciCopyStep: "Copier l’étape GitHub Actions",
@@ -454,10 +451,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Disponible uniquement pour les environnements qui vous appartiennent, pas pour ceux d’une équipe.",
       vercel: "Disponible uniquement pour les environnements sur Vercel.",
-      github: "Disponible uniquement si le dépôt est sur GitHub.",
       vercelGit: ({ repository }) => `Connectez ce projet à ${repository} dans Vercel, puis vérifiez de nouveau la cible associée dans les réglages de l’environnement.`,
-      homeGithubApp: "Nécessite la GitHub App de ce Home, qu’un propriétaire de ce Home peut configurer.",
-      githubAppConnection: ({ repository, tab }) => `La GitHub App de ce Home n’est pas connectée à ${repository}. Pour la connecter, ajoutez un déclencheur GitHub à un workflow et choisissez « ${tab} ».`,
     },
     ciDescription: ({ name }) => `Laissez votre CI déployer un commit précis sur ${name} une fois ses propres vérifications passées.`,
     ciTokensTitle: "Jetons CI",
@@ -627,6 +621,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Revision ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Repository erforderlich",
     definitionRepositoryRequiredBody: "Für das Bereitstellen bei jedem Push, Vorschauen von Pull Requests und Builds aus Quellcode müssen die Dateien dieser App in einem Repository liegen.",
+    pushSetupFailed: "Deployen bei Push konnte nicht eingerichtet werden",
     ciTitle: "Über CI bereitstellen",
     ciAuthority: "Dieses Token funktioniert nur in dieser Umgebung und liest die gestarteten Vorgänge.",
     ciCopyStep: "GitHub-Actions-Schritt kopieren",
@@ -635,10 +630,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Nur für Umgebungen verfügbar, die dir selbst gehören, nicht für die eines Teams.",
       vercel: "Nur für Umgebungen auf Vercel verfügbar.",
-      github: "Nur verfügbar, wenn das Repository auf GitHub liegt.",
       vercelGit: ({ repository }) => `Verbinde dieses Projekt in Vercel mit ${repository} und prüfe das verknüpfte Ziel dann erneut in den Umgebungseinstellungen.`,
-      homeGithubApp: "Braucht die eigene GitHub App dieses Home, die ein Eigentümer dieses Home einrichten kann.",
-      githubAppConnection: ({ repository, tab }) => `Die GitHub App dieses Home ist nicht mit ${repository} verbunden. Füge dazu einem Workflow einen GitHub-Auslöser hinzu und wähle „${tab}“.`,
     },
     ciDescription: ({ name }) => `Lass deine CI einen bestimmten Commit nach ihren eigenen Prüfungen auf ${name} bereitstellen.`,
     ciTokensTitle: "CI-Tokens",
@@ -808,6 +800,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Revisión ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Necesita un repositorio",
     definitionRepositoryRequiredBody: "Para desplegar con cada push, ver vistas previas de pull requests o compilar desde el código, los archivos de esta app deben estar en un repositorio.",
+    pushSetupFailed: "No se pudo configurar el despliegue al hacer push",
     ciTitle: "Desplegar desde CI",
     ciAuthority: "Este token solo funciona en este entorno y lee las operaciones que inicia.",
     ciCopyStep: "Copiar el paso de GitHub Actions",
@@ -816,10 +809,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Disponible solo para los entornos que son tuyos, no para los de un equipo.",
       vercel: "Disponible solo para entornos en Vercel.",
-      github: "Disponible solo si el repositorio está en GitHub.",
       vercelGit: ({ repository }) => `Conecta este proyecto con ${repository} en Vercel y vuelve a comprobar el destino vinculado en los ajustes del entorno.`,
-      homeGithubApp: "Necesita la GitHub App propia de este Home, que un propietario de este Home puede configurar.",
-      githubAppConnection: ({ repository, tab }) => `La GitHub App de este Home no está conectada con ${repository}. Para conectarla, añade un disparador de GitHub a un workflow y elige «${tab}».`,
     },
     ciDescription: ({ name }) => `Deja que tu CI despliegue un commit exacto en ${name} cuando pasen sus propias comprobaciones.`,
     ciTokensTitle: "Tokens de CI",
@@ -989,6 +979,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Revisione ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Serve un repository",
     definitionRepositoryRequiredBody: "Per distribuire a ogni push, avere anteprime delle pull request o compilare dal codice, i file di questa app devono stare in un repository.",
+    pushSetupFailed: "Impossibile configurare la distribuzione al push",
     ciTitle: "Distribuisci da CI",
     ciAuthority: "Questo token funziona solo in questo ambiente e legge le operazioni che avvia.",
     ciCopyStep: "Copia il passaggio GitHub Actions",
@@ -997,10 +988,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Disponibile solo per gli ambienti che appartengono a te, non per quelli di un team.",
       vercel: "Disponibile solo per gli ambienti su Vercel.",
-      github: "Disponibile solo se il repository è su GitHub.",
       vercelGit: ({ repository }) => `Collega questo progetto a ${repository} in Vercel, poi controlla di nuovo la destinazione collegata nelle impostazioni dell’ambiente.`,
-      homeGithubApp: "Richiede la GitHub App di questo Home, che un proprietario di questo Home può configurare.",
-      githubAppConnection: ({ repository, tab }) => `La GitHub App di questo Home non è collegata a ${repository}. Per collegarla, aggiungi un trigger GitHub a un workflow e scegli “${tab}”.`,
     },
     ciDescription: ({ name }) => `Lascia che la tua CI distribuisca un commit preciso su ${name} dopo aver superato i propri controlli.`,
     ciTokensTitle: "Token CI",
@@ -1170,6 +1158,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Revisão ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Precisa de um repositório",
     definitionRepositoryRequiredBody: "Para implantar a cada push, pré-visualizar pull requests ou compilar a partir do código, os arquivos deste app precisam estar em um repositório.",
+    pushSetupFailed: "Não foi possível configurar a implantação a cada push",
     ciTitle: "Implantar pela CI",
     ciAuthority: "Este token funciona apenas neste ambiente e lê as operações que inicia.",
     ciCopyStep: "Copiar etapa do GitHub Actions",
@@ -1178,10 +1167,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Disponível apenas para ambientes que são seus, não para os de uma equipe.",
       vercel: "Disponível apenas para ambientes na Vercel.",
-      github: "Disponível apenas quando o repositório está no GitHub.",
       vercelGit: ({ repository }) => `Conecte este projeto a ${repository} na Vercel e verifique novamente o destino vinculado nas configurações do ambiente.`,
-      homeGithubApp: "Precisa do GitHub App próprio deste Home, que um proprietário deste Home pode configurar.",
-      githubAppConnection: ({ repository, tab }) => `O GitHub App deste Home não está conectado a ${repository}. Para conectá-lo, adicione um gatilho do GitHub a um workflow e escolha “${tab}”.`,
     },
     ciDescription: ({ name }) => `Deixe sua CI implantar um commit exato em ${name} depois que as próprias verificações passarem.`,
     ciTokensTitle: "Tokens de CI",
@@ -1351,6 +1337,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Revisió ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Cal un repositori",
     definitionRepositoryRequiredBody: "Per desplegar amb cada push, previsualitzar pull requests o compilar des del codi, els fitxers d’aquesta app han de ser en un repositori.",
+    pushSetupFailed: "No s’ha pogut configurar el desplegament en fer push",
     ciTitle: "Desplega des de CI",
     ciAuthority: "Aquest token només funciona en aquest entorn i llegeix les operacions que inicia.",
     ciCopyStep: "Copia el pas de GitHub Actions",
@@ -1359,10 +1346,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Disponible només per als entorns que són teus, no per als d’un equip.",
       vercel: "Disponible només per a entorns a Vercel.",
-      github: "Disponible només si el repositori és a GitHub.",
       vercelGit: ({ repository }) => `Connecta aquest projecte amb ${repository} a Vercel i torna a comprovar la destinació vinculada a la configuració de l’entorn.`,
-      homeGithubApp: "Necessita la GitHub App pròpia d’aquest Home, que un propietari d’aquest Home pot configurar.",
-      githubAppConnection: ({ repository, tab }) => `La GitHub App d’aquest Home no està connectada amb ${repository}. Per connectar-la, afegeix un activador de GitHub a un workflow i tria «${tab}».`,
     },
     ciDescription: ({ name }) => `Deixa que la teva CI desplegui un commit exacte a ${name} quan passin les seves comprovacions.`,
     ciTokensTitle: "Tokens de CI",
@@ -1532,6 +1516,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Wersja ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Wymaga repozytorium",
     definitionRepositoryRequiredBody: "Wdrażanie po każdym pushu, podglądy pull requestów i kompilacja ze źródeł wymagają, by pliki tej aplikacji były w repozytorium.",
+    pushSetupFailed: "Nie udało się skonfigurować wdrażania po pushu",
     ciTitle: "Wdróż przez CI",
     ciAuthority: "Ten token działa tylko w tym środowisku i odczytuje uruchomione przez siebie operacje.",
     ciCopyStep: "Kopiuj krok GitHub Actions",
@@ -1540,10 +1525,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Dostępne tylko dla środowisk, które należą do ciebie, a nie do zespołu.",
       vercel: "Dostępne tylko dla środowisk w Vercel.",
-      github: "Dostępne tylko wtedy, gdy repozytorium jest na GitHubie.",
       vercelGit: ({ repository }) => `Połącz ten projekt z ${repository} w Vercel, a potem sprawdź połączony cel ponownie w ustawieniach środowiska.`,
-      homeGithubApp: "Wymaga własnej aplikacji GitHub tego Home, którą może skonfigurować właściciel tego Home.",
-      githubAppConnection: ({ repository, tab }) => `Aplikacja GitHub tego Home nie jest połączona z ${repository}. Aby ją połączyć, dodaj wyzwalacz GitHub do workflow i wybierz „${tab}”.`,
     },
     ciDescription: ({ name }) => `Pozwól CI wdrożyć konkretny commit do ${name} po przejściu jej własnych testów.`,
     ciTokensTitle: "Tokeny CI",
@@ -1713,6 +1695,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `Ревизия ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "Нужен репозиторий",
     definitionRepositoryRequiredBody: "Чтобы развёртывать при каждом push, просматривать pull request и собирать из исходников, файлы этого приложения должны быть в репозитории.",
+    pushSetupFailed: "Не удалось настроить развёртывание при push",
     ciTitle: "Развернуть из CI",
     ciAuthority: "Этот токен работает только в этом окружении и читает запущенные им операции.",
     ciCopyStep: "Скопировать шаг GitHub Actions",
@@ -1721,10 +1704,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "Доступно только для окружений, которые принадлежат вам, а не команде.",
       vercel: "Доступно только для окружений в Vercel.",
-      github: "Доступно, только если репозиторий находится на GitHub.",
       vercelGit: ({ repository }) => `Подключите этот проект к ${repository} в Vercel, затем снова проверьте привязанную цель в настройках окружения.`,
-      homeGithubApp: "Нужно собственное приложение GitHub этого Home; его может настроить владелец этого Home.",
-      githubAppConnection: ({ repository, tab }) => `Приложение GitHub этого Home не подключено к ${repository}. Чтобы подключить его, добавьте триггер GitHub в рабочий процесс и выберите «${tab}».`,
     },
     ciDescription: ({ name }) => `Пусть ваш CI развёртывает точный коммит в ${name} после своих проверок.`,
     ciTokensTitle: "Токены CI",
@@ -1894,6 +1874,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `リビジョン ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "リポジトリが必要です",
     definitionRepositoryRequiredBody: "プッシュ時のデプロイ、プルリクエストのプレビュー、ソースからのビルドには、このアプリのファイルがリポジトリにある必要があります。",
+    pushSetupFailed: "プッシュ時のデプロイを設定できませんでした",
     ciTitle: "CI からデプロイ",
     ciAuthority: "このトークンはこの環境でのみ機能し、開始した操作を読み取ります。",
     ciCopyStep: "GitHub Actions のステップをコピー",
@@ -1902,10 +1883,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "自分が所有する環境でのみ利用できます。チームの環境では利用できません。",
       vercel: "Vercel 上の環境でのみ利用できます。",
-      github: "リポジトリが GitHub にある場合のみ利用できます。",
       vercelGit: ({ repository }) => `Vercel でこのプロジェクトを ${repository} に接続してから、環境設定でリンク済みのデプロイ先をもう一度確認してください。`,
-      homeGithubApp: "この Home 専用の GitHub App が必要です。この Home のオーナーが設定できます。",
-      githubAppConnection: ({ repository, tab }) => `この Home の GitHub App は ${repository} に接続されていません。接続するには、ワークフローに GitHub トリガーを追加して「${tab}」を選んでください。`,
     },
     ciDescription: ({ name }) => `CI 自身のチェックが通ったら、特定のコミットを ${name} にデプロイできます。`,
     ciTokensTitle: "CI トークン",
@@ -2075,6 +2053,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `修订 ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "需要代码仓库",
     definitionRepositoryRequiredBody: "推送时部署、预览拉取请求和从源码构建，都需要此应用的文件位于仓库中。",
+    pushSetupFailed: "无法设置推送时部署",
     ciTitle: "从 CI 部署",
     ciAuthority: "此令牌仅在此环境中有效，并读取它启动的操作。",
     ciCopyStep: "复制 GitHub Actions 步骤",
@@ -2083,10 +2062,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "仅适用于你自己拥有的环境，不适用于团队的环境。",
       vercel: "仅适用于 Vercel 上的环境。",
-      github: "仅当仓库在 GitHub 上时可用。",
       vercelGit: ({ repository }) => `请在 Vercel 中将此项目连接到 ${repository}，然后在环境设置中重新检查关联的目标。`,
-      homeGithubApp: "需要此 Home 自己的 GitHub App，此 Home 的所有者可以设置。",
-      githubAppConnection: ({ repository, tab }) => `此 Home 的 GitHub App 未连接到 ${repository}。如需连接，请为工作流添加 GitHub 触发器并选择“${tab}”。`,
     },
     ciDescription: ({ name }) => `让你的 CI 在自身检查通过后，将指定提交部署到 ${name}。`,
     ciTokensTitle: "CI 令牌",
@@ -2256,6 +2232,7 @@ export const deploymentOverviewTranslations = {
     pendingStoredRevision: ({ revision, digest }) => `修訂 ${revision} · ${digest}`,
     definitionRepositoryRequiredTitle: "需要程式碼儲存庫",
     definitionRepositoryRequiredBody: "推送時部署、預覽拉取請求和從原始碼建置，都需要此應用程式的檔案位於儲存庫中。",
+    pushSetupFailed: "無法設定推送時部署",
     ciTitle: "從 CI 部署",
     ciAuthority: "此權杖僅在此環境中有效，並讀取它啟動的操作。",
     ciCopyStep: "複製 GitHub Actions 步驟",
@@ -2264,10 +2241,7 @@ export const deploymentOverviewTranslations = {
     pushNeeds: {
       ownEnvironment: "僅適用於你自己擁有的環境，不適用於團隊的環境。",
       vercel: "僅適用於 Vercel 上的環境。",
-      github: "僅當儲存庫在 GitHub 上時可用。",
       vercelGit: ({ repository }) => `請在 Vercel 中將此專案連接到 ${repository}，然後在環境設定中重新檢查關聯的目標。`,
-      homeGithubApp: "需要此 Home 自己的 GitHub App，此 Home 的擁有者可以設定。",
-      githubAppConnection: ({ repository, tab }) => `此 Home 的 GitHub App 未連接到 ${repository}。如要連接，請為工作流程新增 GitHub 觸發器並選擇「${tab}」。`,
     },
     ciDescription: ({ name }) => `讓你的 CI 在自身檢查通過後，將指定提交部署到 ${name}。`,
     ciTokensTitle: "CI 權杖",

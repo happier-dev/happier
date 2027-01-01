@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod/mini';
 
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { BrokerHomeComputeTermsV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -479,6 +479,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
     supportsAction: (actionId: BrokerPressV1['actionId'], kind: BrokerScheduledPermissionSubjectV1['schedule']['kind']) => boolean | Promise<boolean>;
     supportsScopedAction: (actionId: BrokerPressV1['actionId']) => Promise<boolean>;
     supportsEvent?: (permission: BrokerEventPermissionV1, projected: unknown) => boolean;
+    readRepositoryWebhookProjector?: import('./privateWebhookBroker').ReadRepositoryWebhookProjector;
     analyticsHomeId?: string;
 }> & BrokerEntryKeyring) {
     const matchesHome = (input: Pick<BrokerPressV1, 'homeId' | 'brokerId'>, request: FastifyRequest) =>
@@ -655,8 +656,11 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const sep3415 = ref && 'service' in ref && ref.service.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
                 && ref.service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
             const supported = opened && sep3415 && supportsWorkflowEvent(permission, opened.target);
-            const deployment = opened && !sep3415 && credential?.verifier.projectEvent && settings.supportsEvent?.(permission, opened.target);
-            if (!credential || !opened || (!supported && !deployment)) {
+            const deployment = opened && !sep3415 && credential && settings.supportsEvent?.(permission, opened.target)
+                && (credential.verifier.projectEvent || (ref && 'service' in ref
+                    && await settings.readRepositoryWebhookProjector?.(ref.service, credential.verifier.kind)));
+            if (!credential || !opened || (!supported && !deployment)
+                || ('homeToken' in credential && credential.homeToken && permission.actions[0]?.actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1)) {
                 return reply.code(403).send(brokerUnavailable());
             }
             receiptSeed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
@@ -928,7 +932,7 @@ export async function admitPrivateBrokerScheduledJob(
 
 export async function admitPrivateBrokerWebhookEvent(
     store: Store, reference: BrokerWebhookVerifierReferenceV1, ref: BrokerPermissionRefV1,
-    evidence: Readonly<{ occurrenceId: string; signedAt?: number }>,
+    evidence: Readonly<{ occurrenceId: string; signedAt?: number; homeApprovalOnly?: true }>,
     event: Readonly<{ kind: string; facts: Readonly<Record<string, unknown>> }>,
     now: number, settings: BrokerEntryKeyring & Pick<BrokerPressTimeSettings, 'restoredAt'>,
 ) {
@@ -939,6 +943,7 @@ export async function admitPrivateBrokerWebhookEvent(
     const pinned = readVerifierReference(permission);
     if (pinned.endpoint.routeId !== reference.endpoint.routeId || pinned.endpoint.endpointId !== reference.endpoint.endpointId) return;
     const { issuedAt, startsAt, endsAt, subject, actions: [{ actionId }] } = permission;
+    if (evidence.homeApprovalOnly && actionId !== APPROVAL_REQUEST_CREATE_ACTION_ID_V1) return;
     if (subject.githubInstallationId !== undefined) {
         if (pinned.verifierEntryDigest !== reference.verifierEntryDigest
             || event.facts.githubInstallationId !== subject.githubInstallationId) return;

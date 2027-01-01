@@ -532,6 +532,7 @@ COPY --from=server-runtime --chown=node:node /repo/packages/plugins/machine-verc
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-coderabbit /repo/packages/plugins/review-coderabbit
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/review-deepsec /repo/packages/plugins/review-deepsec
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/scm-github /repo/packages/plugins/scm-github
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/scm-gitlab /repo/packages/plugins/scm-gitlab
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/seo /repo/packages/plugins/seo
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/social /repo/packages/plugins/social
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/telemetry /repo/packages/plugins/telemetry

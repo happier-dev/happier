@@ -4,7 +4,7 @@ import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from
 import { encodeBase64 } from '../../crypto/base64.js';
 import { SESSION_WORK_STATE_GET_ACTION_ID_V1 } from '../actionIds.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
-import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../automations/automationEventSetupResultV1.js';
+import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED, HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../automations/automationEventSetupResultV1.js';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../mcp/protocol2026V1.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import type {
@@ -627,7 +627,8 @@ const PR_BINDING_FAILURE_PHASE = 'workflow.trigger.pr_binding';
 function withPostWriteFailure<T extends object>(receipt: T & { postWriteFailure?: ActionExecuteFailure }, cause: unknown, phase: string) {
   const previous = receipt.postWriteFailure;
   const { automationNotices, ...failure } = (previous?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED
-    || previous?.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED ? previous : undefined)
+    || previous?.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED
+    || previous?.errorCode === HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED ? previous : undefined)
     ?? parseActionExecuteFailure(cause)
     ?? (phase === PR_BINDING_FAILURE_PHASE
       ? projectPrBindingThrownError(cause)
@@ -640,6 +641,7 @@ function withPostWriteFailure<T extends object>(receipt: T & { postWriteFailure?
 
 function readManagedWebhookRemovalWarning(code: string | undefined) {
   if (code === undefined) return undefined;
+  if (code === HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED) return { ok: false, errorCode: code, error: code } satisfies ActionExecuteFailure;
   // Every other code is why GitHub, or the way to it, refused.
   if (code !== MCP_WEBHOOK_REMOVAL_UNCONFIRMED) return {
     ok: false,

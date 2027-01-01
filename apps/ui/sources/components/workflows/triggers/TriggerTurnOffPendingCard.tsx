@@ -40,7 +40,7 @@ export function TriggerTurnOffPendingCard(props: Readonly<{
         try {
             // The Action asks the one question.
             publishWorkflowTriggerPostWriteFailure(await removeWorkflowTrigger(accountTriggerRemoval(set, null),
-                accountLifetime === undefined ? {} : { accountLifetime }));
+                accountLifetime === undefined ? {} : { accountLifetime }), { set, triggerId: null });
         } catch (error) {
             setProblem(error instanceof WorkflowActionError && error.rawCode === 'approval_canceled' ? null : formatWorkflowProblemMessage(error));
         }

@@ -9,7 +9,7 @@ import type { BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1 } f
 import type { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1 } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BrokerEntrySuccessV1Schema,
-    type BrokerScopedEntryWithdrawalV1, type BROKER_JOBS_PATH_V1,
+    type BrokerScopedEntryWithdrawalV1, type BROKER_JOBS_PATH_V1, type BROKER_PROVIDER_REGISTRATIONS_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BrokerSignInCompletedV1Schema, BrokerSignInStartedV1Schema, type BrokerSignInReadV1, type BrokerSignInStartV1,
@@ -155,6 +155,7 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1
     | typeof import('@happier-dev/protocol/broker/brokerRentalManualCompletionV1').BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1
     | typeof BROKER_ENTRIES_PATH_V1 | typeof BROKER_JOBS_PATH_V1 | typeof BROKER_WITHDRAW_ENTRY_PATH_V1
+    | typeof BROKER_PROVIDER_REGISTRATIONS_PATH_V1
     | typeof BROKER_OPERATOR_APPS_PATH | typeof BROKER_STREAM_PATH
     | typeof BROKER_SESSIONS_PATH;
 

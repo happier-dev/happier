@@ -239,7 +239,7 @@ export function useAccountWorkflowEditor(props: Readonly<{
             // The Action owns the confirmation; declining it leaves the row and says nothing.
             const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, row.triggerId), actionOptions);
             reconcileWrite();
-            publishWorkflowTriggerPostWriteFailure(receipt);
+            publishWorkflowTriggerPostWriteFailure(receipt, { set, triggerId: row.triggerId });
         } catch (error) {
             if (error instanceof WorkflowActionError && error.rawCode === 'approval_canceled') return;
             void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));

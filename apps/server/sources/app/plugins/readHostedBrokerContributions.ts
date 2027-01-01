@@ -79,8 +79,14 @@ const bundled: Readonly<Record<string, Declaration>> = {
         load: () => import('@/app/oauth/providers/oidc/oidcHostedBroker'),
     },
     [GITHUB_MANAGED_APP_BROKER_PLUGIN_ID]: {
-        actions: GITHUB_MANAGED_APP_BROKER_OPERATIONS,
-        oauth: GITHUB_MANAGED_APP_BROKER_OAUTH,
+        actions: {
+            ...hostedBrokerPluginImports[GITHUB_MANAGED_APP_BROKER_PLUGIN_ID].actions,
+            ...GITHUB_MANAGED_APP_BROKER_OPERATIONS,
+        },
+        oauth: {
+            ...hostedBrokerPluginImports[GITHUB_MANAGED_APP_BROKER_PLUGIN_ID].oauth,
+            ...GITHUB_MANAGED_APP_BROKER_OAUTH,
+        },
         load: () => import('@/app/integrations/github/githubScopedApp'),
     },
 };
@@ -193,6 +199,16 @@ export function readHostedBrokerContributions(configured: readonly HostedBrokerC
             if ('configuredMode' in owner) return owner.configuredMode;
             return readBundled(owner.pluginId, owner.entry, plugin =>
                 plugin.readOAuth?.(owner.localId, owner.authenticationModeId));
+        },
+        async readRepositoryWebhookProjector({ pluginId, localId }: PluginContributionIdentityV1, kind: string) {
+            const read = ({ operations }: BundledHostedBrokerContribution) => operations.find(({ repositoryWebhook }) =>
+                repositoryWebhook?.contributionLocalId === localId
+                && (repositoryWebhook.verifierKind === kind || repositoryWebhook.homeTokenVerifierKind === kind)
+            )?.repositoryWebhook?.projectEvent;
+            const configured = plugins.get(pluginId);
+            if (configured) return read(configured);
+            const entry = readDeclaration(pluginId);
+            if (entry) return readBundled(pluginId, entry, read);
         },
         async readCredentialLifecycle({ ref, authenticationModeId }: CredentialMode) {
             if (!('service' in ref)) return;

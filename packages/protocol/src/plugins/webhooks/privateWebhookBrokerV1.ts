@@ -23,6 +23,8 @@ export const PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 = '/v1/private/webhooks/verify
 export const BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1 = 'webhook';
 export const BrokerWebhookVerifierSettingsV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerifierEndpointV1Schema, {
     kind: PluginWebhookSignedVerifierKindV1Schema,
+    repositoryOrigin: z.optional(z.string().check(z.url())),
+    homeToken: z.optional(z.literal(true)),
     // A retry can target the Broker successor while Home still names this original pin.
     homeEntryDigest: z.optional(brokerDigestSchemaV1),
 }));
@@ -42,6 +44,17 @@ export const BrokerWebhookVerificationV1Schema = lazyZodSchema(() => z.extend(Br
 }));
 export const BrokerWebhookEventSubmissionV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerificationV1Schema, {
     eventPermissions: z.array(BrokerPermissionRefV1Schema).check(z.minLength(1)),
+}));
+export const BrokerRepositoryPushFactsV1Schema = lazyZodSchema(() => z.strictObject({
+    repository: z.strictObject({ repositoryId: DeploymentIdentifierV1Schema, nameWithOwner: z.string(),
+        baseUrl: z.string().check(z.url()), kind: z.string() }),
+    ref: z.string(), after: ScmCommitOidSchema,
+}));
+/** A Home may request approvals for a token-only endpoint explicitly pinned by the Account. */
+export const BrokerHomeVerifiedPushV1Schema = lazyZodSchema(() => z.extend(BrokerWebhookVerifierReferenceV1Schema, {
+    homeVerifiedOccurrence: z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)),
+    push: BrokerRepositoryPushFactsV1Schema,
+    eventPermissions: BrokerWebhookEventSubmissionV1Schema.shape.eventPermissions,
 }));
 export const OperatorSlackWebhookVerificationV1Schema = lazyZodSchema(() => z.strictObject({
     operator: z.literal('slack'),
@@ -142,6 +155,7 @@ export const StoredPrivateWebhookBindingV1Schema = lazyZodSchema(() => z.strictO
     reference: z.union([PrivateWebhookBrokerReferenceV1Schema, BrokerWebhookVerifierReferenceV1Schema]), active: z.boolean(),
     signedVerifierEntry: z.optional(SignedBrokerEntryV1Schema),
     eventPermissions: z.optional(z.array(StoredWebhookEventPermissionV1Schema)),
+    repositoryRegistration: z.optional(z.strictObject({ operationId: z.uuid(), confirmed: z.boolean() })),
 }));
 export type StoredPrivateWebhookReferenceV1 = z.output<typeof StoredPrivateWebhookBindingV1Schema>['reference'];
 export const PrivateWebhookCredentialResultV1Schema = z.strictObject({ ok: z.literal(true) });

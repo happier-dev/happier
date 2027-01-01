@@ -132,9 +132,6 @@ describe('Deploy on push consent', () => {
     });
 
     it.each([
-        ['route_unavailable', () => t('projects.deployments.overviewStatus.pushNeeds.homeGithubApp')],
-        ['github_app_not_installed', () => t('projects.deployments.overviewStatus.pushNeeds.githubAppConnection',
-            { repository: 'acme/widgets', tab: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') })],
         ['github_administrator_evidence_unavailable', () => t('settingsPlugins.eventAutomationComposer.githubHomeApp.failure.other')],
     ] as const)('closes the setup and says what the Home answered (%s)', async (code, sentence) => {
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -155,7 +152,7 @@ describe('Deploy on push consent', () => {
         }));
 
         await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalledWith(
-            t('settingsPlugins.eventAutomationComposer.githubHomeApp.notConnected'), sentence()));
+            t('projects.deployments.overviewStatus.pushSetupFailed'), sentence()));
         expect(close).toHaveBeenCalledOnce();
     });
 

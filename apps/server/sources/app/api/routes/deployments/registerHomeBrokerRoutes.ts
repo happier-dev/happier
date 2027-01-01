@@ -43,6 +43,11 @@ import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLA
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { z } from 'zod/mini';
 import { PluginWebhookEndpointIdV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import {
+    HOME_HOSTED_REPOSITORY_WEBHOOK_STAGE_PATH_V1, HOME_HOSTED_REPOSITORY_WEBHOOK_REGISTER_PATH_V1, HOME_HOSTED_REPOSITORY_WEBHOOK_RETIRE_PATH_V1,
+    HostedRepositoryWebhookStageV1Schema, HostedRepositoryWebhookStageResultV1Schema, HostedRepositoryWebhookRegisterV1Schema,
+} from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
+import { registerHostedRepositoryWebhook, stageHostedRepositoryWebhook, retireHostedRepositoryWebhook } from '@/app/plugins/webhooks/hostedRepositoryWebhook';
 
 import type { FastifyRequest } from 'fastify';
 import type { Fastify } from '@/app/api/types';
@@ -171,6 +176,39 @@ async function admitPersonalBrokerRepair(
 
 /** Bind the signed request to the authenticated Account before forwarding it to its private owner. */
 export function registerHomeBrokerRoutes(app: Fastify): void {
+    app.post(HOME_HOSTED_REPOSITORY_WEBHOOK_STAGE_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: HostedRepositoryWebhookStageV1Schema, response: {
+            200: HostedRepositoryWebhookStageResultV1Schema, 403: ActionExecuteFailureSchema,
+        } },
+    }, async (request, reply) => {
+        if (request.authAuthority !== 'present_user') return reply.code(403).send(brokerUnavailable());
+        const staged = await stageHostedRepositoryWebhook(request.userId, HostedRepositoryWebhookStageV1Schema.parse(request.body));
+        return staged ? reply.send(staged) : reply.code(403).send(brokerUnavailable());
+    });
+    app.post(HOME_HOSTED_REPOSITORY_WEBHOOK_REGISTER_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: HostedRepositoryWebhookRegisterV1Schema, response: {
+            '2xx': BrokerJobSuccessV1Schema, 403: ActionExecuteFailureSchema,
+            409: ActionExecuteFailureSchema, 503: ActionExecuteFailureSchema,
+        } },
+    }, async (request, reply) => {
+        if (request.authAuthority !== 'present_user') return reply.code(403).send(brokerUnavailable());
+        const result = await registerHostedRepositoryWebhook(request.userId,
+            HostedRepositoryWebhookRegisterV1Schema.parse(request.body), createRequestAbortSignal(reply));
+        return reply.code(result.status).send(result.body);
+    });
+    app.post(HOME_HOSTED_REPOSITORY_WEBHOOK_RETIRE_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: z.strictObject({ webhookEndpointId: PluginWebhookEndpointIdV1Schema }), response: {
+            200: z.strictObject({ ok: z.literal(true) }), 403: ActionExecuteFailureSchema, 409: ActionExecuteFailureSchema,
+        } },
+    }, async (request, reply) => {
+        if (request.authAuthority !== 'present_user') return reply.code(403).send(brokerUnavailable());
+        const { webhookEndpointId } = z.strictObject({ webhookEndpointId: PluginWebhookEndpointIdV1Schema }).parse(request.body);
+        const result = await retireHostedRepositoryWebhook(request.userId, webhookEndpointId, createRequestAbortSignal(reply));
+        return result.kind === 'unavailable' ? reply.code(409).send(brokerFailure(result.code)) : { ok: true as const };
+    });
     const publishActionId = formatQualifiedPluginActionId({ pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish });
     app.register(async route => {
         route.addContentTypeParser(BROKER_BINARY_CONTENT_TYPE, (_request, payload, done) => done(null, payload));

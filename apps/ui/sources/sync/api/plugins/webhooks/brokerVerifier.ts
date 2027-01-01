@@ -34,6 +34,8 @@ export async function enrollInstalledBrokerWebhookVerifier(account: Omit<BrokerV
     kind: PluginWebhookSignedVerifierKindV1;
     replaces?: SelectedBrokerEntry;
     signingSecret?: string;
+    repositoryOrigin?: string;
+    homeToken?: true;
 }>) {
     const authority = await account.authority();
     const signingSecret = target.signingSecret ?? encodeWebhookSigningSecretV1(target.kind, getRandomBytes(32));
@@ -42,13 +44,15 @@ export async function enrollInstalledBrokerWebhookVerifier(account: Omit<BrokerV
     const prepare = async (replaces?: string, homeEntryDigest?: string) => {
         if (!authority.isCurrent()) return brokerVerifierFailure('broker_signer_unavailable');
         const prepared = await prepareInstalledBrokerEntry(authority, {
-            brokerId: account.pin.brokerId, wrappingKey: account.pin.wrappingKey, secret: { signingSecret },
+            brokerId: account.pin.brokerId, wrappingKey: account.pin.wrappingKey, secret: target.homeToken ? { homeToken: true } : { signingSecret },
             entry: {
                 entryId: randomUUID(), entryVersion: 1, authenticationModeId: BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1,
                 ref: { service: target.contribution, accountId: target.webhookEndpointId }, destination: null,
                 ...(replaces ? { replaces } : {}),
                 settings: { webhookVerifier: { routeId: target.routeId, endpointId: target.webhookEndpointId,
-                    endpointRevision, kind: target.kind, ...(homeEntryDigest ? { homeEntryDigest } : {}) } },
+                    endpointRevision, kind: target.kind, ...(homeEntryDigest ? { homeEntryDigest } : {}),
+                    ...(target.repositoryOrigin ? { repositoryOrigin: target.repositoryOrigin } : {}),
+                    ...(target.homeToken ? { homeToken: true } : {}) } },
             },
         });
         if (!prepared || (previous && prepared.signedEntry.entry.ownerSigningPublicKey !==

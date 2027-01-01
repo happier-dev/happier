@@ -447,8 +447,10 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
     || value.executionTarget?.kind !== 'detached_run' || value.managedGithubRepositoryId !== undefined
     || value.armingCustody !== undefined || value.cloudGrowth !== undefined
     || value.trigger.kind !== 'pluginEvent' || !('observationTransport' in value.trigger)
-    || value.trigger.observationTransport.kind !== 'durablePush' || readManagedGithubRepositoryEventV1(value.trigger.eventRef) !== 'push')) {
-    ctx.addIssue({ code: 'custom', path: ['deployment'], message: 'Choose a hosted Environment and its installed GitHub App' });
+    || value.trigger.observationTransport.kind !== 'durablePush'
+    || (value.trigger.observationTransport.endpointMaterializationRef !== undefined
+      && readManagedGithubRepositoryEventV1(value.trigger.eventRef) !== 'push'))) {
+    ctx.addIssue({ code: 'custom', path: ['deployment'], message: 'Choose a hosted Environment and its push endpoint' });
   }
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)

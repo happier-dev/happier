@@ -11,6 +11,16 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./hosted-webhook-action-ids": {
+      "happier-source": "./src/hostedWebhookActionIds.ts",
+      "types": "./dist/hostedWebhookActionIds.d.ts",
+      "import": "./dist/hostedWebhookActionIds.js"
+    },
+    "./hosted-broker": {
+      "happier-source": "./src/hostedBroker.ts",
+      "types": "./dist/hostedBroker.d.ts",
+      "default": "./dist/hostedBroker.js"
+    },
     "./manifest": {
       "happier-source": "./src/manifest.ts",
       "types": "./dist/manifest.d.ts",
@@ -22,6 +32,16 @@
     },
     "./happier-plugin-ui/gitlab-detail-native": "./src/ui/renderSurface.tsx",
     "./happier-plugin-ui/gitlab-triage-sources-native": "./src/ui/settings/renderSettingsSurface.tsx"
+  },
+  "happier": {
+    "hostedBroker": {
+      "pluginId": "happier.scm.forge.gitlab",
+      "entry": "./hosted-broker",
+      "actions": {
+        "repository/read-push-webhook-signing": { "effect": "read", "authenticationModeIds": { "gitlab-account": ["personal-access-token", "self-hosted-personal-access-token"] } },
+        "repository/register-push-webhook": { "effect": "write", "authenticationModeIds": { "gitlab-account": ["personal-access-token", "self-hosted-personal-access-token"] } }
+      }
+    }
   },
   "files": [
     "src",

@@ -641,17 +641,22 @@ async function openInstalledBrokerWithdrawalAnswer<T>(seed: Uint8Array, withdraw
 
 export async function verifyInstalledBrokerWithdrawalReceipt(authority: InstalledBrokerJobAuthority,
     withdrawal: SignedBrokerWithdrawalV1, receipt: unknown): Promise<boolean> {
+    return Boolean(await readInstalledBrokerWithdrawalReceipt(authority, withdrawal, receipt));
+}
+
+export async function readInstalledBrokerWithdrawalReceipt(authority: InstalledBrokerJobAuthority,
+    withdrawal: SignedBrokerWithdrawalV1, receipt: unknown) {
     const { BrokerWithdrawalReceiptV1Schema, BrokerWithdrawalAnswerV1Schema, BROKER_WITHDRAWAL_ANSWER_KIND_V1 }
         = await import('@happier-dev/protocol/broker/brokerJobV1');
     const { request } = withdrawal;
     const parsed = BrokerWithdrawalReceiptV1Schema.safeParse(receipt);
     if (!parsed.success || parsed.data.entryDigest !== request.entryDigest || !request.answerKey
-        || request.homeId !== authority.homeId || request.accountId !== authority.accountId) return false;
+        || request.homeId !== authority.homeId || request.accountId !== authority.accountId) return null;
     return await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => {
         const answer = await openInstalledBrokerWithdrawalAnswer(seed, withdrawal, BROKER_WITHDRAWAL_ANSWER_KIND_V1,
             parsed.data.sealedAnswer, BrokerWithdrawalAnswerV1Schema);
-        return answer?.entryDigest === request.entryDigest;
-    }) === true;
+        return answer?.entryDigest === request.entryDigest ? answer : null;
+    });
 }
 
 export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId'>

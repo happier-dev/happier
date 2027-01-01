@@ -13,12 +13,13 @@ import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMa
 import { isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import {
     DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1,
+    HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND,
     isEndpointSetupCompatibleWithRoutingKindV1,
     isPluginWebhookRoutingKindV1,
     isPluginWebhookRoutingPolicyCompatibleV1,
     type PluginWebhookRoutingKindV1,
 } from "./routingKind";
-import { StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
+import { BrokerWebhookVerifierSettingsV1Schema, StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
     type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { isPluginWebhookRouteVerifierKindV1, isPluginWebhookSignedVerifierKindV1 } from "./verifiers/catalog";
 import { disableWebhookPermissionTriggersInTx } from "@/app/automations/automationEnabledTransition";
@@ -38,6 +39,7 @@ export type ActivePluginWebhookRouteV1 = Readonly<{
     /** Null denotes withdrawn or an unreadable registration. Omission denotes ordinary Home custody. */
     privateCredential?: StoredPrivateWebhookReferenceV1 | null;
     eventPermissions?: readonly BrokerPermissionRefV1[];
+    homeToken?: Readonly<{ contribution: { pluginId: string; localId: string }; repositoryOrigin?: string }>;
     sharedGithub?: Readonly<{
         reference: SharedGitHubWebhookVerifierReferenceV1;
         endpointPermissions: Readonly<Record<string, readonly StoredWebhookPermissionRefV1[]>>;
@@ -127,6 +129,11 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
         : StoredPrivateWebhookBindingV1Schema.safeParse(route.privateBrokerCredential);
     const active = stored?.data?.active ? stored.data : undefined;
     const endpoint = route.accountEndpoint;
+    const entry = active?.signedVerifierEntry?.entry;
+    const pin = BrokerWebhookVerifierSettingsV1Schema.safeParse(entry?.settings.webhookVerifier).data;
+    const homeToken = active?.repositoryRegistration?.confirmed && pin?.homeToken && pin.kind === route.verifierKind
+        && entry && 'service' in entry.ref && route.currentCredentialId
+        ? { contribution: entry.ref.service, repositoryOrigin: pin.repositoryOrigin } : undefined;
     const eventPermissions = active && "endpoint" in active.reference && endpoint?.accountId
         && endpoint.enabled && !endpoint.revokedAt && !endpoint.releasedAt
         && endpoint.id === active.reference.endpoint.endpointId
@@ -135,6 +142,7 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
         ...(sharedGithub ? { sharedGithub: { reference: sharedGithub.reference,
             endpointPermissions: sharedGithub.endpointPermissions ?? {} } } : {}),
         ...(eventPermissions?.length ? { eventPermissions } : {}),
+        ...(homeToken ? { homeToken } : {}),
         routeId: route.id,
         verifierKind: route.verifierKind,
         ...(route.verifierKind === 'slack_events_hmac_v1' && (route.currentCredentialId || route.previousCredentialId)
@@ -317,7 +325,7 @@ function projectActiveEndpointV1(
         || endpoint.webhookContributionId === null
         || endpoint.handlerActionId === null
         || endpoint.sourceInstanceId === null
-        || (!isSep3415McpEndpoint && (
+        || (!isSep3415McpEndpoint && endpoint.setupKind !== HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND && (
             endpoint.targetMachineId === null
             || endpoint.targetMachineInstallationId === null
             || endpoint.targetMaterializationId === null

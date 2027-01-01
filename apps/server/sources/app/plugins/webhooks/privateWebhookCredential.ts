@@ -31,6 +31,7 @@ import { inTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 
 import { markPluginWebhookRouteAccountsChangedInTxV1 } from './accountChange';
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } from './routingKind';
 import { readPluginWebhookVerificationEvidenceKindV1, usesProviderWebhookSigningSecretV1 } from './verifiers/catalog';
 
 export async function writePrivateWebhookCredential(accountId: string, signed: z.output<typeof SignedPrivateWebhookCredentialV1Schema>,
@@ -108,14 +109,18 @@ export function projectBrokerWebhookVerifier(route: Readonly<{
         && (!isManagedSep3415OpaqueRoute(route.opaqueRouteId) || !installed?.active || !('endpoint' in installed.reference))) return;
     if (installed?.active && 'resourceRevision' in installed.reference) return;
     const kind = PluginWebhookSignedVerifierKindV1Schema.safeParse(route.verifierKind);
-    if (!kind.success || readPluginWebhookVerificationEvidenceKindV1(kind.data) !== 'signed') return;
+    const hostedRepository = installed?.active && installed.repositoryRegistration?.confirmed;
+    const homeToken = hostedRepository
+        && BrokerWebhookVerifierSettingsV1Schema.safeParse(installed.signedVerifierEntry?.entry.settings.webhookVerifier).data?.homeToken;
+    if (!kind.success || readPluginWebhookVerificationEvidenceKindV1(kind.data) !== (homeToken ? 'shared-token' : 'signed')) return;
     const current = installed?.active && 'endpoint' in installed.reference ? {
         entryDigest: installed.reference.verifierEntryDigest,
         ...(installed.eventPermissions ? { eventPermissions: installed.eventPermissions } : {}),
         ...(installed.signedVerifierEntry ? { signedEntry: installed.signedVerifierEntry } : {}),
     } : undefined;
     if (!current && usesProviderWebhookSigningSecretV1(kind.data)) return;
-    return { routeId: route.id, kind: kind.data, ...(current ? { current } : {}) };
+    return { routeId: route.id, kind: kind.data, ...(current ? { current } : {}),
+        ...(installed?.active && installed.repositoryRegistration?.confirmed ? { hostedRepository: true as const } : {}) };
 }
 
 function readPrivateWebhookEndpoint({ entry, sealedSecret }: BrokerEntrySubmissionV1) {
@@ -123,13 +128,14 @@ function readPrivateWebhookEndpoint({ entry, sealedSecret }: BrokerEntrySubmissi
     if (!sealedSecret || 'savedSecret' in ref || destination !== null || completion) return;
     const pin = BrokerWebhookVerifierSettingsV1Schema.safeParse(settings.webhookVerifier);
     if (!pin.success || pin.data.endpointId !== ref.accountId
-        || readPluginWebhookVerificationEvidenceKindV1(pin.data.kind) !== 'signed') return;
+        || readPluginWebhookVerificationEvidenceKindV1(pin.data.kind) !== (pin.data.homeToken ? 'shared-token' : 'signed')) return;
     const { endpointId, endpointRevision, routeId, kind } = pin.data;
     if ((entry.replaces && endpointRevision < 2) || (pin.data.homeEntryDigest && !entry.replaces)) return;
     const where = {
         id: endpointId, routeId, accountId,
         pluginId: ref.service.pluginId, webhookContributionId: ref.service.localId,
         enabled: true, revokedAt: null, releasedAt: null, routingKind: 'accountEndpoint',
+        ...(pin.data.homeToken ? { setupKind: HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } : {}),
         providerRepositoryHookId: null, route: { verifierKind: kind, enabled: true, revokedAt: null },
     } as const;
     return { where, endpoint: { routeId, endpointId, endpointRevision }, homeEntryDigest: pin.data.homeEntryDigest };
@@ -148,6 +154,8 @@ function selectWebhookVerifierEnrollment(
             || reference.endpoint.endpointId !== endpoint.endpointId || reference.endpoint.routeId !== endpoint.routeId) return;
         if (reference.verifierEntryDigest === computeBrokerEntryDigestV1(entry)
             && current.revision === endpoint.endpointRevision) return 'replay';
+        // The provider and private verifier must continue to use the same enrolled secret.
+        if (prior.repositoryRegistration) return;
         if (reference.verifierEntryDigest === (target.homeEntryDigest ?? entry.replaces)
             && prior.signedVerifierEntry?.entry.ownerSigningPublicKey === entry.ownerSigningPublicKey
             && current.revision === endpoint.endpointRevision - 1) return 'replace';

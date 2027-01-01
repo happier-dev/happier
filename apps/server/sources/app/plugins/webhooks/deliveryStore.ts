@@ -1,6 +1,6 @@
 import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
+import { BrokerWebhookVerifierSettingsV1Schema, StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
     type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -30,7 +30,7 @@ import {
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
-import { isHostedSharedAppWebhookSetupV1, type PluginWebhookPairedPolicyV1 } from "./routingKind";
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND, isHostedSharedAppWebhookSetupV1, type PluginWebhookPairedPolicyV1 } from "./routingKind";
 import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
 import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from "./verifiers/catalog";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
@@ -269,6 +269,7 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
         accountId: string;
         id: string;
         revision: number;
+        setupKind?: string | null;
         route: {
             privateBrokerCredential: unknown;
             currentCredential: { credentialVersionId: string } | null;
@@ -292,8 +293,11 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
         const stored = StoredPrivateWebhookBindingV1Schema.safeParse(privateBrokerCredential);
         const pin = privateCredential && ('endpoint' in privateCredential ? privateCredential.endpoint : privateCredential);
         if (!stored.success || !stored.data.active || !privateCredential || !pin
+            || (endpoint.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND && !stored.data.repositoryRegistration?.confirmed)
             || privateCredential.accountId !== endpoint.accountId || pin.endpointId !== endpoint.id
             || createCanonicalJsonSigningInput(privateCredential) !== createCanonicalJsonSigningInput(stored.data.reference)) return null;
+        const pinSettings = BrokerWebhookVerifierSettingsV1Schema.safeParse(stored.data.signedVerifierEntry?.entry.settings.webhookVerifier).data;
+        if (pinSettings?.homeToken && (!credentialVersionId || currentCredential?.credentialVersionId !== credentialVersionId)) return null;
         return { current: true };
     }
     if (privateCredential) return null;
@@ -470,16 +474,17 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     },
                 },
             });
+            const hostedRepository = endpoint?.setupKind === HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND;
             if (
                 !endpoint
                 || endpoint.accountId === null
                 || endpoint.pluginId === null
-                || (stored && (
+                || (stored && !hostedRepository && (
                     endpoint.targetMachineId === null
                     || endpoint.targetMachineInstallationId === null
                     || endpoint.targetMaterializationId === null
                 ))
-                || (stored && endpoint.targetPluginVersion === null)
+                || (stored && !hostedRepository && endpoint.targetPluginVersion === null)
                 || endpoint.webhookContributionId === null
                 || endpoint.handlerActionId === null
                 || endpoint.sourceInstanceId === null
@@ -530,7 +535,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             nextAttemptAt: now,
             receivedAt: now,
         };
-        if (sep3415Control) {
+        if (sep3415Control || hostedRepository) {
             const accountTerminalRows = await tx.pluginWebhookDelivery.count({
                 where: {
                     accountId: endpoint.accountId, state: { in: ["succeeded", "dead_letter", "discarded"] }, payloadBytes: 0n,
@@ -546,7 +551,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             const receipt = await tx.pluginWebhookDelivery.create({
                 data: {
                     ...deliveryIdentity,
-                    // Home-only SEP-3415 endpoints have no Machine target version.
+                    // Home-only webhook consumers have no Machine target version.
                     targetPluginVersion: endpoint.targetPluginVersion ?? "",
                     payloadKind: "plain",
                     state: "succeeded",
@@ -556,8 +561,16 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 },
                 select: { id: true },
             });
-            const changed = await writeSep3415WebhookControlTx(tx, { endpointId: endpoint.id, ...sep3415Control });
-            if (changed) await publishAutomationSourceStatusChangeTx(tx, endpoint.accountId);
+            if (sep3415Control && await writeSep3415WebhookControlTx(tx, { endpointId: endpoint.id, ...sep3415Control })) {
+                await publishAutomationSourceStatusChangeTx(tx, endpoint.accountId);
+            }
+            if (hostedRepository && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
+                endpointId: endpoint.id, providerConfirmedAt: endpoint.providerConfirmedAt,
+                providerRepositoryHookId: endpoint.providerRepositoryHookId, githubHookId: params.githubHookId,
+                accountId: endpoint.accountId, credentialIsCurrent: credential.current, now,
+            })) {
+                await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
+            }
             return { kind: "admitted", deliveryId: receipt.id };
         }
 
@@ -723,6 +736,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     accountId: true,
                     pluginId: true,
                     revision: true,
+                    setupKind: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
                     route: {

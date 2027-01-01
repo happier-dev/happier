@@ -314,6 +314,7 @@ async function retargetWorkflowTriggerWebhook(
     if (options.context?.surface !== undefined && options.context.surface !== 'ui') return options;
     if (trigger?.kind !== 'pluginEvent' || trigger.observationTransport.kind !== 'durablePush') return options;
     const observation = trigger.observationTransport;
+    if (!observation.endpointMaterializationRef) return options;
     if (parseConversationConnectionWebhookSourceInstanceIdV1(observation.webhookRoutingSourceInstanceId) !== null) return options;
 
     const previous = previousTrigger?.kind === 'pluginEvent' ? previousTrigger.observation : undefined;

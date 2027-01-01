@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED, HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
@@ -57,8 +57,10 @@ export function isWorkflowOperationErrorCode(
 }
 
 export function isWorkflowWebhookRemovalFailure(failure: ActionExecuteFailure | undefined):
-    failure is ActionExecuteFailure & { errorCode: typeof MCP_WEBHOOK_REMOVAL_UNCONFIRMED | typeof GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } {
-    return failure?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED || failure?.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED;
+    failure is ActionExecuteFailure & { errorCode: typeof MCP_WEBHOOK_REMOVAL_UNCONFIRMED | typeof GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED | typeof HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED } {
+    return failure?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED
+        || failure?.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED
+        || failure?.errorCode === HOSTED_REPOSITORY_WEBHOOK_REMOVAL_UNCONFIRMED;
 }
 
 /** A refusal shown by the editor can coexist with a warning about the old subscription. */

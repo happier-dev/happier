@@ -49,6 +49,12 @@ import { expect, it, vi } from 'vitest';
 import { registerAuthEntryRoute } from '@/app/api/routes/auth/registerAuthEntryRoute';
 import { registerKeyChallengeAuthRoute } from '@/app/api/routes/auth/registerKeyChallengeAuthRoute';
 import { connectOAuthExternalRoutes } from '@/app/api/routes/connect/connectRoutes.oauthExternal';
+import {
+    HOME_HOSTED_REPOSITORY_WEBHOOK_STAGE_PATH_V1, HOME_HOSTED_REPOSITORY_WEBHOOK_REGISTER_PATH_V1, HOME_HOSTED_REPOSITORY_WEBHOOK_RETIRE_PATH_V1,
+} from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
+import { HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE, GITLAB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerHomeManagedIdentityProviderRoutes } from '@/app/api/routes/home/homeManagedIdentityProviderRoutes';
 import { registerGithubSharedInstallationOAuthRoutes } from '@/app/api/routes/plugins/webhooks/registerGithubSharedInstallationOAuthRoutes';
@@ -107,7 +113,9 @@ function createGitHubApp(id: number, organization: string) {
     };
 }
 
-async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], deploymentRequests?: unknown[], accountMode: 'plain' | 'e2ee' = 'plain') {
+async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], deploymentRequests?: unknown[],
+    accountMode: 'plain' | 'e2ee' = 'plain', forge: 'shared' | 'github' | 'gitlab' | 'gitlab-token' = 'shared') {
+    const hook = { url: '', secret: '', removed: false, refuseRemoval: false, removalAttempts: 0 };
     const submitToken = randomBytes(32).toString('base64url');
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, tempDirPrefix: 'broker-github-app-', env: {
         HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
@@ -126,6 +134,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
         registerHomeManagedIdentityProviderRoutes(app);
         registerGithubSharedInstallationOAuthRoutes(app);
         if (deploymentRequests) {
+            registerQualifiedConnectedAccountCredentialRoutesV4(app);
             registerAutomationV3Routes(app);
             registerPluginWebhookEndpointRoutes(app, undefined, process.env, { authorizeSharedInstallation: authorizeSharedInstallationV1 });
             registerPluginWebhookIngressRoute(app);
@@ -227,6 +236,35 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
                     expect(createHash('sha256').update(body.code_verifier).digest('base64url')).toBe(grant.challenge);
                     return Response.json({ access_token: 'user-token-' + grant.person });
                 }
+                if (forge === 'github' && url.origin === 'https://api.github.com' && authorization === 'fixture-forge-pat') {
+                    if (path === '/repositories/123') return Response.json({ id: 123, name: 'app', full_name: 'Acme/app', owner: { login: 'Acme' } });
+                    if (path === '/repos/Acme/app/hooks' && method === 'POST') {
+                        const { config } = JSON.parse(text);
+                        hook.url = config.url;
+                        hook.secret = config.secret;
+                        return Response.json({ id: 91 }, { status: 201 });
+                    }
+                    if (path === '/repos/Acme/app/hooks/91' && method === 'DELETE') {
+                        hook.removed = true;
+                        return new Response(null, { status: 204 });
+                    }
+                }
+                if (forge.startsWith('gitlab') && url.origin === 'https://gitlab.com' && authorization === 'fixture-forge-pat') {
+                    if (path === '/api/v4/version') return Response.json({ version: forge === 'gitlab-token' ? '18.11.0' : '19.1.0' });
+                    if (path === '/api/v4/projects/123/hooks' && method === 'POST') {
+                        const input = JSON.parse(text);
+                        hook.url = input.url;
+                        hook.secret = forge === 'gitlab-token' ? input.token : input.signing_token;
+                        return Response.json({ id: 91 }, { status: 201 });
+                    }
+                    if (path === '/api/v4/projects/123/hooks/91' && method === 'GET') return Response.json({ id: 91, signing_token_present: true });
+                    if (path === '/api/v4/projects/123/hooks/91' && method === 'DELETE') {
+                        hook.removalAttempts++;
+                        if (hook.refuseRemoval) return new Response(null, { status: 403 });
+                        hook.removed = true;
+                        return new Response(null, { status: 204 });
+                    }
+                }
                 if (url.origin === 'https://api.vercel.com' && deploymentRequests) {
                     if (path === '/v13/deployments' && method === 'POST') {
                         const deployment = JSON.parse(text);
@@ -247,7 +285,9 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
                     }
                     if (path === '/v9/projects/prj_exact' || path === '/v9/projects/prj_other') return Response.json({
                         id: path.endsWith('prj_exact') ? 'prj_exact' : 'prj_other', accountId: 'team_exact',
-                        name: 'fixture', link: { type: 'github', org: 'Acme', repo: 'app', repoId: 123, productionBranch: 'main' },
+                        name: 'fixture', link: forge.startsWith('gitlab')
+                            ? { type: 'gitlab', projectNamespace: 'Acme', projectName: 'app', projectId: 123, productionBranch: 'main' }
+                            : { type: 'github', org: 'Acme', repo: 'app', repoId: 123, productionBranch: 'main' },
                         ...(servingDeploymentId ? { targets: { production: { id: servingDeploymentId, aliasAssigned: true } } } : {}) });
                     if (path === '/v1/integrations/search-repo') return Response.json({ repos: [
                         { id: 123, provider: 'github', namespace: 'Acme', slug: 'app' },
@@ -313,6 +353,8 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
 
         const homePaths = new Set<string>([
             HOME_BROKER_ENTRIES_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_JOBS_PATH_V1, GITHUB_HOME_APP_INSTALL_PATH_V1,
+            HOME_HOSTED_REPOSITORY_WEBHOOK_STAGE_PATH_V1, HOME_HOSTED_REPOSITORY_WEBHOOK_REGISTER_PATH_V1, HOME_HOSTED_REPOSITORY_WEBHOOK_RETIRE_PATH_V1,
+            HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
             ...Object.values(MANAGED_GITHUB_APP_ACTION_PATHS_V1), ...Object.values(MANAGED_IDENTITY_PROVIDER_ACTION_PATHS_V1),
         ]);
         /** Everything that reached the Home from the App, and everything it answered. */
@@ -326,7 +368,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
                 const url = new URL(String(input));
                 if (!homePaths.has(url.pathname) && (!deploymentRequests
-                    || !/^\/(?:v3\/automations|v1\/(?:deployments|artifacts|machines|features|actions|projects|plugins\/webhooks|broker\/permissions|account\/(?:saved-secrets|encryption|private-labels)))(?:\/|$)/u.test(url.pathname)))
+                    || !/^\/(?:v4\/connect\/qualified|v3\/automations|v1\/(?:deployments|artifacts|machines|features|actions|projects|plugins\/webhooks|broker\/permissions|account\/(?:saved-secrets|encryption|private-labels)))(?:\/|$)/u.test(url.pathname)))
                     return homes.request(input, init);
                 const payload = init?.body == null ? undefined : String(init.body);
                 const method = (init?.method ?? 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -478,7 +520,7 @@ async function openGitHubJourney(apps: ReturnType<typeof createGitHubApp>[], dep
             }
         };
         return {
-            close, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, homeStatuses, brokerRequests, brokerAvailability, listApps, createManually,
+            close, hook, homeId, accountId, token, pin, scope, broker, github, githubApps, homeMessages, homeStatuses, brokerRequests, brokerAvailability, listApps, createManually,
             verifyInstallation, readAccess, replaceKeys, entriesOf, lies, expectNoKeys, openBrowser, returnFromGitHub, land, finishInItsOwnBrowser,
             switchAdministrator, loseNextAppUpdateReply: () => { loseAppUpdateReply = true; },
             async signInOnSecondDevice() {
@@ -642,25 +684,16 @@ async function seedOfflineGitHubWatcher(journey: Journey) {
     });
     return { machineId, materializationId, pluginId };
 }
-it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account credentials', async (accountMode) => {
+it.each([
+    ['plain', 'shared'], ['e2ee', 'shared'], ['plain', 'github'], ['e2ee', 'github'],
+    ['plain', 'gitlab'], ['e2ee', 'gitlab'], ['e2ee', 'gitlab-token'],
+] as const)('runs offline Deploy on push with %s account credentials and %s webhook setup', async (accountMode, forge) => {
     const app = createGitHubApp(73, 'Acme');
     const deploymentRequests: unknown[] = [];
-    const journey = await openGitHubJourney([app], deploymentRequests, accountMode);
+    const journey = await openGitHubJourney([app], deploymentRequests, accountMode, forge);
     const deploymentWorker = startDeploymentWorker();
     try {
-        const created = await journey.createManually(homeOwner, app);
-        if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
-        const { registration } = created.value;
-        const verified = await journey.finishInItsOwnBrowser(
-            await journey.verifyInstallation(homeOwner, registration, app),
-            await journey.verifyInstallation(homeOwner, registration, app), 'admin', 'invalid_state');
-        expect(verified.landed.searchParams.get('verified')).toBe('1');
-        const route = 'wh_route_' + randomBytes(16).toString('base64url');
-        vi.stubEnv('HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID', registration.id);
-        vi.stubEnv('HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID', route);
-
         const repo = { id: 123, name: 'app', full_name: 'Acme/app', owner: { login: 'Acme' } };
-        const targetMaterialization = await seedOfflineGitHubWatcher(journey);
         const post = async (path: string, value: unknown, token = journey.token) => {
             const response = await journey.inject(path, { method: 'POST', headers: {
                 authorization: 'Bearer ' + token, 'content-type': 'application/json',
@@ -668,28 +701,45 @@ it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account
             expect(response.statusCode, response.body).toBeLessThan(300);
             return response.json();
         };
-        const install = await post(GITHUB_HOME_APP_INSTALL_PATH_V1, { repository: repo.full_name, targetMaterialization });
-        expect(install).toMatchObject({ authorizeUrl: expect.any(String) });
-        const result = GithubHomeAppInstallResultV1Schema.parse(install);
-        if (!('authorizeUrl' in result)) throw new Error('Expected the App to open GitHub installation approval');
-        const browser = await journey.openBrowser(result.authorizeUrl);
-        const approval = await journey.land(await journey.returnFromGitHub(browser, 'admin'), browser);
-        const returned = GithubHomeAppInstallationV1Schema.parse(JSON.parse(approval.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!));
-        const sourceInstanceId = `github:installation:${returned.installationId}`;
-        const { webhookEndpointId } = PluginWebhookEndpointEnsureResultV1Schema.parse(await post(
-            PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.ensure'], {
-                webhookContribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, targetMaterialization, sourceInstanceId,
-                setup: { kind: 'githubSharedInstallationV1', installationId: returned.installationId,
-                    installationAuthorizationRef: returned.installationAuthorizationRef },
-                idempotencyKey: randomUUID(),
-            }));
+        const shared = forge === 'shared' ? await (async () => {
+            const created = await journey.createManually(homeOwner, app);
+            if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
+            const { registration } = created.value;
+            const verified = await journey.finishInItsOwnBrowser(
+                await journey.verifyInstallation(homeOwner, registration, app),
+                await journey.verifyInstallation(homeOwner, registration, app), 'admin', 'invalid_state');
+            expect(verified.landed.searchParams.get('verified')).toBe('1');
+            const route = 'wh_route_' + randomBytes(16).toString('base64url');
+            vi.stubEnv('HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID', registration.id);
+            vi.stubEnv('HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID', route);
+
+            const targetMaterialization = await seedOfflineGitHubWatcher(journey);
+            const install = await post(GITHUB_HOME_APP_INSTALL_PATH_V1, { repository: repo.full_name, targetMaterialization });
+            expect(install).toMatchObject({ authorizeUrl: expect.any(String) });
+            const result = GithubHomeAppInstallResultV1Schema.parse(install);
+            if (!('authorizeUrl' in result)) throw new Error('Expected the App to open GitHub installation approval');
+            const browser = await journey.openBrowser(result.authorizeUrl);
+            const approval = await journey.land(await journey.returnFromGitHub(browser, 'admin'), browser);
+            const returned = GithubHomeAppInstallationV1Schema.parse(JSON.parse(approval.searchParams.get(HOME_CHANNEL_APP_RETURN_PARAMS_V1.installation)!));
+            const sourceInstanceId = `github:installation:${returned.installationId}`;
+            const { webhookEndpointId } = PluginWebhookEndpointEnsureResultV1Schema.parse(await post(
+                PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.ensure'], {
+                    webhookContribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, targetMaterialization, sourceInstanceId,
+                    setup: { kind: 'githubSharedInstallationV1', installationId: returned.installationId,
+                        installationAuthorizationRef: returned.installationAuthorizationRef },
+                    idempotencyKey: randomUUID(),
+                }));
+            return { registration, route, webhookEndpointId };
+        })() : null;
+        const forgeKind = forge.startsWith('gitlab') ? 'gitlab' : 'github';
+        const forgeOrigin = forgeKind === 'gitlab' ? 'https://gitlab.com' : 'https://github.com';
 
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const otherToken = await createAccountTokenForTests(other.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const createEnvironment = async (accountId: string, token: string) => {
             const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
                 serverId: journey.homeId, requestKey: randomUUID(), name: repo.full_name, audience: [],
-                repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { provider: { id: forgeKind, kind: forgeKind, displayName: forgeKind, baseUrl: forgeOrigin },
                     repository: { nameWithOwner: repo.full_name, defaultBranch: 'main' }, protocol: 'https' },
             }));
             if (!source.ok) throw new Error(source.error);
@@ -723,9 +773,10 @@ it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account
             providerIdentity: { providerAccountId: 'team_exact', providerResourceId: 'prj_exact', providerEnvironment: 'production' },
             providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
             repositoryAccess: { status: 'ready', repository: normalizeScmHostingRepositoryIdentity({
-                kind: 'github', deployment: 'https://github.com', repository: repo.full_name,
+                kind: forgeKind, deployment: forgeOrigin, repository: repo.full_name,
             }) },
-            preparedNative: { projectName: 'fixture', gitSource: { type: 'github', repoId: String(repo.id) } },
+            preparedNative: { projectName: 'fixture', gitSource: forgeKind === 'gitlab'
+                ? { type: 'gitlab', projectId: String(repo.id) } : { type: 'github', repoId: String(repo.id) } },
         });
         const requestKey = randomUUID();
         const targetLinkId = deriveDeploymentTargetLinkIdV1(env.environmentId, requestKey);
@@ -757,8 +808,41 @@ it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account
             const config = {
                 environment: { serverId: journey.scope.serverId, projectSourceId: source.id, environmentId: env.environmentId },
                 targetLinkId, hosted: true as const, repository: repo.full_name, repositoryId: String(repo.id),
+                ...(forgeKind === 'gitlab' ? { provider: { kind: 'gitlab' as const, baseUrl: forgeOrigin } } : {}),
             };
-            const trigger = await readHostedDeploymentPushSource(config.repository, config.repositoryId, accountLifetime);
+            let trigger: Awaited<ReturnType<typeof readHostedDeploymentPushSource>>;
+            if (shared) {
+                trigger = await readHostedDeploymentPushSource(config.repository, config.repositoryId, accountLifetime);
+            } else {
+                const { createUiConnectedAccountBroker } = await import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker');
+                const { stageHostedRepositoryPush } = await import('../../../../../ui/sources/components/workflows/triggers/hostedRepositoryPushSetup');
+                const service = forgeKind === 'gitlab' ? GITLAB_CONNECTED_ACCOUNT_SERVICE : GITHUB_CONNECTED_ACCOUNT_SERVICE;
+                const credential = { service, accountId: 'repository-writer' };
+                const context = await captureLazyActionAccountContext(journey.scope.serverId);
+                try {
+                    const broker = createUiConnectedAccountBroker(context);
+                    if (!broker) throw new Error('Expected the App to bind the connected account Broker');
+                    const linked = await broker.saveTyped({ ...credential, intent: 'connect',
+                        authenticationModeId: forgeKind === 'gitlab' ? 'personal-access-token' : 'fine-grained-pat',
+                        credentialKind: 'token', expectedConfigurationRevision: '0',
+                        expectedCredentialRevision: null, expectedCredentialConfigurationRevision: null,
+                        sourceCustody: { kind: 'host' }, stagedCredentials: { token: 'fixture-forge-pat' },
+                        displayName: 'Repository administrator', scopes: [],
+                    });
+                    expect(linked, JSON.stringify(linked)).toMatchObject({ status: 'connected', account: credential });
+                } finally {
+                    context.dispose();
+                }
+                const staged = await stageHostedRepositoryPush(config, credential, accountLifetime, new AbortController().signal);
+                expect(staged.askOnly).toBe(forge === 'gitlab-token');
+                await staged.register();
+                trigger = staged.source;
+                expect(journey.hook.url).toMatch(/^https:\/\/github-home.test\//u);
+                expect(journey.hook.secret).toBeTruthy();
+                if (!staged.askOnly) expect(journey.homeMessages.join(' ')).not.toContain(journey.hook.secret);
+            }
+            if (trigger.observationTransport.kind !== 'durablePush') throw new Error('Expected a push endpoint');
+            const { webhookEndpointId } = trigger.observationTransport;
             const saveStart = journey.homeStatuses.length;
             const saved = await saveDeploymentPushTrigger(config, trigger, accountMode === 'e2ee' ? 'ask' : 'automatic', 'main', { accountLifetime }).catch((cause) => {
                 throw new Error(`The App save failed after ${JSON.stringify(journey.homeStatuses.slice(saveStart))}`, { cause });
@@ -766,17 +850,42 @@ it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account
             expect(saved.set.triggers).toEqual([expect.objectContaining({
                 observation: expect.objectContaining({ kind: 'durablePush', webhookEndpointId }),
             })]);
-            const deliver = (id: string, sha: string, secret = app.keys.webhookSecret) => {
-                const body = JSON.stringify({ installation: { id: app.installationId }, repository: repo,
-                    ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha });
-                return journey.inject('/v1/plugins/webhooks/' + route, {
+            const pushedAt = Math.floor(Date.now() / 1000);
+            const deliver = (id: string, sha: string, secret = shared ? app.keys.webhookSecret : journey.hook.secret) => {
+                if (!shared && forgeKind === 'gitlab') {
+                    const time = String(pushedAt);
+                    const body = JSON.stringify({ object_kind: 'push', project: { id: repo.id, path_with_namespace: repo.full_name,
+                        web_url: 'https://gitlab.com/' + repo.full_name, default_branch: 'main' },
+                        ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha });
+                    if (forge === 'gitlab-token') {
+                        return journey.inject(new URL(journey.hook.url).pathname, { method: 'POST', body,
+                            headers: { 'content-type': 'application/json', 'x-gitlab-token': secret,
+                                'x-gitlab-webhook-uuid': id, 'webhook-timestamp': '1' } });
+                    }
+                    const signature = createHmac('sha256', Buffer.from(secret.slice(6), 'base64'))
+                        .update(id + '.' + time + '.' + body).digest('base64');
+                    return journey.inject(new URL(journey.hook.url).pathname, { method: 'POST', body,
+                        headers: { 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': time, 'webhook-signature': 'v1,' + signature } });
+                }
+                const body = JSON.stringify({ ...(shared ? { installation: { id: app.installationId } } : {}),
+                    repository: shared ? repo : { ...repo, pushed_at: pushedAt, default_branch: 'main',
+                        html_url: 'https://github.com/' + repo.full_name }, ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha });
+                return journey.inject(shared ? '/v1/plugins/webhooks/' + shared.route : new URL(journey.hook.url).pathname, {
                     method: 'POST', body, headers: { 'content-type': 'application/json', 'x-github-delivery': id,
                         'x-github-event': 'push', 'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex') },
                 });
             };
             if (accountMode === 'e2ee') {
+                if (forge === 'gitlab-token') {
+                    const refused = await deliver('encrypted-approval', 'b'.repeat(40), 'wrong-token');
+                    expect(refused.statusCode, refused.body).toBe(401);
+                }
                 const push = await deliver('encrypted-approval', 'b'.repeat(40));
                 expect(push.statusCode, push.body).toBe(202);
+                if (forge === 'gitlab-token') {
+                    const retry = await deliver('encrypted-approval', 'b'.repeat(40));
+                    expect(retry.statusCode, retry.body).toBe(202);
+                }
                 const { decodeArtifactKindV1, readArtifactKindFromHintV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
                 const approvals = (await db.artifact.findMany({ where: { accountId: journey.accountId } }))
                     .filter(row => readArtifactKindFromHintV1(decodeArtifactKindV1(row.kind).kindHint) === APPROVAL_ARTIFACT_KINDS_V1.builtIn);
@@ -792,10 +901,40 @@ it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account
                 expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
                 await expect.poll(() => db.deployment.count({ where: { environmentId: env.environmentId, state: 'succeeded' } })).toBe(1);
                 expect(deploymentRequests).toEqual([expect.objectContaining({ project: 'prj_exact', gitSource: expect.objectContaining({ sha: 'b'.repeat(40) }) })]);
+                if (!shared) {
+                    const { removeWorkflowTrigger } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
+                    journey.hook.refuseRemoval = forge === 'gitlab';
+                    const removed = await removeWorkflowTrigger({ automationId: saved.set.automationId },
+                        { accountLifetime: captureActiveServerAccountScopeLifetime(), confirmed: true });
+                    if (journey.hook.refuseRemoval) {
+                        expect(removed).toMatchObject({ deleted: true, postWriteFailure: { errorCode: 'removal_unconfirmed' } });
+                        expect(journey.hook.removed).toBe(false);
+                        const { createUiConnectedAccountBroker } = await import('../../../../../ui/sources/sync/ops/connectedAccounts/connectedAccountBroker');
+                        const { readPresentationNotices, retirePresentationNotice } =
+                            await import('../../../../../ui/sources/components/sessions/presentation/presentationNotices');
+                        const context = await captureLazyActionAccountContext(serverId);
+                        try {
+                            retirePresentationNotice();
+                            const broker = createUiConnectedAccountBroker(context);
+                            const row = await broker?.readCredential({ service: GITLAB_CONNECTED_ACCOUNT_SERVICE, accountId: 'repository-writer' });
+                            if (!broker || !row) throw new Error('Expected the App to find the connected repository credential');
+                            expect(await broker.withdraw(row)).toBe(true);
+                            expect(journey.hook.removalAttempts).toBe(2);
+                            expect(readPresentationNotices()).toEqual([expect.objectContaining({ severity: 'warning', code: 'removal_unconfirmed',
+                                message: expect.stringContaining('GitLab') })]);
+                        } finally {
+                            retirePresentationNotice();
+                            context.dispose();
+                        }
+                    } else {
+                        expect(removed).toMatchObject({ deleted: true });
+                        expect(journey.hook.removed).toBe(true);
+                    }
+                }
                 return;
             }
             const first = await deliver('shared-push-a', 'b'.repeat(40));
-            const duplicate = await deliver('shared-push-b', 'b'.repeat(40));
+            const duplicate = await deliver(forgeKind === 'gitlab' ? 'shared-push-a' : 'shared-push-b', 'b'.repeat(40));
             expect(first.statusCode, first.body).toBe(202);
             expect(duplicate.statusCode, duplicate.body).toBe(202);
             const readOwnReceipts = () => db.deployment.findMany({ where: { environmentId: env.environmentId },
@@ -808,6 +947,13 @@ it.each(['plain', 'e2ee'] as const)('runs offline Deploy on push with %s account
             await deploymentWorker.settled();
             expect(deploymentRequests).toEqual([expectDeployRequest('b'.repeat(40))]);
 
+            if (!shared) {
+                const removed = await removeWorkflowTrigger({ automationId: saved.set.automationId }, { accountLifetime, confirmed: true });
+                expect(removed).toMatchObject({ deleted: true });
+                expect(journey.hook.removed).toBe(true);
+                return;
+            }
+            const { registration, route } = shared;
             const oldWebhookSecret = app.keys.webhookSecret;
             const previousEntries = await journey.entriesOf(registration.id);
             const readReference = async () => (await journey.readAccess(registration.id)).secrets.broker!.reference;

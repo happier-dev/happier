@@ -9,7 +9,6 @@ import {
     parseAutomationStoredWorkflowDefinitionRecipeV2,
     type AutomationStoredWorkflowDefinitionRecipeV2,
 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { afterTx, type Tx } from '@/storage/inTx';
@@ -358,9 +357,8 @@ async function assertEnvironmentPlacementInTx(tx: Tx, admitted: AdmittedEnvironm
         const [trigger] = triggers;
         if (assignments.length !== 0 || admitted.controllerMachineId || admitted.buildMachineId
             || !admitted.runtimeTargetLinkId || triggers.length !== 1 || trigger?.kind !== 'pluginEvent'
-            || trigger.observationTransport !== 'durablePush' || !trigger.eventPluginId || !trigger.eventLocalId
-            || readManagedGithubRepositoryEventV1({ pluginId: trigger.eventPluginId, localId: trigger.eventLocalId }) !== 'push') {
-            throw new AutomationValidationError('Hosted Deploy on push requires an unassigned GitHub push and a hosted runtime target');
+            || trigger.observationTransport !== 'durablePush' || !trigger.eventPluginId || !trigger.eventLocalId) {
+            throw new AutomationValidationError('Hosted Deploy on push requires an unassigned push and a hosted runtime target');
         }
         const target = await tx.deploymentTargetLink.findFirst({
             where: { id: admitted.runtimeTargetLinkId, environmentId: admitted.id, role: 'runtime', sourceKind: 'plugin',

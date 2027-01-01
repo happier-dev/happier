@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { GITHUB_APP_BROKER_SERVICE_V1 } from '@happier-dev/protocol/identity/githubApps';
+import type { readHostedBrokerContributions } from '@/app/plugins/readHostedBrokerContributions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { GITHUB_MANAGED_APP_BROKER_MODES } from '@/app/integrations/github/githubScopedAppActionIds';
 import { extractVerifiedGitHubInstallationIdV1 } from '@/app/plugins/webhooks/githubInstallationRouting';
@@ -13,7 +14,7 @@ import {
 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
 import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V1,
-    BrokerWebhookEventSubmissionV1Schema,
+    BrokerWebhookEventSubmissionV1Schema, BrokerHomeVerifiedPushV1Schema,
     OperatorSlackWebhookVerificationV1Schema, PrivateWebhookVerificationV1Schema, createPrivateWebhookSigningInputV1, SignedPrivateWebhookCredentialV1Schema,
     BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerificationV1Schema, BrokerWebhookVerifierSettingsV1Schema,
     SharedGitHubWebhookVerificationV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
@@ -34,6 +35,7 @@ function matchesPin(pin: unknown, { provider, routeId, endpointId, endpointRevis
 
 const webhookSecret = z.strictObject({ signingSecret: z.string().check(z.minLength(1)) });
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
+export type ReadRepositoryWebhookProjector = ReturnType<typeof readHostedBrokerContributions>['readRepositoryWebhookProjector'];
 
 export async function readPrivateWebhookVerifierEntry(store: Pick<Store, 'readEntries'>, reference: BrokerWebhookVerifierReferenceV1) {
     const [row] = await store.readEntries([reference.verifierEntryDigest]);
@@ -44,7 +46,8 @@ export async function readPrivateWebhookVerifierEntry(store: Pick<Store, 'readEn
     const pin = BrokerWebhookVerifierSettingsV1Schema.safeParse(row.scope.settings.webhookVerifier);
     if (!pin.success || pin.data.routeId !== reference.endpoint.routeId || pin.data.endpointId !== reference.endpoint.endpointId) return null;
     const verifier = readPluginWebhookSignedVerifierV1(pin.data.kind);
-    return verifier?.evidence.kind === 'signed' ? { row, verifier } : null;
+    return verifier && (pin.data.homeToken ? verifier.evidence.kind === 'shared-token' : verifier.evidence.kind === 'signed')
+        ? { row, verifier, repositoryOrigin: pin.data.repositoryOrigin, homeToken: pin.data.homeToken } : null;
 }
 
 export async function readSharedGitHubWebhookVerifierEntry(store: Pick<Store, 'readEntries'>,
@@ -62,13 +65,13 @@ export async function readSharedGitHubWebhookVerifierEntry(store: Pick<Store, 'r
 
 type SignedEvidence = NonNullable<ReturnType<typeof verifyPluginWebhookEvidenceV1>>;
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
-    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence, now: number) =>
+    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence & { homeApprovalOnly?: true }, now: number) =>
         Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | BrokerHostedPushApprovalV1 | ActionExecuteFailure | void>;
 
 async function dispatchBrokerWebhookEvent(
     reply: FastifyReply, dispatch: EventDispatch | undefined, reference: BrokerWebhookVerifierReferenceV1,
     permissions: readonly BrokerPermissionRefV1[], event: VerifiedPluginWebhookEventV1 | null | undefined,
-    evidence: SignedEvidence, now: number,
+    evidence: SignedEvidence, now: number, homeApprovalOnly?: true,
 ) {
     if (!dispatch) return reply.code(503).send(brokerUnavailable());
     const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
@@ -77,7 +80,7 @@ async function dispatchBrokerWebhookEvent(
     let retry: ActionExecuteFailure | undefined;
     if (event) {
         for (const permission of permissions) {
-            const outcome = await dispatch(reference, permission, event, evidence, now).catch(brokerUncertain);
+            const outcome = await dispatch(reference, permission, event, homeApprovalOnly ? { ...evidence, homeApprovalOnly } : evidence, now).catch(brokerUncertain);
             if (!outcome) continue;
             if ('ok' in outcome) retry ??= outcome;
             else if ('credentialDigest' in outcome) hostedPushApprovals.push(outcome);
@@ -96,6 +99,7 @@ async function dispatchBrokerWebhookEvent(
 export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>,
     settings: BrokerEntryKeyring & Readonly<{ brokerId: string;
         dispatchEvent?: EventDispatch;
+        readRepositoryWebhookProjector: ReadRepositoryWebhookProjector;
         slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
         authenticatedHome: (request: FastifyRequest) => string | undefined }>) {
     app.post(PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, async (request, reply) => {
@@ -126,14 +130,30 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
     async function verifyOrdinary(reference: BrokerWebhookVerifierReferenceV1, rawBody: Uint8Array,
         headers: Readonly<Record<string, unknown>>, now: Date) {
         const credential = await readPrivateWebhookVerifierEntry(store, reference);
-        if (!credential) return null;
+        if (!credential || credential.homeToken) return null;
         const { row, verifier } = credential;
         const secret = await openBrokerStoredEntrySecret(settings, row.scope, row.envelope, webhookSecret);
         const evidence = secret && verifyPluginWebhookEvidenceV1(verifier, secret.signingSecret, rawBody, { headers, now });
-        return evidence && 'service' in row.scope.ref ? { evidence, verifier, service: row.scope.ref.service } : null;
+        return evidence && 'service' in row.scope.ref
+            ? { evidence, verifier, service: row.scope.ref.service, repositoryOrigin: credential.repositoryOrigin } : null;
     }
 
     app.post(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, { bodyLimit: PLUGIN_WEBHOOK_MAX_CONTENT_JSON_BYTES_V1 }, async (request, reply) => {
+        const homeVerified = BrokerHomeVerifiedPushV1Schema.safeParse(request.body).data;
+        if (homeVerified) {
+            const { homeVerifiedOccurrence, push, eventPermissions, ...reference } = homeVerified;
+            if (reference.homeId !== settings.authenticatedHome(request) || reference.brokerId !== settings.brokerId) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            const credential = await readPrivateWebhookVerifierEntry(store, reference).catch(() => undefined);
+            if (credential === undefined) return reply.code(503).send(brokerUncertain());
+            if (!credential?.homeToken || !('service' in credential.row.scope.ref)
+                || !await settings.readRepositoryWebhookProjector(credential.row.scope.ref.service, credential.verifier.kind)) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            return dispatchBrokerWebhookEvent(reply, settings.dispatchEvent, reference, eventPermissions,
+                { kind: 'push', facts: push }, { occurrenceId: homeVerifiedOccurrence }, Date.now(), true);
+        }
         const eventSubmission = BrokerWebhookEventSubmissionV1Schema.safeParse(request.body).data;
         const signed = eventSubmission ?? BrokerWebhookVerificationV1Schema.safeParse(request.body).data;
         const operator = signed ? undefined : OperatorSlackWebhookVerificationV1Schema.safeParse(request.body).data;
@@ -183,7 +203,7 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
             const credential = await verifyOrdinary(input, rawBody, input.headers, now).catch(() => undefined);
             if (credential === undefined) return reply.code(503).send(brokerUncertain());
             if (!credential) return refused();
-            const { evidence, verifier, service } = credential;
+            const { evidence, verifier, service, repositoryOrigin } = credential;
             // An ordinary verification request ends here, before any permission lookup or write.
             if (!eventSubmission) return { ok: true, ...evidence };
             const { rawBodyBase64: _body, headers: _headers, eventPermissions, ...reference } = eventSubmission;
@@ -192,7 +212,10 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
             const parsedEvent = isSep3415 ? parseSep3415WebhookPayload(rawBody) : null;
             const event = isSep3415
                 ? parsedEvent?.kind === 'event' ? { kind: parsedEvent.event.name, facts: { data: parsedEvent.event.data } } : null
-                : verifier.projectEvent?.(rawBody, evidence.occurrenceId, now.getTime());
+                : verifier.projectEvent
+                    ? verifier.projectEvent(rawBody, evidence.occurrenceId, now.getTime())
+                    : (await settings.readRepositoryWebhookProjector(service, verifier.kind))?.({ rawBody,
+                        occurrenceId: evidence.occurrenceId, verifiedAt: now.getTime(), signedAt: evidence.signedAt, repositoryOrigin });
             return dispatchBrokerWebhookEvent(reply, settings.dispatchEvent, reference, eventPermissions, event, evidence, now.getTime());
         }
         // Older enrollments keep their existing pin and envelope until the App re-enrolls them.

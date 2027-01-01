@@ -694,7 +694,7 @@ function AccountTriggerPopover(props: Readonly<{
                 const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
                     props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 props.onWritten();
-                publishWorkflowTriggerPostWriteFailure(receipt);
+                publishWorkflowTriggerPostWriteFailure(receipt, { set, triggerId });
             }}
         />
     );

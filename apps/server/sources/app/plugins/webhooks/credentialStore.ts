@@ -1,4 +1,5 @@
 import { getActivePrismaRuntime } from '@/storage/prisma';
+import { HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } from './routingKind';
 import { db, getDbProviderFromEnv } from "@/storage/db";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
@@ -45,6 +46,7 @@ export async function createInitialPluginWebhookCredentialTxV1(tx: Tx, _params: 
     routeId: string;
     credentialVersionId: string;
     secret: string;
+    hostedHomeToken?: true;
 }>): Promise<Readonly<{ credentialVersionId: string; secret: string }>> {
         const route = await tx.pluginWebhookRoute.findUnique({
             where: { id: _params.routeId },
@@ -56,7 +58,7 @@ export async function createInitialPluginWebhookCredentialTxV1(tx: Tx, _params: 
             },
         });
         assertSignedRoute(route);
-        if (route.privateBrokerCredential !== null || route.currentCredentialId !== null || route.previousCredentialId !== null) {
+        if ((!_params.hostedHomeToken && route.privateBrokerCredential !== null) || route.currentCredentialId !== null || route.previousCredentialId !== null) {
             throw new Error("Plugin webhook route already has credential custody");
         }
 
@@ -81,7 +83,8 @@ export async function createInitialPluginWebhookCredentialTxV1(tx: Tx, _params: 
                 id: _params.routeId,
                 currentCredentialId: null,
                 previousCredentialId: null,
-                privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
+                ...(_params.hostedHomeToken ? { accountEndpoint: { setupKind: HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } }
+                    : { privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull } }),
             },
             data: { currentCredentialId: credential.id },
         });
@@ -234,13 +237,15 @@ export async function reconcilePluginWebhookCredentialTxV1(tx: Tx, input: Readon
 export async function readPluginWebhookVerificationCredentialsV1(_params: Readonly<{
     routeId: string;
     now?: Date;
+    hostedHomeToken?: true;
 }>): Promise<ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>> {
-    if (isHappierCloudCredentialDeployment()) return [];
+    if (!_params.hostedHomeToken && isHappierCloudCredentialDeployment()) return [];
     const now = _params.now ?? new Date();
     const read = (tx: Tx) => tx.pluginWebhookRoute.findFirst({
         where: {
             id: _params.routeId,
-            privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull },
+            ...(_params.hostedHomeToken ? { accountEndpoint: { setupKind: HOSTED_REPOSITORY_WEBHOOK_SETUP_KIND } }
+                : { privateBrokerCredential: { equals: getActivePrismaRuntime().DbNull } }),
             enabled: true,
             revokedAt: null,
         },

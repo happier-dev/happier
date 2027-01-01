@@ -70,7 +70,8 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         }
         const current = installed ?? verifier?.current;
         const deployment = next?.executionRecipe?.v === 2 && next.executionRecipe.placement === 'hosted_deploy_on_push' ? await openDeployment?.(next) : undefined;
-        if (!verifier || !current || (deployment && !verifier.githubInstallationId)) {
+        const hostsDeployment = Boolean(verifier?.githubInstallationId || verifier?.hostedRepository);
+        if (!verifier || !current || (deployment && !hostsDeployment)) {
             if (after.some(({ trigger, enabled, webhookEndpointId: id }) => enabled && id === webhookEndpointId
                 && deployment?.deploymentTriggers?.some(row => row.triggerId === trigger.id && row.brokerManaged))) {
                 fail('broker_operation_unavailable');
@@ -90,15 +91,15 @@ export async function reconcileInstalledBrokerWebhookPermissions(
                 && prior?.trigger?.triggerRevision === trigger.revision
                 && Boolean((await openEvent(next, trigger.id)).sep3415WebhookSigningSecret);
             if (!retryManagedSubscription && prior?.trigger?.triggerRevision === trigger.revision
-                && (!verifier.githubInstallationId || prior.trigger.automationTemplateVersion === next.templateVersion)
+                && (!hostsDeployment || prior.trigger.automationTemplateVersion === next.templateVersion)
                 && deploymentTrigger === undefined) continue;
             const target = { automationId, triggerId: trigger.id, triggerRevision: trigger.revision,
-                ...(verifier.githubInstallationId ? { automationTemplateVersion: next.templateVersion } : {}) };
+                ...(hostsDeployment ? { automationTemplateVersion: next.templateVersion } : {}) };
             const event = { endpoint: { routeId: verifier.routeId, endpointId: webhookEndpointId,
                 endpointRevision: endpoint.revision }, verifierEntryDigest: entryDigest, trigger: target };
             const replaces = prior ? { replaces: { permissionId: prior.permissionId, permissionDigest: prior.permissionDigest } } : {};
             const input = await (async (): Promise<PrepareEventPermission | null> => {
-                if (verifier.githubInstallationId) {
+                if (hostsDeployment) {
                     if (!deploymentTrigger || !deployment) return null;
                     const definition = await openEvent(next, trigger.id);
                     const sourceConfig = definition.sourceConfig;
@@ -112,9 +113,14 @@ export async function reconcileInstalledBrokerWebhookPermissions(
                     const destination = await readDeploymentTarget({ serverId, environmentId, repositoryId });
                     const branch = deploymentTrigger.branch;
                     const filter: Record<string, JsonValue> = branch ? { ref: branch.startsWith('refs/') ? branch : 'refs/heads/' + branch } : {};
-                    return { ...account.pin, ...replaces, entries: [destination.entry],
+                    const entries = [destination.entry];
+                    if (!verifier.githubInstallationId) {
+                        if (!signedEntry) fail('broker_signer_unavailable');
+                        entries.push({ entryDigest, signedEntry });
+                    }
+                    return { ...account.pin, ...replaces, entries,
                         actionId: deployment.actionAsks?.includes(trigger.id) ? APPROVAL_REQUEST_CREATE_ACTION_ID_V1 : DEPLOYMENT_DEPLOY_ACTION_ID_V1,
-                        event: { ...event, githubInstallationId: verifier.githubInstallationId, events: ['push'], filter },
+                        event: { ...event, ...(verifier.githubInstallationId ? { githubInstallationId: verifier.githubInstallationId } : {}), events: ['push'], filter },
                         target: destination.target };
                 }
                 const definition = await openEvent(next, trigger.id);

@@ -41,6 +41,18 @@ export type {
 export const BROKER_ENTRIES_PATH_V1 = '/v1/private/broker/entries';
 export const BROKER_WITHDRAW_ENTRY_PATH_V1 = '/v1/private/broker/entries/withdraw';
 export const BROKER_JOBS_PATH_V1 = '/v1/private/broker/jobs';
+export const BROKER_PROVIDER_REGISTRATIONS_PATH_V1 = '/v1/private/broker/registrations';
+export const BrokerProviderRegistrationChangeV1Schema = lazyZodSchema(() => z.strictObject({
+    operation: z.enum(['renew', 'remove']),
+    registrationRef: z.uuid(),
+}));
+export const BrokerProviderRegistrationResultV1Schema = lazyZodSchema(() => z.strictObject({
+    registrationRef: z.uuid(),
+}));
+export const BrokerProviderRegistrationChangeResultV1Schema = lazyZodSchema(() => z.union([
+    z.strictObject({ ok: z.literal(true), outcome: z.literal('renewed'), expiresAt: DeploymentTimestampV1Schema }),
+    z.strictObject({ ok: z.literal(true), outcome: z.enum(['removed', 'removal_unconfirmed']) }),
+]));
 export const HOME_BROKER_ENTRIES_PATH_V1 = '/v1/broker/entries';
 export const HOME_BROKER_WITHDRAW_ENTRY_PATH_V1 = '/v1/broker/entries/withdraw';
 export const HOME_BROKER_JOBS_PATH_V1 = '/v1/broker/jobs';
@@ -129,7 +141,10 @@ export const BrokerWithdrawalReceiptV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type BrokerWithdrawalReceiptV1 = z.output<typeof BrokerWithdrawalReceiptV1Schema>;
 export const BROKER_WITHDRAWAL_ANSWER_KIND_V1 = 'withdrawn';
-export const BrokerWithdrawalAnswerV1Schema = lazyZodSchema(() => z.strictObject({ entryDigest: digest }));
+export const BrokerWithdrawalAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+    entryDigest: digest,
+    removalUnconfirmed: z.optional(z.array(z.string().check(z.minLength(1)))),
+}));
 
 export function createBrokerWithdrawalSealContextV1({ answerKey: _, ...request }: BrokerWithdrawalV1, keyId: string): Uint8Array {
     return canonicalBytes({ domain: 'happier:broker:withdrawal-answer-key:v1', keyId, request });

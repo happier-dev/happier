@@ -401,6 +401,7 @@ const BrokerWebhookVerifierConfigurationV1Schema = lazyZodSchema(() => z.strictO
   routeId: DeploymentIdentifierV1Schema,
   kind: PluginWebhookSignedVerifierKindV1Schema,
   githubInstallationId: z.optional(DeploymentIdentifierV1Schema),
+  hostedRepository: z.optional(z.literal(true)),
   current: z.optional(z.strictObject({
     entryDigest: brokerDigestSchemaV1,
     signedEntry: z.optional(SignedBrokerEntryV1Schema),

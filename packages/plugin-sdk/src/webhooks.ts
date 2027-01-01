@@ -6,6 +6,14 @@ import { PluginWebhookActionInputV1DeclarationSchema as canonicalPluginWebhookAc
 import type { PluginWebhookActionInputV1, PluginWebhookActionResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import type { PluginJsonSchema } from './protocol/protocolFacade.js';
 
+export {
+  createHostedRepositoryWebhookSealContextV1,
+  HostedRepositoryWebhookSetupV1Schema,
+  HostedRepositoryWebhookTargetV1Schema,
+  HostedWebhookSecretV1Schema,
+} from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
+export type { HostedRepositoryWebhookSetupV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
+
 export { discordProviderInstallationIdV1 } from '@happier-dev/protocol/plugins/webhooks/installationIdentityV1';
 export const PluginWebhookActionInputSchema: Readonly<{
   jsonSchema: PluginJsonSchema;

@@ -172,6 +172,7 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import { updateRowsFromValuesInTx, type RowValueUpdate } from "@/storage/updateRowsFromValues";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
 import { readBrokerGithubPushWebhookEndpointInTx } from "@/app/plugins/webhooks/endpointStore";
+import { readHostedRepositoryWebhookEndpointTx } from "@/app/plugins/webhooks/hostedRepositoryWebhook";
 import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "@/app/plugins/webhooks/endpointCorrespondence";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -598,7 +599,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
     const watcher = transport.kind === "durablePush"
         ? transport.endpointMaterializationRef
         : transport.watcherMaterializationRef;
-    if (watcher.pluginId !== params.input.eventRef.pluginId) {
+    if (!watcher || watcher.pluginId !== params.input.eventRef.pluginId) {
         throw new AutomationValidationError(
             "Automation Event watcher must use the Event's declaring plugin",
         );
@@ -782,7 +783,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     const webhookContribution = await resolveAutomationEventDurablePushWebhookContributionTx({
         tx: params.tx, accountId: params.accountId, event: contribution, webhookEndpointId: transport.webhookEndpointId,
     });
-    if (!webhookContribution || params.serverIdentityId === null) {
+    if (!webhookContribution || !transport.endpointMaterializationRef || params.serverIdentityId === null) {
         throw new AutomationValidationError(
             "Automation Event declaration does not support durable push",
         );
@@ -951,7 +952,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     const webhookContribution = await resolveAutomationEventDurablePushWebhookContributionTx({
         tx: params.tx, accountId: params.accountId, event: contribution, webhookEndpointId: transport.webhookEndpointId,
     });
-    if (!webhookContribution || params.serverIdentityId === null) {
+    if (!webhookContribution || !transport.endpointMaterializationRef || params.serverIdentityId === null) {
         throw new AutomationValidationError("Automation Event declaration does not support durable push");
     }
     const correspondence = await checkCurrentPluginWebhookEndpointCorrespondenceTxV1({
@@ -4830,14 +4831,17 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     let allowSharedEnvironmentWatcher = false;
     if (placement.kind === 'hosted') {
         const transport = params.input.observationTransport;
-        if (transport.kind !== 'durablePush' || readManagedGithubRepositoryEventV1(params.input.eventRef) !== 'push') {
-            throw new AutomationValidationError('github_app_not_installed');
+        if (transport.kind !== 'durablePush') throw new AutomationValidationError('endpoint_unavailable');
+        const target = { accountId: params.accountId, webhookEndpointId: transport.webhookEndpointId,
+            sourceInstanceId: transport.webhookRoutingSourceInstanceId };
+        if (transport.endpointMaterializationRef) {
+            if (readManagedGithubRepositoryEventV1(params.input.eventRef) !== 'push'
+                || !await readBrokerGithubPushWebhookEndpointInTx(params.tx, target)) {
+                throw new AutomationValidationError('github_app_not_installed');
+            }
+        } else if (transport.setup || !await readHostedRepositoryWebhookEndpointTx(params.tx, { ...target, event: params.input.eventRef })) {
+            throw new AutomationValidationError('endpoint_unavailable');
         }
-        const endpoint = await readBrokerGithubPushWebhookEndpointInTx(params.tx, {
-            accountId: params.accountId, webhookEndpointId: transport.webhookEndpointId,
-            sourceInstanceId: transport.webhookRoutingSourceInstanceId,
-        });
-        if (!endpoint) throw new AutomationValidationError('github_app_not_installed');
         hostedPushTransport = transport;
     } else if (observationEnvironment) {
         const transport = params.input.observationTransport;
