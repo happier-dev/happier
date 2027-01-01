@@ -138,13 +138,39 @@ describe('layoutExperimentPath', () => {
         expect(layoutExperimentPath(early, { ...size, pictureIds: ['before'] })!.targetWords).toEqual(layoutExperimentPath(early, size)!.targetWords);
     });
 
+    it('stands the versions of a round side by side in their order, the one being measured the widest', () => {
+        const open = (order: number) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'waiting' as const, readingsDone: 0, readingsTotal: 1, readings: [] });
+        const { open: drawn, steps } = layoutExperimentPath(view([], null, { current: open(2), beside: [open(1), open(3)] }), size)!;
+        expect(drawn.map(({ item }) => item.id)).toEqual(['v1', 'v2', 'v3']);
+        expect(drawn[0]!.x).toBe(steps[0]!.width);
+        expect(drawn[1]!.x).toBe(drawn[0]!.x + drawn[0]!.width);
+        expect(drawn[1]!.width).toBeGreaterThan(drawn[0]!.width);
+        expect(drawn[2]!.x + drawn[2]!.width).toBeLessThanOrEqual(size.width);
+    });
+
+    it('lifts what is being measured to its number so far, with a dot for every time, and leaves the ones that wait where they begin', () => {
+        const open = (order: number, values: readonly number[] = []) => ({ id: `v${order}`, order, name: `v${order}`, baseId: null, stage: 'waiting' as const, readingsDone: values.length, readingsTotal: 5,
+            readings: values.length ? [{ label: 'with' as const, values, value: values[0]! }] : [] });
+        const draw = (versions: Partial<ExperimentView>) => layoutExperimentPath(view([], null, versions), size)!;
+        const { open: [first, second], steps } = draw({ current: open(1, [8, 9]), beside: [open(2)] });
+        expect([first!.value, second!.value]).toEqual([8, null]);
+        expect(first!.y).toBeLessThan(steps[0]!.y);
+        expect(second!.y).toBe(steps[0]!.y);
+        expect(first!.dots).toHaveLength(2);
+        expect(first!.dots[0]!.y).toBe(first!.y);
+        expect(first!.dots[1]!.y).toBeGreaterThan(first!.y);
+        // Worse than before it stands lower than what it began from.
+        const { open: [worse], steps: [before] } = draw({ current: open(1, [14]) });
+        expect(worse!.y).toBeGreaterThan(before!.y);
+    });
+
     it('draws a changed target only over what it judges, and the one before over the rest', () => {
         const tries = [{ ...attempt('one', 8, 'kept'), order: 1 }, { ...attempt('two', 7.4, 'kept', 'one'), order: 2 }];
         const current = { id: 'three', order: 3, name: 'three', baseId: 'two', stage: 'making' as const, readingsDone: 0, readingsTotal: 1, readings: [] };
         const layout = layoutExperimentPath(view(tries, 'two', { current, measure: measure({ target: 6, targetBefore: { value: 7, order: 3 } }) }), size)!;
         expect(layout.targetY!).toBeLessThan(layout.earlier!.y);
         // The try that runs still ends by the one before; the new line stands over it, where the eye goes next.
-        expect(layout.earlier!.until).toBe(layout.current!.x);
+        expect(layout.earlier!.until).toBe(layout.open[0]!.x);
         expect(layout.earlier!.lines[0]![0]).toBe(0);
         expect(Math.max(...layout.earlier!.lines.map(([, to]) => to))).toBe(layout.earlier!.until);
         expect(Math.min(...layout.targetLines.map(([from]) => from))).toBeGreaterThanOrEqual(layout.earlier!.until);
@@ -158,7 +184,7 @@ describe('layoutExperimentPath', () => {
         const easier = draw(7);
         expect(easier.steps.at(-1)!.y).toBeLessThan(easier.targetY!);
         // The line doesn't cross the words of the try that runs.
-        const { x, width } = easier.current!;
+        const { x, width } = easier.open[0]!;
         expect(easier.targetLines.every(([from, to]) => to <= x || from >= x + width)).toBe(true);
         expect(easier.earlier!.wordsFrom).toBeGreaterThanOrEqual(easier.earlier!.until);
         expect(draw(3).earlier!.wordsFrom).toBe(0);

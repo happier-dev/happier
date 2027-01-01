@@ -395,6 +395,7 @@ type ScopeLevel = Readonly<{
   availableProducers?: ReadonlySet<string>;
   /** Authored loop mode used by the canonical lexical selector. */
   loop?: WorkflowLexicalScope['loop'];
+  parallelBranch?: true;
   evaluator?: WorkflowEvaluatorLeafV1;
 }>;
 
@@ -1319,6 +1320,14 @@ type ValidationWalkTask =
     repetitionPath: string;
   }>;
 
+function validateOneAtATime(state: WalkState, block: WorkflowBlock, path: string): void {
+  if (!('oneAtATime' in block) || !block.oneAtATime) return;
+  if (state.levels.some(level => level.parallelBranch
+    || (level.loop?.kind === 'items' && level.loop.execution === 'parallel'))) return;
+  state.issues.push({ ...issue('one_at_a_time_outside_parallel', joinPath(path, 'oneAtATime'),
+    'One at a time applies inside parallel work.', block.id), severity: 'warning' });
+}
+
 function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPath: string, range?: Readonly<{ first: number; end: number }>): void {
   const pending: ValidationWalkTask[] = [{ kind: 'enter', level: initialLevel, path: initialPath, ...range }];
   while (pending.length > 0) {
@@ -1354,6 +1363,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
         validateCondition(state, repetition.stopWhen, joinPath(task.repetitionPath, 'stopWhen'), task.block.id, true);
       } else if (repetition.kind === 'evaluate') {
         const path = joinPath(task.repetitionPath, 'evaluator');
+        validateOneAtATime(state, repetition.evaluator, path);
         if (repetition.evaluator.kind === 'step') {
           validateStep(state, repetition.evaluator, path, { requireDecisionResult: true });
         } else {
@@ -1369,6 +1379,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
 
     state.positions[state.positions.length - 1] = task.position;
     const { block, path: blockPath } = task;
+    validateOneAtATime(state, block, blockPath);
     if ('onFailure' in block && block.onFailure?.steps?.length) {
       pending.push({ kind: 'enter', level: buildScopeLevel(block.onFailure.steps, null),
         path: joinPath(blockPath, 'onFailure', 'steps') });
@@ -1418,7 +1429,7 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
           const branch = block.branches[branchIndex]!;
           pending.push({
             kind: 'enter',
-            level: buildScopeLevel(branch.blocks, null),
+            level: { ...buildScopeLevel(branch.blocks, null), parallelBranch: true },
             path: joinPath(blockPath, 'branches', branchIndex, 'blocks'),
           });
         }

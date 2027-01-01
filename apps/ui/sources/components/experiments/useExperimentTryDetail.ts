@@ -7,7 +7,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
-import { EXPERIMENT_BEFORE_ID, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, listExperimentOpenTries, type ExperimentView } from './experimentView';
 import { readExperimentAttemptId } from './experimentViewFromRun';
 
 export type ExperimentTryEvidenceContext = Readonly<{
@@ -44,7 +44,7 @@ function readEvidenceSources(experiment: ExperimentRun | null | undefined, openI
 }
 
 export function useExperimentTryDetail(view: ExperimentView | null, openId: string | null, context?: ExperimentTryEvidenceContext) {
-    const current = view?.current?.id === openId ? view.current : null;
+    const current = view === null ? null : listExperimentOpenTries(view).find((candidate) => candidate.id === openId) ?? null;
     const item = view?.tries.find((candidate) => candidate.id === openId) ?? null;
     const subject = current ?? item;
     const before = view?.before;

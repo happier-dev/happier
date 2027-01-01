@@ -6,8 +6,8 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
-import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentBaseValue, readExperimentTryBase, type ExperimentView } from './experimentView';
+import { describeExperimentOpenTry, describeExperimentReason } from './experimentCopy';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, listExperimentOpenTries, readExperimentBaseValue, readExperimentTryBase, readExperimentValueSoFar, type ExperimentView } from './experimentView';
 
 type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; gain?: boolean; start?: boolean; broken?: boolean }>;
 
@@ -19,19 +19,22 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
     const against = (from: number | null, value: number | null) => value === null || from === null ? '' : value === from ? measure.formatBare(0) : measure.formatChange(from, value);
     const tries = view.tries.map((item): Row => ({ id: item.id, name: item.name, result: item.value === null ? '' : measure.format(item.value),
             against: against(readExperimentTryBase(view, item), item.value), verdict: describeExperimentReason(item, view), kept: item.outcome === 'kept', gain: item.outcome === 'kept' && isExperimentGain(view, readExperimentTryBase(view, item), item.value), broken: isExperimentTryBroken(item) }));
-    /** What is being tried has a value as soon as it was measured once: the middle of what there is so far. */
-    const soFar = view.current?.readings.find((reading) => reading.label === 'with')?.value ?? null;
-    const current: readonly Row[] = view.current ? [{ id: view.current.id, name: view.current.name, result: soFar === null ? '' : measure.format(soFar), against: against(readExperimentBaseValue(view, view.current.baseId), soFar),
-        verdict: view.paused ? t('experiments.paused') : describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current) }] : [];
+    const open = listExperimentOpenTries(view);
+    const current = open.map((item): Row => {
+        const soFar = readExperimentValueSoFar(item);
+        return { id: item.id, name: item.name, result: soFar === null ? '' : measure.format(soFar), against: against(readExperimentBaseValue(view, item.baseId), soFar),
+            verdict: view.paused ? t('experiments.paused') : describeExperimentOpenTry(view, item) };
+    });
     // On a phone the newest stands first: the rest is a long way down.
-    const made = [...tries, ...current];
+    const orders = new Map([...view.tries, ...open].map((item) => [item.id, item.order]));
+    const made = [...tries, ...current].sort((left, right) => orders.get(left.id)! - orders.get(right.id)!);
     const rows: readonly Row[] = [
         ...(compact ? made.reverse() : made),
         { id: EXPERIMENT_BEFORE_ID, name: view.compared ? t('experiments.today') : t('experiments.before'), result: view.before.value === null ? '' : measure.format(view.before.value), against: '', verdict: '', start: true },
     ];
     const verdictColor = (row: Row) => row.broken ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
     /** What one stands on, and what is being tried now; the rest is over. */
-    const strong = (row: Row) => row.kept === true || row.start === true || row.id === view.current?.id;
+    const strong = (row: Row) => row.kept === true || row.start === true || open.some((item) => item.id === row.id);
     return (
         <ScrollView testID="experiment-list" scrollEnabled={!compact} contentContainerStyle={compact ? null : styles.body}>
             <View role="table" accessibilityLabel={t('experiments.viewList')}>

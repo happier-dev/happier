@@ -1077,7 +1077,7 @@ function harness(fixtures: Fixtures = {}) {
           configuration: { workspaceWrites: 'deny' }, executionTarget: { serverId: 'home', machineId: 'machine' } });
         expect(selection.permissionMode).toBe('read-only');
       }
-      return { sessionId: typeof fixtures.freshSessionId === 'function' ? fixtures.freshSessionId() : fixtures.freshSessionId!, ...workspace };
+      return { sessionId: typeof fixtures.freshSessionId === 'function' ? fixtures.freshSessionId() : fixtures.freshSessionId!, ...selectedWorkspace };
     },
     resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     resolveExistingSessionConversation: async () => { throw new Error('Unexpected existing model Session'); },
@@ -1085,7 +1085,9 @@ function harness(fixtures: Fixtures = {}) {
   const usesFreshModelConversation = (params: Parameters<WorkflowStepExecutor>[0]) =>
     fixtures.freshSessionId !== undefined && params.participant?.kind === 'model';
   const usesFreshOwnedConversation = (params: Parameters<WorkflowStepExecutor>[0]) =>
-    usesFreshModelConversation(params) || (fixtures.observeWorkerWorkspace !== undefined && params.step.id === 'acquire-work-session');
+    (params.execution.conversation?.kind !== 'from_step' && usesFreshModelConversation(params))
+    || (fixtures.freshSessionId !== undefined && params.execution.conversation?.kind === 'fresh')
+    || (fixtures.observeWorkerWorkspace !== undefined && params.step.id === 'acquire-work-session');
   const session = createWorkflowSessionStepExecutor({ credentials, originSessionInput: fixtures.originSessionInput,
     materializeReview: input => materializeWorkflowSessionReview({ ...input,
       context: context({ runId: input.params.runId, authorization: input.params.authorization }),
@@ -1096,8 +1098,9 @@ function harness(fixtures: Fixtures = {}) {
     prepareConversation: async (params) => {
       sessionStep = params;
       if (usesFreshOwnedConversation(params)) return freshConversations.prepare(params);
-      const conversation = fixtures.workSessionId ? params.conversationBinding ?? params.execution.conversation : params.execution.conversation;
-      const producer = fixtures.workSessionId && conversation?.kind === 'from_step'
+      const conversation = fixtures.workSessionId || fixtures.freshSessionId
+        ? params.conversationBinding ?? params.execution.conversation : params.execution.conversation;
+      const producer = (fixtures.workSessionId || fixtures.freshSessionId) && conversation?.kind === 'from_step'
         ? await params.producerBinding?.resolve(conversation.producer) : undefined;
       const execution = producer?.execution;
       const sessionId = execution?.kind === 'session' || execution?.kind === 'session_ready' ? execution.sessionId
@@ -1105,7 +1108,7 @@ function harness(fixtures: Fixtures = {}) {
           : conversation?.kind === 'fresh' && fixtures.workSessionId ? fixtures.workSessionId : 'origin';
       sessionTargets.push(sessionId);
       sessionSteps.set(sessionId, params);
-      return { kind: 'workflow_session_conversation', existing: { sessionId, ...(fixtures.observeWorkerWorkspace || managedCreations.has(params.runId) ? params.workspace : workspace) },
+      return { kind: 'workflow_session_conversation', existing: { sessionId, ...(fixtures.observeWorkerWorkspace || fixtures.freshSessionId || managedCreations.has(params.runId) ? params.workspace : workspace) },
         ...(params.execution.conversation?.kind === 'origin_session' ? { inputPath: 'origin_session' as const } : {}) };
     },
 
@@ -2877,7 +2880,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const inputs = { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
       measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '12', precision: 2,
       mustStay: false, proof: 'self' }], measurement: './latency-suite',
-    mode: withReport ? 'keep_trying' : 'try_one_change', maxTries: withReport ? 2 : 1, maxElapsedMs: 60_000 };
+    mode: withReport ? 'keep_trying' : 'try_one_change', boldness: 'careful', maxTries: withReport ? 2 : 1, maxElapsedMs: 60_000 };
     const roleOverrides = [
       { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
       { roleId: 'second_opinion', engine: { agentTargetKey: engine } },
@@ -3105,6 +3108,185 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   // Plays up to three whole experiments with real Git worktrees: 32 to 53 seconds on a busy computer.
     // Three whole rounds with restarts: 50 s on a free computer, up to 100 s on a busy one.
   }, 240_000);
+
+  it.each(['finish', 'restart', 'stop'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
+    const ideas = ['Batch the requests', 'Stream the small result', 'Index published prices'];
+    const builds: string[] = [];
+    const slow = Promise.withResolvers<void>();
+    const measuringFirst = Promise.withResolvers<void>();
+    const interruption = new AbortController();
+    const snapshots = () => h.store.list().filter(row => row.blockId === 'first-reading' && row.lifecycle === 'completed');
+    let waitingSlow = false;
+    let sample = 0;
+    let activeMeasurements = 0;
+    let simultaneousMeasurements = 0;
+    let session = 0;
+    const runId = '00000000-0000-4000-8000-000000000ecb';
+    const h = harness({
+      originalCommittedRevision: 'a'.repeat(40),
+      bypassCommandApprovals: true,
+      freshSessionId: () => `candidate-session-${++session}`,
+      onFreshSessionStart: () => {},
+      ...(scenario === 'restart' ? { onInvocationCommitted: row => {
+        if (row.blockId === 'first-reading' && row.lifecycle === 'completed'
+          && snapshots().length === 2) interruption.abort();
+      } } : {}),
+      workspaceScm: {
+        verifyRecordedWorkspace: async () => 'available',
+        realizeWorktree: async ({ displayName }) => ({
+          directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName,
+        }),
+      },
+      session: async (id, input) => {
+        if (id === 'rank-ideas') return { ideas };
+        if (id === 'refine') return { idea: ideas[1], change: 'A refined version', lesson: 'Use only published prices' };
+        const idea = ideas.find(value => input.text.includes(value) && !builds.includes(value)) ?? 'Small follow-up';
+        builds.push(idea);
+        if (idea === ideas[1]) {
+          waitingSlow = true;
+          await (scenario === 'finish' ? measuringFirst.promise : slow.promise);
+        }
+        // A bad Agent result settles as a failed build before any measurement.
+        if (idea === ideas[2]) return {};
+        return { idea, change: 'Fix the read path', lesson: `Lesson for ${idea}` };
+      },
+      machineCommandRun: async () => {
+        const index = sample++;
+        simultaneousMeasurements = Math.max(simultaneousMeasurements, ++activeMeasurements);
+        if (scenario === 'finish' && index === 1) {
+          measuringFirst.resolve();
+          await vi.waitFor(() => expect(h.store.list().filter(row => row.blockId === 'build'
+            && row.lifecycle === 'completed')).toHaveLength(2));
+        }
+        if (scenario === 'finish' && index === 2) {
+          await vi.waitFor(() => expect(snapshots().map(row => row.result)).toContainEqual(
+            expect.objectContaining({ idea: ideas[0], deadEnd: false })));
+        }
+        activeMeasurements--;
+        return { exitCode: 0, stdout: '', stderr: '', report: {
+          revision: Math.min(10 + index, 15).toString(16).repeat(40),
+          environment: 'browser', runner: workspace.machineId,
+          reading: { kind: 'value', measure: 'p95', subject: 'price', unit: 's',
+            period: { from: 0, to: 1 }, value: index === 0 ? 10 : 7, coverage: 'complete' },
+        } };
+      },
+    });
+    const snapshot = await accepted(builtin('improve-through-experiments'), {
+      objective: 'Reduce price page latency', measurement: './latency-suite',
+      conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
+        subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
+      mode: 'keep_trying', boldness: 'big_steps', maxTries: 4, maxElapsedMs: 60_000,
+    });
+    h.retainSnapshot(runId, snapshot);
+    const running = scenario === 'restart'
+      ? h.runAccepted(snapshot, true, runId, interruption.signal).catch(error => {
+        if (!(error instanceof Error) || error.message !== 'runtime_interrupted') throw error;
+        return { state: 'interrupted' as const };
+      }) : h.runRetained(runId);
+    const overlapped = vi.waitFor(() => {
+        expect(waitingSlow).toBe(true);
+        expect(snapshots().map(row => row.result)).toEqual(expect.arrayContaining([
+          expect.objectContaining({ idea: ideas[0], deadEnd: false }),
+          expect.objectContaining({ idea: ideas[2], deadEnd: true }),
+        ]));
+      }, { timeout: 10_000 });
+    try {
+      await Promise.race([
+        overlapped,
+        running.then(result => {
+          if (scenario === 'restart' && result.state === 'interrupted') return overlapped;
+          throw new Error(`The round ended before both peer results settled: ${JSON.stringify(result)}`);
+        }),
+      ]);
+      if (scenario === 'stop') {
+        const ui: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+          runtimeAccountId: 'account', serverId: 'home', bypassApprovals: true };
+        await expect(h.executeAction(WORKFLOW_RUN_CANCEL_ACTION_ID_V1, { runId, expectedRevision: 1 }, ui))
+          .resolves.toMatchObject({ ok: true, result: { intent: 'cancel_requested' } });
+      }
+    } finally {
+      measuringFirst.resolve();
+      slow.resolve();
+    }
+    if (scenario === 'stop') {
+      await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+      expect(h.store.list().filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed')).toEqual([]);
+      expect(builds).toHaveLength(3);
+      return;
+    }
+    if (scenario === 'restart') {
+      expect(await running).toMatchObject({ state: 'interrupted' });
+      const saved = snapshots().map(row => row.recordId);
+      await expect(h.runRetained(runId)).resolves.toMatchObject({ state: 'succeeded' });
+      expect(snapshots().map(row => row.recordId)).toEqual(expect.arrayContaining(saved));
+    } else {
+      await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+    }
+    const rounds = h.store.list().filter(row => row.blockId === 'evaluate' && row.lifecycle === 'completed');
+    expect(rounds.map(row => row.result)).toMatchObject([{ versionsTried: 3 }, { versionsTried: 4 }]);
+    expect(builds).toEqual(expect.arrayContaining(ideas));
+    expect(builds.filter(idea => idea === ideas[0] || idea === ideas[2])).toHaveLength(2);
+    expect(new Set(builds)).toHaveProperty('size', 4);
+    const buildInputs = h.sessionInputs.filter(input => input.stepId === 'build');
+    expect(new Set(buildInputs.map(input => input.sessionId))).toHaveProperty('size', 4);
+    const slowBuild = buildInputs.find(input => input.text.includes(ideas[1]!));
+    expect(simultaneousMeasurements).toBe(1);
+    const slowRefinement = h.sessionInputs.find(input => input.stepId === 'refine' && input.sessionId === slowBuild?.sessionId);
+    expect(slowRefinement?.text).toContain(`Lesson for ${ideas[0]}`);
+    expect(slowRefinement?.text).toContain(ideas[2]);
+    expect(slowRefinement?.text).toContain('deadEnd');
+    expect(h.sessionInputs.find(input => input.stepId === 'build' && input.sessionId === slowBuild?.sessionId)?.text)
+      .not.toContain(ideas[0]);
+  }, 120_000);
+
+  it('carries one consolidated older experiment lesson and the recent lessons in full', async () => {
+    const olderSummary = 'Cache keys must distinguish currencies and tax regions.';
+    const lessons = [
+      'Do not share cached prices across currencies. This also applies to the summary.',
+      'Do not share cached prices across regions. Regional tax is part of the price.',
+      'The collection page can avoid repeating the same query. Prefetching does not help.',
+      'Batching prices reduces round trips. It requires a batch query.',
+      'The warm path can use a smaller index. The index covers published prices only.',
+    ];
+    const builderInputs: string[] = [];
+    let sample = 0;
+    const h = harness({
+      originalCommittedRevision: 'a'.repeat(40),
+      bypassCommandApprovals: true,
+      workspaceScm: {
+        verifyRecordedWorkspace: async () => 'available',
+        realizeWorktree: async ({ displayName }) => ({
+          directory: '/repo/worktrees/' + displayName, checkoutRootPath: '/repo/worktrees/' + displayName, branchName: displayName,
+        }),
+      },
+      session: async (_stepId, input) => {
+        const index = builderInputs.push(input.text) - 1;
+        return { idea: `Idea ${index}`, change: `Change ${index}`, lesson: lessons[index],
+          ...(input.text.includes('Return that sentence in olderLessons') && index >= 2 ? { olderLessons: olderSummary } : {}) };
+      },
+      machineCommandRun: async () => {
+        const index = Math.min(sample++, 5);
+        return { exitCode: 0, stdout: '', stderr: '', report: { revision: (index + 10).toString(16).repeat(40),
+          environment: 'browser', runner: workspace.machineId, reading: { kind: 'value', measure: 'p95',
+            subject: 'price', unit: 's', period: { from: 0, to: 1 }, value: 10 - index, coverage: 'complete' } } };
+      },
+    });
+
+    const outcome = await h.run(builtin('improve-through-experiments'), {
+      objective: 'Reduce price page latency', measurement: './latency-suite',
+      conditions: [{ kind: 'measure', id: 'speed', name: 'Page latency', measure: 'p95', unit: 's',
+        subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }],
+      mode: 'keep_trying', boldness: 'careful', maxTries: 5, maxElapsedMs: 60_000,
+    });
+
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(builderInputs[3]).toContain(lessons[1]);
+    expect(builderInputs[4]).toContain(olderSummary);
+    expect(builderInputs[4]).toContain(lessons[2]);
+    expect(builderInputs[4]).toContain(lessons[3]);
+    expect(builderInputs[4]).not.toContain('Do not share cached prices across currencies');
+    expect(builderInputs[4]).not.toContain('Do not share cached prices across regions');
+  });
 
   it('refuses a visitor experiment without permission to publish before making versions', async () => {
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'visitor-env', serverId: 'home', projectSourceId: 'visitor-source' });
@@ -3599,7 +3781,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       inputs: { objective: 'Reduce price page latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Price page latency',
         measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
         mustStay: false, proof: 'self' }], measurement: 'npm run bench -- --json',
-        mode: 'keep_trying', maxTries: 2, maxElapsedMs: 60_000 },
+        mode: 'keep_trying', boldness: 'careful', maxTries: 2, maxElapsedMs: 60_000 },
       ...(selected ? { roleOverrides: [
         { roleId: 'builder', engine: { agentTargetKey: otherEngine } },
         { roleId: 'second_opinion', engine: { agentTargetKey: engine } },

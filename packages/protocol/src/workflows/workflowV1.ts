@@ -551,6 +551,7 @@ export type WorkflowMetricReactionV1 = z.infer<typeof WorkflowMetricReactionV1Sc
 
 const workflowStepFields = lazyZodSchema(() => z.strictObject({
   kind: z.literal('step'),
+  oneAtATime: z.optional(z.literal(true)),
   id: WorkflowBlockIdSchema,
   name: WorkflowBlockNameV1Schema,
   document: zMini.extend(WorkflowStepComposerDocumentSchema, { text: z.string() }),
@@ -619,6 +620,7 @@ function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input:
 export const WorkflowActionLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields, kind: z.literal('action'),
   metricReaction: z.optional(WorkflowMetricReactionV1Schema),
+  oneAtATime: z.optional(z.literal(true)),
   reviewVerification: z.optional(WorkflowAuthoredResultReferenceSchema),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
@@ -640,7 +642,8 @@ z.superRefine(refineWorkflowActionBindings), z.overwrite((value) => {
 })));
 export type WorkflowActionLeafV1 = z.infer<typeof WorkflowActionLeafV1Schema>;
 export const WorkflowNestedLeafV1Schema = lazyZodSchema(() => z.strictObject({
-  ...workflowLeafFields, kind: z.literal('workflow'), workflowRef: WorkflowDefinitionRefV1StringSchema,
+  ...workflowLeafFields, kind: z.literal('workflow'),
+  oneAtATime: z.optional(z.literal(true)), workflowRef: WorkflowDefinitionRefV1StringSchema,
   metricReaction: z.optional(WorkflowMetricReactionV1Schema),
   ...canonicalFailureFields(),
   input: z._default(z.record(WorkflowInputNameSchema, WorkflowValueReferenceSchema), {}),
@@ -710,6 +713,7 @@ export type WorkflowFinishLeafV1 = z.infer<typeof WorkflowFinishLeafV1Schema>;
 export const WorkflowCodeLeafV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowLeafFields,
   kind: z.literal('code'),
+  oneAtATime: z.optional(z.literal(true)),
   ...canonicalFailureFields(),
   retry: z.optional(WorkflowRetryV1Schema),
   code: z.string().check(z.minLength(1)),

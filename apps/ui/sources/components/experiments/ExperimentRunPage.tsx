@@ -27,7 +27,7 @@ import { readExperimentMeasurement, readExperimentRunMovedFrom } from './experim
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
-import { readExperimentNextOrder, withNextExperimentTarget } from './experimentView';
+import { listExperimentOpenTries, readExperimentNextOrder, withNextExperimentTarget } from './experimentView';
 import { useExperimentAnswer } from './useExperimentAnswer';
 import { useExperimentGoBack, withServedVersion } from './useExperimentGoBack';
 import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
@@ -103,7 +103,7 @@ export function ExperimentRunPage(props: Readonly<{
     // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
     const workspaceRefId = project && (project.workspaceRefId
         ?? resolveWorkflowProjectWorkspaceRefId({ ...project, serverId: accountLifetime.scope.serverId, workspaceRefs }));
-    const tries = React.useMemo(() => view?.current ? [...view.tries, view.current] : view?.tries ?? [], [view?.current, view?.tries]);
+    const tries = React.useMemo(() => view === null ? [] : [...view.tries, ...listExperimentOpenTries(view)], [view?.beside, view?.current, view?.tries]);
     const reviewProject = project && workspaceRefId ? { workspaceRefId, directory: project.directory } : undefined;
     const reviewByTry = useExperimentReviews({ scope: accountLifetime.scope, runId: run.id, tries, project: reviewProject });
     const sessionId = run.origin.originSessionId;
@@ -135,6 +135,8 @@ export function ExperimentRunPage(props: Readonly<{
         });
         setAgain(result.kind === 'refused' ? { id, message: result.message } : null);
     };
+    /** Of several versions side by side it isn’t said one by one: the number counts from the next try. */
+    const endsAsBegun = view?.beside ? null : view?.current?.order ?? null;
     const changeTarget = async (value: number) => {
         const result = await updating!.change(randomUUID(), (updates) => {
             const condition = readExperimentGoodEnough({ ...updating!.updates, ...updates });
@@ -142,7 +144,7 @@ export function ExperimentRunPage(props: Readonly<{
         });
         if (result.kind !== 'accepted') return result.kind === 'refused' ? result.message : t('experiments.changes.notTaken');
         const target = capitalizeExperimentWords(`${t(`experiments.comparators.${goodEnough!.comparator}`)} ${view!.measure.formatSpelled(value)}`);
-        setTold([t('experiments.changes.targetFrom', { target, count: nextOrder! }), view!.current ? t('experiments.changes.endsAsBegun', { count: view!.current.order }) : null].filter(Boolean).join(' '));
+        setTold([t('experiments.changes.targetFrom', { target, count: nextOrder! }), endsAsBegun === null ? null : t('experiments.changes.endsAsBegun', { count: endsAsBegun })].filter(Boolean).join(' '));
         return null;
     };
     const [sending, setSending] = React.useState(false);
@@ -200,7 +202,7 @@ export function ExperimentRunPage(props: Readonly<{
                 ...(mayChange ? { onChange: (id: string, anew: boolean) => { void changeAgain(id, anew); } } : {}),
                 busyId: again?.message === null ? again.id : null, problem: again === null || again.message === null ? null : { id: again.id, message: again.message },
             }}
-            target={updating?.editor === 'open' && goodEnough ? { comparator: goodEnough.comparator, value: goodEnough.target, running: view.current?.order ?? null, onChange: changeTarget } : undefined}
+            target={updating?.editor === 'open' && goodEnough ? { comparator: goodEnough.comparator, value: goodEnough.target, running: endsAsBegun, onChange: changeTarget } : undefined}
             {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {

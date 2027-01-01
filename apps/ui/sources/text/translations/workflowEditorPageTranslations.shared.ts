@@ -216,6 +216,8 @@ export const en = {
         conversationContinue: 'Continue',
         continueFrom: 'Continues',
         advancedTitle: 'Advanced',
+        oneAtATime: 'One at a time',
+        oneAtATimeDescription: 'Waits until the other steps with this on are done',
         deadline: ({ duration }: { duration: string }) => `Waits ${duration} for its result`,
         workflowDefault: ({ value }: { value: string }) => `Workflow default · ${value}`,
         aSession: 'A session…',

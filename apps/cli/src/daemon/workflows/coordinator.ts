@@ -45,7 +45,7 @@ import { readWorkflowInvocationDefinitionPinV1, workflowWaitDateSettlementReason
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, workflowCalledTestAncestors, workflowCallOwnsBrowser, WorkflowExecutionSeedError } from './executionSeed';
-import { projectWorkflowWaitMetadataV1, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, WorkflowWaitEndsAtV1Schema, type WorkflowAcceptedStepExecutionSelectionV1, type WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, WorkflowWaitEndsAtV1Schema, type WorkflowAcceptedStepExecutionSelectionV1, type WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { completeActionSchemaConditionalInput } from '@happier-dev/protocol/actions/schemaInputHints';
@@ -1268,21 +1268,47 @@ class OptionalSemaphore {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
   constructor(private readonly maximum: number | undefined) {}
-  async run<T>(operation: () => Promise<T>, onWaiting?: () => Promise<void>, assertOpen?: () => void): Promise<T> {
-    if (this.maximum !== undefined && this.active >= this.maximum) {
-      // Queue before recording the wait: a slot freed meanwhile is handed to this branch.
-      let wake!: () => void;
-      const turn = new Promise<void>((resolve) => { wake = resolve; });
+  private reservedKey: string | undefined;
+  reserve(key: string): void {
+    this.reservedKey = key;
+    this.active += 1;
+  }
+  releaseReservation(): void {
+    if (this.reservedKey === undefined) return;
+    this.reservedKey = undefined;
+    this.release();
+  }
+  async run<T>(operation: () => Promise<T>, options: Readonly<{
+    onWaiting?: () => Promise<void>;
+    signal?: AbortSignal;
+    key?: string;
+    assertOpen?: () => void;
+  }> = {}): Promise<T> {
+    const { onWaiting, signal, key, assertOpen } = options;
+    if (key !== undefined && key === this.reservedKey) {
+      this.reservedKey = undefined;
+    } else if (this.maximum !== undefined && this.active >= this.maximum) {
+      if (signal) assertOpen?.();
+      const turn = Promise.withResolvers<void>();
+      const cancelled = Promise.withResolvers<void>();
+      const onAbort = () => cancelled.resolve();
+      const wake = () => turn.resolve();
       this.waiters.push(wake);
+      signal?.addEventListener('abort', onAbort, { once: true });
       try {
-        await onWaiting?.();
+        const waitingWrite = onWaiting?.();
+        await Promise.race([Promise.all([waitingWrite, turn.promise]), cancelled.promise]);
+        // Cancellation must close the waiting occurrence after its intent is durable.
+        await waitingWrite;
+        assertOpen?.();
       } catch (error) {
         const queued = this.waiters.indexOf(wake);
         if (queued >= 0) this.waiters.splice(queued, 1);
         else this.release();
         throw error;
+      } finally {
+        signal?.removeEventListener('abort', onAbort);
       }
-      await turn;
     } else {
       this.active += 1;
     }
@@ -2174,6 +2200,7 @@ type ExecutionContext = Readonly<{
   browserPreparationScope: ExecutionContext['browserPreparations']['root'];
   dispatchedBrowserSets: Map<string, Parameters<NonNullable<ActionExecutorContext['browserRequestRulesRun']>['retain']>[3]>;
   admissionGate: KeyedAdmissionGate;
+  oneAtATime?: OptionalSemaphore | undefined;
   workflowReviewDocument?: ActionExecutorContext['workflowReviewDocument'];
   reviewEngineAdmissionReads?: () => NonNullable<ActionExecutorContext['reviewEngineAdmissionReads']>;
   holds: WorkflowReviewHolds;
@@ -2474,12 +2501,59 @@ const CAPACITY_OCCUPYING_LIFECYCLES = [
   'admitting', 'running', 'waiting_for_approval', 'needs_attention', 'cancel_requested', 'waiting_for_review', 'outcome_uncertain',
 ] as const satisfies readonly WorkflowInvocationLifecycleV1[];
 
-async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: string }>>(
+type ParallelStepReservation = Readonly<{
+  holdsTurn: (scope: WorkflowInvocationPath['scope']) => boolean;
+  reserve: () => void;
+  release: (scope: WorkflowInvocationPath['scope']) => void;
+}>;
+
+/** Recover the existing capacity holder before launching any sibling body. */
+async function createParallelStepSemaphore(
+  block: Extract<WorkflowBlock, { kind: 'parallel' | 'loop' }>,
+  scope: WorkflowInvocationPath['scope'],
+  context: ExecutionContext,
+  recover: boolean,
+): Promise<{ semaphore?: OptionalSemaphore; reservation?: ParallelStepReservation }> {
+  const members = block.kind === 'parallel' ? block.branches.flatMap(branch => branch.blocks) : block.body;
+  const marked = new Set<string>();
+  const pending = [...members];
+  while (pending.length > 0) {
+    const member = pending.pop()!;
+    if ('oneAtATime' in member && member.oneAtATime) marked.add(member.id);
+    if (member.kind === 'parallel' || (member.kind === 'loop'
+      && member.repetition.kind === 'items' && member.repetition.execution === 'parallel')) continue;
+    for (const list of workflowChildLists(member)) pending.push(...list.blocks);
+    if (member.kind === 'loop' && member.repetition.kind === 'evaluate') pending.push(member.repetition.evaluator);
+  }
+  if (marked.size === 0) return {};
+  const semaphore = new OptionalSemaphore(1);
+  if (!recover) return { semaphore };
+  const occupying = await context.deps.store.listByLifecycle({ runId: context.runId,
+    lifecycles: CAPACITY_OCCUPYING_LIFECYCLES });
+  for (const row of occupying) {
+    if (!marked.has(row.blockId) || row.memberOrdinal === undefined || isTerminalWorkflowInvocationLifecycleV1(row.lifecycle)
+      || !sameStrictJsonValue(row.path.scope.slice(0, scope.length), scope)) continue;
+    const retainedScope = row.path.scope[scope.length];
+    if (retainedScope?.blockId !== block.id || row.path.scope.slice(scope.length + 1).some(segment => segment.kind === 'workflow')) continue;
+    const selected = await context.deps.store.readCurrent({ runId: context.runId, blockId: row.blockId,
+      scope: row.path.scope, memberOrdinal: row.memberOrdinal, ...(row.parentKey ? { parentKey: row.parentKey } : {}) });
+    if (selected?.key !== row.key) continue;
+    const holdsTurn = (pipeline: WorkflowInvocationPath['scope']) => sameStrictJsonValue(pipeline.at(-1), retainedScope);
+    return { semaphore, reservation: {
+      holdsTurn,
+      reserve: () => semaphore.reserve(row.key),
+      release: (pipeline) => { if (holdsTurn(pipeline)) semaphore.releaseReservation(); },
+    } };
+  }
+  return { semaphore };
+}
+
+async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: string; scope: WorkflowInvocationPath['scope'] }>>(
   pipelines: readonly T[],
   context: ExecutionContext,
   parentKey: string,
   frame: Frame,
-  collectFailures: boolean,
+  collectFailures: boolean, reservation?: ParallelStepReservation,
 ): Promise<readonly T[]> {
   const members = await context.deps.store.listCurrentMembers(parentKey, true);
   const current = new Map(members.map((member) => [member.memberOrdinal, member]));
@@ -2490,7 +2564,7 @@ async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: str
       && (await context.deps.store.readByLogicalInvocation(member.id))?.containerResult !== undefined) finished.add(member.memberOrdinal);
   }
   if (collectFailures && members.some((member) => member.lifecycle === 'failed')) frame.collectedFailures = true;
-  return pipelines
+  const scheduled = pipelines
     .map((pipeline, sourceIndex) => ({
       pipeline,
       sourceIndex,
@@ -2500,9 +2574,13 @@ async function orderPipelinesForRecovery<T extends Readonly<{ memberOrdinal: str
     .sort((left, right) => {
       const occupied = (lifecycle: WorkflowInvocationLifecycleV1 | undefined) => lifecycle !== undefined
         && (CAPACITY_OCCUPYING_LIFECYCLES.some((candidate) => candidate === lifecycle) || lifecycle === 'failed');
-      return Number(occupied(right.lifecycle)) - Number(occupied(left.lifecycle)) || left.sourceIndex - right.sourceIndex;
+      return Number(reservation?.holdsTurn(right.pipeline.scope) === true)
+        - Number(reservation?.holdsTurn(left.pipeline.scope) === true)
+        || Number(occupied(right.lifecycle)) - Number(occupied(left.lifecycle)) || left.sourceIndex - right.sourceIndex;
     })
     .map(({ pipeline }) => pipeline);
+  if (scheduled[0] && reservation?.holdsTurn(scheduled[0].scope)) reservation.reserve();
+  return scheduled;
 }
 
 /** Both collection strategies advance admission, never a completion watermark.
@@ -2889,7 +2967,8 @@ async function skipWorkflowBlock(
 function isWorkflowBlockUnstarted(current: WorkflowCoordinatorInvocation | undefined): boolean {
   // A storage interruption can retain a skip's pending intent before its
   // skipped fact. That slot has admitted no execution or container work yet.
-  return !current || (current.lifecycle === 'pending' && !current.execution && !current.container);
+  return !current || ((current.lifecycle === 'pending' || current.lifecycle === 'waiting_for_capacity')
+    && !current.execution && !current.container);
 }
 
 function workflowHandlerFailure(error: unknown): WorkflowLeafFailure | undefined {
@@ -3989,10 +4068,49 @@ async function executeBlockBody(
       if (block.kind === 'step') supplementalInputValues = [...supplementalInputValues,
         metricReaction.crossingInputs ? bindCheckCrossing(crossing, metricReaction.crossingInputs) : crossing];
     }
-    if (block.kind === 'wait') await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
-    else if (block.kind === 'workflow') await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal, crossing);
-    else {
+    const execute = async () => {
+      if (block.kind === 'wait') return await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
+      if (block.kind === 'workflow') return await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal, crossing);
       await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertNotice, crossing);
+    };
+    if ('oneAtATime' in block && block.oneAtATime && context.oneAtATime
+      && !(current && isTerminalWorkflowInvocationLifecycleV1(current.lifecycle))
+      && (!context.seed || context.seed.shouldExecute({ blockId: block.id, scope }))) {
+      const key = current?.key ?? workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
+      try {
+        await context.oneAtATime.run(execute, {
+          key, ...(context.signal ? { signal: context.signal } : {}), assertOpen: () => assertWorkflowAbortSignal(context),
+          onWaiting: async () => {
+            if (current) return;
+            try {
+              await context.deps.store.ensureIntent({ key, runId: context.runId, blockId: block.id,
+                blockKind: block.kind, path: { blockId: block.id, scope }, ...(parentKey ? { parentKey } : {}), memberOrdinal,
+                recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
+                attempt: 0, lifecycle: 'waiting_for_capacity',
+                ...(block.kind === 'step' ? { resultContract: block.result } : {}) });
+            } catch (error) {
+              await reconcileAdmissionRefusal(context);
+              throw error;
+            }
+          },
+        });
+      } catch (error) {
+        const abort = classifyWorkflowAbort(context.signal);
+        if (abort === 'fail_stop' || abort === 'cancelled') {
+          try {
+            const queued = await context.deps.store.read(key);
+            if (queued?.lifecycle === 'waiting_for_capacity') {
+              await context.deps.store.commitFact({ key, lifecycle: 'cancelled',
+                reason: abort === 'fail_stop' ? failStopCausalReason(context.signal) : WORKFLOW_CANCEL_REQUESTED_ABORT_REASON });
+            }
+          } catch {
+            logger.warn('[workflows] Could not close a step waiting for capacity.', { runId: context.runId, blockId: block.id });
+          }
+        }
+        throw error;
+      }
+    } else {
+      await execute();
     }
     if (block.kind === 'action' && deliveredAlert && current?.lifecycle !== 'completed') {
       const completed = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
@@ -4128,9 +4246,11 @@ async function executeBlockBody(
       const failStopReason = `container_fail_stop:${containerRecord.recordId}`;
       const semaphore = new OptionalSemaphore(block.maxConcurrent);
       const failStop = new AbortController();
+      const turn = await createParallelStepSemaphore(block, scope, context, current !== undefined);
+      const scopedContext = { ...context, oneAtATime: turn.semaphore };
       const parallelContext = block.failurePolicy === 'fail_stop'
-        ? withAbortSignal(context, failStop.signal)
-        : { ...context, settlesCaughtFailures: true };
+        ? withAbortSignal(scopedContext, failStop.signal)
+        : { ...scopedContext, settlesCaughtFailures: true };
       // Work queued behind the limiter admits after an earlier branch has run.
       const concurrent = block.branches.length > 1 && (block.maxConcurrent === undefined || block.maxConcurrent >= block.branches.length);
       let reviewReads: ActionExecutorContext['reviewEngineAdmissionReads'];
@@ -4145,7 +4265,7 @@ async function executeBlockBody(
       const advance = createMemberFrontier(containerRecord.container?.kind === 'parallel' ? Number(containerRecord.container.nextBranchOrdinal) : 0,
         async (next) => { await context.deps.store.commitFact({ key: containerKey, lifecycle: 'running',
           container: { kind: 'parallel', nextBranchOrdinal: String(next) } }); });
-      const scheduledBranches = await orderPipelinesForRecovery(branches, context, containerKey, frame, block.failurePolicy === 'collect_outcomes');
+      const scheduledBranches = await orderPipelinesForRecovery(branches, context, containerKey, frame, block.failurePolicy === 'collect_outcomes', turn.reservation);
       const branchSettlements = await Promise.allSettled(scheduledBranches.map(({ branch, scope: branchScope }) => semaphore.run(async () => {
         if (failStop.signal.aborted) {
           await closeWaitingAfterFailStop({ owner: block, scope: branchScope, context,
@@ -4181,11 +4301,14 @@ async function executeBlockBody(
           }
           frame.collectedFailures = true;
         }
-      }, async () => {
-        await persistWaitingForCapacity({ owner: block, source: { kind: 'branch', branchId: branch.id }, scope: branchScope, context,
-          parentKey: containerKey, memberOrdinal: String(block.branches.indexOf(branch)) });
-      // A fail-stop is settled by the branch itself (it closes its waiting record); only the Run's own stop ends a queued turn here.
-      }, () => assertWorkflowAbortSignal(context))));
+      }, {
+        onWaiting: async () => {
+          await persistWaitingForCapacity({ owner: block, source: { kind: 'branch', branchId: branch.id }, scope: branchScope, context,
+            parentKey: containerKey, memberOrdinal: String(block.branches.indexOf(branch)) });
+        },
+        // A fail-stop is settled by the branch itself, which closes its waiting record.
+        assertOpen: () => assertWorkflowAbortSignal(context),
+      }).finally(() => turn.reservation?.release(branchScope))));
       const rejectedBranch = branchSettlements.find(
         (settlement): settlement is PromiseRejectedResult => settlement.status === 'rejected',
       );
@@ -4579,7 +4702,7 @@ async function executeCodeBlock(
     // A pre-spawn pending, needs_attention (e.g. workspace unavailable before launch),
     // or waiting_for_approval row with persisted pre-spawn approval never launched a Code worker.
     const launchedWorker = admitted.lifecycle === 'running'
-      || (admitted.lifecycle !== 'pending' && admitted.lifecycle !== 'needs_attention' && !pendingPreSpawnApproval?.success);
+      || (admitted.lifecycle !== 'pending' && admitted.lifecycle !== 'waiting_for_capacity' && admitted.lifecycle !== 'needs_attention' && !pendingPreSpawnApproval?.success);
     if (launchedWorker) {
       await context.deps.store.commitFact({
         key: admitted.key,
@@ -5175,7 +5298,7 @@ async function executeActionBlock(
     && leaf.metricReaction !== undefined && row.execution.output === undefined
     && row.execution.input.checkTriggerId === undefined && row.execution.input.idempotencyKey === row.execution.actionRequestId
     ? row.execution : undefined;
-  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain && !replayRunNow) {
+  if (row.lifecycle !== 'pending' && row.lifecycle !== 'waiting_for_capacity' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain && !replayRunNow) {
     if (row.lifecycle === 'admitting' && row.execution?.kind === 'action' && row.execution.actionId === actionId
       && !frozen.actionContract.completion && isWorkflowInlineAccountReadWithoutResult(row.execution)) {
       // Losing the read's result leaves a failed leaf. Resume may offer an
@@ -5233,7 +5356,7 @@ async function executeActionBlock(
       }
     }
   };
-  if (row.lifecycle === 'pending' || setupConsentHold || settlesRoundAgain || replayRunNow) {
+  if (row.lifecycle === 'pending' || row.lifecycle === 'waiting_for_capacity' || setupConsentHold || settlesRoundAgain || replayRunNow) {
     const authoredInput = omitWorkflowReadingReportInputV1(actionId, leaf.input);
     const needsMetricSeriesHistory = Object.values(authoredInput).some(binding =>
       listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range' && reference.seasonality !== undefined));
@@ -6404,7 +6527,7 @@ async function executeWorkflowBlock(
     // A Workflow is a new lexical and conversation root, not another Run.
     const childFrame: Frame = { scopeRunId: context.runId, structuralKey: key, conversationOwnerKey: row.recordId, resultContext: frame.resultContext,
       blocks: workflowDefinitionInvocationBlocksV1(child), scope: childScope, collectedFailures: false };
-    const childContext: ExecutionContext = { ...context, definition: childPurpose === child.purpose ? child : { ...child, purpose: childPurpose }, authoredDefinition: child,
+    const childContext: ExecutionContext = { ...context, oneAtATime: undefined, definition: childPurpose === child.purpose ? child : { ...child, purpose: childPurpose }, authoredDefinition: child,
       workSuggestionReadActions: readWorkSuggestionActionBindings(child), inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
       suiteBrowserProfileId: context.definition.purpose === 'suite'
         ? context.authoredDefinition.defaults.browserProfileId ?? context.suiteBrowserProfileId
@@ -6748,10 +6871,12 @@ async function executeStepBlock(
         throw error;
       }
     } : undefined;
-  if ((step.inputMode !== 'none' && !admitted.input) || (replyParent && !admitted.discussionReplyTo)) {
+  const restoreResultContract = admitted.lifecycle === 'waiting_for_capacity' && admitted.resultContract === undefined;
+  if (restoreResultContract || (step.inputMode !== 'none' && !admitted.input) || (replyParent && !admitted.discussionReplyTo)) {
     admitted = await context.deps.store.commitFact({
       key,
       lifecycle: admitted.lifecycle,
+      ...(restoreResultContract ? { resultContract: step.result } : {}),
       ...(step.inputMode !== 'none' && !admitted.input ? { input: authoredInput } : {}),
       ...(replyParent ? { discussionReplyTo: replyParent } : {}),
     });
@@ -7488,9 +7613,12 @@ async function executeLoop(
     if (repetition.kind === 'items') {
       const selectedItems = items!;
       const failStop = new AbortController();
+      const turn = repetition.execution === 'parallel'
+        ? await createParallelStepSemaphore(block, scope, context, persistedLoop !== undefined) : undefined;
+      const scopedContext = turn ? { ...context, oneAtATime: turn.semaphore } : context;
       const itemContext = repetition.failurePolicy === 'fail_stop'
-        ? withAbortSignal(context, failStop.signal)
-        : { ...context, settlesCaughtFailures: true };
+        ? withAbortSignal(scopedContext, failStop.signal)
+        : { ...scopedContext, settlesCaughtFailures: true };
       const parentKey = activeLoopKey;
       const pipelines = selectedItems.map((value, index) => {
         const displayLabel = projectWorkflowLoopItemDisplayLabelV1(value);
@@ -7498,7 +7626,7 @@ async function executeLoop(
           source: { kind: 'item' as const, index: String(index), ...(displayLabel === undefined ? {} : { displayLabel }) },
           scope: [...scope, { kind: 'iteration' as const, blockId: block.id, index }] };
       });
-      const scheduledPipelines = await orderPipelinesForRecovery(pipelines, context, activeLoopKey, frame, repetition.failurePolicy === 'collect_outcomes');
+      const scheduledPipelines = await orderPipelinesForRecovery(pipelines, context, activeLoopKey, frame, repetition.failurePolicy === 'collect_outcomes', turn?.reservation);
       const advanceMemberFrontier = createMemberFrontier(Number(loopProgress.nextMemberIndex), async (next) => await commitLoopProgress(next, 0));
       const runItem = async ({ value, index, source, scope: itemScope }: typeof pipelines[number]) => {
         if (failStop.signal.aborted) {
@@ -7543,7 +7671,8 @@ async function executeLoop(
         const runWorker = async (nextPipeline: () => Promise<typeof pipelines[number] | undefined>): Promise<void> => {
           for (let pipeline = await nextPipeline(); pipeline; pipeline = await nextPipeline()) {
             assertWorkflowAbortSignal(itemContext);
-            await runItem(pipeline);
+            const scope = pipeline.scope;
+            await runItem(pipeline).finally(() => turn?.reservation?.release(scope));
           }
         };
         let nextPipelineIndex = 0;

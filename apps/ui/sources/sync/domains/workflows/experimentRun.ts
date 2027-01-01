@@ -13,7 +13,10 @@ import {
     type WorkflowGoalConditionVerdictV1,
     type WorkflowGoalVerdictV1,
 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
-import { readWorkflowExperimentKeepDecisionV1, WorkflowExperimentConfirmationStatusV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import {
+    readWorkflowExperimentKeepDecisionV1, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1,
+    WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1, workflowExperimentCandidateBlocks, workflowExperimentCheckBlocks, WorkflowExperimentConfirmationStatusV1Schema,
+} from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentVisitorRecord } from './experimentVisitorRecord';
 import { readExperimentVisitorRows, type ExperimentVisitorStop, type ExperimentVisitorWait } from './experimentVisitorRows';
@@ -50,12 +53,18 @@ export type ExperimentStep = Readonly<{
 }>;
 
 export type ExperimentAttempt = Readonly<{
-    scope: Readonly<{ blockId: ExperimentLoop; index: number }>;
+    scope: Readonly<{ blockId: ExperimentLoop; index: number; roundIndex?: number; versionIndex?: number }>;
     state: ExperimentState;
     rule?: ExperimentStep;
     build?: ExperimentStep;
     measurement?: ExperimentStep;
     evaluation?: ExperimentStep;
+    /** Several really different ideas are looked for, and no version of this round has begun. */
+    collectsIdeas?: true;
+    /** Changed once more after its first measurement, with what the others of its round learned. */
+    refinement?: ExperimentStep;
+    /** What must stay is checked for this version alone. */
+    check?: ExperimentStep;
     /** The settled try waits for the person, or was answered; an answer names the revision it read. */
     question?: ExperimentStep & Readonly<{ contentRevision: WorkflowRunInvocationIndexV1['contentRevision'] }>;
     readings: readonly ExperimentReading[];
@@ -135,6 +144,14 @@ type AttemptRows = {
     steps: Partial<Record<ExperimentStepName, CurrentInvocation>>;
     rows: CurrentInvocation[];
     latest: CurrentInvocation;
+    versions?: Map<number, AttemptRows>;
+    /** What this round was given to try, in the order of its versions. */
+    ideas?: CurrentInvocation;
+    plan?: CurrentInvocation;
+    check?: CurrentInvocation;
+    firstReading?: CurrentInvocation;
+    refinement?: CurrentInvocation;
+    settled?: CurrentInvocation;
 };
 
 function isLoop(blockId: string): blockId is ExperimentLoop {
@@ -184,7 +201,13 @@ function settledResult(row: CurrentInvocation | undefined) {
     return row?.index.lifecycle === 'completed' ? jsonObject(row.progress.result) : undefined;
 }
 
-function readVerdict(evaluation: CurrentInvocation, readings: readonly ExperimentReading[]) {
+/** What a version tries, known as soon as its round was planned. A round with one version has no idea of its own yet. */
+function readPlannedIdea(plan: CurrentInvocation | undefined, versionIndex: number): unknown {
+    const planned = plan?.index.lifecycle === 'completed' ? plan.progress.result : undefined;
+    return Array.isArray(planned) ? jsonObject(planned[versionIndex])?.idea : undefined;
+}
+
+function readVerdict(evaluation: CurrentInvocation, readings: readonly ExperimentReading[], legacy: boolean) {
     const result = settledResult(evaluation);
     const candidates = jsonObject(result?.comparison)?.candidates;
     if (!Array.isArray(candidates)) return undefined;
@@ -192,7 +215,7 @@ function readVerdict(evaluation: CurrentInvocation, readings: readonly Experimen
     const candidate = candidates.find((item) => {
         const id = jsonObject(item)?.id;
         return typeof id === 'string' && ids.has(id);
-    }) ?? (readings.length === 0 && candidates.length === 1 ? candidates[0] : undefined);
+    }) ?? (legacy && readings.length === 0 && candidates.length === 1 ? candidates[0] : undefined);
     return WorkflowGoalVerdictV1Schema.safeParse(jsonObject(candidate)?.absolute).data;
 }
 
@@ -348,6 +371,36 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             attempt = { scope: { blockId: coordinate.blockId, index: coordinate.index }, steps: {}, rows: [], latest: row };
             byScope.set(key, attempt);
         }
+        const version = coordinate.blockId === 'trials' ? scope[1] : undefined;
+        if (version?.kind === 'iteration' && version.blockId === workflowExperimentCandidateBlocks.loop) {
+            const versions = attempt.versions ??= new Map();
+            let candidate = versions.get(version.index);
+            if (!candidate) {
+                candidate = { scope: { blockId: 'trials', index: coordinate.index * WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 + version.index,
+                    roundIndex: coordinate.index, versionIndex: version.index }, steps: {}, rows: [], latest: row };
+                versions.set(version.index, candidate);
+            }
+            if (scope.length === 2 && blockId === version.blockId && progress.frame?.ownerBlockId === blockId) {
+                candidate.frame = newest(candidate.frame, row);
+            } else {
+                candidate.rows.push(row);
+                if (blockId === workflowExperimentCandidateBlocks.firstReading) candidate.firstReading = newest(candidate.firstReading, row);
+                if (blockId === workflowExperimentCheckBlocks.candidate) candidate.check = newest(candidate.check, row);
+                if (blockId === workflowExperimentCandidateBlocks.refine) candidate.refinement = newest(candidate.refinement, row);
+                if (blockId === workflowExperimentCandidateBlocks.settle) candidate.settled = newest(candidate.settled, row);
+                if (scope.length === 2 && blockId === 'build') candidate.steps.build = newest(candidate.steps.build, row);
+                if (blockId === 'measure' || blockId === 'measure-refined') candidate.steps.measure = newest(candidate.steps.measure, row);
+            }
+            candidate.latest = newest(candidate.latest, row);
+            continue;
+        }
+        if (coordinate.blockId === 'trials' && scope.length === 1 && lifecycle !== 'skipped') {
+            if (blockId === 'rank-ideas') attempt.ideas = newest(attempt.ideas, row);
+            if (blockId === 'plan-versions') attempt.plan = newest(attempt.plan, row);
+        }
+        if (coordinate.blockId === 'trials' && scope.length === 1 && blockId === workflowExperimentCandidateBlocks.loop) {
+            attempt.versions ??= new Map();
+        }
         if (scope.length === 1 && blockId === coordinate.blockId && progress.frame?.ownerBlockId === blockId) {
             attempt.frame = newest(attempt.frame, row);
         } else {
@@ -367,13 +420,31 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         }
     }
     const attempts: ExperimentAttempt[] = [];
-    for (const { scope, frame, steps, rows, latest } of byScope.values()) {
+    const openedAttempts = [...byScope.values()].flatMap(round => {
+        // Between the last idea and the first version there is nothing to try yet.
+        if (!round.versions || round.ideas && round.versions.size === 0) return [round];
+        const versions = [...round.versions.values()].sort((left, right) => left.scope.index - right.scope.index);
+        const best = jsonObject(settledResult(round.steps.evaluate)?.best)?.invocationRecordId;
+        const asked = versions.find(version => version.rows.some(row => row.index.id === best)) ?? versions[0];
+        return versions.map(version => ({ ...version, plan: round.plan, steps: { ...version.steps,
+            'what-counts-now': round.steps['what-counts-now'], evaluate: round.steps.evaluate,
+            ...(version === asked ? { 'ask-me': round.steps['ask-me'] } : {}),
+        } }));
+    });
+    for (const { scope, frame, steps, rows, latest, ideas, plan, check, firstReading, refinement, settled } of openedAttempts) {
         const evaluation = steps.evaluate ?? (scope.blockId === 'compare-trials' ? compareEvaluation : undefined);
 
-        const openedReadings = orderedReports(rows);
+        const settledVersion = settledResult(settled);
+        // Until a version is settled, what it measures after its refinement replaces what it measured before.
+        const refinedRows = settledVersion ? [] : rows.filter((row) => row.progress.invocationPath.blockId === 'measure-refined');
+        const openedReadings = orderedReports(refinedRows.length > 0 ? refinedRows : rows);
         const compared = scope.blockId === 'compare-trials' ? comparedVersions.get(scope.index) : undefined;
         const readings = compared ? addSettledReadings(openedReadings, compared.readings) : openedReadings;
-        const verdict = steps.evaluate ? readVerdict(steps.evaluate, readings) : compared?.verdict;
+        const selected = readReadingList(settledVersion?.readings);
+        const verdict = steps.evaluate ? readVerdict(steps.evaluate, selected ?? readings, scope.roundIndex === undefined) : compared?.verdict;
+        const first = settledResult(firstReading);
+        const idea = first?.idea ?? (scope.versionIndex === undefined ? undefined : readPlannedIdea(plan, scope.versionIndex));
+        const state = frame?.index.lifecycle === 'completed' && first?.deadEnd === true ? 'failed' : undefined;
         const asked = steps['ask-me'];
         const question = readStep(asked);
         const usage = createWorkflowRunUsageAccumulatorV1();
@@ -382,20 +453,23 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             ? latest : frame ?? latest;
         attempts.push({
             scope,
-            state: attemptStates[settlement.index.lifecycle],
+            state: state ?? attemptStates[settlement.index.lifecycle],
             rule: readStep(steps['what-counts-now']),
-            build: readStep(steps.build),
+            build: readStep(settledVersion?.refined === true ? refinement : steps.build),
             measurement: readStep(steps.measure ?? rows.find(({ progress: { invocationPath: { blockId } } }) => blockId === 'measure' || blockId === 'compare-measure')),
             evaluation: readStep(evaluation),
+            ...(ideas && scope.roundIndex === undefined ? { collectsIdeas: true as const } : {}),
+            ...(refinement && refinement.index.lifecycle !== 'skipped' ? { refinement: readStep(refinement)! } : {}),
+            ...(check && check.index.lifecycle !== 'skipped' ? { check: readStep(check)! } : {}),
             ...(asked && question && asked.index.lifecycle !== 'skipped' ? { question: { ...question, contentRevision: asked.index.contentRevision } } : {}),
             readings,
-            revision: compared?.revision ?? readings[0]?.source.revision,
-            name: compared?.name,
+            revision: compared?.revision ?? (selected ?? readings)[0]?.source.revision,
+            name: compared?.name ?? (typeof idea === 'string' && idea !== '' ? idea : undefined),
             conditions: verdict && evaluation ? verdict.conditions.map((result) => ({
                 id: result.conditionId, address: invocationAddress(evaluation.index), result,
             })) : [],
             verdict,
-            reason: settlement.progress.reason,
+            reason: (state === 'failed' && steps.build?.progress.reason) || settlement.progress.reason,
             usage: usage.read(),
             usageCoverage: hasCompleteUsage(frame, rows) ? 'complete' : 'partial',
         });
@@ -408,6 +482,12 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
     const retained = readStep(retainedRows.find(row => row.index.lifecycle === 'failed') ?? retainedRows[0]);
     const starting = jsonObject(settledResult(readBaseline)?.starting);
     const previousConfirmation = WorkflowExperimentConfirmationStatusV1Schema.safeParse(jsonObject(starting?.incumbent)?.confirmationStatus).data;
+    const loopContainer = loop?.progress.container;
+    const closing = loopContainer?.closing;
+    const exhausted = loopContainer?.kind === 'loop' && closing?.outcome?.kind === 'stop_condition'
+        && closing.outcome.arm === WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1
+        ? { ...closing, outcome: { kind: 'exhausted' as const, rounds: Number(loopContainer.nextMemberIndex) } }
+        : closing;
     return {
         mode,
         runId: run.id,
@@ -426,7 +506,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             : (decision ?? { status: 'pending' }),
         best: decision?.status === 'kept' ? decision.invocation : undefined,
         confirmation: readConfirmation(confirmation, confirmationRows),
-        endReason: root?.progress.reason ?? loop?.progress.container?.closing
+        endReason: root?.progress.reason ?? exhausted
             ?? (run.errorCode ? { code: run.errorCode } : undefined),
         ...readExperimentVisitorRows(run, currentRows, stop),
     };

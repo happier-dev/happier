@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
+import { executeWorkflowExperimentV1, WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowLoopOutcomeV1, type WorkflowProgressEnvelopeV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -11,9 +11,9 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
 import { t } from '@/text';
 
-import { describeExperimentEnd, describeExperimentHeadline, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
+import { describeExperimentEnd, describeExperimentHeadline, describeExperimentSideBySide, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
-import { readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
+import { listExperimentOpenIds, listExperimentOpenTries, readExperimentNextOrder, readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
 import { readExperimentView, readKeptExperimentVersion, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
@@ -282,6 +282,119 @@ async function compare(...args: Parameters<typeof compareRun>) {
 }
 
 describe('experiment Run page evidence', () => {
+    it('shows every version of a running round with its own name and state, and follows the one being measured', async () => {
+        const run = occurrence();
+        await run.measurements('baseline', [], revisions[0]!, samples(speed, 4), 'baseline-repeats');
+        const { loop, build, firstReading, refine, settle } = workflowExperimentCandidateBlocks;
+        const scope = [at('trials', 0)];
+        run.row('trials', scope, { blockKind: 'loop', frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: '0' } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, 'running');
+        run.row('what-counts-now', scope, { result: json(await run.execute({ phase: 'rule', ...recipe(speed, [], 2), boldness: 'big_steps',
+            versionLimit: 6, round: 0, misses: 0, strikes: 3 })) });
+        run.row('rank-ideas', scope, { blockKind: 'step' }, 'running');
+        const collecting = run.view('running');
+        expect(collecting).toMatchObject({ collectsIdeas: true, current: null, tries: [] });
+        expect(describeExperimentSideBySide(collecting)).toEqual({ title: 'Collecting ideas', line: 'Really different ones first' });
+        expect(describeExperimentHeadline(collecting).tally).toBe('The first three are made at the same time.');
+
+        run.row('rank-ideas', scope, { blockKind: 'step', result: { ideas: ['Prices', 'Pictures', 'Code'] } });
+        run.row('plan-versions', scope, { result: json(await run.execute({ phase: 'plan_versions', count: 3, rankedIdeas: ['Prices', 'Pictures', 'Code'] })) });
+        run.row(loop, scope, { blockKind: 'loop' }, 'running');
+        const version = (index: number) => [...scope, at(loop, index)];
+        const frame = (index: number, lifecycle: ExperimentInvocation['index']['lifecycle']) => run.row(loop, version(index), { blockKind: 'loop',
+            frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } }, container: { kind: 'body', nextBlockOrdinal: '0' } }, lifecycle);
+        for (const index of [0, 1, 2]) { frame(index, 'running'); run.row(build, version(index), { blockKind: 'step' }, 'running'); }
+        const shown = () => { const view = run.view('running'); return { ...view, open: listExperimentOpenTries(view).map(({ name, stage }) => [name, stage]), now: describeExperimentSideBySide(view) }; };
+        expect(shown()).toMatchObject({ open: [['Prices', 'making'], ['Pictures', 'making'], ['Code', 'making']], current: { id: 'trials:0', order: 1 },
+            now: { title: 'The first three, at the same time', line: 'Each in its own copy of your project' } });
+
+        const made = (idea: string) => ({ blockKind: 'step' as const, result: { idea, change: 'Updated checkout', lesson: 'Watch payment success' } });
+        run.row(build, version(0), made('Prices'));
+        run.row('measure', [...version(0), at('repeat-measure', 0)], {}, 'running');
+        run.row(build, version(1), made('Pictures'));
+        run.row('measure', [...version(1), at('repeat-measure', 0)], {}, 'waiting_for_capacity');
+        expect(shown()).toMatchObject({ open: [['Prices', 'measuring'], ['Pictures', 'waiting'], ['Code', 'making']],
+            now: { title: 'Prices', line: 'Measuring, 1 of 2. One waits, so nothing slows it down' } });
+
+        // One can't be built: it is over, beside the two that go on.
+        run.row(build, version(2), { blockKind: 'step', reason: { code: 'build_failed' } }, 'failed');
+        run.row(firstReading, version(2), { result: json(await run.execute({ phase: 'first_reading', idea: 'Code', measurements: [] })) });
+        frame(2, 'completed');
+        await run.measurements('measure', version(0), revisions[1]!, samples(speed, 3), 'repeat-measure');
+        run.row('measure', [...version(0), at('repeat-measure', 1)], {}, 'waiting_for_capacity');
+        const interleaved = shown();
+        expect(interleaved).toMatchObject({ open: [['Prices', 'measuring'], ['Pictures', 'waiting']], current: { id: 'trials:0', readingsDone: 1 },
+            tries: [{ id: 'trials:2', name: 'Code', outcome: 'unmeasured', reason: 'build_failed' }] });
+        expect(describeExperimentHeadline(interleaved).tally).toBe('Nothing is better yet.');
+        expect(listExperimentOpenIds(interleaved)).toEqual(['before', 'trials:0', 'trials:1', 'trials:2']);
+        expect(readExperimentNextOrder(interleaved)).toBe(4);
+
+        // Changed once more with what the others learned: what it measures now is the changed one.
+        const refined = [...await run.measurements('measure', version(0), revisions[1]!, samples(speed, 3), 'repeat-measure', 1)];
+        expect(refined).toHaveLength(1);
+        run.row(refine, version(0), { blockKind: 'step' }, 'running');
+        expect(shown().open[0]).toEqual(['Prices', 'making']);
+        run.row(refine, version(0), made('Prices, sooner'));
+        const again = await run.measurements('measure-refined', version(0), revisions[2]!, samples(speed, 2.6), 'repeat-refined');
+        expect(shown().current).toMatchObject({ id: 'trials:0', stage: 'measuring', readingsDone: 1 });
+        run.row(settle, version(0), { result: json(await run.execute({ phase: 'settle_candidate', build: made('Prices').result, refinement: made('Prices, sooner').result, measurements: [], refinedMeasurements: again })) });
+        frame(0, 'completed');
+        run.row('measure', [...version(1), at('repeat-measure', 0)], {}, 'running');
+        expect(shown()).toMatchObject({ open: [['Prices, sooner', 'measured'], ['Pictures', 'measuring']], current: { id: 'trials:1' }, now: { title: 'Pictures', line: 'Measuring, 1 of 2' } });
+    });
+
+    it('opens each version in its round and names the measured winner as the base of the next round', async () => {
+        const run = occurrence();
+        const baseline = await run.measurements('baseline', [], revisions[0]!, samples(speed, 4), 'baseline-repeats');
+        const { loop, build, firstReading, settle } = workflowExperimentCandidateBlocks;
+        let previous: Extract<Phase, { phase: 'rule' }>['previous'];
+
+        for (const [round, values] of [[3, null, 2.4], [2.2]].entries()) {
+            const scope = [at('trials', round)];
+            const admitted = await run.execute({ phase: 'rule', ...recipe(speed, [], 1), boldness: 'big_steps',
+                versionLimit: 4, round, previous, misses: 0, strikes: 3 });
+            const rule = json(admitted);
+            run.row('what-counts-now', scope, { result: rule });
+            run.row(loop, scope, { blockKind: 'loop' });
+            const candidates = [];
+            for (const [index, value] of values.entries()) {
+                const version = [...scope, at(loop, index)];
+                run.row(loop, version, { blockKind: 'loop', frame: { ownerBlockId: loop, source: { kind: 'item', index: String(index) } },
+                    container: { kind: 'body', nextBlockOrdinal: '0' } });
+                const idea = `Idea ${round + 1}.${index + 1}`;
+                const made = { idea, change: 'Updated checkout', lesson: 'Watch payment success' };
+                run.row(build, version, value === null ? { reason: { code: 'build_failed' } } : { result: made },
+                    value === null ? 'failed' : 'completed');
+                const measurements = await run.measurements('measure', version, revisions[round * 3 + index + 1]!,
+                    value === null ? [] : samples(speed, value), 'repeat-measure');
+                const first = await run.execute({ phase: 'first_reading', idea, ...(value === null ? {} : { build: made }), measurements });
+                run.row(firstReading, version, { result: json(first) });
+                const result = await run.execute({ phase: 'settle_candidate', ...(value === null ? {} : { build: made }), measurements });
+                run.row(settle, version, { result: json(result) });
+                candidates.push(json({ results: { [settle]: result } }));
+            }
+            const result = await run.execute(WorkflowExperimentInputV1Schema.parse({ phase: 'evaluate', rule, round, baseline, candidates }));
+            run.row('evaluate', scope, { result: json(result) });
+            if (!result || !('recentLessons' in result) || !result.recentLessons || result.olderLessons === undefined) {
+                throw new Error('Expected the experiment to settle the round');
+            }
+            previous = { incumbent: 'incumbent' in result ? result.incumbent : undefined,
+                recentLessons: result.recentLessons, olderLessons: result.olderLessons,
+                versionsTried: 'versionsTried' in result ? result.versionsTried : undefined };
+        }
+
+        expect(run.project().attempts.map(item => [item.scope.roundIndex, item.scope.versionIndex, item.state]))
+            .toEqual([[0, 0, 'completed'], [0, 1, 'failed'], [0, 2, 'completed'], [1, 0, 'completed']]);
+        expect(run.view('running')).toMatchObject({ bestId: 'trials:3', tries: [
+            { id: 'trials:0', name: 'Idea 1.1', value: 3, improved: true }, { id: 'trials:1', name: 'Idea 1.2', value: null, reason: 'build_failed' },
+            { id: 'trials:2', value: 2.4 }, { id: 'trials:3', baseId: 'trials:2', value: 2.2 },
+        ] });
+        const settled = run.view('running');
+        expect(settled.tries.map((item) => describeExperimentOutcome(item, settled))).toEqual(['Better too, but not the best', 'Not measured', 'Kept', 'Kept']);
+        expect(describeExperimentHeadline(settled).tally).toBe('Four tries, two of them helped.');
+        run.loop({ kind: 'stop_condition', arm: WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1 });
+        expect(run.view().end).toBe('tries');
+    });
+
     it('compares a round on another computer only with what the kept version took there', async () => {
         const run = improve({ before: samples(speed, 3.9), retained: { revision: revisions[5]!, observations: samples(speed, 2.6) } });
         await run.trial(samples(speed, 2.4));

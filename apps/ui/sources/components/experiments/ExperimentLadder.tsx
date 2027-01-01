@@ -8,9 +8,9 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
+import { describeExperimentOpenTry, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import type { ExperimentVisitorVersion } from './experimentVisitorView';
-import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentNotHeld, readExperimentTryBase, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, listExperimentOpenTries, readExperimentNotHeld, readExperimentTryBase, readExperimentValueSoFar, resolveExperimentStepId, type ExperimentCurrentTry, type ExperimentTry, type ExperimentView } from './experimentView';
 
 const LONGEST_RISE_PX = 72;
 
@@ -28,14 +28,19 @@ export const ExperimentLadder = React.memo(function ExperimentLadder(props: Read
         const from = readExperimentTryBase(view, item);
         return from === null || item.value === null ? 0 : Math.abs(item.value - from);
     };
+    /** Its number as soon as there is one; visitors decide on theirs only at the end of a round. */
+    const openLine = (item: ExperimentCurrentTry) => {
+        const soFar = view.visitors ? null : readExperimentValueSoFar(item);
+        return view.paused ? t('experiments.paused') : soFar === null ? describeExperimentOpenTry(view, item) : measure.format(soFar);
+    };
     const highest = Math.max(...view.tries.filter((item) => item.outcome === 'kept').map(rise), 0) || 1;
 
     return (
         <View testID="experiment-ladder">
-            {view.current ? (
-                <Rung mark="open" first last={false} onPress={() => onOpen(view.current!.id)} testID={`experiment-rung-${view.current.id}`}
-                    name={view.current.name} line={view.paused ? t('experiments.paused') : describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current)} picture={view.visitors?.pictures[view.current.id]} />
-            ) : null}
+            {listExperimentOpenTries(view).slice().reverse().map((item, index) => (
+                <Rung key={item.id} mark="open" first={index === 0} last={false} onPress={() => onOpen(item.id)} testID={`experiment-rung-${item.id}`} name={item.name} picture={view.visitors?.pictures[item.id]}
+                    line={openLine(item)} />
+            ))}
             {steps.slice().reverse().map((item, index) => {
                 const id = item?.id ?? EXPERIMENT_BEFORE_ID;
                 const from = item ? readExperimentTryBase(view, item) : null;

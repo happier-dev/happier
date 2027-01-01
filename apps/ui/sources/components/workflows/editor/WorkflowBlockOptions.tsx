@@ -43,6 +43,7 @@ import { t } from '@/text';
 import {
     findWorkflowBlockListRef,
     getWorkflowBlockList,
+    getWorkflowDraftBlockIndex,
     removeWorkflowBlock,
     setWorkflowBlockOnlyWhen,
     setWorkflowLeafPauseForReview,
@@ -656,6 +657,7 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
                             showChevron={false}
                         />
                     </ItemGroup>
+                    {offersOneAtATime(draft, block) ? <ItemGroup><OneAtATimeRow {...props} /></ItemGroup> : null}
                 </>
             );
         case 'wait':
@@ -759,7 +761,39 @@ function MainPage(props: WorkflowInspectorProps & Readonly<{
     }
 }
 
-/** Advanced: the result-wait deadline, a quiet summary until set or opened. */
+/** Something else can run at the same time: a branch beside it, or the same steps for another item. One that is on stays reachable. */
+function offersOneAtATime(draft: WorkflowEditorDraft, block: WorkflowBlock): boolean {
+    if ('oneAtATime' in block && block.oneAtATime) return true;
+    const { blocksById, parentBlockIdByBlockId } = getWorkflowDraftBlockIndex(draft);
+    for (let id = parentBlockIdByBlockId.get(block.id); id !== undefined; id = parentBlockIdByBlockId.get(id)) {
+        const around = blocksById.get(id);
+        if (around?.kind === 'parallel' || (around?.kind === 'loop' && around.repetition.kind === 'items' && around.repetition.execution === 'parallel')) return true;
+    }
+    return false;
+}
+
+/** `track`: among the options of a step, each on the label track. */
+function OneAtATimeRow({ block, draft, onChange, testIDPrefix, track = false }: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock; track?: boolean }>): React.ReactElement | null {
+    if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code' && block.kind !== 'workflow' || !offersOneAtATime(draft, block)) return null;
+    const label = t('workflows.page.inspector.oneAtATime');
+    const control = (
+        <Switch
+            testID={`${testIDPrefix}-one-at-a-time`}
+            accessibilityLabel={label}
+            value={block.oneAtATime === true}
+            onValueChange={(enabled) => onChange(updateWorkflowBlock(draft, block.id, (current) => {
+                if (current.kind !== 'step' && current.kind !== 'action' && current.kind !== 'code' && current.kind !== 'workflow') return current;
+                if (enabled) return { ...current, oneAtATime: true };
+                const { oneAtATime: _removed, ...rest } = current;
+                return rest;
+            }))}
+        />
+    );
+    const words = t('workflows.page.inspector.oneAtATimeDescription');
+    return track ? <StepOptionRow trackKey="one-at-a-time" label={label}>{control}<Text style={styles.switchWords}>{words}</Text></StepOptionRow>
+        : <Item title={label} subtitle={words} showChevron={false} rightElement={control} />;
+}
+
 function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: WorkflowBlock }>): React.ReactElement | null {
     const { block, draft, onChange, testIDPrefix } = props;
     if (block.kind !== 'step' && block.kind !== 'action' && block.kind !== 'code') return null;
@@ -785,6 +819,7 @@ function AdvancedGroup(props: WorkflowInspectorProps & Readonly<{ block: Workflo
                     testIDPrefix={testIDPrefix}
                 />
             </SectionContentRow>
+            <OneAtATimeRow {...props} />
         </WorkflowInspectorGroup>
     );
 }
@@ -983,6 +1018,7 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                         onChange={(timeoutMs) => onChange(setWorkflowStepTimeout(draft, step.id, timeoutMs))}
                         testIDPrefix={testIDPrefix}
                     />
+                    <OneAtATimeRow {...props} block={step} track />
                     {/* The notification is the Action right after this step: the switch adds it and takes it away. */}
                     {notifyList === null ? null : (
                         <StepOptionRow trackKey="notify" label={t('workflows.triggers.then.notifyMe')}>

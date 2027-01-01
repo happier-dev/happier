@@ -1425,6 +1425,7 @@ export const en = {
         invalid_result_contract: 'This step’s result settings are not valid.',
         invalid_condition: 'This condition cannot be compared.',
         invalid_repetition: 'This loop cannot repeat as configured.',
+        one_at_a_time_outside_parallel: '“One at a time” only works inside parallel work.',
         invalid_max_concurrent: 'Maximum concurrency needs a whole number of at least 1 and applies only to parallel work.',
         unsupported_persisted_attachment: 'Attached media must have a durable reference before saving.',
         conversation_workspace_mismatch: 'This conversation and workspace cannot be continued together.',

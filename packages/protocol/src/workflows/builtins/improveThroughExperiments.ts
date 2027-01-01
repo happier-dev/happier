@@ -3,7 +3,10 @@ import { rewriteWorkflowBlockReferences } from '../workflowDefinitionEditV1.js';
 import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflowEffectActionIdsV1.js';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../workflowStarterOriginV1.js';
-import { WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS, workflowExperimentCheckBlocks } from '../workflowExperimentV1.js';
+import {
+  WORKFLOW_EXPERIMENT_CHECK_INSTRUCTIONS, WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1,
+  workflowExperimentCandidateBlocks, workflowExperimentCheckBlocks,
+} from '../workflowExperimentV1.js';
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowBlock } from '../workflowV1.js';
 import type { WorkflowCondition, WorkflowValueReference } from '../workflowReferenceV1.js';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '../workflowReportDeclarationV1.js';
@@ -115,11 +118,103 @@ const comparedInputs = { conditions: result('compare-rule', ['conditions']), rep
   versions: result('compare-rule', ['versions']), measured: optional(result('compare-trials')), keepVersion };
 const comparedMeasurement = { measurementBase: optional(result('compare-rule', ['measurementBase'])),
   measurementFiles: recipe.measurementFiles };
-const candidateInputs = { rule: result('what-counts-now', [], outer(1)), round: { kind: 'iteration', field: 'index' } as const,
-  baseline: result('baseline-repeats', [], outer(2)), retained: optional(result('retained-repeats', [], outer(2))),
+const { loop: candidates, build, refine, firstReading, settle } = workflowExperimentCandidateBlocks;
+const roundPosition = { kind: 'iteration', field: 'position' } as const;
+const versionLimit = { kind: 'iteration', field: 'count' } as const;
+const usedVersionBudget: WorkflowCondition = {
+  kind: 'compare', operator: 'gte', left: evaluation(['versionsTried']), right: versionLimit,
+};
+const admittedRound = (path: (string | number)[]) => result('what-counts-now', path, outer(2));
+const candidateMeasurements = {
   measurements: optional(result('repeat-measure')),
-  build: optional(result('build')) };
-const admittedRound = (path: (string | number)[]) => result('what-counts-now', path, outer(1));
+  refinedMeasurements: optional(result('repeat-refined')),
+};
+const candidateResult = {
+  kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
+    properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' },
+      olderLessons: { type: 'string' }, report: { type: 'object' } } },
+} satisfies Extract<WorkflowBlock, { kind: 'step' }>['result'];
+const reportInstructions = 'Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.';
+const useOnlyRankedIdea = 'When an idea is supplied, build that idea only. Leave ideas assigned to other versions to their own builders.';
+const multipleVersions: WorkflowCondition = {
+  kind: 'compare', operator: 'gt', left: result('what-counts-now', ['versionCount'], outer(1)), right: literal(1),
+};
+const versionMeasurement = (id: string, name: string, leaf: string, producer: string) => ({
+  ...repeatMeasure(id, name, admittedRound(['samples']),
+    { ...measure(leaf, 'Measure the candidate', input('measurement'),
+      { kind: 'from_step', producer: result(producer, [], outer(1)).producer },
+      { stdin: result('what-counts-now', [], outer(3)) }), oneAtATime: true }),
+  onlyWhen: exists(result(producer, ['idea'])),
+});
+const trialBlocks: WorkflowBlock[] = [
+  {
+    kind: 'step', id: 'rank-ideas', name: 'Rank different ideas', onlyWhen: multipleVersions,
+    document: document('Rank three genuinely different changes, best first. Each must be able to stand alone on the assigned base. Use the goal, the admitted rule, the earlier lessons and what the person asked. Return three short, distinct descriptions as ideas. Inspect the worktree without editing or measuring it.'),
+    execution: { roleId: 'builder', permissionMode: 'read-only', conversation: { kind: 'fresh' },
+      workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'], outer(1))) } },
+    input: [result('what-counts-now', [], outer(1)), input('crossing')],
+    result: { kind: 'json', schema: { type: 'object', required: ['ideas'], additionalProperties: false,
+      properties: { ideas: { type: 'array', minItems: WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1,
+        maxItems: WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, items: { type: 'string' } } } } },
+  },
+  {
+    kind: 'action', id: 'plan-versions', name: 'Read the ideas for this round', actionId,
+    input: { phase: literal('plan_versions'), count: result('what-counts-now', ['versionCount'], outer(1)),
+      rankedIdeas: optional(result('rank-ideas', ['ideas'])) },
+  },
+  {
+    kind: 'loop', id: candidates, name: 'Try the ideas',
+    repetition: { kind: 'items', execution: 'parallel', failurePolicy: 'collect_outcomes', items: result('plan-versions') },
+    body: [
+      {
+        kind: 'step', id: build, name: 'Build the candidate',
+        document: document(`Build one isolated candidate. ${useOnlyRankedIdea} Use the admitted rule, the retained version and the lessons. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. When at least two previous recent lessons are supplied, combine the older summary and all but the newest of those previous recent lessons into one short sentence. Return that sentence in olderLessons. ${reportInstructions}`),
+        execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(admittedRound(['baseRevision'])) },
+          conversation: { kind: 'fresh' } },
+        input: [
+          item('idea'), admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
+          admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']), input('crossing'),
+          optional(admittedRound(['said'])), optional(admittedRound(['dontTryAgain'])),
+          optional(admittedRound(['measurement'])), optional(admittedRound(['confirmation'])),
+          optional(admittedRound(['confirmationReset'])), optional(admittedRound(['measurementFiles'])),
+          optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
+          optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
+          optional(admittedRound(['previous', 'incumbent', 'confirmationStatus'])),
+        ],
+        onFailure: { then: 'continue' },
+        result: candidateResult,
+      },
+      versionMeasurement('repeat-measure', 'Repeat candidate measurements', 'measure', build),
+      { kind: 'action', id: firstReading, name: 'Keep the first change and its readings', actionId,
+        input: { phase: literal('first_reading'), idea: item('idea'), build: optional(result(build)),
+          measurements: candidateMeasurements.measurements } },
+      { kind: 'action', id: 'peer-lessons', name: 'Read what the other versions learned', actionId,
+        onlyWhen: { kind: 'all', conditions: [
+          { kind: 'compare', operator: 'gt', left: admittedRound(['versionCount']), right: literal(1) },
+          equals(result(firstReading, ['deadEnd']), false),
+        ] },
+        input: { phase: literal('peer_lessons') } },
+      {
+        kind: 'step', id: refine, name: 'Refine this version', onlyWhen: exists(result('peer-lessons', [0])),
+        document: document(`Use this version’s first measurement and the available results and dead ends from the other versions. Keep this version’s distinct idea and improve it where the evidence supports a change. ${reportInstructions}`),
+        execution: { roleId: 'builder', workspace: { kind: 'from_step', producer: result(build).producer },
+          conversation: { kind: 'from_step', producer: result(build).producer } },
+        input: [result('what-counts-now', [], outer(2)), result(firstReading), result('peer-lessons')],
+        onFailure: { then: 'continue' },
+        result: candidateResult,
+      },
+      versionMeasurement('repeat-refined', 'Repeat refined measurements', 'measure-refined', refine),
+      { kind: 'action', id: 'plan-candidate-check', name: 'See whether the candidate still qualifies', actionId,
+        input: { phase: literal('plan_candidate_check'), rule: admittedRound([]),
+          baseline: result('baseline-repeats', [], outer(3)), ...candidateMeasurements } },
+      check(workflowExperimentCheckBlocks.candidate, result('plan-candidate-check', ['plan']),
+        result('plan-candidate-check', ['plan', 'revision'])),
+      { kind: 'action', id: settle, name: 'Keep the evidence from this version', actionId,
+        input: { phase: literal('settle_candidate'), ...candidateMeasurements,
+          build: optional(result(build)), refinement: optional(result(refine)), plan: optional(result('plan-candidate-check', ['plan'])) } },
+    ],
+  },
+];
 const stopTrying: Extract<WorkflowCondition, { kind: 'any' }> = { kind: 'any', conditions: [
   equals(evaluation(['goodEnough']), true),
   equals(input('mode'), 'try_one_change'),
@@ -132,10 +227,7 @@ const roundAnswer = result('ask-me');
 const priorAnswer = optional(result('ask-me', [], previous));
 const priorRule = optional(result('what-counts-now', [], previous));
 const comparison = evaluation(['comparison']);
-const comparisonReason = evaluation(['comparison', 'candidates', 0, 'reason']);
-const unresolvedGuard: WorkflowCondition = { kind: 'all', conditions: [
-  exists(comparisonReason), equals(comparisonReason, 'guard_unresolved'),
-] };
+const unresolvedGuard = equals(evaluation(['guardUnresolved']), true);
 const confirmationInputs = { selection: result('select-for-confirmation', ['selection']),
   measurements: optional(result('confirmation-repeats')) };
 
@@ -235,6 +327,11 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         maxElapsedMs: { kind: 'input', name: 'maxElapsedMs' },
         stopWhen: { kind: 'any', conditions: [...stopTrying.conditions,
           { kind: 'all', conditions: [exists(roundAnswer), equals(roundAnswer, 'finish')] },
+          // Single-version rounds already exhaust at the engine frontier, which can read a revised bound.
+          { kind: 'all', conditions: [
+            usedVersionBudget,
+            { kind: 'compare', operator: 'gt', left: evaluation(['versionsTried']), right: roundPosition },
+          ] },
         ] },
       },
       onlyWhen: { kind: 'all', conditions: [improving, hasBaseline] },
@@ -242,41 +339,14 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
         {
           kind: 'action', id: 'what-counts-now', name: 'What counts now', actionId: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
           input: { phase: literal('rule'), ...recipe, updates: literal({}), round: { kind: 'iteration', field: 'index' }, previous: optional(result(trialWork, ['evaluate'], previous)),
-            priorRule, answer: priorAnswer, starting: optional(result('read-baseline', ['starting'], outer(1))),
+            priorRule, answer: priorAnswer, versionLimit, mode: input('mode'), starting: optional(result('read-baseline', ['starting'], outer(1))),
             misses: { ...misses, producer: result(trialWork, [], previous).producer } },
         },
-        { kind: 'group', id: trialWork, name: 'Build and measure one version', body: [
-          {
-            kind: 'step', id: 'build', name: 'Build the candidate',
-            document: document('Build one isolated candidate. Use the admitted rule, the retained version and the lessons. If a confirmation status is supplied, use it when interpreting the lessons from earlier tries. Follow the person’s notes and avoid the approaches listed under tryName. For a different beginning, leave the best aside and take another approach from the original base. Commit the candidate in your assigned worktree. Record the idea, change and lesson. If you made a finished file or page, save it as an Artifact and include report with summary and deliverables. In deliverables, give each finished Artifact as kind: artifact, artifactId, and the exact bodyVersion. Do not run the measurement or confirmation suite. When you change the product, preserve the measuring, confirming and reset commands and every file listed in measurementFiles.'),
-            execution: { roleId: 'builder', workspace: { ...original, baseRevision: optional(result('what-counts-now', ['baseRevision'], outer(1))) },
-              conversation: { kind: 'fresh' } },
-            input: [
-              admittedRound(['objective']), admittedRound(['conditions']), admittedRound(['aimFor']),
-              admittedRound(['goodEnough']), admittedRound(['note']), admittedRound(['beginning']), input('crossing'),
-              optional(admittedRound(['said'])), optional(admittedRound(['dontTryAgain'])),
-              optional(admittedRound(['measurement'])), optional(admittedRound(['confirmation'])),
-              optional(admittedRound(['confirmationReset'])), optional(admittedRound(['measurementFiles'])),
-              optional(admittedRound(['previous', 'incumbent', 'readings', 0, 'source', 'revision'])),
-              optional(admittedRound(['previous', 'recentLessons'])), optional(admittedRound(['previous', 'olderLessons'])),
-              optional(admittedRound(['previous', 'incumbent', 'confirmationStatus'])),
-            ],
-            onFailure: { then: 'continue' },
-            result: { kind: 'json', schema: { type: 'object', required: ['idea', 'change', 'lesson'], additionalProperties: false,
-              properties: { idea: { type: 'string' }, change: { type: 'string' }, lesson: { type: 'string' }, report: { type: 'object' } } } },
-          },
-          { ...repeatMeasure('repeat-measure', 'Repeat candidate measurements', result('what-counts-now', ['samples'], outer(1)),
-            measure('measure', 'Measure the candidate', input('measurement'),
-              { kind: 'from_step', producer: result('build', [], outer(1)).producer },
-              { stdin: result('what-counts-now', [], outer(2)) })),
-            onlyWhen: { kind: 'exists', value: result('build', ['idea']) } },
-          { kind: 'action', id: 'plan-candidate-check', name: 'See whether the candidate still qualifies', actionId,
-            input: { phase: literal('plan_candidate_check'), ...candidateInputs } },
-          check(workflowExperimentCheckBlocks.candidate, result('plan-candidate-check', ['plan']),
-            result('plan-candidate-check', ['plan', 'revision'])),
-        ], always: [{
-          kind: 'action', id: 'evaluate', name: 'Evaluate the candidate', actionId,
-          input: { phase: literal('evaluate'), ...candidateInputs },
+        { kind: 'group', id: trialWork, name: 'Build and measure the versions', body: trialBlocks, always: [{
+          kind: 'action', id: 'evaluate', name: 'Evaluate the versions', actionId,
+          input: { phase: literal('evaluate'), rule: result('what-counts-now', [], outer(1)),
+            round: { kind: 'iteration', field: 'index' }, baseline: result('baseline-repeats', [], outer(2)),
+            retained: optional(result('retained-repeats', [], outer(2))), candidates: result(candidates) },
         }] },
         {
           kind: 'wait', id: 'ask-me', name: 'Ask me',
@@ -286,7 +356,8 @@ export const IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1: WorkflowDefinitionV1 = {
           // Only while another round can follow; otherwise there is nothing to answer.
           onlyWhen: { kind: 'all', conditions: [
             not(stopTrying),
-            { kind: 'compare', operator: 'lt', left: { kind: 'iteration', field: 'position' }, right: { kind: 'iteration', field: 'count' } },
+            not(usedVersionBudget),
+            { kind: 'compare', operator: 'lt', left: roundPosition, right: versionLimit },
             { kind: 'any', conditions: [unresolvedGuard, { kind: 'all', conditions: [
               equals(input('afterRound'), 'ask_me'), equals(evaluation(['outcome']), 'gain'),
             ] }] },

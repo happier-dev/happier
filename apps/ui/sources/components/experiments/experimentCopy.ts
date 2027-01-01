@@ -1,9 +1,10 @@
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { t } from '@/text';
+import { WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
-import { hasUnkeptBetterVersion, isBeforeFirstVisitors, isExperimentGain, readExperimentBestValue, readExperimentTryBase, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, isBeforeFirstVisitors, isExperimentBetterNotBest, listExperimentOpenTries, isExperimentGain, readExperimentBestValue, readExperimentTryBase, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentReadingProblem } from './experimentViewFromRun';
 import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
@@ -27,6 +28,7 @@ export function describeExperimentNotHeld(item: ExperimentTry, view: Kind): stri
 export function describeExperimentOutcome(item: ExperimentTry, view: Kind): string {
     if (item.verdict) return item.verdict.word;
     if (view.compared && item.outcome === 'kept') return t(view.chosen ? 'experiments.chosenOne' : 'experiments.compareBest');
+    if (!view.compared && isExperimentBetterNotBest(item)) return t('experiments.betterNotBest');
     if (view.compared && item.outcome === 'worse') return t(view.chosen ? 'experiments.notChosen' : 'experiments.compareNotBest');
     switch (item.outcome) {
         case 'kept': return t('experiments.outcomeKept');
@@ -92,10 +94,36 @@ export function describeExperimentStage(current: Pick<ExperimentCurrentTry, 'sta
         case 'queued': return t('experiments.stageQueued');
         case 'needs_you': return t('experiments.stageNeedsYou');
         case 'making': return t('experiments.stageMaking');
+        case 'waiting': return t('experiments.sideBySide.waiting');
+        case 'measured': return t('experiments.sideBySide.measured');
         case 'measuring': return t('experiments.stageMeasuring', progress);
         case 'checking': return t('experiments.stageChecking');
         case 'measuring_again': return t('experiments.stageMeasuringAgain', progress);
     }
+}
+
+/** One of several versions that the page isn't about right now: it is being made with the others, or waits. */
+export function describeExperimentBeside(item: ExperimentCurrentTry): string {
+    return item.stage === 'making' ? t('experiments.sideBySide.beingMade') : describeExperimentStage(item);
+}
+
+/** What is being tried, in one line: in the list, on a phone and for a screen reader. */
+export function describeExperimentOpenTry(view: ExperimentView, item: ExperimentCurrentTry): string {
+    return describeExperimentVisitorRound(view) ?? (view.beside?.length ? describeExperimentBeside(item) : describeExperimentStage(item));
+}
+
+/** What happens now while several versions are on their way: all of them are made at once, then one is measured and the others wait. */
+export function describeExperimentSideBySide(view: ExperimentView): Readonly<{ title: string; line: string }> | null {
+    const { current, beside } = view;
+    if (view.collectsIdeas) return { title: t('experiments.sideBySide.collecting'), line: t('experiments.sideBySide.collectingLine') };
+    if (!current || !beside) return null;
+    const open = listExperimentOpenTries(view);
+    const first = open[0]!.order === 1;
+    if (open.every((item) => item.stage === 'making' || item.stage === 'queued')) {
+        return { title: t(first ? 'experiments.sideBySide.first' : 'experiments.sideBySide.next', { count: open.length }), line: t(current.begunDifferently ? 'experiments.sideBySide.begunDifferently' : 'experiments.sideBySide.ownCopies') };
+    }
+    const waiting = beside.filter((item) => item.stage === 'waiting').length;
+    return { title: current.name, line: current.stage === 'measuring' && waiting > 0 ? `${describeExperimentStage(current)}. ${t('experiments.sideBySide.wait', { count: waiting })}` : describeExperimentStage(current) };
 }
 
 export function describeExperimentEnd(end: ExperimentEnd, measure: ExperimentView['measure']): string {
@@ -151,9 +179,12 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
         tally: view.visitors ? rounds === 1 && helped === 0 && view.tries.some((item) => item.outcome === 'left_out' && item.verdict === undefined) ? t('experimentVisitors.tallyLeftOut')
             : undecided ? t('experimentVisitors.tallyOpen', { count: rounds }) : t('experimentVisitors.tally', { count: rounds, helped }) : view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
             : view.tries.length === 1 && view.tries[0]!.outcome === 'left_out' ? t('experiments.tallyLeftOut')
+            // While others of its round are on their way, nothing is said about the one that failed.
+            : view.beside?.length && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.sideBySide.notYet')
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')
+            : view.collectsIdeas && view.tries.length === 0 ? t('experiments.sideBySide.soon', { count: Math.min(WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1, view.maxTries ?? Infinity) })
             : t('experiments.tally', { count: view.tries.length, helped }),
     };
 }

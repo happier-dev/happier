@@ -9196,6 +9196,7 @@ it.each([
   { scenario: 'continue with consent required', mode: 'plain', maxTries: 4 },
   { scenario: 'continue without editor attribution', mode: 'plain', maxTries: 4 },
   { scenario: 'continue without an update', mode: 'plain', maxTries: 4 },
+  { scenario: 'changes the target', mode: 'plain', maxTries: 4 },
   { scenario: 'raises tries', mode: 'e2ee', maxTries: 3 },
   { scenario: 'lowers tries', mode: 'plain', maxTries: 4 },
   { scenario: 'lowers time', mode: 'plain', maxTries: 4 },
@@ -9212,7 +9213,8 @@ it.each([
   const { encryption, admissionCensus, material } = await createDirectRunKeyFixture(mode);
   const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' },
     keyCensus: admissionCensus(runId), now: new Date().toISOString() });
-  const limitsOnly = !scenario.startsWith('continue ');
+  const changesTarget = scenario === 'changes the target';
+  const limitsOnly = !changesTarget && !scenario.startsWith('continue ');
   const refusal = scenario === 'continue with consent required' ? 'needs_new_start'
     : scenario === 'continue with stale revision' ? 'stale_revision'
       : scenario === 'continue without editor attribution' ? 'run_access_denied' : undefined;
@@ -9279,12 +9281,14 @@ it.each([
       isCurrent: async () => true, readArtifact: async () => null,
     } },
   } as const;
-  const condition = { kind: 'measure', id: 'speed', name: 'Price page latency', measure: 'p95', unit: 's', subject: 'price',
-    comparator: 'lt', target: '2', precision: 2, mustStay: false, proof: 'self' };
+  const objective = changesTarget ? 'Get the price page under 50 ms' : 'Reduce price page latency';
+  const condition = { kind: 'measure', id: 'speed', name: changesTarget ? 'p95 under 50 ms' : 'Price page latency',
+    measure: 'p95', unit: changesTarget ? 'ms' : 's', subject: 'price',
+    comparator: 'lt', target: changesTarget ? '50' : '2', precision: 2, mustStay: false, proof: 'self' } as const;
   await expect(owner.execute({ actionId: 'workflow.run.start', context: startContext, input: { runId,
     source: { kind: 'catalog', workflow: 'builtin:improve-through-experiments' },
-    inputs: { objective: 'Reduce price page latency', conditions: [condition], measurement: './measure',
-      mode: 'keep_trying', afterRound: limitsOnly ? 'continue' : 'ask_me', maxTries, maxElapsedMs: 60_000 },
+    inputs: { objective, conditions: [condition], ...(changesTarget ? { goodEnough: condition } : {}), measurement: './measure',
+      mode: 'keep_trying', boldness: 'careful', afterRound: limitsOnly || changesTarget ? 'continue' : 'ask_me', maxTries, maxElapsedMs: 60_000 },
   } })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
 
   const gates = [2, 3].map(() => ({ entered: Promise.withResolvers<void>(), release: Promise.withResolvers<void>() }));
@@ -9292,7 +9296,7 @@ it.each([
     await storage.execute({ operation: 'run-key.census', runId })) });
   if (openedKey.kind !== 'available') throw new Error(openedKey.reason);
   const runCrypto = openedKey.encryption.runCrypto;
-  const samples = limitsOnly ? [9, 10, 10, 6, 5, 4, 4] : [9, 10, 10, 6, 6, 6, 6];
+  const samples = changesTarget ? [900, 800, 400, 220, 210] : limitsOnly ? [9, 10, 10, 6, 5, 4, 4] : [9, 10, 10, 6, 6, 6, 6];
   const commandRules: unknown[] = [];
   const machineCommandRun: NonNullable<Parameters<typeof createActionExecutor>[0]['machineCommandRun']> = async (command, target) => {
     const workspace = target.externalActionTarget?.kind === 'machine' && target.externalActionTarget.project?.directory;
@@ -9413,7 +9417,25 @@ it.each([
     expect(original.steps).toContainEqual(expect.objectContaining({
       blockId: 'what-counts-now', literalInputNames: ['updates'],
     }));
-    await expect(update(original, 'add-notes', { said, dontTryAgain })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    if (changesTarget) {
+      const { readExperimentEditor, readExperimentGoodEnough, withExperimentTarget, writeExperimentUpdates } =
+        await import('../../../../../apps/ui/sources/sync/domains/workflows/experimentUpdates');
+      const opened = readExperimentEditor(original);
+      if (opened.kind !== 'open') throw new Error('Experiment editor is unavailable');
+      const current = admitted('what-counts-now', 2)?.result;
+      if (!current || typeof current !== 'object' || !('goodEnough' in current)) {
+        throw new Error('The active round has no good-enough target');
+      }
+      const oldTarget = readExperimentGoodEnough({ goodEnough: current.goodEnough, ...opened.updates });
+      if (!oldTarget) throw new Error('The active round has no good-enough target');
+      const definition = writeExperimentUpdates(opened.definition, { ...opened.updates, said, dontTryAgain,
+        goodEnough: withExperimentTarget(oldTarget, 250) });
+      await expect(actions({ actionId: 'workflow.run.update', context,
+        input: { runId, expectedRevision: opened.revision, requestId: 'change-target', definition },
+      })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    } else {
+      await expect(update(original, 'add-notes', { said, dontTryAgain })).resolves.toEqual({ kind: 'accepted', revision: 1 });
+    }
     await expect(update(original, 'stale-edit', {})).resolves.toEqual({ kind: 'stale_revision', revision: 1 });
     const updated = await readEditor();
     await expect(owner.execute({ actionId: 'workflow.run.update', context,
@@ -9429,6 +9451,22 @@ it.each([
     expect(prompts[1]).not.toContain(said[0]!.text);
     expect(prompts[2]).toContain(said[0]!.text);
     expect(prompts[2]).toContain(dontTryAgain[0]!.tryName);
+    if (changesTarget) {
+      gates[1]!.release.resolve();
+      await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+      const target = { target: '250', name: condition.id };
+      expect.soft(admitted('what-counts-now', 2)?.result).toMatchObject({ objective, conditions: [condition], goodEnough: condition });
+      expect.soft(admitted('evaluate', 2)?.result).toMatchObject({ goodEnough: false });
+      expect.soft(admitted('evaluate', 3)?.execution).toMatchObject({ kind: 'action', input: { rule: trial3 } });
+      expect.soft(admitted('evaluate', 3)?.result).toMatchObject({ goodEnough: true,
+        comparison: { candidates: [{ absolute: { conditions: [{ conditionId: condition.id, status: 'met' }] } }] } });
+      expect.soft(prompts[1]).toContain(condition.name);
+      expect.soft(prompts[2]).toContain('The current good-enough target is under 250 ms. It replaces any conflicting target in the original objective.');
+      expect.soft(prompts[2]).toContain(objective);
+      expect.soft(prompts[2]).not.toContain(condition.name);
+      expect(trial3).toMatchObject({ goodEnough: target, conditions: [target] });
+      return;
+    }
     if (limitsOnly) {
       expect(updated.steps).toContainEqual(expect.objectContaining({
         blockId: 'trials', fields: ['maxIterations', 'maxElapsedMs'], loopLimits: { maxIterations: maxTries, maxElapsedMs: 60_000 },
@@ -9482,8 +9520,9 @@ it.each([
       if (block.kind !== 'loop' || block.id !== 'trials' || block.repetition.kind !== 'until') return block;
       const body = refusal === 'needs_new_start' ? block.body.map(member => {
         if (member.kind !== 'group' || member.id !== 'trial-work') return member;
-        return { ...member, body: member.body.map(leaf => leaf.kind === 'step' && leaf.id === 'build'
-          ? { ...leaf, retry: { maxAttempts: 2 } } : leaf) };
+        return { ...member, body: member.body.map(versions => versions.kind === 'loop' && versions.id === 'candidates'
+          ? { ...versions, body: versions.body.map(leaf => leaf.kind === 'step' && leaf.id === 'build'
+            ? { ...leaf, retry: { maxAttempts: 2 } } : leaf) } : versions) };
       }) : block.body;
       return { ...block, repetition: { ...block.repetition, maxIterations: 5 }, body };
     });

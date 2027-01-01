@@ -11,6 +11,7 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
+import { invalidateActiveAutomationRun } from '../automation/automationRunInvalidation';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { createCoordinatorWorkspaceResolver, type WorkflowWorkspaceCreationIntent } from './resolveWorkflowWorkspace';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
@@ -22,7 +23,7 @@ import {
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
-import { WorkflowRuntimeInterruption, type WorkflowCoordinatorStore, type WorkflowStepExecutionResult, type WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, type WorkflowCoordinatorStore, type WorkflowStepExecutionResult, type WorkflowStepExecutor } from './coordinator';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
@@ -51,6 +52,341 @@ const deps = (store: WorkflowCoordinatorStore, executeStep: WorkflowStepExecutor
 });
 const closingOutcome = (store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>) =>
   [...store.records.values()].find((row) => row.blockId === 'rounds' && !row.frame)?.container?.closing;
+
+describe('one-at-a-time work inside parallel workflows', () => {
+  const serialized = (id: string) => ({ ...step(id), oneAtATime: true as const });
+  const panels = (failurePolicy: 'collect_outcomes' | 'fail_stop' = 'collect_outcomes') => workflow([{
+    kind: 'parallel', id: 'group', failurePolicy, branches: [
+      { id: 'first', blocks: [step('first-build'), serialized('first-reading')] },
+      { id: 'second', blocks: [step('second-build'), serialized('second-reading')] },
+    ],
+  }]);
+
+  it('lets builds overlap and shows the existing waiting state for the queued reading', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const bothBuilding = createDeferred<void>();
+    const finishFirst = createDeferred<void>();
+    let builds = 0;
+    const readings: string[] = [];
+    const execution = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id.endsWith('-build')) {
+        if (++builds === 2) bothBuilding.resolve();
+        await bothBuilding.promise;
+      } else {
+        readings.push(params.step.id);
+        if (readings.length === 1) await finishFirst.promise;
+      }
+      return { kind: 'completed', result: params.step.id };
+    })).run(run(panels()));
+
+    try {
+      await vi.waitFor(() => {
+        const secondReading = store.list().find(row => row.blockId.endsWith('-reading') && row.blockId !== readings[0]);
+        expect(secondReading?.lifecycle).toBe('waiting_for_capacity');
+        expect(readings).toHaveLength(1);
+      });
+    } finally {
+      finishFirst.resolve();
+      await execution;
+    }
+    expect(builds).toBe(2);
+    expect(readings).toHaveLength(2);
+  });
+
+  it('replays a saved reading and rejoins the active reading before admitting another', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const checkpointDone = createDeferred<void>();
+    const secondReadingStarted = createDeferred<void>();
+    const restart = new AbortController();
+    const definition = workflow([{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [
+      { id: 'first', blocks: [serialized('checkpoint'), step('build'), serialized('first-reading')] },
+      { id: 'second', blocks: [step('prepare'), serialized('second-reading')] },
+    ] }]);
+    const initial = createWorkflowCoordinator(deps(store, async params => {
+      if (params.step.id === 'prepare') await checkpointDone.promise;
+      if (params.step.id === 'build') {
+        checkpointDone.resolve();
+        await secondReadingStarted.promise;
+      }
+      await params.beforeInputAdmission();
+      if (params.step.id === 'second-reading') {
+        await params.onInputAccepted({ kind: 'session', sessionId: 'original-measurement', localInputId: 'original-input' });
+        secondReadingStarted.resolve();
+        await new Promise<void>(resolve => restart.signal.addEventListener('abort', () => resolve(), { once: true }));
+        throw new WorkflowRuntimeInterruption();
+      }
+      return { kind: 'completed', result: params.step.id };
+    })).run({ ...run(definition), signal: restart.signal });
+    const interrupted = expect(initial).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    try {
+      await vi.waitFor(() => {
+        expect(store.list().find(row => row.blockId === 'first-reading')?.lifecycle).toBe('waiting_for_capacity');
+      });
+    } finally {
+      restart.abort();
+      await interrupted;
+    }
+
+    const reopened = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of store.records) reopened.records.set(key, row);
+    const admissions: string[] = [];
+    const execution = createWorkflowCoordinator(deps(reopened, async params => {
+      admissions.push(params.step.id);
+      if (params.step.id === 'second-reading') {
+        expect(params.invocation.execution).toMatchObject({ kind: 'session', sessionId: 'original-measurement' });
+      } else {
+        await params.beforeInputAdmission();
+      }
+      return { kind: 'completed', result: params.step.id };
+    }));
+    await expect(execution.run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+    expect(admissions).toEqual(['second-reading', 'first-reading']);
+  });
+
+  it('keeps the same Agent result contract with and without a capacity wait', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const release = createDeferred<void>();
+    const holderStarted = createDeferred<void>();
+    const result = { kind: 'json', schema: { type: 'number' } } as const;
+    const definition = workflow([{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [
+      { id: 'first', blocks: [{ ...serialized('holder'), result }] },
+      { id: 'second', blocks: [step('prepare'), { ...serialized('queued'), result }] },
+    ] }]);
+    const running = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'holder') {
+        holderStarted.resolve();
+        await release.promise;
+      }
+      if (params.step.id === 'prepare') {
+        await holderStarted.promise;
+        return { kind: 'completed', result: 'ready' };
+      }
+      return { kind: 'completed', result: '42' };
+    })).run(run(definition));
+    try {
+      await vi.waitFor(() => {
+        expect(store.list().find(row => row.blockId === 'queued')?.lifecycle).toBe('waiting_for_capacity');
+      });
+    } finally {
+      release.resolve();
+      await running;
+    }
+    const contractAndResult = (id: string) => {
+      const row = store.list().find(row => row.blockId === id);
+      return { lifecycle: row?.lifecycle, resultContract: row?.resultContract, result: row?.result };
+    };
+    expect(contractAndResult('holder')).toEqual({ lifecycle: 'completed', resultContract: result, result: 42 });
+    expect(contractAndResult('queued')).toEqual(contractAndResult('holder'));
+  });
+
+  it.each([
+    { kind: 'branch', failedBody: false },
+    { kind: 'branch', failedBody: true },
+    { kind: 'item', failedBody: false },
+  ] as const)('returns a recovered turn when a $kind collects a failure (settled body: $failedBody)', async ({ kind, failedBody }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const holderStarted = createDeferred<void>();
+    const restart = new AbortController();
+    const definition = workflow(kind === 'branch' ? [{
+      kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [
+        { id: 'sibling', blocks: [step('sibling-prepare'), serialized('sibling-reading')] },
+        { id: 'holder', blocks: [step('holder-prepare'), serialized('holder-reading')] },
+      ],
+    }] : [{
+      kind: 'loop', id: 'group', repetition: { kind: 'items', items: { kind: 'literal', value: [0, 1] },
+        execution: 'parallel', failurePolicy: 'collect_outcomes' },
+      body: [step('prepare'), serialized('reading')],
+    }]);
+    const initial = createWorkflowCoordinator(deps(store, async params => {
+      const holder = kind === 'item' ? params.item?.index === 1 : params.step.id.startsWith('holder-');
+      const reading = params.step.id.endsWith('reading');
+      if (!holder && !reading) await holderStarted.promise;
+      await params.beforeInputAdmission();
+      if (holder && reading) {
+        await params.onInputAccepted({ kind: 'session', sessionId: 'original-measurement', localInputId: 'original-input' });
+        holderStarted.resolve();
+        await new Promise<void>(resolve => restart.signal.addEventListener('abort', () => resolve(), { once: true }));
+        throw new WorkflowRuntimeInterruption();
+      }
+      return { kind: 'completed', result: params.step.id };
+    })).run({ ...run(definition), signal: restart.signal });
+    const interrupted = expect(initial).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+    try {
+      await vi.waitFor(() => {
+        expect(store.list().find(row => row.blockId.endsWith('reading') && row.lifecycle === 'waiting_for_capacity')).toBeDefined();
+      });
+    } finally {
+      restart.abort();
+      await interrupted;
+    }
+    const reopened = createInMemoryWorkflowCoordinatorStore();
+    for (const [key, row] of store.records) reopened.records.set(key, row);
+    // Preserve the real in-flight reading, with a saved failure on the way to it.
+    const holder = reopened.list().find(row => row.execution?.kind === 'session' && row.execution.sessionId === 'original-measurement')!;
+    const body = reopened.list().find(row => row.key === holder.parentKey)!;
+    const preceding = failedBody ? body : reopened.list().find(row => row.parentKey === body.key && row.memberOrdinal === '0')!;
+    reopened.records.set(preceding.key, { ...preceding, lifecycle: 'failed', reason: 'reading_setup_failed' });
+    if (!failedBody) {
+      reopened.records.set(body.key, { ...body, container: { kind: 'body', nextBlockOrdinal: '0' } });
+    }
+    const stop = new AbortController();
+    const admissions: string[] = [];
+    const execution = createWorkflowCoordinator(deps(reopened, async params => {
+      admissions.push(kind === 'item' ? `${params.item?.index}:${params.step.id}` : params.step.id);
+      await params.beforeInputAdmission();
+      return { kind: 'completed', result: 'sibling measurement' };
+    })).run({ ...run(definition), signal: stop.signal });
+    const settlement = execution.then(result => ({ result }), error => ({ error }));
+    try {
+      await vi.waitFor(() => {
+        expect(admissions).toEqual(kind === 'item' ? ['0:reading'] : ['sibling-reading']);
+      });
+      await expect(execution).resolves.toMatchObject({ state: 'succeeded', completedWithFailures: true });
+    } finally {
+      stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      await settlement;
+    }
+  });
+
+  it('finishes the capacity intent write before closing a stopped Run', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const stop = new AbortController();
+    const holderStarted = createDeferred<void>();
+    const holderFinished = createDeferred<void>();
+    const writeStarted = createDeferred<void>();
+    const finishWrite = createDeferred<void>();
+    const admissions: string[] = [];
+    const definition = workflow([{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [
+      { id: 'holder', blocks: [serialized('holding')] },
+      { id: 'waiter', blocks: [step('prepare'), serialized('waiting')] },
+    ] }]);
+    const delayedStore = {
+      ...store,
+      ensureIntent: async (intent: Parameters<typeof store.ensureIntent>[0]) => {
+        if (intent.blockId === 'waiting' && intent.lifecycle === 'waiting_for_capacity') {
+          writeStarted.resolve();
+          await finishWrite.promise;
+        }
+        return await store.ensureIntent(intent);
+      },
+    };
+    const execution = createWorkflowCoordinator(deps(delayedStore, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'prepare') await holderStarted.promise;
+      else admissions.push(params.step.id);
+      if (params.step.id === 'holding') {
+        holderStarted.resolve();
+        await holderFinished.promise;
+      }
+      return { kind: 'completed', result: 'ready' };
+    })).run({ ...run(definition), signal: stop.signal });
+    let settled = false;
+    const settlement = execution.finally(() => { settled = true; });
+    try {
+      await writeStarted.promise;
+      stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      holderFinished.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toBe(false);
+    } finally {
+      holderFinished.resolve();
+      finishWrite.resolve();
+      await settlement;
+    }
+    await expect(execution).resolves.toMatchObject({ state: 'cancelled' });
+    expect(admissions).toEqual(['holding']);
+    expect(store.list().find(row => row.blockId === 'waiting')?.lifecycle).toBe('cancelled');
+  });
+
+  it.each(['stop', 'fail-stop', 'run expiry'] as const)('ends queued work on %s without admitting it', async (cause) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const stop = new AbortController();
+    const fail = createDeferred<void>();
+    const finish = createDeferred<void>();
+    const definition = workflow([{ kind: 'parallel', id: 'group', failurePolicy: 'fail_stop', branches: [
+      { id: 'holder', blocks: [serialized('holding')] },
+      { id: 'waiter', blocks: [serialized('waiting')] },
+      ...(cause === 'fail-stop' ? [{ id: 'failure', blocks: [step('failure-step')] }] : []),
+    ] }]);
+    const readingStarts: string[] = [];
+    const execution = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      if (params.step.id === 'failure-step') {
+        await fail.promise;
+        return { kind: 'failed', code: 'reading_setup_failed' };
+      }
+      readingStarts.push(params.step.id);
+      await finish.promise;
+      return { kind: 'completed', result: 'reading' };
+    })).run({ ...run(definition), signal: stop.signal });
+    const settled = execution.then(result => ({ result }), error => ({ error: error as unknown }));
+    try {
+      await vi.waitFor(() => {
+        expect(store.list().find(row => row.blockId === 'waiting')?.lifecycle).toBe('waiting_for_capacity');
+      });
+      if (cause === 'stop') stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      else if (cause === 'run expiry') {
+        const runId = run(definition).runId;
+        expect(invalidateActiveAutomationRun({
+          active: { runId, attempt: 1, controller: stop }, machineId: workspace.machineId,
+          update: { id: 'run-ended', seq: 1, createdAt: 123, body: {
+            t: 'automation-run-updated', runId, automationId: null, state: 'outcome_uncertain',
+            machineId: workspace.machineId, attempt: 1, scheduledAt: 100, startedAt: 101, finishedAt: 123, updatedAt: 123,
+          } },
+        })).toBe('abort');
+      } else {
+        fail.resolve();
+        await vi.waitFor(() => {
+          expect(store.list().find(row => row.blockId === 'waiting')?.lifecycle).toBe('cancelled');
+        });
+      }
+    } finally {
+      fail.resolve();
+      finish.resolve();
+      await settled;
+    }
+    expect(readingStarts).toEqual(['holding']);
+    if (cause === 'run expiry') expect(await settled).toMatchObject({ error: expect.any(WorkflowRuntimeInterruption) });
+    else if (cause === 'stop') await expect(execution).resolves.toMatchObject({ state: 'cancelled' });
+    else expect(store.list().find(row => row.blockId === 'failure-step')).toMatchObject({ lifecycle: 'failed', reason: 'reading_setup_failed' });
+  });
+
+  it('releases the turn after an unavailable workspace in a parallel item', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = workflow([{ kind: 'loop', id: 'items', repetition: { kind: 'items',
+      items: { kind: 'literal', value: [1, 2] }, execution: 'parallel', failurePolicy: 'collect_outcomes' },
+      body: [{ ...serialized('measure'), onFailure: { then: 'continue' } }],
+    }]);
+    const seen: number[] = [];
+    const execution = createWorkflowCoordinator({
+      ...deps(store, async params => {
+        await params.beforeInputAdmission();
+        seen.push(params.item!.index);
+        return { kind: 'completed', result: 'reading' };
+      }),
+      resolveWorkspace: async params => params.scope.some(segment => segment.kind === 'iteration' && segment.index === 0)
+        ? { ok: false as const, code: 'workspace_unavailable' as const }
+        : { ok: true as const, workspace },
+    });
+    await execution.run(run(definition));
+    expect(seen).toEqual([1]);
+  });
+
+  it('warns about the option on a step outside parallel work and still runs it', async () => {
+    const definition = workflow([serialized('outside')]);
+    expect(validateWorkflowDefinition(definition).issues).toContainEqual(expect.objectContaining({
+      path: '/blocks/0/oneAtATime', severity: 'warning',
+    }));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const execution = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      return { kind: 'completed', result: 'outside' };
+    }));
+    await expect(execution.run(run(definition))).resolves.toMatchObject({ state: 'succeeded' });
+  });
+});
 
 const latencyCondition = { kind: 'measure', id: 'speed', name: 'Price page latency',
   measure: 'p95', unit: 's', subject: 'price', comparator: 'lt', target: '2', precision: 2,
@@ -215,7 +551,12 @@ async function runExperimentCorrection(options: {
     ...deps(store, async (params): Promise<WorkflowStepExecutionResult> => {
       await params.beforeInputAdmission();
       agentTurns.push(params.step.id);
-      if (params.step.id !== 'build') {
+      if (params.step.id === 'rank-ideas') {
+        return { kind: 'completed', resultEncoding: 'typed', result: {
+          ideas: ['Cache the basket lookup', 'Batch the price request', 'Defer the analytics call'],
+        } };
+      }
+      if (params.step.id !== 'build' && params.step.id !== 'refine') {
         const { invocationRecordId } = params;
         if (invocationRecordId === undefined) throw new Error('Expected an admitted checker invocation');
         await params.onInputAccepted({ kind: 'detached_run', runId: `check-${invocationRecordId}`,
@@ -335,7 +676,7 @@ describe('workflow loop outcomes', () => {
   it('reopens the saved predecessor and skips another opinion when confirmation is already worse', async () => {
     const later = 'c'.repeat(40);
     const { result, projected, checked } = await runExperimentCorrection({
-      inputs: { conditions: [{ ...latencyCondition, target: '3' }, cardCondition], afterRound: 'ask_me' },
+      inputs: { conditions: [{ ...latencyCondition, target: '3' }, cardCondition], afterRound: 'ask_me', boldness: 'careful' },
       answerAfterRound: 'continue',
       samples: [{ value: 3.4, revision: originalRevision }, { value: 2, revision: candidateRevision },
         { value: 1.8, revision: later }, { value: 2.4, revision: later }],
@@ -349,7 +690,7 @@ describe('workflow loop outcomes', () => {
 
   it('keeps 1.8 s with working payments and retains 1.2 s with broken payments and its refusal', async () => {
     const { projected, commands } = await runExperimentCorrection({
-      inputs: { conditions: [latencyCondition, paymentsCondition] },
+      inputs: { conditions: [latencyCondition, paymentsCondition], boldness: 'careful' },
       samples: [
         [originalRevision, 3.4, 100], [candidateRevision, 1.8, 100], ['c'.repeat(40), 1.2, 0],
         [candidateRevision, 1.6, 100],
@@ -569,6 +910,7 @@ describe('workflow loop outcomes', () => {
 
   it('forks the next candidate from the retained winning commit', async () => {
     const { workspaces } = await runExperimentCorrection({
+      inputs: { boldness: 'careful' },
       samples: [3.4, 1.8, 2.6].map((value, index) =>
         ({ value, revision: index === 0 ? originalRevision : candidateRevision })),
     });
@@ -576,13 +918,16 @@ describe('workflow loop outcomes', () => {
   });
 
   it('keeps trying after the fourth miss and starts differently again only after three further misses', async () => {
+    const maxTries = 13;
     const { projected } = await runExperimentCorrection({
-      inputs: { maxTries: 8 },
-      samples: [3.4, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4, 3.4].map(value => ({ value, revision: originalRevision })),
+      inputs: { maxTries, boldness: 'big_steps' },
+      samples: Array.from({ length: 1 + maxTries * 2 }, () => ({ value: 3.4, revision: originalRevision })),
     });
-    expect(projected.attempts.map(row => row.rule?.result)).toMatchObject(
-      [false, false, false, true, false, false, false, true].map(differentBeginning => ({ differentBeginning })));
-    expect(projected.endReason).toMatchObject({ outcome: { kind: 'exhausted', rounds: 8 } });
+    const rounds = [[3, false], [1, false], [1, false], [3, true], [1, false], [1, false], [1, false], [2, true]] as const;
+    expect(projected.attempts.map(row => ({ round: row.scope.roundIndex, rule: row.rule?.result }))).toMatchObject(
+      rounds.flatMap(([versions, differentBeginning], round) =>
+        Array.from({ length: versions }, () => ({ round, rule: { differentBeginning } }))));
+    expect(projected.endReason).toMatchObject({ outcome: { kind: 'exhausted', rounds: rounds.length } });
   });
 
   it('confirms an independently measured improvement that is faster again', async () => {
@@ -952,7 +1297,7 @@ describe('workflow loop outcomes', () => {
         inputs: { objective: 'reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Checkout latency',
           measure: 'p95', unit: 's', subject: 'checkout', comparator: 'lt', target: '2', precision: 2,
           mustStay: false, proof: 'self' }], measurement: './latency-suite', mode: 'keep_trying',
-          aimFor: 'as fast as possible', goodEnough: null, maxTries: 3, maxElapsedMs: 60_000 },
+          aimFor: 'as fast as possible', goodEnough: null, boldness: 'careful', maxTries: 3, maxElapsedMs: 60_000 },
         machineId: workspace.machineId, workspaceTarget: { project: workspace }, origin: { kind: 'direct' },
         executionTarget: { kind: 'session' }, authorization: run(entry.definition).authorization },
       effects: { resolveTargetAvailability: async () => true,
@@ -975,7 +1320,7 @@ describe('workflow loop outcomes', () => {
     let interrupted = false;
     const coordinator = () => createWorkflowCoordinator({
       ...deps(store, async params => {
-        const round = params.item?.index ?? store.list().filter(row => row.blockId === 'build').length - 1;
+        const round = store.list().filter(row => row.blockId === 'build').length - 1;
         if (round === 2 && !interrupted) {
           interrupted = true;
           throw new WorkflowRuntimeInterruption();

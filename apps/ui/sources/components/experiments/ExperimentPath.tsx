@@ -9,11 +9,13 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { capitalizeExperimentWords, describeExperimentNotHeld, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentNotHeld, describeExperimentOpenTry, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
 import { EXPERIMENT_BEFORE_ID, isExperimentGain, isExperimentTryBroken, readExperimentBestValue, readExperimentTryBase, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
+/** One time it was measured: 8 px wide inside its ring. */
+const DOT_RADIUS = 5;
 /** In a list a narrower step carries only its number; its name would be two letters. */
 const SMALL_NAME_MIN_PX = 96;
 /** Above the highest step its picture needs room, unless the line of good enough stands above it. */
@@ -84,7 +86,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     <View style={[styles.pending, layout && place ? { bottom: size.height - layout.groundY, borderBottomWidth: 0 } : { bottom: small ? 2 : M.captionsHeight }]}>
                         <HappierPressable testID={`experiment-step-${EXPERIMENT_BEFORE_ID}`} accessibilityRole="button" selected={openId === EXPERIMENT_BEFORE_ID}
                             accessibilityLabel={`${beforeName}, ${describeExperimentUnmeasuredBefore(view)}`} onPress={() => onOpen(EXPERIMENT_BEFORE_ID)}
-                            style={[styles.pendingStep, place ? { width: place.width, height: layout!.wordsHeight } : null, layout?.current && place && layout.current.x === place.x + place.width ? styles.pendingBeside : null, openId === EXPERIMENT_BEFORE_ID ? styles.pendingOpen : null]}>
+                            style={[styles.pendingStep, place ? { width: place.width, height: layout!.wordsHeight } : null, place && layout?.open[0]?.x === place.x + place.width ? styles.pendingBeside : null, openId === EXPERIMENT_BEFORE_ID ? styles.pendingOpen : null]}>
                             <Text variant="body" emphasis="medium">{beforeName}</Text>
                             <Text variant="meta" style={styles.quiet}>{describeExperimentUnmeasuredBefore(view)}</Text>
                         </HappierPressable>
@@ -121,14 +123,15 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                     fill="none" stroke={ink} strokeWidth={2} /> : null}
                             </React.Fragment>
                         ))}
-                        {layout.current ? <>
-                            <Rect x={layout.current.x} y={layout.current.y} width={layout.current.width} height={layout.groundY - layout.current.y}
-                                fill={theme.colors.surface.base} />
-                            <Rect x={layout.current.x} y={layout.current.y} width={layout.current.width} height={layout.groundY - layout.current.y}
-                                fill={`url(#${patternId}hatch)`} />
-                            <Path d={`M${layout.current.x + 0.75} ${layout.groundY}V${layout.current.y}h${layout.current.width - 1.5}V${layout.groundY}`}
-                                fill="none" stroke={openId === view.current?.id ? ink : quiet} strokeWidth={openId === view.current?.id ? 1.5 : 1} strokeDasharray="4 3" />
-                        </> : null}
+                        {layout.open.map(({ item, x, width, y, dots }, index) => (
+                            <React.Fragment key={item.id}>
+                                <Rect x={x} y={y} width={width} height={layout.groundY - y} fill={theme.colors.surface.base} />
+                                <Rect x={x} y={y} width={width} height={layout.groundY - y} fill={`url(#${patternId}hatch)`} />
+                                <Path d={`M${x + 0.75} ${openId === layout.open[index - 1]?.item.id ? Math.max(y, layout.open[index - 1]!.y) : layout.groundY}V${y}h${width - 1.5}V${openId !== item.id && layout.open[index + 1] ? Math.max(y, layout.open[index + 1]!.y) : layout.groundY}`}
+                                    fill="none" stroke={openId === item.id ? ink : quiet} strokeWidth={openId === item.id ? 1.5 : 1} strokeDasharray="4 3" />
+                                {dots.map((dot, time) => <Circle key={time} cx={dot.x} cy={dot.y} r={DOT_RADIUS} fill={ink} stroke={theme.colors.surface.base} strokeWidth={2} />)}
+                            </React.Fragment>
+                        ))}
                         {layout.targetY === null ? null : layout.targetLines.map(([from, to]) => <Line key={from} x1={from} x2={to} y1={layout.targetY!} y2={layout.targetY!}
                             stroke={layout.targetReached ? reached : theme.colors.text.secondary} strokeWidth={1} strokeDasharray="3 2" />)}
                         {layout.earlier?.lines.map(([from, to]) => <Line key={from} x1={from} x2={to} y1={layout.earlier!.y} y2={layout.earlier!.y} stroke={theme.colors.text.secondary} strokeOpacity={0.5} strokeWidth={1} strokeDasharray="3 2" />)}
@@ -180,14 +183,18 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             </HappierPressable>
                         );
                     })}
-                    {layout.current && view.current ? (
-                        <HappierPressable testID={`experiment-step-${view.current.id}`} accessibilityRole="button" selected={openId === view.current.id}
-                            accessibilityLabel={`${view.current.name}, ${describeExperimentVisitorRound(view) ?? describeExperimentStage(view.current)}`} onPress={() => onOpen(view.current!.id)}
-                            style={[styles.words, { left: layout.current.x, top: layout.current.y, width: layout.current.width, height: layout.groundY - layout.current.y }]}>
-                            {small && layout.current.width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{view.current.name}</Text>}
-                            {small || currentNumber === view.current.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
-                        </HappierPressable>
-                    ) : null}
+                    {layout.open.map(({ item, x, width, y, value }) => {
+                        const followed = item === view.current;
+                        return (
+                            <HappierPressable key={item.id} testID={`experiment-step-${item.id}`} accessibilityRole="button" selected={openId === item.id}
+                                accessibilityLabel={[item.name, value === null ? null : measure.format(value), describeExperimentOpenTry(view, item)].filter(Boolean).join(', ')} onPress={() => onOpen(item.id)}
+                                style={[styles.words, { left: x, top: y, width, height: layout.groundY - y }]}>
+                                {value === null ? null : <Text variant={small ? 'label' : 'title'} emphasis={small ? 'semiBold' : undefined} numberOfLines={1} style={styles.figure}>{small ? measure.formatBare(value) : measure.format(value)}</Text>}
+                                {small && width < SMALL_NAME_MIN_PX ? null : <Text variant="body" emphasis={small ? undefined : 'medium'} numberOfLines={small ? 1 : 2} style={small ? styles.quiet : undefined}>{item.name}</Text>}
+                                {small || !followed || currentNumber === item.name ? null : <Text variant="meta" style={styles.quiet}>{currentNumber}</Text>}
+                            </HappierPressable>
+                        );
+                    })}
                     {layout.posts.map((post) => {
                         const broke = post.item.outcome === 'broke';
                         const broken = isExperimentTryBroken(post.item);

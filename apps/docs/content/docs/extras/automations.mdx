@@ -2186,6 +2186,11 @@ When a Workflow is due, a new Session starts even if the Project's setup command
 need a new approval, for example after the commands change. The Session skips
 those commands and notes the skipped setup in its transcript.
 
+Turn on **One at a time** (`oneAtATime: true` in YAML) on steps that share a
+resource. Steps with this setting take turns inside their nearest parallel group
+or parallel item loop. Other steps can run alongside them. The setting is scoped
+to one Run, so different Runs on the same Machine can still overlap.
+
 Parallel groups and item loops may include `maxConcurrent` as a positive integer.
 Omitting it means the Workflow adds no concurrency cap; the selected Session,
 provider, and machine still enforce their own real limits. A Session step may

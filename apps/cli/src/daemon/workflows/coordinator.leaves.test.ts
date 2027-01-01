@@ -571,7 +571,8 @@ describe('workflow Action leaves', () => {
     expect(cleanupCalls).toBe(2);
   });
 
-  it.each([50, undefined])('settles a hanging Action and continues its Group when given a deadline (%s)', async timeoutMs => {
+  it.each([{ timeoutMs: 50, queued: false }, { timeoutMs: undefined, queued: false }, { timeoutMs: 50, queued: true }])(
+    'settles a hanging Action using its own deadline ($timeoutMs, queued=$queued)', async ({ timeoutMs, queued }) => {
     const controller = new AbortController();
     const started = Promise.withResolvers<AbortSignal | undefined>();
     const lateAnswer = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
@@ -593,13 +594,27 @@ describe('workflow Action leaves', () => {
       checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
         frontier: { nextBlockOrdinal: 0, paused: false } } });
     const store = await loadStore();
+    const blockerFinished = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+    const blockerStarted = Promise.withResolvers<void>();
     const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
       input: { command: { kind: 'literal', value: 'wait-for-release' } }, onFailure: { then: 'continue' },
-      ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+      ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(queued ? { oneAtATime: true } : {}) };
     const cleanup: WorkflowActionLeafV1 = { kind: 'action', id: 'cleanup', actionId: 'machines.list', input: {} };
     const next = { ...cleanup, id: 'next' };
+    const blocker: WorkflowActionLeafV1 = { kind: 'action', id: 'blocker', actionId: held.actionId, oneAtATime: true,
+      input: { command: { kind: 'literal', value: 'blocker' } } };
+    const prepare: WorkflowActionLeafV1 = { kind: 'action', id: 'prepare', actionId: held.actionId,
+      input: { command: { kind: 'literal', value: 'prepare' } } };
     const executor = createTestActionExecutor({
-      machineCommandRun: async (_input, { signal }) => {
+      machineCommandRun: async (input, { signal }) => {
+        if (input.command === 'blocker') {
+          blockerStarted.resolve();
+          return await blockerFinished.promise;
+        }
+        if (input.command === 'prepare') {
+          await blockerStarted.promise;
+          return { exitCode: 0, stdout: '', stderr: '' };
+        }
         started.resolve(signal);
         return await lateAnswer.promise;
       },
@@ -613,11 +628,33 @@ describe('workflow Action leaves', () => {
           project: { machineId: workspace.machineId, directory: workspace.directory } } }),
         observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
     const request = { runId, definition: definition([
-      { kind: 'group', id: 'group', body: [held], always: [cleanup] }, next,
-    ]), inputs: {}, executionTarget, authorization, materializedLeaves: [held, cleanup, next].map(frozen) };
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+      { kind: 'group', id: 'group', body: queued ? [{
+        kind: 'parallel', id: 'parallel', failurePolicy: 'collect_outcomes',
+        branches: [
+          { id: 'first', blocks: [blocker] },
+          { id: 'second', blocks: [prepare, held] },
+        ],
+      }] : [held], always: [cleanup] }, next,
+    ]), inputs: {}, executionTarget, authorization, materializedLeaves: [held, cleanup, next, ...(queued ? [blocker, prepare] : [])].map(frozen) };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
     const running = coordinator.run({ ...request, signal: controller.signal });
     try {
+      let admittedAt: number | undefined;
+      let queuedAt: number | undefined;
+      if (queued) {
+        await blockerStarted.promise;
+        const waiting = await vi.waitFor(async () => {
+          const rows = await store.listByLifecycle({ runId, lifecycles: ['waiting_for_capacity'] });
+          const waiting = rows.find(row => row.blockId === 'held');
+          expect(waiting).toBeDefined();
+          return waiting!;
+        });
+        queuedAt = waiting.acceptedAtMs;
+        expect((await store.readInvocationBindingRow(waiting.recordId))?.progress.timing).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(500);
+        admittedAt = Date.now();
+        blockerFinished.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      }
       const effectSignal = await Promise.race([started.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
       await vi.advanceTimersByTimeAsync(50);
       expect(effectSignal?.aborted).toBe(timeoutMs !== undefined);
@@ -637,14 +674,23 @@ describe('workflow Action leaves', () => {
         lateAnswer.resolve({ exitCode: 0, stdout: 'late result', stderr: '' });
         await vi.advanceTimersByTimeAsync(0);
         const reopened = await loadStore();
-        expect(await reopened.listByLifecycle({ runId, lifecycles: ['failed'] })).toEqual([
-          expect.objectContaining({ blockId: 'held', reason: 'code_step_timeout' }),
-        ]);
+        const failed = await reopened.listByLifecycle({ runId, lifecycles: ['failed'] });
+        expect(failed).toEqual(expect.arrayContaining([expect.objectContaining({ blockId: 'held', reason: 'code_step_timeout' })]));
+        if (admittedAt !== undefined) {
+          const heldRow = failed.find(row => row.blockId === 'held')!;
+          const timing = (await reopened.readInvocationBindingRow(heldRow.recordId))?.progress.timing;
+          expect(timing).toEqual({
+            startedAt: new Date(admittedAt).toISOString(),
+            finishedAt: new Date(admittedAt + timeoutMs).toISOString(),
+          });
+          expect(Number(queuedAt)).toBeLessThanOrEqual(admittedAt - 500);
+          expect(Date.parse(timing!.finishedAt!) - Date.parse(timing!.startedAt)).toBe(timeoutMs);
+        }
       }
     } finally {
       lateAnswer.resolve({ exitCode: 0, stdout: '', stderr: '' });
-      await running;
-      vi.useRealTimers();
+      blockerFinished.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      try { await running; } finally { vi.useRealTimers(); }
     }
   });
 

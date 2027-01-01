@@ -9,11 +9,11 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
-import { describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
+import { describeExperimentBeside, describeExperimentOutcome, describeExperimentReason, describeExperimentUnmeasuredBefore } from './experimentCopy';
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
-import { isExperimentMeasuredTwice, isExperimentTryBroken, isExperimentTryRefused, readExperimentTryBase, readExperimentTryMeasure, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
+import { listExperimentOpenTries, isExperimentMeasuredTwice, isExperimentTryBroken, isExperimentTryRefused, readExperimentTryBase, readExperimentTryMeasure, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 
 /** What the person said about trying something again, which the next tries are told. */
@@ -36,8 +36,10 @@ export function describeExperimentTryHeader(view: ExperimentView, id: string): R
         if (shown) return { title: shown.name, subtitle: t('experimentVisitors.now.round', { count: shown.order }) };
     }
     if (view.current?.id === id) return { title: view.current.name, subtitle: view.paused ? t('experiments.paused') : t(view.compared ? 'experiments.versionRunning' : 'experiments.tryRunning', { count: view.current.order }) };
+    const beside = view.beside?.find((candidate) => candidate.id === id);
+    if (beside) return { title: beside.name, subtitle: view.paused ? t('experiments.paused') : describeExperimentBeside(beside) };
     const item = view.tries.find((candidate) => candidate.id === id);
-    return item ? { title: item.name, subtitle: t(view.compared ? 'experiments.versionOf' : 'experiments.tryOf', { number: item.order, count: view.tries.length + (view.current ? 1 : 0) }) }
+    return item ? { title: item.name, subtitle: t(view.compared ? 'experiments.versionOf' : 'experiments.tryOf', { number: item.order, count: view.tries.length + listExperimentOpenTries(view).length }) }
         : { title: view.compared ? t('experiments.today') : t('experiments.before'), subtitle: view.before.value === null ? describeExperimentUnmeasuredBefore(view) : t('experiments.beforeSubtitle') };
 }
 
@@ -88,6 +90,15 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             ) : null}
             {round ? <ExperimentVisitorRoundPictures round={round} /> : null}
             {item ? <Verdict item={item} view={view} /> : null}
+            {current && view.beside?.includes(current) && current.stage !== 'measured' && !current.readings.some((entry) => entry.label === 'with') ? (
+                <View style={styles.line}>
+                    <Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                    <View style={styles.fill}>
+                        <Text variant="body">{t('experiments.noMeasurements')}</Text>
+                        <Text variant="body" style={styles.quiet}>{t('experiments.sideBySide.oneMeasured')}</Text>
+                    </View>
+                </View>
+            ) : null}
             {subject?.mustStay?.length ? <MustStay items={subject.mustStay} evidence={evidence.filter((entry) => 'conditionId' in entry && !readRuns.has(entry.address.runId))} /> : null}
             {item?.lesson ? (
                 <View style={styles.lesson}>
@@ -102,7 +113,7 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
             {readings.length > 0 ? (
                 <View style={styles.section}>
                     <SectionLabel>{t('experiments.readings')}</SectionLabel>
-                    <ExperimentReadingsPlot measure={readExperimentTryMeasure(view.measure, subject?.order ?? 0)} rows={readings} compared={view.compared} running={current !== null} />
+                    <ExperimentReadingsPlot measure={readExperimentTryMeasure(view.measure, subject?.order ?? 0)} rows={readings} compared={view.compared} running={current !== null && current.stage !== 'measured'} />
                     <Sources entries={evidence.filter((entry) => 'reading' in entry)} />
                 </View>
             ) : null}

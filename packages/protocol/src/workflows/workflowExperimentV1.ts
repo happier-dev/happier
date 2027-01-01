@@ -100,6 +100,14 @@ const checkedVersion = lazyZodSchema(() => z.strictObject({
 }));
 type CheckedVersion = z.infer<typeof checkedVersion>;
 
+export const workflowExperimentCandidateBlocks = {
+  loop: 'candidates', build: 'build', refine: 'refine', firstReading: 'first-reading', settle: 'settle-candidate',
+} as const;
+
+// Keep the four existing stop arms stable for saved Runs.
+export const WORKFLOW_EXPERIMENT_VERSION_LIMIT_ARM_V1 = 4;
+export const WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 = 3;
+
 const checkBlocks = {
   candidate: 'check-candidate', compared: 'check-compared', confirmation: 'check-confirmation',
 } as const;
@@ -151,7 +159,11 @@ async function readWorkflowExperimentCheckV1(invocation: ExperimentInvocation | 
 function readBuildReport(row: ExperimentInvocation['row'] | undefined) {
   if (row?.progress.blockKind !== 'step' || row.index.lifecycle !== 'completed') return;
   const { blockId, scope: [trial, ...rest] } = row.progress.invocationPath;
-  if (blockId !== 'build' || trial?.kind !== 'iteration' || trial.blockId !== 'trials' || rest.length !== 0) return;
+  if (trial?.kind !== 'iteration' || trial.blockId !== 'trials') return;
+  const { build: first, refine, loop } = workflowExperimentCandidateBlocks;
+  const [candidate] = rest;
+  const parallel = rest.length === 1 && candidate?.kind === 'iteration' && candidate.blockId === loop;
+  if (!(blockId === first && (rest.length === 0 || parallel) || blockId === refine && parallel)) return;
   return readVersionedArtifactReportV1(build.safeParse(row.progress.result).data?.report);
 }
 
@@ -171,18 +183,47 @@ const measurementSample = z.strictObject({ measure: z.string(), subject: z.strin
 type MeasurementSample = z.infer<typeof measurementSample>;
 type MeasuredCondition = Extract<ExperimentCondition, { kind: 'measure' }>;
 
+const targetComparisonWords = { lt: 'under', lte: 'at most', eq: 'exactly', gte: 'at least', gt: 'over' };
+
+function admitEditedTarget(
+  recipe: { objective: string; conditions: ExperimentCondition[]; goodEnough: ExperimentCondition | null },
+  updated: ExperimentCondition | null | undefined,
+) {
+  if (updated?.kind !== 'measure') return {};
+  const old = recipe.goodEnough;
+  if (old?.kind === 'measure' && old.comparator === updated.comparator
+      && old.target === updated.target && old.unit === updated.unit) return {};
+
+  const { id, measure, subject, unit, comparator, target, precision } = updated;
+  const goodEnough = { ...updated, name: id };
+  // The starter can carry the stopping target as a condition too. Preserve separate checks and measurement labels.
+  const conditions = recipe.conditions.map(condition =>
+    old?.kind === 'measure' && condition.kind === 'measure' && !condition.mustStay
+      && condition.id === id && condition.measure === measure && condition.subject === subject && condition.unit === unit
+      && condition.comparator === old.comparator && condition.target === old.target
+      ? { ...condition, name: goodEnough.name, comparator, target, precision }
+      : condition);
+  const targetText = `${targetComparisonWords[comparator]} ${target} ${unit}`;
+  const objective = `The current good-enough target is ${targetText}. It replaces any conflicting target in the original objective.
+Original objective: ${recipe.objective}`;
+  return { objective, conditions, goodEnough };
+}
+
 const workspaceVersion = lazyZodSchema(() => z.strictObject({
   readings: readingsSchema, round: z.optional(count), verdict: WorkflowGoalVerdictV1Schema,
   confirmationStatus: z.optional(WorkflowExperimentConfirmationStatusV1Schema),
   reportInvocation: z.optional(WorkflowAcceptedInvocationAddressV1Schema),
 }));
-const build = z.strictObject({ idea: z.string(), change: z.string(), lesson, report: z.optional(StrictJsonValueSchema) });
+const build = z.strictObject({
+  idea: z.string(), change: z.string(), lesson, olderLessons: z.optional(lesson), report: z.optional(StrictJsonValueSchema),
+});
 const lessonFields = { recentLessons: z.array(lesson), olderLessons: lesson };
 const leftOut = z.strictObject({ round: count, reason: z.string() });
 const lessonsSchema = z.object(lessonFields);
 const earlier = lazyZodSchema(() => z.optional(z.nullable(z.object({
   incumbent: z.optional(workspaceVersion),
   ...lessonFields,
+  versionsTried: z.optional(count),
 }))));
 const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   ...recipe(),
@@ -191,6 +232,8 @@ const admittedRuleSchema = lazyZodSchema(() => z.strictObject({
   beginning: boldnessSchema,
   baseRevision: z.optional(z.string()),
   differentBeginning: z.boolean(),
+  versionsTriedBefore: z.optional(count),
+  versionCount: z.optional(count),
   round: z.optional(count),
   previous: earlier,
   leftOut: z.optional(leftOut),
@@ -232,6 +275,18 @@ export function isWorkflowVisitorPhaseV1(input: z.infer<typeof WorkflowExperimen
     || input.phase === 'visitor_permission' || input.phase === 'visitor_record' || input.phase === 'visitor_finish';
 }
 
+const candidateMeasurementInputs = {
+  measurements: z.optional(rows),
+  refinedMeasurements: z.optional(rows),
+};
+const firstReading = lazyZodSchema(() => z.strictObject({
+  idea: z.string(), lesson: z.optional(lesson), readings: readingsSchema, deadEnd: z.boolean(),
+}));
+const settledCandidate = lazyZodSchema(() => z.strictObject({
+  refined: z.boolean(), readings: readingsSchema, check: z.optional(checkedVersion), lesson: lesson,
+  olderLessons: z.optional(lesson), reportInvocation: z.optional(WorkflowAcceptedInvocationAddressV1Schema),
+}));
+
 export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
   WorkflowVisitorPlanInputV1Schema, WorkflowVisitorPreviewsInputV1Schema, WorkflowVisitorReleaseInputV1Schema,
   WorkflowVisitorSaveInputV1Schema, WorkflowVisitorStartInputV1Schema, WorkflowVisitorViewInputV1Schema,
@@ -241,16 +296,23 @@ export const WorkflowExperimentInputV1Schema = lazyZodSchema(() => z.discriminat
     phase: z.literal('rule'), ...recipe(), previous: earlier, starting: earlier, priorRule: z.optional(admittedRuleSchema),
     answer: z.optional(z.enum(['continue', 'leave_out', 'finish'])), round: z.optional(count), misses: count, strikes: positive,
     boldness: boldnessSchema, note: z.optional(z.string()), updates: z.optional(ruleUpdateSchema),
+    versionLimit: z.optional(positive), mode: z.optional(z.enum(['try_one_change', 'keep_trying'])),
+  }),
+  z.strictObject({ phase: z.literal('plan_versions'), count, rankedIdeas: z.optional(z.array(z.string())) }),
+  z.strictObject({ phase: z.literal('first_reading'), idea: z.string(), build: z.optional(build), measurements: z.optional(rows) }),
+  z.strictObject({ phase: z.literal('peer_lessons') }),
+  z.strictObject({
+    phase: z.literal('plan_candidate_check'), rule: admittedRuleSchema, round: z.optional(count),
+    baseline: rows, retained: z.optional(rows), ...candidateMeasurementInputs, build: z.optional(build),
   }),
   z.strictObject({
-    phase: z.literal('plan_candidate_check'), rule: admittedRuleSchema, round: count,
-    baseline: rows, retained: z.optional(rows), measurements: z.optional(rows),
-    build: z.optional(build),
+    phase: z.literal('settle_candidate'), ...candidateMeasurementInputs,
+    build: z.optional(build), refinement: z.optional(build), plan: z.optional(checkRequest),
   }),
   z.strictObject({
     phase: z.literal('evaluate'), rule: admittedRuleSchema, round: count,
     baseline: rows, retained: z.optional(rows), measurements: z.optional(rows),
-    build: z.optional(build),
+    build: z.optional(build), candidates: z.optional(rows),
   }),
   z.strictObject({ phase: z.literal('replacement_basis'), revision: z.optional(WorkflowCommittedRevisionV1Schema) }),
   z.strictObject({ phase: z.literal('read_baseline'), baseline: rows, retained: z.optional(rows), priorOutcomes: z.optional(rows),
@@ -411,17 +473,65 @@ async function measurementChanged(
   return (await read(before, after, paths)).length > 0;
 }
 
+function candidateReadings(input: { measurements?: unknown[]; refinedMeasurements?: unknown[] }) {
+  const refined = readings(input.refinedMeasurements ?? [], 'measure-refined');
+  return refined.some(item => item.reading.kind !== 'unavailable')
+    ? { readings: refined, refined: true }
+    : { readings: readings(input.measurements ?? [], 'measure'), refined: false };
+}
+
 export async function executeWorkflowExperimentV1(
   input: z.infer<typeof WorkflowExperimentInputV1Schema>,
   readHeld: (address: z.infer<typeof WorkflowAcceptedInvocationAddressV1Schema>) => Promise<ExperimentInvocation | undefined>,
   readSibling: (id: string, kind: 'step' | 'action') => Promise<ExperimentInvocation | undefined>,
   readChangedPaths: ReadChangedPaths = async () => { throw new Error('Measurement paths cannot be compared'); },
+  readPeerTries: () => Promise<readonly WorkflowInvocationBindingRowV1[]> = async () => [],
 ) {
   const readCheck = async (id: string) => readWorkflowExperimentCheckV1(await readSibling(id, 'step'));
   if (isWorkflowVisitorPhaseV1(input)) throw new Error('visitor_phase_requires_workflow_context');
   if (input.phase === 'collect_compared_check') {
     const check = await readCheck(checkBlocks.compared);
     return check ? { index: input.index, check } : null;
+  }
+  if (input.phase === 'plan_versions') {
+    if (input.count === 0) return [];
+    if (input.count === 1) return [{ idea: '', displayLabel: 'One version' }];
+    const ideas = input.rankedIdeas?.map(idea => idea.trim()) ?? [];
+    if (ideas.length !== WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 || ideas.some(idea => !idea)
+      || new Set(ideas.map(idea => idea.toLowerCase())).size !== ideas.length) {
+      throw new Error('The ranked ideas must describe three distinct changes.');
+    }
+    return ideas.slice(0, input.count).map(idea => ({ idea, displayLabel: idea }));
+  }
+  if (input.phase === 'first_reading') {
+    const observed = readings(input.measurements ?? [], 'measure');
+    return { idea: input.build?.idea ?? input.idea, ...(input.build ? { lesson: input.build.lesson } : {}),
+      readings: observed, deadEnd: !observed.some(item => item.reading.kind !== 'unavailable') };
+  }
+  if (input.phase === 'peer_lessons') {
+    return (await readPeerTries()).flatMap(row => {
+      const reading = firstReading.safeParse(row.progress.result).data;
+      return reading ? [reading] : [];
+    });
+  }
+  const settleCandidate = async (result: z.infer<typeof build> | undefined, block: string,
+    observed: readonly WorkflowRevisionAddressedReadingV1[], plan: boolean) => {
+    const checked = plan ? await readCheck(checkBlocks.candidate) : undefined;
+    const source = readVersionedArtifactReportV1(result?.report) ? await readSibling(block, 'step') : undefined;
+    return {
+      readings: [...observed],
+      ...(checked ? { check: checked } : {}),
+      lesson: result?.lesson ?? 'The build produced no candidate.',
+      ...(result?.olderLessons === undefined ? {} : { olderLessons: result.olderLessons }),
+      ...(source && readBuildReport(source.row) ? { reportInvocation: invocationAddress(source.row.index) } : {}),
+    };
+  };
+  if (input.phase === 'settle_candidate') {
+    const selected = candidateReadings(input);
+    const settled = await settleCandidate(selected.refined ? input.refinement : input.build,
+      selected.refined ? workflowExperimentCandidateBlocks.refine : workflowExperimentCandidateBlocks.build,
+      selected.readings, input.plan !== undefined);
+    return { ...settled, refined: selected.refined };
   }
   if (input.phase === 'sample') return input.reading1 ?? input.reading2 ?? input.reading3 ?? input.reading4 ?? null;
   if (input.phase === 'replacement_basis') {
@@ -592,7 +702,7 @@ export async function executeWorkflowExperimentV1(
   if (input.phase === 'compare_index') return { index: input.index, revision: input.revision };
   if (input.phase === 'rule') {
     const { phase: _phase, boldness: startingBoldness, misses, strikes, previous, starting, priorRule, answer, round,
-      updates, ...startingRecipe } = input;
+      updates, versionLimit, mode, ...startingRecipe } = input;
     const { boldness = startingBoldness, ...recipeUpdates } = updates ?? {};
     // The person didn't want to build on the last try: go on from the version it started from itself, with every lesson.
     const leftOut = answer === 'leave_out' && priorRule?.round !== undefined ? {
@@ -604,15 +714,21 @@ export async function executeWorkflowExperimentV1(
       ...(priorRule?.previous?.incumbent ? { incumbent: priorRule.previous.incumbent } : {}),
       recentLessons: [...(latest?.recentLessons ?? []), leftOut.reason], olderLessons: latest?.olderLessons ?? '',
     } : latest;
-    const admitted = { ...startingRecipe, ...recipeUpdates, ...(prior === undefined ? {} : { previous: prior }),
+    const admitted = { ...startingRecipe, ...recipeUpdates, ...admitEditedTarget(startingRecipe, recipeUpdates.goodEnough),
+      ...(prior === undefined ? {} : { previous: prior }),
       ...(leftOut ? { leftOut } : {}),
       ...(round === undefined ? {} : { round }),
     };
     const differentBeginning = boldness === 'big_steps' && misses >= strikes;
+    const versionsTriedBefore = previous?.versionsTried ?? round ?? 0;
+    const opening = boldness === 'big_steps' && (round === 0 || differentBeginning) && mode !== 'try_one_change';
+    const versionCount = versionLimit === undefined ? undefined
+      : Math.max(0, Math.min(opening ? WORKFLOW_EXPERIMENT_OPENING_VERSIONS_V1 : 1, versionLimit - versionsTriedBefore));
     const baseRevision = differentBeginning || boldness === 'from_scratch' && !admitted.previous
       ? undefined : primaryReading(admitted.conditions, admitted.previous?.incumbent?.readings ?? [])?.source.revision;
     return { ...admitted, samples: measurementSamples(admitted.conditions, admitted.repeats),
       beginning: differentBeginning ? 'from_scratch' : boldness, differentBeginning,
+      ...(versionCount === undefined ? {} : { versionsTriedBefore, versionCount }),
       ...(baseRevision === undefined ? {} : { baseRevision }) };
   }
   if (input.phase === 'select') {
@@ -709,37 +825,61 @@ export async function executeWorkflowExperimentV1(
   }
   const { rule } = input;
   const old = rule.previous?.incumbent;
-  const reference = old?.readings ?? readings(input.baseline, 'baseline');
-  const observed = readings(input.measurements ?? [], 'measure');
-  const { request: plan } = checkPlan(rule.conditions, observed, reference, rule.repeats, true);
-  if (input.phase === 'plan_candidate_check') return plan ? { plan } : {};
-  const verified = plan ? await readCheck(checkBlocks.candidate) : undefined;
-  const candidate = version(rule.conditions, observed, verified ? [verified] : []);
+  const baseline = readings(input.baseline, 'baseline');
+  const reference = old?.readings ?? baseline;
+  if (input.phase === 'plan_candidate_check') {
+    const { request: plan } = checkPlan(rule.conditions, candidateReadings(input).readings, reference, rule.repeats, true);
+    return plan ? { plan } : {};
+  }
+  // Old saved Workflows still submit one build and its measurements to the round evaluator.
+  const tried = input.candidates === undefined ? [await settleCandidate(input.build, workflowExperimentCandidateBlocks.build,
+    readings(input.measurements ?? [], 'measure'),
+    checkPlan(rule.conditions, readings(input.measurements ?? [], 'measure'), reference, rule.repeats, true).request !== undefined)]
+    : input.candidates.map(item => {
+      const results = isObject(item) && isObject(item.results) ? item.results : undefined;
+      return settledCandidate.safeParse(results?.[workflowExperimentCandidateBlocks.settle]).data
+        ?? { readings: [], lesson: 'The build produced no candidate.' };
+    });
   const measurementBase = primaryReading(rule.conditions, readings(input.retained ?? [], 'retained'))?.source.revision
-    ?? primaryReading(rule.conditions, readings(input.baseline, 'baseline'))?.source.revision;
-  const edited = candidate && await measurementChanged(rule.measurementFiles,
-    measurementBase, candidate.expected.basis.revision, readChangedPaths);
+    ?? primaryReading(rule.conditions, baseline)?.source.revision;
+  const candidates = await Promise.all(tried.map(async record => {
+    const candidate = version(rule.conditions, record.readings, 'check' in record && record.check ? [record.check] : []);
+    const edited = candidate && await measurementChanged(rule.measurementFiles,
+      measurementBase, candidate.expected.basis.revision, readChangedPaths);
+    return { record, candidate, edited };
+  }));
   const comparison = compareWorkflowGoalCandidatesV1({
     conditions: rule.conditions, baseline: version(rule.conditions, reference),
-    ...(edited && candidate ? { changedMeasurementIds: new Set([candidate.id]) } : {}),
-    candidates: candidate ? [candidate] : [], repeat: { count: rule.repeats },
+    changedMeasurementIds: new Set(candidates.flatMap(({ candidate, edited }) => candidate && edited ? [candidate.id] : [])),
+    candidates: candidates.flatMap(({ candidate }) => candidate ? [candidate] : []), repeat: { count: rule.repeats },
   });
   const winner = comparison.candidates.find(item => comparison.bestCandidateIds.includes(item.id));
-  const source = winner && readVersionedArtifactReportV1(input.build?.report) ? await readSibling('build', 'step') : undefined;
-  const incumbent = winner ? { readings: observed, round: input.round, verdict: winner.absolute,
-    ...(source && readBuildReport(source.row) ? { reportInvocation: invocationAddress(source.row.index) } : {}) } : old;
+  const kept = winner && candidates.find(({ candidate }) => candidate?.id === winner.id)?.record;
+  const reportInvocation = kept && 'reportInvocation' in kept ? kept.reportInvocation : undefined;
+  const incumbent = winner && kept ? { readings: kept.readings, round: input.round, verdict: winner.absolute,
+    ...(reportInvocation ? { reportInvocation } : {}) } : old;
   const best = incumbent && primaryReading(rule.conditions, incumbent.readings)?.source.invocation;
   const target = incumbent && rule.goodEnough ? version([rule.goodEnough], incumbent.readings) : undefined;
   const goodEnough = target && rule.goodEnough ? evaluateWorkflowGoalV1({ ...target, conditions: [rule.goodEnough] }).status === 'met' : false;
   const outcome = winner ? 'gain' : 'miss';
   // This marker resets the trailing count of the previous sequence even when this round misses.
   const strike = winner ? 'gain' : rule.differentBeginning ? 'different_beginning' : 'miss';
-  const recent = [...(rule.previous?.recentLessons ?? []), edited ? changedMeasurementLesson : input.build?.lesson ?? 'The build produced no candidate.'];
-  const olderPart = recent.length > 2 ? recent.shift()!.split(/[.!?](?:\s|$)/u)[0]?.trim() : undefined;
-  const olderLessons = [rule.previous?.olderLessons, olderPart].filter(Boolean).join(', ');
+  const recent = [...(rule.previous?.recentLessons ?? []),
+    ...candidates.map(({ record, edited }) => edited ? changedMeasurementLesson : record.lesson)];
+  const previousSummary = rule.previous?.olderLessons;
+  const summary = (kept && 'olderLessons' in kept ? kept.olderLessons?.trim() : undefined)
+    || candidates.map(({ record }) => 'olderLessons' in record ? record.olderLessons?.trim() : undefined).find(Boolean);
+  const olderSummary = recent.length > 2
+    ? summary || previousSummary || recent[recent.length - 3]
+    : previousSummary;
+  const olderLessons = olderSummary?.trim().split(/(?<=[.!?])\s/u, 1)[0] ?? '';
   return {
-    outcome, strike, goodEnough, comparison, readings: observed,
+    outcome, strike, goodEnough, comparison, readings: tried.flatMap(record => record.readings),
+    ...(rule.versionsTriedBefore === undefined ? {} : { versionsTried: rule.versionsTriedBefore + tried.length }),
+    ...(input.candidates === undefined ? {} : {
+      guardUnresolved: comparison.candidates.some(item => item.reason === 'guard_unresolved'),
+    }),
     ...(incumbent && best ? { incumbent, best, ...(incumbent.round === undefined ? {} : { bestRound: incumbent.round }) } : { best: null }),
-    recentLessons: recent, olderLessons,
+    recentLessons: recent.slice(-2), olderLessons,
   };
 }

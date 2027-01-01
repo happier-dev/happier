@@ -49,7 +49,8 @@ export type ExperimentTry = ExperimentTryRevision & Readonly<{
     revision?: string;
 }>;
 
-export type ExperimentStage = 'queued' | 'needs_you' | 'making' | 'measuring' | 'checking' | 'measuring_again';
+/** `waiting`: made, and another version is being measured. `measured`: it has its number, and its round isn’t judged yet. */
+export type ExperimentStage = 'queued' | 'needs_you' | 'making' | 'waiting' | 'measured' | 'measuring' | 'checking' | 'measuring_again';
 
 export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     id: string;
@@ -100,7 +101,12 @@ export type ExperimentView = Readonly<{
     /** A round on another computer measures there what the round before kept, and compares with that: `before` is that number, `value` too. Null with its `reason` when it couldn't be measured. */
     moved?: Readonly<{ value: number | null; reason?: string; sameAsToday: boolean; confirmationStatus?: NonNullable<ExperimentView['confirmed']> }>;
     tries: readonly ExperimentTry[];
+    /** The one it is about now; of several versions side by side the one being measured. */
     current: ExperimentCurrentTry | null;
+    /** The other versions of its round, in their order. */
+    beside?: readonly ExperimentCurrentTry[];
+    /** Really different ideas are looked for; no version has begun. */
+    collectsIdeas?: boolean;
     bestId: string | null;
     maxTries: number | null;
     /** The evaluator's word on the best version, never a comparison made on screen. */
@@ -134,10 +140,15 @@ export function readExperimentTryMeasure(measure: ExperimentMeasure, order: numb
     return before !== undefined && order !== undefined && order <= before.order ? { ...measure, target: before.value } : measure;
 }
 
+/** What is tried now, in the order of its versions. */
+export function listExperimentOpenTries({ current, beside }: Pick<ExperimentView, 'current' | 'beside'>): readonly ExperimentCurrentTry[] {
+    return current === null ? [] : beside ? [...beside, current].sort((left, right) => left.order - right.order) : [current];
+}
+
 /** The order of the try that comes next, or null where none does. */
 export function readExperimentNextOrder(view: ExperimentView): number | null {
     if (view.end !== null || view.compared || view.triesOver || view.lastTry) return null;
-    const done = view.current?.order ?? view.tries.length;
+    const done = Math.max(0, ...[...view.tries, ...listExperimentOpenTries(view)].map(({ order }) => order));
     return view.maxTries !== null && done >= view.maxTries ? null : done + 1;
 }
 
@@ -159,6 +170,16 @@ export function withNextExperimentTarget(view: ExperimentView, target: number | 
 /** Something speaks against it, so keeping it is the person's own decision: it broke something, or it didn't hold. */
 export function isExperimentTryRefused(item: ExperimentTry): boolean {
     return item.outcome === 'broke' || item.outcome === 'not_confirmed';
+}
+
+/** What is being tried has a value as soon as it was measured once: the middle of what there is so far. */
+export function readExperimentValueSoFar(item: ExperimentCurrentTry): number | null {
+    return item.readings.find((reading) => reading.label === 'with')?.value ?? null;
+}
+
+/** It helped, and another version of its round helped more. */
+export function isExperimentBetterNotBest(item: ExperimentTry): boolean {
+    return item.outcome === 'worse' && item.improved === true;
 }
 
 /** What broke something carries one red sign everywhere. A number that only didn't hold is quiet. */
@@ -210,7 +231,7 @@ export function resolveExperimentOpenId(view: ExperimentView): string {
 }
 
 export function listExperimentOpenIds(view: ExperimentView): readonly string[] {
-    return [EXPERIMENT_BEFORE_ID, ...view.tries.map((item) => item.id), ...(view.current ? [view.current.id] : [])];
+    return [EXPERIMENT_BEFORE_ID, ...[...view.tries, ...listExperimentOpenTries(view)].sort((left, right) => left.order - right.order).map((item) => item.id)];
 }
 
 /** Versions side by side of which one was better than today, and none was kept: it misses what was asked, or nobody could decide it. */

@@ -13,7 +13,7 @@ import { buildProjectRouteHref } from '@/components/projects/detail/projectRoute
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ExperimentAttempt, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
-import { withNextExperimentTarget, type ExperimentMeasure, type ExperimentTry, type ExperimentView } from '@/components/experiments/experimentView';
+import { withNextExperimentTarget, type ExperimentCurrentTry, type ExperimentMeasure, type ExperimentTry, type ExperimentView } from '@/components/experiments/experimentView';
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
 const measure: ExperimentMeasure = {
@@ -42,11 +42,31 @@ const script = tried(7, 'Build the page with another script', 'The build stopped
 const code = tried(8, 'Load only this page’s code', 'It loaded the whole shop, with checkout and account.', ready, 1.8, { outcome: 'kept', lesson: 'Two thirds of the code was for other pages.' });
 const reviewsHere = tried(1, reviews.name, reviews.change!, null, 2.2, { outcome: 'kept', lesson: reviews.lesson!, readings: [around(2.6, 'before'), around(2.2, 'with'), around(2.2, 'again')] });
 
+/** A version of a round that is on its way, as it is known then: first only its idea. */
+const open = (order: number, item: ExperimentTry, stage: ExperimentCurrentTry['stage'], values: readonly number[] = [], base: ExperimentTry | null = null): ExperimentCurrentTry => ({
+    id: `try-${order}`, order, name: item.name, ...(stage === 'making' ? {} : { change: item.change }), baseId: base?.id ?? null, stage, readingsDone: values.length, readingsTotal: 5,
+    readings: [around(base?.value ?? 3.4, 'before'), ...(values.length ? [{ label: 'with' as const, value: values[0]!, values }] : [])],
+});
+/** The first three, made side by side: one kept, one better and not the best, one that couldn’t be built. */
+const sidePictures = { ...pictures, outcome: 'worse' as const, improved: true, readings: [around(3.4, 'before'), around(3, 'with')] };
+const sideReady = { ...ready, id: 'try-2', order: 2, baseId: null, begunDifferently: false, readings: [around(3.4, 'before'), around(2, 'with'), around(2, 'again')] };
+const sideScript = { ...script, id: 'try-3', order: 3, baseId: null };
+const sideCode = { ...code, id: 'try-3', order: 3, baseId: null, outcome: 'worse' as const, improved: true, value: 2.4, readings: [around(3.4, 'before'), around(2.4, 'with')] };
+
 const base = { title: 'Product page under 2 seconds', measure, before: { value: 3.4, readings: [3.3, 3.4, 3.5, 3.4, 3.6] }, maxTries: 12, reached: false, paused: false, end: null, confirmed: null } as const;
 const SCENES: Readonly<Record<string, ExperimentView>> = {
     running: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
         current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
     ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
+    three_ideas: { ...base, tries: [], bestId: null, current: null, collectsIdeas: true, spending: '€0.05 of €6' },
+    three_making: { ...base, tries: [], bestId: null, spending: '€0.10 of €6', current: open(1, pictures, 'making'), beside: [open(2, ready, 'making'), open(3, code, 'making')] },
+    three_measuring: { ...base, tries: [], bestId: null, spending: '€0.90 of €6', current: open(1, pictures, 'measuring', [3, 3.1]), beside: [open(2, ready, 'waiting'), open(3, code, 'waiting')] },
+    three_measured: { ...base, tries: [], bestId: null, spending: '€1.10 of €6', current: open(2, ready, 'measuring', [2, 2.1]), beside: [open(1, pictures, 'measured', [3, 3.1, 3, 2.9, 3]), open(3, code, 'waiting')] },
+    three_failed: { ...base, tries: [sideScript], bestId: null, spending: '€0.90 of €6', current: open(1, pictures, 'measuring', [3, 3.1]), beside: [open(2, ready, 'waiting')] },
+    three_done: { ...base, tries: [sidePictures, sideReady, sideScript], bestId: sideReady.id, spending: '€1.26 of €6', current: open(4, cache, 'making', [], sideReady) },
+    three_ended: { ...base, tries: [sidePictures, sideReady, sideCode], bestId: sideReady.id, current: null, end: 'reached', reached: true, confirmed: 'held', maxTries: 3, spending: '€1.26 of €6' },
+    three_more: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
+        current: { ...open(6, ready, 'making', [], reviews), begunDifferently: true }, beside: [{ ...open(7, script, 'making', [], reviews), begunDifferently: true }, { ...open(8, code, 'making', [], reviews), begunDifferently: true }] },
     left_out: { ...base, tries: [pictures, { ...reviews, outcome: 'left_out' }], bestId: pictures.id, current: null },
     left_out_only: { ...base, tries: [{ ...pictures, outcome: 'left_out' }], bestId: null, current: null },
     asking_slower: { ...base, tries: [{ ...memory, id: 'try-1', order: 1, baseId: null, value: 4.6, readings: [around(3.4, 'before'), around(4.6, 'with')] }, { ...pictures, id: 'try-2', order: 2 }], bestId: 'try-2', asksAfterId: 'try-2', spending: '€0.84 of €6', current: null },
@@ -126,12 +146,12 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (the last two: a running one that takes nothing, and one that somebody else started), `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|three_ideas|three_making|three_measuring|three_measured|three_failed|three_done|three_ended|three_more|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping|refused|onlooker` (the last two: a running one that takes nothing, and one that somebody else started), `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
         const name = <T extends { order: number; name: string }>(item: T): T => ({ ...item, name: props.names?.[item.order - 1] ?? item.name });
-        return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), paused: props.paused === true };
+        return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), ...(scene.beside ? { beside: scene.beside.map(name) } : {}), paused: props.paused === true };
     }, [props.names, props.paused, scene]);
     const ended = view.end !== null;
     const [accountLifetime] = React.useState(() => props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : null);

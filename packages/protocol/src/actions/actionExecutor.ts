@@ -521,7 +521,7 @@ import {
 } from './actionSurfaceAvailability.js';
 import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema, type WorkflowRunGetResultV1 } from '../workflows/actionsV1.js';
-import { executeWorkflowExperimentV1, isWorkflowVisitorPhaseV1, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
+import { executeWorkflowExperimentV1, isWorkflowVisitorPhaseV1, workflowExperimentCandidateBlocks, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
 import { executeWorkflowVisitorPhaseV1 } from '../workflows/workflowVisitorReleaseV1.js';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS, WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { readActionWorkflowInvocationContextV1 } from './executor/workflowSessionScope.js';
@@ -7713,6 +7713,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           evidenceRuns.set(runId, opened);
           return opened;
         };
+        const readBinding = () => readActionWorkflowInvocationContextV1(actionId, ctx, deps);
         const result = await executeWorkflowExperimentV1(input, async address => {
           const opened = await executeHostChild('workflow.run.invocations.get',
             { runId: address.runId, invocationId: address.invocationRecordId }, ctx);
@@ -7723,7 +7724,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { row: invocation, readRun: () => readEvidenceRun(address.runId) };
           }
         }, async (blockId, kind) => {
-          const binding = await readActionWorkflowInvocationContextV1(actionId, ctx, deps);
+          const binding = await readBinding();
           if (!binding) return;
           const { frame, rootConversationOwnerRecordId } = binding.structure;
           const ordinal = frame.blocks.findIndex(block => block.id === blockId && block.kind === kind);
@@ -7749,6 +7750,26 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const failure = readActionFailureEnvelope(compared.result, { treatReturnedErrorEnvelopeAsFailure: true });
           if (failure) throw createActionExecuteFailureError(failure);
           return ScmComparisonChangedPathsOutputSchema.parse(compared.result).changedPaths;
+        }, async () => {
+          const binding = await readBinding();
+          const frame = binding?.structure.frame;
+          const { loop, firstReading } = workflowExperimentCandidateBlocks;
+          if (!binding || !frame || frame.loop?.blockId !== loop || frame.loop.kind !== 'items'
+            || frame.loop.execution !== 'parallel' || !frame.structuralKey) return [];
+          const ownerKey = frame.loop.ownerKey;
+          const slot = frame.blocks.findIndex(block => block.id === firstReading && block.kind === 'action');
+          if (slot < 0) return [];
+          const members = await readWorkflowInvocationMembersV1({ parentRecordIds: [ownerKey],
+            readParent: binding.readInvocation, readChildren: binding.readChildHistory, indexOf: row => row.index });
+          const peers = (members.get(ownerKey) ?? []).filter(row => row.index.id !== frame.structuralKey
+            && row.progress.frame?.ownerBlockId === loop && row.index.lifecycle !== 'superseded').map(row => row.index.id);
+          const ordinal = String(slot);
+          const snapshots = await readWorkflowInvocationMembersV1({ parentRecordIds: peers, memberOrdinal: ordinal,
+            readParent: binding.readInvocation,
+            readChildren: parents => Promise.all(parents.map(id => binding.readMembers(id, ordinal))).then(pages => pages.flat()),
+            indexOf: row => row.index });
+          return [...snapshots.values()].flat().filter(row => row.index.lifecycle === 'completed'
+            && row.progress.invocationPath.blockId === firstReading);
         });
         return { ok: true, result: projectNativeJsonValueForTransport(result) };
       }
