@@ -7,6 +7,10 @@ export type { TriageSourceSettingsScopeSelectionV1, TriageSourceSettingsDraftFie
 export {
   TriageEvidenceDisclosureProvider,
   useTriageEvidenceDisclosure,
+  useTriageIssueCommentOffer,
+  findTriageIssueCommentV1,
+  type TriageIssueCommentAttemptV1,
+  type TriageIssueCommentOfferV1,
   triageEvidenceDisclosureActionResultV1,
   type TriageEvidenceCandidateV1,
   type TriageEvidenceDisclosureOutcomeV1,

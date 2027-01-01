@@ -527,6 +527,7 @@ export const GithubFeedbackCommentV1Schema = defineProtocolObject({
   id: IdentifierSchema,
   author: LabelSchema.optional(),
   body: CommentBodySchema,
+  byViewer: GithubBooleanSchema.optional(),
   createdAtMs: TimestampSchema.optional(),
   url: LocationSchema.optional(),
   truncated: defineProtocolLiteral(true).optional(),

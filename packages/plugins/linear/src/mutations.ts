@@ -197,14 +197,15 @@ export async function commentLinearIssue(input: unknown, context: LinearSourceCo
         context.signal.throwIfAborted();
         const [commentResult, issueResult] = await Promise.allSettled([
           requestLinearGraphql({ context, account, operationName: 'LinearCommentRead',
-            query: 'query LinearCommentRead($id: String!) { comment(id: $id) { id body issue { id } } }', variables: { id: result.id } }),
+            query: 'query LinearCommentRead($id: String!) { comment(id: $id) { id issue { id } } }', variables: { id: result.id } }),
           confirmIssue(parsed, {}, context, { viewerId: preRead.viewer }),
         ]);
         if (commentResult.status === 'rejected') throw commentResult.reason;
         const comment = record(commentResult.value.comment);
-        if (comment.id !== result.id || comment.body !== parsed.body || record(comment.issue).id !== parsed.localRef.entryId) return { kind: 'uncertain' };
-        if (issueResult.status === 'rejected') throw issueResult.reason;
-        return issueResult.value;
+        if (comment.id !== result.id || record(comment.issue).id !== parsed.localRef.entryId) return { kind: 'uncertain' };
+        if (issueResult.status === 'fulfilled' && issueResult.value.kind === 'applied') return issueResult.value;
+        // The confirmed comment establishes the write even if refreshing the issue fails.
+        return { kind: 'applied', observation: projectLinearIssue(preRead.issue, preRead.viewer) };
       } catch (error) { return { kind: 'uncertain', failure: failureFrom(error, context.signal) }; }
     });
   } catch (error) { return { kind: 'failed', failure: failureFrom(error, context.signal) }; }

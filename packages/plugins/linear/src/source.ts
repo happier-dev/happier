@@ -335,12 +335,12 @@ export async function readLinearDetail(input: unknown, context: LinearSourceCont
       overview: 'description', labels: 'id name', children: 'id identifier title',
       blocks: 'type issue { id identifier title } relatedIssue { id identifier title }',
       blockedBy: 'type issue { id identifier title } relatedIssue { id identifier title }',
-      comments: 'id body createdAt user { name }', transitions: 'id name type',
+      comments: 'id body createdAt user { id name }', transitions: 'id name type',
     };
     const selection = parsed.section === 'overview' ? 'description priorityLabel dueDate estimate assignee { name } project { name } cycle { name number } parent { identifier }'
       : parsed.section === 'transitions' ? `team { id states(first: ${LINEAR_PAGE_SIZE}, after: $after) { nodes { ${selections.transitions} } ${LINEAR_PAGE_INFO} } }`
       : `${field}(first: ${LINEAR_PAGE_SIZE}, after: $after) { nodes { ${selections[parsed.section]} } ${LINEAR_PAGE_INFO} }`;
-    const data = await requestLinearGraphql({ context, account, operationName: 'LinearDetail', query: `query LinearDetail($id: String!${parsed.section === 'overview' ? '' : ', $after: String'}) { issue(id: $id) { id team { id } ${selection} } }`, variables: { id: parsed.localRef.entryId, ...(parsed.section === 'overview' ? {} : { after: parsed.after }) } });
+    const data = await requestLinearGraphql({ context, account, operationName: 'LinearDetail', query: `query LinearDetail($id: String!${parsed.section === 'overview' ? '' : ', $after: String'}) { issue(id: $id) { id team { id } ${selection} } ${parsed.section === 'comments' ? 'viewer { id }' : ''} }`, variables: { id: parsed.localRef.entryId, ...(parsed.section === 'overview' ? {} : { after: parsed.after }) } });
     const native = record(data.issue);
     const teamId = record(native.team).id;
     if (native.id !== parsed.localRef.entryId || typeof teamId !== 'string' || !linearIncludesTeam(configuration, teamId)) throw linearFailure('entryMismatch');
@@ -361,6 +361,8 @@ export async function readLinearDetail(input: unknown, context: LinearSourceCont
         && (typeof value === 'string' || typeof value === 'number') ? [{ id, title: label, body: String(value) }] : []);
       return fitActionResultTextV1(native.description ?? '', (description, truncated) => ({ kind: 'ready' as const, entries, description, ...(truncated ? { truncated: true as const } : {}) }));
     }
+    const viewer = parsed.section === 'comments' ? record(data.viewer).id : undefined;
+    if (parsed.section === 'comments' && (typeof viewer !== 'string' || viewer.length === 0)) throw linearFailure('responseInvalid');
     const page = connection(parsed.section === 'transitions' ? record(native.team).states : native[field]);
     const entries = page.nodes.flatMap((node) => {
       const row = record(node);
@@ -376,11 +378,13 @@ export async function readLinearDetail(input: unknown, context: LinearSourceCont
       if (typeof row.id !== 'string') throw linearFailure('responseInvalid');
       if (parsed.section === 'comments') {
         if (typeof row.body !== 'string' || typeof row.createdAt !== 'string') throw linearFailure('responseInvalid');
-        const user = row.user === null ? undefined : record(row.user).name;
+        const user = row.user == null ? undefined : record(row.user);
+        const byViewer = user === undefined ? false : typeof user.id === 'string' ? viewer === user.id : undefined;
         const atMs = Date.parse(row.createdAt);
         return [{
-          id: row.id, title: typeof user === 'string' ? user : 'Linear', body: row.body,
-          ...(typeof user === 'string' ? { author: user } : {}), ...(Number.isFinite(atMs) ? { atMs } : {}),
+          id: row.id, title: typeof user?.name === 'string' ? user.name : 'Linear', body: row.body,
+          ...(typeof user?.name === 'string' ? { author: user.name } : {}),
+          ...(byViewer === undefined ? {} : { byViewer }), ...(Number.isFinite(atMs) ? { atMs } : {}),
         }];
       }
       if (typeof row.name !== 'string') throw linearFailure('responseInvalid');

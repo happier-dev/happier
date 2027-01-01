@@ -1,3 +1,4 @@
+import type { TriageSourceWriteSettlementV1 } from './sourceWrites.js';
 import * as React from 'react';
 import type { PluginCancellationOptions } from '@happier-dev/plugin-sdk';
 import type { PluginUiActionControlController, PluginUiContributionIdentityV1 } from '@happier-dev/plugin-sdk/ui';
@@ -147,9 +148,57 @@ export function triageEvidenceDisclosureActionResultV1(outcome: TriageEvidenceDi
     : outcome.kind === 'inert' ? 'unavailable' : 'rejected' };
 }
 
+type TriageIssueCommentLookup = 'present' | 'absent' | 'unmatchedOwn' | 'unknown';
+
+/** The exact issue's incumbent comment Action and its source-owned recovery read. */
+export type TriageIssueCommentAttemptV1 = Readonly<{
+  post(signal: AbortSignal): Promise<TriageSourceWriteSettlementV1 | null>;
+  find(signal: AbortSignal): Promise<TriageIssueCommentLookup>;
+}>;
+
+export type TriageIssueCommentOfferV1 = Readonly<{
+  sourceName: string;
+  prepare(body: string): TriageIssueCommentAttemptV1 | null;
+}>;
+
+/** Read the source's bounded comment pages before sending the comment. */
+export async function findTriageIssueCommentV1(
+  read: (cursor?: string) => Promise<Readonly<{
+    match: boolean; incomplete: boolean; unmatchedOwn?: boolean; cursor?: string;
+  }> | null>,
+  signal: AbortSignal,
+): Promise<TriageIssueCommentLookup> {
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let incomplete = false;
+  let unmatchedOwn = false;
+  while (!signal.aborted) {
+    const page = await read(cursor);
+    if (signal.aborted || page === null) return 'unknown';
+    if (page.match) return 'present';
+    incomplete ||= page.incomplete;
+    unmatchedOwn ||= page.unmatchedOwn === true;
+    cursor = page.cursor;
+    if (cursor === undefined) return incomplete ? 'unknown' : unmatchedOwn ? 'unmatchedOwn' : 'absent';
+    if (seen.has(cursor)) return 'unknown';
+    seen.add(cursor);
+  }
+  return 'unknown';
+}
+
+export function useTriageIssueCommentOffer(offer: TriageIssueCommentOfferV1 | null): void {
+  const publish = useTriageEvidenceDisclosure().offerIssueComment;
+  React.useEffect(() => {
+    if (publish === undefined || offer === null) return;
+    publish(offer);
+    return () => publish(null);
+  }, [offer, publish]);
+}
+
 export type TriageEvidenceDisclosureV1 = Readonly<{
   /** Mounted intents share the parent's existing Action address, never its draft authority. */
   panelActions?: TriageSourcePanelActionsV1;
+  offerIssueComment?(offer: TriageIssueCommentOfferV1 | null): void;
   /** Optional header placement of a source-owned write; no new mutation authority. */
   primaryWrite?: TriageDetailPrimaryWriteHostV1;
   /**

@@ -129,7 +129,7 @@ export const LinearDetailInputSchema = defineProtocolObject({
 export type LinearDetailInput = ReturnType<typeof LinearDetailInputSchema.parse>;
 // A comment also names who wrote it and when, so Activity can place it on the shared timeline.
 export const LinearDetailEntrySchema = defineProtocolObject({
-  id, title: text, body: text.optional(), author: text.optional(), atMs: defineProtocolNumber({ integer: true }).optional(),
+  id, title: text, body: text.optional(), author: text.optional(), byViewer: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(), atMs: defineProtocolNumber({ integer: true }).optional(),
 }, { policy: 'closed' });
 export const LinearDetailResultSchema = defineProtocolUnion([
   defineProtocolObject({

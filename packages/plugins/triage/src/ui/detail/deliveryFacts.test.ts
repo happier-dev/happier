@@ -343,6 +343,82 @@ describe('the issue fix’s admitted Task return', () => {
     expect(await advise([manual])).toBe(true);
   });
 
+  it('prefills the close comment from only the first sentence of the selected merged fix', () => {
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const task = { ...makeTask('fix'), done: true, state: 'completed', title: 'Private task title' };
+    const links = projectDetailTaskLinks(authorizedList([task]), issueUrl, issueRef);
+    const delivery = projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: links.issueEndings, taskReturns: links.returns,
+    });
+
+    expect(delivery).toMatchObject({
+      suggestSourceCompletion: true,
+      sourceCompletionDraft: 'Rounding now handles the final cent.',
+    });
+    const withoutReport = projectDetailTaskLinks(authorizedList([{ ...task, report: '' }]), issueUrl, issueRef);
+    expect(projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: withoutReport.issueEndings, taskReturns: withoutReport.returns,
+    })).toMatchObject({ suggestSourceCompletion: true, sourceCompletionFixUrl: fixUrl });
+  });
+
+  it.each([
+    { report: '端数を修正しました。社内メモ: /home/nora/shop', linked: true, draft: '端数を修正しました。' },
+    { report: '# Internal report\n- /home/nora/shop\n- Session on Nora’s computer', linked: true, draft: undefined },
+    { report: 'The last cent is fixed. Internal note: /home/nora/shop', linked: false, draft: 'The last cent is fixed.' },
+    { report: 'Count is now 2. Internal note: /home/nora/shop', linked: true, draft: 'Count is now 2.' },
+    { report: '“Checks passed.” Internal note: /home/nora/shop', linked: true, draft: '“Checks passed.”' },
+  ])('prefills only a public opening for a merged fix, linked=$linked and $report', ({ report, linked, draft }) => {
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const task = { ...(linked ? makeTask('fix') : acceptedAnswer()), done: true, state: 'completed', report };
+    const links = projectDetailTaskLinks(authorizedList([task]), issueUrl, issueRef);
+    const delivery = projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: links.issueEndings, taskReturns: links.returns,
+    });
+    expect(delivery.sourceCompletionDraft).toBe(draft);
+    if (draft === undefined) expect(delivery.sourceCompletionFixUrl).toBe(fixUrl);
+  });
+
+  it.each([
+    'Fixed the rounding in `checkout.ts`.',
+    'See https://example.com/checkout for the result.',
+    '- Fixed checkout rounding.',
+    '# Checkout rounding.',
+    'Fixed the rounding in the checkout for every supported currency by reconciling the display with what the payment processor recorded.',
+  ])('keeps the returned Task sentence visible while withholding it from the public draft: %s', firstSentence => {
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    const report = `${firstSentence}\n\nInternal note.`;
+    const links = projectDetailTaskLinks(authorizedList([{
+      ...makeTask('fix'), done: true, state: 'completed', report,
+    }]), issueUrl, issueRef);
+    const delivery = projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(merged), primaryFixUrl: fixUrl,
+      issueEndings: links.issueEndings, taskReturns: links.returns,
+    });
+    expect(delivery.sourceCompletionDraft).toBeUndefined();
+    expect(delivery.sourceCompletionFixUrl).toBe(fixUrl);
+    expect(delivery.whatCameBack?.firstSentence).toBe(firstSentence);
+  });
+
+  it('keeps the entire standalone answer as the close comment', () => {
+    const report = 'Rounding can be enabled now. The setting is under Payments.';
+    const links = projectDetailTaskLinks(authorizedList([{ ...acceptedAnswer(), report }]), issueUrl, issueRef);
+    expect(projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixes(), issueEndings: links.issueEndings, taskReturns: links.returns,
+    })).toMatchObject({ suggestSourceCompletion: true, sourceCompletionDraft: report });
+  });
+
   it('ignores canceled Tasks and requires at least one completed Task', () => {
     const canceled = { ...acceptedAnswer(), id: 'canceled', state: 'canceled', done: false, about: issueRef, links: [] };
     expect(completionWith([acceptedAnswer(), canceled])).toBe(true);

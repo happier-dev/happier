@@ -199,14 +199,25 @@ describe('Linear native writes', () => {
 
   it('confirms the exact created comment and never substitutes an unrelated comment', async () => {
     let wrongIssue = false;
+    let failIssueRefresh = false;
+    let dispatched = false;
     const h = host(({ operationName }) => {
       if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
-      if (operationName === 'LinearComment') return { commentCreate: { success: true, comment: { id: 'comment-1' } } };
-      if (operationName === 'LinearCommentRead') return { comment: { id: 'comment-1', body: 'Public update', issue: { id: wrongIssue ? 'other-issue' : issue.id } } };
+      if (operationName === 'LinearComment') {
+        dispatched = true;
+        return { commentCreate: { success: true, comment: { id: 'comment-1' } } };
+      }
+      if (operationName === 'LinearCommentRead') return { comment: { id: 'comment-1', body: 'Public update as shown by Linear', issue: { id: wrongIssue ? 'other-issue' : issue.id } } };
+      if (dispatched && failIssueRefresh) throw new Error('Issue refresh unavailable');
       return { issue };
     });
     const input = { v: 1, instance, localRef, body: 'Public update' };
     expect(await commentLinearIssue(input, h.context)).toMatchObject({ kind: 'applied' });
+    dispatched = false;
+    failIssueRefresh = true;
+    expect(await commentLinearIssue(input, h.context)).toMatchObject({ kind: 'applied', observation: { localRef } });
+    dispatched = false;
+    failIssueRefresh = false;
     wrongIssue = true;
     expect(await commentLinearIssue(input, h.context)).toMatchObject({ kind: 'uncertain' });
   });

@@ -788,6 +788,7 @@ export async function readGithubFeedback(
   if (result.kind === 'unavailable') return result;
   const shapeComment = (row: GithubFeedbackCommentV1) => ({
     id: row.id,
+    ...(admitted.kindId === 'issue' && row.byViewer !== undefined ? { byViewer: row.byViewer } : {}),
     body: row.body,
     ...(row.author !== null ? { author: row.author } : {}),
     ...(row.createdAtMs !== null ? { createdAtMs: row.createdAtMs } : {}),

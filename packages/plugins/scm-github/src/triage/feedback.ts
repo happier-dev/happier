@@ -69,6 +69,7 @@ export type GithubFeedbackCommentV1 = Readonly<{
   suggestions?: readonly ScmSuggestionV1[];
   /** GitHub says a bot wrote it. */
   bot?: true;
+  byViewer?: boolean;
 }>;
 
 /** One line of the code a thread hangs on, numbered as its own side counts. */
@@ -345,7 +346,7 @@ function nullableCursor(pageInfo: unknown, direction: 'previous' | 'next'): stri
   return cursor ?? undefined;
 }
 
-function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV1 | null {
+function decodeComment(raw: unknown, diffSide?: unknown, includeViewer = false): GithubFeedbackCommentV1 | null {
   if (!isRecord(raw)) return null;
   const id = projectGithubDetailIdentifierV1(raw.id);
   if (id === null || typeof raw.body !== 'string') return null;
@@ -355,6 +356,7 @@ function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV
   return Object.freeze({
     id: id.value,
     author: author?.value ?? null,
+    ...(includeViewer && typeof raw.viewerDidAuthor === 'boolean' ? { byViewer: raw.viewerDidAuthor } : {}),
     body: raw.body,
     createdAtMs: epochMs(raw.createdAt),
     url: projectGithubDetailWebUrlV1(raw.url),
@@ -399,11 +401,12 @@ function chronological<T extends Readonly<{ createdAtMs: number | null; id: stri
   }));
 }
 
-function commentsFrom(connection: unknown, diffSide?: unknown): readonly GithubFeedbackCommentV1[] | null {
+function commentsFrom(connection: unknown, diffSide?: unknown, includeViewer = false): readonly GithubFeedbackCommentV1[] | null {
   if (!isRecord(connection) || !Array.isArray(connection.nodes)) return null;
   const rows: GithubFeedbackCommentV1[] = [];
   for (const raw of connection.nodes) {
-    const decoded = decodeComment(raw, diffSide);
+    const decoded = decodeComment(raw, diffSide, includeViewer);
+    if (decoded === null && includeViewer) return null;
     if (decoded !== null) rows.push(decoded);
   }
   return chronological(rows);
@@ -687,7 +690,7 @@ export async function readGithubFeedbackConnection(
   }
   if (input.connection === 'comments') {
     const connection = subject.comments;
-    const rows = commentsFrom(connection);
+    const rows = commentsFrom(connection, undefined, input.kindId === 'issue');
     const previousCursor = isRecord(connection)
       ? nullableCursor(connection.pageInfo, 'previous')
       : undefined;

@@ -1,3 +1,5 @@
+import { GithubFeedbackResultV1Schema } from '../triage/detail/contracts.js';
+import { useGithubRoutingToken } from './detail/readBoundary.js';
 /**
  * The GitHub Triage detail surface artifact entry.
  *
@@ -131,6 +133,10 @@ import {
   TriageStatusRow,
   TriageActivityTimeline,
   TriageSourceCommentComposer,
+  useTriageIssueCommentOffer,
+  findTriageIssueCommentV1,
+  projectTriageSourceWriteSettlementV1,
+  type TriageIssueCommentOfferV1,
   type TriageSourceWriteSettlementV1,
   useTriagePostMutationCompletion,
   useTriageEvidenceDisclosure,
@@ -171,6 +177,7 @@ import { GithubOverviewMarkdown } from './detail/markdown.js';
 import { GithubIssueOpeningDetailV1Schema, type GithubOverviewResultV1 } from '../triage/detail/contracts.js';
 import {
   GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1,
+  GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1,
   GITHUB_TRIAGE_DETAIL_RENDERER_ID_V1,
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
   readGithubTriageKindId,
@@ -3113,6 +3120,46 @@ const GITHUB_COMMENT_CREATE_ACTION = Object.freeze({
   localId: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate,
 });
 
+const GITHUB_ISSUE_COMMENT_READ = {
+  pluginId: GITHUB_PLUGIN_ID,
+  localId: GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.readFeedback,
+};
+
+function useGithubIssueCommentOffer(input: TriageDetailSurfaceInputV1, enabled: boolean): void {
+  const request = useTriageDetailRequest(input);
+  const routingToken = useGithubRoutingToken(input);
+  const { execute: post } = useExecutePluginAction(GITHUB_COMMENT_CREATE_ACTION);
+  const { execute: read } = useExecutePluginAction(GITHUB_ISSUE_COMMENT_READ);
+  const offer = React.useMemo<TriageIssueCommentOfferV1 | null>(() => enabled ? {
+    sourceName: 'GitHub',
+    prepare(body) {
+      const prepared = buildGithubCommentCreateInputV1(input, body);
+      if (prepared === null) return null;
+      return {
+        async post(signal) {
+          const result = await post(prepared, { signal });
+          return projectTriageSourceWriteSettlementV1(result, readGithubCommentCreateSettlementV1);
+        },
+        find: signal => routingToken === null ? Promise.resolve('unknown')
+          : findTriageIssueCommentV1(async cursor => {
+            const execution = await read({ v: 1, ...request, routingToken, connection: 'comments',
+              ...(cursor === undefined ? {} : { cursor }) }, { signal });
+            const parsed = execution.status === 'success' ? GithubFeedbackResultV1Schema.safeParse(execution.result) : null;
+            if (!parsed?.success || parsed.data.kind !== 'comments') return null;
+            const page = parsed.data;
+            return {
+              match: page.rows.some(row => row.truncated !== true && row.body === prepared.body && row.byViewer === true),
+              incomplete: page.omittedRowCount > 0 || page.projectionTruncated || page.incomplete !== undefined
+                || page.rows.some(row => row.truncated === true || (row.body === prepared.body && row.byViewer === undefined)),
+              cursor: page.previousCursor,
+            };
+          }, signal),
+      };
+    },
+  } : null, [enabled, input, post, read, request, routingToken]);
+  useTriageIssueCommentOffer(offer);
+}
+
 /** GitHub's comment-create result in the shared write vocabulary; the posted comment rides on `applied`. */
 function readGithubCommentCreateSettlementV1(value: unknown): TriageSourceWriteSettlementV1 {
   const parsed = GithubCommentCreateResultV1Schema.safeParse(value);
@@ -4610,6 +4657,7 @@ function GithubDetailBody({
     launched.observation.entryRef.kindId,
   ]);
   const input = launched;
+  useGithubIssueCommentOffer(input, kindId === 'issue' && input.panel === 'overview');
   const openingDetail = React.useMemo(() => {
     if ((kindId !== 'issue' && kindId !== 'pull-request') || input.detailData === undefined) return undefined;
     const parsed = GithubIssueOpeningDetailV1Schema.safeParse(input.detailData);

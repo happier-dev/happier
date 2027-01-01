@@ -147,11 +147,20 @@ export function jiraAdfText(raw: unknown): string {
     return typeof node.type === 'string' && JIRA_ADF_BLOCK_TYPES.has(node.type) ? `${content}\n` : content;
 }
 
+export function normalizeJiraBody(body: string): string {
+    return body.replace(/\r\n/gu, '\n');
+}
+
 export function jiraDescriptionText(raw: unknown): string | undefined {
     if (raw === null) return '';
     if (typeof raw === 'string') return raw;
     const doc = object(raw);
     return doc.type === 'doc' && Array.isArray(doc.content) ? jiraAdfText(raw) : undefined;
+}
+
+export function jiraCommentMatches(raw: unknown, body: string): boolean | undefined {
+    const rendered = jiraDescriptionText(raw);
+    return rendered === undefined ? undefined : normalizeJiraBody(rendered).trimEnd() === normalizeJiraBody(body).trimEnd();
 }
 
 /** The native Overview displays this projection of the exact issue. */

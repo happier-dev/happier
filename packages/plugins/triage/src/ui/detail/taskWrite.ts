@@ -709,6 +709,17 @@ export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: Ta
       if (!deferCreated) adoptCreated(owner);
       return result;
     },
+    executePreparedTransition: async (input: JsonValue, signal: AbortSignal) => {
+      const owner = preparedOwner;
+      if (owner === null) return;
+      let execution: TaskExecution;
+      try {
+        execution = { ok: true, result: await host.executeAction(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, input, { signal }) };
+      } catch (error) {
+        execution = { ok: false, error };
+      }
+      return owner.settle(host, reobserve, execution);
+    },
     commitNativeTransition: (input: JsonValue, state: TriageEntryStateV1,
       execute: (signal: AbortSignal) => Promise<PluginActionResultById['tasks.internal.transition']>) =>
       operation()?.commitNativeTransition(host, input, state, execute) ?? Promise.resolve(undefined),
@@ -743,16 +754,18 @@ export function useTriageTaskCommit(onApplied: TriageDetailRefresh, address?: Ta
           message: 'The current task could not be read after dismissing its edit conflict.' });
       });
     },
-    checkAgain: async () => {
+    checkAgain: async (signal?: AbortSignal) => {
       const reason = operation()?.refreshReason();
       let resolved = false;
       try {
         if (address !== undefined && 'entryRef' in address) resolved = TriageMountedUiResultV1Schema.parse(await host.executeAction(TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1,
-          { v: 1, entryRef: address.entryRef })).status === 'applied';
+          { v: 1, entryRef: address.entryRef }, signal === undefined ? undefined : { signal })).status === 'applied';
       } catch { /* Read failure cannot resolve the preceding write. */ }
       if (resolved || operation()?.snapshot().result === null) void reobserve(reason).catch(() => {});
-      const latest = operation()?.snapshot().rebase;
-      return { applied: resolved, rebase: latest != null && 'fields' in latest ? latest : null };
+      const latest = operation()?.snapshot();
+      const rebase = latest?.rebase ?? null;
+      return { applied: resolved, rebase: rebase !== null && 'fields' in rebase ? rebase : null,
+        transition: rebase !== null && 'state' in rebase ? rebase : null, result: latest?.result ?? undefined };
     },
   };
 }

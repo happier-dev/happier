@@ -15,6 +15,8 @@ import {
   type WhereItStandsStep,
 } from '@happier-dev/plugin-ui';
 
+import { TriageClosingCard, TriageNextCard } from './closingCard.js';
+import { useTriageIssueCompletion } from './issueCompletion.js';
 import type { TriageDeliveryStep, TriageWhatCameBack, TriageWhereItStands } from './deliveryFacts.js';
 
 type Translate = ReturnType<typeof usePluginTranslation>;
@@ -128,46 +130,37 @@ export function TriageCameBack(props: Readonly<{
   );
 }
 
-/** What the page asks for next, as the card of its step (lab agents-at-work-1227, story 10): the fact, then the press. */
-function NextCard(props: Readonly<{ title: string; line: string; children: React.ReactNode }>): React.ReactElement {
-  return (
-    <Card padding="medium">
-      <Stack gap="medium">
-        <Stack gap="xsmall">
-          <Text variant="label" emphasis="semiBold" value={props.title} />
-          <Text tone="secondary" value={props.line} />
-        </Stack>
-        {props.children}
-      </Stack>
-    </Card>
-  );
-}
-
 /** The fix is in and the issue is still open: the last step before the agent's work (lab story 10, "It’s still open"). */
 export function TriageIssueStillOpen(props: Readonly<{
-  issue?: string; chapter?: number; merged: boolean; close: React.ReactNode; closeNotice?: React.ReactNode;
+  issue?: string; chapter?: number; merged: boolean; close: React.ReactNode; closeNotice?: React.ReactNode; draft?: string; narrow?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
+  const story = useTriageIssueCompletion();
+  const line = props.merged ? text('plugins.triage.stands.mergeLeftOpen', 'Merging didn’t close it.')
+    : text('plugins.triage.stands.doneLeftOpen', 'The work on it is done.');
   const title = text('plugins.triage.stands.stillOpen', 'It’s still open');
   return (
     <Step marker={props.chapter === undefined ? { kind: 'state', state: 'open', label: title } : { kind: 'number', value: props.chapter }}
       title={title} testID="triage-story-still-open">
-      <NextCard line={props.merged ? text('plugins.triage.stands.mergeLeftOpen', 'Merging didn’t close it.')
-        : text('plugins.triage.stands.doneLeftOpen', 'The work on it is done.')}
+      {story !== null ? <TriageClosingCard story={story} line={line} narrow={props.narrow === true} closeNotice={props.closeNotice} /> : <TriageNextCard line={line}
         title={props.issue === undefined ? text('plugins.triage.stands.issueStillOpen', 'The issue is still open')
           : text('plugins.triage.stands.namedStillOpen', '{issue} is still open', { issue: props.issue })}>
-        <Row gap="small" wrap>{props.close}</Row>
+        {props.draft === undefined ? null : <Card padding="medium"><Text selectable value={props.draft} /></Card>}
+        <Row gap="small" wrap>{props.draft === undefined ? null : <Action.Copy variant="secondary" value={props.draft} />}{props.close}</Row>
         {props.closeNotice}
-      </NextCard>
+      </TriageNextCard>}
     </Step>
   );
 }
 
 /** Work that ended without a pull request: the reason, and its words for the issue (lab story 10, "The answer"). */
 export function TriageIssueAnswer(props: Readonly<{
-  returned: TriageWhatCameBack; chapter?: number; close: React.ReactNode; closeNotice?: React.ReactNode; narrow?: boolean;
+  returned: TriageWhatCameBack; chapter?: number; close: React.ReactNode; closeNotice?: React.ReactNode; narrow?: boolean; fieldsOnly?: boolean;
+  /** Who asked, when that is somebody else. */
+  askedBy?: string;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const story = useTriageIssueCompletion();
   const draft = props.returned?.commentDraft;
   if (draft === undefined) return null;
   const title = text('plugins.triage.cameBack.answer', 'The answer');
@@ -176,12 +169,13 @@ export function TriageIssueAnswer(props: Readonly<{
       title={title} testID="triage-story-answer">
       <Stack gap="small">
         <TriageCameBack returned={props.returned} narrow={props.narrow === true} />
-        <NextCard title={text('plugins.triage.cameBack.comment', 'A comment for the issue')}
+        {story !== null ? <TriageClosingCard story={story} answerTo={{ name: props.askedBy }} narrow={props.narrow === true} closeNotice={props.closeNotice} />
+          : props.fieldsOnly ? props.close : <TriageNextCard title={text('plugins.triage.cameBack.comment', 'A comment for the issue')}
           line={text('plugins.triage.cameBack.commentLine', 'Nothing is posted by itself. Copy it, change what you like, and post it there.')}>
           <Card padding="medium"><Text selectable value={draft} /></Card>
           <Row gap="small" wrap><Action.Copy variant="secondary" value={draft} />{props.close}</Row>
           {props.closeNotice}
-        </NextCard>
+        </TriageNextCard>}
       </Stack>
     </Step>
   );

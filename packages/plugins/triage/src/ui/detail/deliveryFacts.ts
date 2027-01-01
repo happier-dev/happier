@@ -209,7 +209,7 @@ export function selectTriageTaskReturnForPullRequest(
 }
 
 export function reportOpening(report: string | undefined, sentences: number): string | undefined {
-  const opening = report?.trim().split(/(?<=[.!?。！？])(?:\s+|(?<=[。！？]))/u, sentences).join(' ');
+  const opening = report?.trim().split(/(?<=[.!?\u3002\uFF01\uFF1F])(?:\s+|(?<=[\u3002\uFF01\uFF1F]))/u, sentences).join(' ');
   return opening || undefined;
 }
 
@@ -270,6 +270,8 @@ export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
   whereItStands: TriageWhereItStands;
   whatCameBack: TriageWhatCameBack;
   suggestSourceCompletion: boolean;
+  sourceCompletionDraft?: string;
+  sourceCompletionFixUrl?: string;
 }> {
   const whereItStands = projectTriageWhereItStands(input);
   const { header } = input;
@@ -291,7 +293,20 @@ export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
       whatCameBack = about?.commentDraft === undefined ? projectFixReturn(input) ?? about : about;
     }
   }
-  return { whereItStands, whatCameBack, suggestSourceCompletion: whereItStands.some(step => step.suggested === true) };
+  const suggestSourceCompletion = whereItStands.some(step => step.suggested === true);
+  const primaryMerged = input.fixes?.kind === 'ready' && input.fixes.primary?.status === 'merged';
+  const facts = { whereItStands, whatCameBack, suggestSourceCompletion };
+  if (!suggestSourceCompletion) return facts;
+  if (!primaryMerged) {
+    return whatCameBack?.commentDraft === undefined ? facts : { ...facts, sourceCompletionDraft: whatCameBack.commentDraft };
+  }
+  const fixReturn = input.primaryFixUrl === undefined ? undefined
+    : selectTriageTaskReturnForPullRequest(input.taskReturns ?? [], input.primaryFixUrl, input.primaryFixSnapshot?.reviewRevision?.headSha);
+  const report = fixReturn === undefined ? whatCameBack?.commentDraft : fixReturn.report?.trim();
+  const sourceCompletionDraft = report === undefined ? undefined : splitReportHeadline(report, 'sentence')?.headline;
+  return sourceCompletionDraft === undefined
+    ? { ...facts, sourceCompletionFixUrl: input.primaryFixUrl }
+    : { ...facts, sourceCompletionDraft };
 }
 
 /** About three lines of the card's headline in a phone's column. */
@@ -303,14 +318,20 @@ const MARKED = /^\s*(?:[#>|+*-]|\d+[.)]\s)|[*_`[\]<>|~]|https?:/mu;
  * What a report opens with, as the headline of its card (lab 11-5): its first sentences, as many as three lines hold,
  * and the words that follow them. Only plain prose has one; anything else stays a report from its first line.
  */
-export function splitReportHeadline(report: string): Readonly<{ headline: string; rest: string }> | null {
+export function splitReportHeadline(report: string, length: 'card' | 'sentence' = 'card'): Readonly<{ headline: string; rest: string }> | null {
   const [opening = ''] = report.split(/\r?\n\s*\n/u, 1);
-  if (MARKED.test(opening)) return null;
-  // Not after "3." or "e.g.": only a word's own full stop ends a sentence.
-  const ends = [...opening.matchAll(/(?<=[^\s\d.]{2}[.!?])\s+/gu)].map(match => match.index);
+  // The card skips numeric and abbreviated stops. A public draft takes the earliest possible stop.
+  const ends = [...opening.matchAll(/([.!?][\p{Pe}\p{Pf}"']*)(?=\s|$)|[\u3002\uFF01\uFF1F]+/gu)]
+    .filter(match => length === 'sentence' || match[1] === undefined
+      || (match[1].length === 1 && /[^\s\d.]{2}$/u.test(opening.slice(0, match.index))))
+    .map(match => match.index + match[0].length);
   // A wide character takes the room of two.
   const fits = (end: number) => [...opening.slice(0, end)].reduce((width, char) => width + (char.codePointAt(0)! > 0x2e80 ? 2 : 1), 0) <= HEADLINE_WIDTH;
-  const end = [...ends, opening.length].filter(fits).at(-1);
-  const headline = end === undefined ? '' : opening.slice(0, end).trim().replace(/\s+/gu, ' ');
+  const candidates = length === 'sentence' ? [ends[0] ?? opening.length] : [...ends, opening.length];
+  const end = candidates.filter(fits).at(-1);
+  const excerpt = end === undefined ? '' : opening.slice(0, end);
+  if (MARKED.test(length === 'sentence' ? excerpt : opening)) return null;
+  if (length === 'sentence' && ends.length === 0 && /[\r\n]/u.test(excerpt)) return null;
+  const headline = excerpt.trim().replace(/\s+/gu, ' ');
   return headline === '' || headline.endsWith(':') ? null : { headline, rest: report.slice(end).trim() };
 }

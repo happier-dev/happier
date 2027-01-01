@@ -63,7 +63,7 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
 }
 
 /** A source's own answer to a write, by the class it gave. */
-function sourceWriteFailureSentence(text: PluginTranslate, failureClass: TriageSourceFailureV1['class'], source: string): string {
+export function sourceWriteFailureSentence(text: PluginTranslate, failureClass: TriageSourceFailureV1['class'], source: string): string {
   switch (failureClass) {
     case 'permission': return text('plugins.triage.tasks.write.failedPermission',
       '{source} refused this. The account you signed in with isn’t allowed to change it.', { source });

@@ -423,6 +423,44 @@ describe('Jira source through provider HTTP', () => {
         ]) });
     });
 
+    it('finds an exact Jira comment by the authenticated author across native pages, without a timestamp', async () => {
+        const rawBody = { type: 'doc', version: 1, content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Checked recovery.' }] },
+        ] };
+        const h = host(url => {
+            if (url.pathname === '/rest/api/3/myself') return { body: { accountId: 'person-1' } };
+            if (!url.pathname.endsWith('/comment')) return { body: issue };
+            const startAt = Number(url.searchParams.get('startAt'));
+            const comment = [
+                { author: { accountId: 'person-2' }, body: rawBody },
+                { author: { accountId: 'person-1' }, body: 'Checked something else.' },
+                { author: { accountId: 'person-1' }, body: rawBody },
+            ][startAt];
+            return { body: { startAt, total: 3, comments: [comment] } };
+        });
+        const result = JiraDetailResultSchema.parse(await readJiraDetail({ v: 1, instance, localRef: ref,
+            commentLookup: { body: 'Checked recovery.' } }, h.context));
+        expect(result).toEqual({ kind: 'commentLookup', found: 'present' });
+        const reads = h.request.mock.calls.map(([request]) => new URL(request.url));
+        expect(reads.filter(url => url.pathname.endsWith('/comment')).map(url => url.searchParams.get('startAt')))
+            .toEqual(['0', '1', '2']);
+        expect(h.request.mock.calls.every(([request]) => request.method === 'GET')).toBe(true);
+    });
+
+    it('keeps an interrupted Jira comment walk unknown', async () => {
+        const h = host(url => {
+            if (url.pathname === '/rest/api/3/myself') return { body: { accountId: 'person-1' } };
+            if (!url.pathname.endsWith('/comment')) return { body: issue };
+            const startAt = Number(url.searchParams.get('startAt'));
+            return { body: { startAt, total: 2, comments: startAt === 0
+                ? [{ author: { accountId: 'person-2' }, body: 'Checked recovery.' }] : [] } };
+        });
+        expect(JiraDetailResultSchema.parse(await readJiraDetail({ v: 1, instance, localRef: ref,
+            commentLookup: { body: 'Checked recovery.' } }, h.context))).toMatchObject({
+            kind: 'failed', failure: { code: 'jira/commentPageInvalid' },
+        });
+    });
+
     it('reaches Jira HTTP through the declared activated Action and the real Triage aggregate', async () => {
         assertTriageSourceContributionV1(PLUGIN_MANIFEST);
         type Handler = (input: unknown, context: PluginInvocationContext) => Promise<unknown>;

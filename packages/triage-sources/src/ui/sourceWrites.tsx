@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
 import type {
   PluginUiActionControlController,
   PluginUiActionControlExecution,
@@ -68,6 +68,7 @@ function sourceWriteSettlesQuietly(code: string): boolean {
     code === 'cancelled' ||
     code === 'canceled' ||
     code.endsWith('_declined') ||
+    isActionApprovalDeclinedErrorCode(code) ||
     code === 'plugin_action_current_intent_rejected'
   );
 }

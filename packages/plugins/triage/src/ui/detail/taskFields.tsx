@@ -1,3 +1,4 @@
+import type { TriageStoryCloseV1 } from './issueCompletion.js';
 import * as React from 'react';
 import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
@@ -124,15 +125,15 @@ type TaskWriteSettled = NonNullable<ReturnType<typeof useTriageTaskCommit>['resu
 
 function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, address: Readonly<{
   entryRef: TriageEntryRefV1; sourceInstanceId: string; lastKnownLocator: TriageEntryLocatorV1; expectedVersion?: number;
-}> | null, disabled: boolean, surface: 'row' | 'page', sourceName?: string) {
+}> | null, disabled: boolean, surface: 'row' | 'page', sourceName?: string, held = false) {
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const [selected, setSelected] = React.useState<TaskTransition | null>(null);
   const [draft, setDraft] = React.useState<Record<string, unknown>>({});
   /** The status a move is going to, said as the menu says it. */
   const word = (transition: TaskTransition) => presentTriageStatusWordV1(transition.label, text);
-  const prepare = (transition: TaskTransition, fieldValues?: ReturnType<typeof TriageTaskTransitionFieldValuesV1Schema.parse>) => {
-    if (disabled || address === null) return null;
+  const prepare = (transition: TaskTransition, fieldValues?: ReturnType<typeof TriageTaskTransitionFieldValuesV1Schema.parse>, recovered = false) => {
+    if (disabled || (held && !recovered) || address === null) return null;
     return write.prepare(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       buildTriageTaskTransitionV1(address, transition.id, fieldValues), { label: word(transition), state: transition.state });
   };
@@ -165,7 +166,7 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
       {address?.lastKnownLocator.webUrl === undefined ? null : <Button variant="secondary" title={taskSourceLinkLabel(text, sourceName)}
         onPress={() => { void host.openExternalLink(address.lastKnownLocator.webUrl!); }} />}
       <Button variant="plain" title={text('plugins.triage.tasks.cancel', 'Cancel')} onPress={() => setSelected(null)} />
-    </Stack> : <Form value={draft} onChange={setDraft} disabled={disabled} busy={write.busy}
+    </Stack> : <Form value={draft} onChange={setDraft} disabled={disabled || held} busy={write.busy}
       onCancel={() => setSelected(null)} hints={{ submitLabel: word(selected), fields: fields.map((field, index): ActionFormFieldHint => ({
         path: `field${index}`, title: field.label, required: true,
         widget: field.kind === 'choice' ? 'select' : field.kind === 'choices' ? 'multiselect' : field.kind === 'number' ? 'number' : 'text',
@@ -175,8 +176,21 @@ function useTaskTransitionFields(write: ReturnType<typeof useTriageTaskCommit>, 
         return parsed.success ? prepare(selected, parsed.data) : null;
       }, onSettled: execution => settle(execution, word(selected)) }} />}
   </Popover>;
-  return { form, action, control, select: (transition: TaskTransition) => {
-    if (disabled) return;
+  const commit = async (target: TaskTransition, signal: AbortSignal, checkFirst: boolean) => {
+    let transition = target;
+    if (checkFirst) {
+      const checked = await write.checkAgain(signal);
+      if (checked.applied || checked.transition === null || signal.aborted) return checked.result;
+      const refreshed = checked.transition.transitions?.find(candidate => candidate.id === target.id);
+      if (refreshed === undefined || (refreshed.requiredFields?.length ?? 0) > 0) return checked.result;
+      transition = refreshed;
+    }
+    const prepared = signal.aborted ? null : prepare(transition, undefined, checkFirst);
+    if (prepared === null) return;
+    return write.executePreparedTransition(prepared.input, signal);
+  };
+  return { form, action, control, commit, select: (transition: TaskTransition) => {
+    if (disabled || held) return;
     if ((transition.requiredFields?.length ?? 0) > 0) { setDraft({}); setSelected(transition); }
   } };
 }
@@ -1132,6 +1146,8 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   sourceCompletion?: ((variant: 'primary' | 'secondary') => React.ReactNode) | null;
   /** What that press came to, said beside it. */
   sourceCompletionNotice?: React.ReactNode;
+  storyClose?: TriageStoryCloseV1;
+  sourceCompletionNeedsFields?: boolean;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1330,7 +1346,7 @@ export function TriageEditTaskScope(props: Readonly<{
   const workflow = useTaskTransitionFields(write, selected === null ? null : { entryRef: props.row.entryRef,
     sourceInstanceId: selected.sourceInstanceId, lastKnownLocator: selected.observation.locator,
     expectedVersion: isInternalTaskReferenceV1(props.row.entryRef) ? snapshot?.version : undefined },
-    props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking || statusHeld, 'page', descriptor?.displayName);
+    props.disabled || executionUnavailable || props.instance === undefined || write.busy || write.checking, 'page', descriptor?.displayName, statusHeld);
   const relationRows = isTask ? props.relationRows : undefined;
   const taskInventory = props.taskInventory;
   const list = taskInventory?.list;
@@ -1548,6 +1564,18 @@ export function TriageEditTaskScope(props: Readonly<{
         ? <Button title={closeTitle} variant={variant} disabled={statusDisabled} onPress={() => workflow.select(sourceDone)} />
         : <Action.Control action={TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1} title={closeTitle} variant={variant}
           disabled={statusDisabled} controller={workflow.control(sourceDone, setClosePress)} />;
+  const sourceCompletionNeedsFields = (sourceDone?.requiredFields?.length ?? 0) > 0;
+  const storyClose: TriageStoryCloseV1 | undefined = sourceCompletion === null || sourceDone === undefined
+    || sourceCompletionNeedsFields ? undefined : {
+      label: closeTitle,
+      ...(closes ? {} : { moveTo: presentTriageStatusWordV1(sourceDone.label, text) }),
+      disabled: statusDisabled,
+      close: async (signal, checkFirst) => {
+        const result = await workflow.commit(sourceDone, signal, checkFirst);
+        if (!signal.aborted) setClosePress(result ?? null);
+        return result;
+      },
+    };
   const propertyValues = values ?? {};
   const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
@@ -1847,11 +1875,11 @@ export function TriageEditTaskScope(props: Readonly<{
       }
     } };
   const changeDraftKey = canAskForChange ? taskChangeDraftKey(context.mount, address.entryRef, address.sourceInstanceId) : undefined;
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion,
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion, storyClose, sourceCompletionNeedsFields,
     sourceCompletionNotice: noticeAtClose ? notice : null }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion,
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion, storyClose, sourceCompletionNeedsFields,
     sourceCompletionNotice: noticeAtClose ? notice : null },
     { facts: controls, claim: claimFacts });
 }
