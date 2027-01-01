@@ -108,8 +108,9 @@ export async function sourceCliPluginUiInputsReach(repoRoot, changed) {
 /** Source CLI locators read workspace package roots. Materialize their graphs
  * from the CLI's own bundled declarations through the shared source compiler.
  * Return per-plugin failures so optional hosts can keep healthy graphs available. */
-export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames, pluginFailures, inputCacheDir,
-  changedOnly = false }) {
+export async function prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames, pluginFailures, changedOnly = false,
+  // Every run on a worker names the worker's store. A test's own small repository keeps to itself.
+  inputCacheDir = resolve(repoRoot) === resolve(compilerRepo) ? process.env.HAPPIER_UI_PLUGIN_INPUT_CACHE : undefined }) {
   const startedAt = changedOnly ? new Date() : null;
   const packages = await sourceCliUiPackages({ repoRoot, workspaceNames, pluginFailures, changedOnly });
   const { selected, retainedArtifactOutputDirs } = changedOnly
