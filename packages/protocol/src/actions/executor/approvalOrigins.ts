@@ -1,3 +1,4 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, classifyOwnEncryptedApprovalKeyEvidenceV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import { isSharedRequesterActionV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
@@ -482,7 +483,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
   const requestId = normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey);
   // Replay can reopen the accepted step's custody and Role references by its existing invocation record.
   const workflowInvocationRecordId = taskTakeInvocationRecordId ?? (caller.kind === 'workflowRun' && workflowInput?.purpose === 'invocation'
-    && workflowInput.runId === caller.runId && (isSessionMessageApprovalActionV1(params.actionId) || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
+    && workflowInput.runId === caller.runId && (params.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+      || isSessionMessageApprovalActionV1(params.actionId) || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
       || params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`
       || params.actionId === EXECUTION_RUN_START_ACTION_ID_V1

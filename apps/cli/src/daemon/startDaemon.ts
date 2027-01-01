@@ -5440,6 +5440,7 @@ export async function startDaemon(
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
                 return runtime.createCoordinatorForMachine({ ...input, readInputContinuation, cancelWorkflowSessionInput, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace, openRunSandbox,
                   browserRuntimeActionExecute,
+                  readBrowserCredentialTarget: (view, locator) => api.readBrowserCredentialTarget(view, locator),
                   resolveRequesterFolder: async (work, signal) => {
                     const attribution = input.requesterWorkAttributionV1;
                     return attribution && workflowServerIdentityId ? await readRequesterWorkFolder({

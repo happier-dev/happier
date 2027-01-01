@@ -11,6 +11,7 @@ export const BROWSER_NAVIGATION_ACTION_IDS = [
   'browser.navigate', 'browser.reload', 'browser.goBack', 'browser.goForward', 'browser.stop',
 ] as const;
 export const BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 = 'browser.automation.check';
+export const BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 = 'browser.automation.secret.fill';
 export function isBrowserNavigationActionId(actionId: string): actionId is typeof BROWSER_NAVIGATION_ACTION_IDS[number] {
   return (BROWSER_NAVIGATION_ACTION_IDS as readonly string[]).includes(actionId);
 }

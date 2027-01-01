@@ -99,6 +99,7 @@ export function joinReviewTryItReport(input: Readonly<{
     const timelineEntryIds: string[] = [];
     const missing: string[] = [];
     let ambiguous = false;
+    let lastProtectedPress: string | undefined;
     const checks: Array<Readonly<{ check: BrowserAutomationReviewCheck; action: ReviewTryItActionV1; pageUrl?: string; timelineEntryId?: string }>> = [];
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
@@ -115,6 +116,10 @@ export function joinReviewTryItReport(input: Readonly<{
       }
       const { check: observedCheck, timelineEntryId, ambiguousRequestId: _ambiguousRequestId, onCurrentNavigation: _onCurrentNavigation,
         pageUrl: checkedPageUrl, refusedBeforeExecution, ...action } = fact;
+      const protectedPress = !refusedBeforeExecution && action.status === 'succeeded' && looked?.kind === 'press'
+        && action.withheldOperand?.protection === 'protected' ? action.withheldOperand.locator : undefined;
+      if (protectedPress !== undefined && protectedPress === lastProtectedPress) continue;
+      lastProtectedPress = protectedPress;
       if (timelineEntryId) timelineEntryIds.push(timelineEntryId);
       if (refusedBeforeExecution) continue;
       actions.push(action);

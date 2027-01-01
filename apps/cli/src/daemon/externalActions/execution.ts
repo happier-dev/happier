@@ -2030,10 +2030,22 @@ resolveServerFeaturesSnapshot?: () =>
           };
           const secretAnswer = actionId === 'approval.request.decide' ? requesterAccountContext?.secretAnswer : undefined;
           const answerRequestedSecret = async (answer: NonNullable<typeof secretAnswer>): Promise<ActionExecuteResult> => {
-            const continuation = await projectRequestedSecretAnswer({ answer, decision: input,
+            let continuation: Awaited<ReturnType<typeof projectRequestedSecretAnswer>> | undefined;
+            try {
+              continuation = await projectRequestedSecretAnswer({ answer, decision: input,
               accountEncryptionMode: requesterAccountContext!.accountEncryptionCurrentness.mode,
+              ...(signedPersonInvocation?.caller.kind === 'host' && signedPersonInvocation.surface === 'ui'
+                && signedPersonInvocation.authority === 'present_user' && !acceptedContext?.externalActionCredential
+                ? { presentRequesterAccountId: requesterAccountContext!.authorization.binding.accountId } : {}),
               readRequest: artifactId => decisionApprovalStore!.approvalsGet({ artifactId, serverId: null }) });
-            return 'ok' in continuation ? continuation : await executor.continueConfidentialApprovalRequest(continuation, acceptedContext);
+              return 'ok' in continuation ? continuation : await executor.continueConfidentialApprovalRequest(continuation,
+                'kind' in answer ? { ...acceptedContext, verifiedRunSecretAnswer: true } : acceptedContext);
+            } finally {
+              answer.value = '';
+              if (continuation && !('ok' in continuation) && !('kind' in continuation) && continuation.choice.kind === 'once') {
+                continuation.choice.value = '';
+              }
+            }
           };
           const execute = () => confidential
             ? executor.continueConfidentialApprovalRequest(confidential.input, acceptedContext)

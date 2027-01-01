@@ -1,3 +1,4 @@
+import type { BrowserFocusedCredentialTargetV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { BrowserAutomationActionResultV1Schema, resolveBrowserAutomationActionRequester, BrowserAutomationCancelActiveResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/browser';
 import type { BrowserAutomationActionResultV1, BrowserAutomationCancelActiveResultV1, ActionExecutorContext, BrowserAutomationTimelineV1, RuntimeActionIdV1 } from '@happier-dev/protocol';
@@ -23,6 +24,7 @@ export type BrowserAutomationRouteResult =
 
 export type BrowserAutomationRoutes = Readonly<{
   resolveInputControl?(view: BrowserAutomationViewRef): SurfaceInputControl;
+  readCredentialTarget?(view: BrowserAutomationViewRef, locator: string): Promise<BrowserFocusedCredentialTargetV1 | undefined>;
   prepareConfidentialFill(input: unknown, context?: ActionExecutorContext): Promise<BrowserConfidentialFillPreparation>;
   dispatch(
     actionId: RuntimeActionIdV1,
@@ -74,6 +76,7 @@ export function createBrowserAutomationRoutes(input: Readonly<{
 }>): BrowserAutomationRoutes {
   return {
     resolveInputControl: view => input.service.getInputControl(view),
+    readCredentialTarget: (view, locator) => input.service.readCredentialTarget(view, locator),
     async prepareConfidentialFill(rawInput, context) {
       const parsed = BrowserAutomationSecretFillRequestV1Schema.safeParse(rawInput);
       if (!parsed.success) return { status: 'refused', code: 'target_changed' };

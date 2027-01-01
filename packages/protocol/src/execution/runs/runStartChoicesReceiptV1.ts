@@ -11,6 +11,7 @@ import type { prepareBorrowedBackgroundRunModelV1 } from './borrowedPoolModelV1.
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '../../reviews/reviewStart.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MachineInstallationKeyFingerprintV1Schema } from '../../machines/identity/installationKeySchemas.js';
 
 const choiceSchema = lazyZodSchema(() => z.strictObject({
   selector: RunStartEnvironmentSelectorV1Schema,
@@ -33,6 +34,19 @@ const reviewerChoiceSchema = lazyZodSchema(() => z.strictObject({
   start: z.optional(reviewStartSelectionSchema),
 }));
 const choicesSchema = lazyZodSchema(() => z.array(z.union([choiceSchema, reviewChoiceSchema, reviewerChoiceSchema])));
+const runStartRecipientSchema = lazyZodSchema(() => z.strictObject({
+  pin: z.strictObject({
+    machineId: z.string().check(z.minLength(1)),
+    installationKeyFingerprint: MachineInstallationKeyFingerprintV1Schema,
+    installationXWingKeyFingerprint: MachineInstallationKeyFingerprintV1Schema,
+  }),
+  custodianAccountId: z.string().check(z.minLength(1)),
+}));
+const receiptWithRecipientSchema = lazyZodSchema(() => z.strictObject({
+  choices: choicesSchema,
+  recipient: runStartRecipientSchema,
+}));
+export type WorkflowRunStartRecipientV1 = z.infer<typeof runStartRecipientSchema>;
 type ReceiptChoice = z.infer<typeof choicesSchema>[number];
 type ReceiptScope = Parameters<typeof deriveRunStartChoicesReceiptKeyV1>[1];
 
@@ -41,10 +55,11 @@ export function sealRunStartChoicesReceiptV1(
   scope: ReceiptScope,
   choices: readonly ReceiptChoice[],
   randomBytes: (length: number) => Uint8Array,
+  recipient?: WorkflowRunStartRecipientV1,
 ): string {
   const key = deriveRunStartChoicesReceiptKeyV1(contentRoot, scope);
   try {
-    return encryptSecretStringV1(JSON.stringify(choices), key, randomBytes).c;
+    return encryptSecretStringV1(JSON.stringify(recipient ? { choices, recipient } : choices), key, randomBytes).c;
   } finally {
     key.fill(0);
   }
@@ -125,10 +140,19 @@ export function openRunStartChoicesReceiptV1(
   scope: ReceiptScope,
   receipt: string,
 ): ReceiptChoice[] | null {
+  const opened = openRunStartReceipt(contentRoot, scope, receipt);
+  return receiptWithRecipientSchema.safeParse(opened).data?.choices ?? choicesSchema.safeParse(opened).data ?? null;
+}
+
+export function readWorkflowRunStartRecipientV1(contentRoot: Uint8Array, scope: ReceiptScope, receipt: string) {
+  return receiptWithRecipientSchema.safeParse(openRunStartReceipt(contentRoot, scope, receipt)).data?.recipient ?? null;
+}
+
+function openRunStartReceipt(contentRoot: Uint8Array, scope: ReceiptScope, receipt: string): unknown {
   const key = deriveRunStartChoicesReceiptKeyV1(contentRoot, scope);
   try {
     const opened = decryptSecretStringV1({ t: 'enc-v1', c: receipt }, key);
-    return opened === null ? null : choicesSchema.safeParse(JSON.parse(opened)).data ?? null;
+    return opened === null ? null : JSON.parse(opened);
   } catch {
     return null;
   } finally {

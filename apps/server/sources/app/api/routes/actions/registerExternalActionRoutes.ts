@@ -1631,6 +1631,7 @@ export function registerExternalActionRoutes(
                         accessClass: installed.accessClass,
                         ...installationKeys,
                         ...(enrolledWorkflowRunStep || restrictedWorkflowStart || plainScopedBackgroundStart
+                            || fullRequesterStart && actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && workflowConfirmation
                             ? readStoredEnrolledInstallationBinding(installed.installationBinding) : {}),
                     } : undefined;
                 const sessionDirectTeamModel = readExternalActionSessionDirectTeamModelV1(actionId.data, body.data.envelope);

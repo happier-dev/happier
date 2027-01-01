@@ -16,7 +16,7 @@ import { BrowserEvidenceSessionMediaReferenceV1Schema } from '../recording/v1.js
 import { rejectUnsafeBrowserEgressKeys } from '../diagnostics/egress/keyRejection.js';
 import { SessionImageMediaReferenceV1Schema } from '../../sessions/media/imageReferenceV1.js';
 import { ImageMarksDocumentV1Schema } from '../../sessions/media/imageMarksV1.js';
-import { BrowserAutomationSecretFillRequestV1Schema } from '../automation/v1.js';
+import { BrowserFocusedCredentialTargetV1Schema } from '../automation/v1.js';
 
 const IdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
@@ -237,11 +237,7 @@ export type BrowserContextSnapshotInteractiveElementV1 = z.infer<
 >;
 
 /** Value-free browser proof; scope and human choice still belong to confidential admission. */
-export const BrowserFocusedCredentialTargetV1Schema = lazyZodSchema(() => z.pick(BrowserAutomationSecretFillRequestV1Schema, {
-  browserSessionId: true, viewId: true, tabId: true, frameId: true, documentId: true,
-  navigationGeneration: true, origin: true, field: true,
-}));
-export type BrowserFocusedCredentialTargetV1 = z.infer<typeof BrowserFocusedCredentialTargetV1Schema>;
+export { BrowserFocusedCredentialTargetV1Schema, type BrowserFocusedCredentialTargetV1 } from '../automation/v1.js';
 
 export const BrowserContextSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),

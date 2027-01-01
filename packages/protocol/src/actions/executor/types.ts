@@ -733,6 +733,8 @@ export type RetainWorkflowBrowserRules = (
 ) => void;
 
 export type ActionExecutorContext = Readonly<{
+  /** Host-local proof from the requester installation's opened private answer. */
+  verifiedRunSecretAnswer?: true;
   /** Host-local signal from the source Session's explicit Stop for this send. */
   sessionReplyStopSignal?: AbortSignal;
   /** Workspace prepared by the receiving daemon for this execution. */

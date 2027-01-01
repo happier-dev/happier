@@ -1,3 +1,7 @@
+import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { isInstallationKeyPinnedV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import type { RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
@@ -68,7 +72,6 @@ import { computeOfferedModelOptionControls, getModelOptionsForSession, readSessi
 import { AgentSessionSelectionV1Schema, readRetainedProviderSessionIdV1, type AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { computeMachineInstallationKeyFingerprintsV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { readAccountResourceSealRecipient } from './account/readAccountResourceSealRecipient';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { prepareSessionDirectTeamModelAuthorizationV1, prepareSessionDirectTeamModelCommitV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectTeamModelGrantV1';
@@ -134,7 +137,7 @@ import { createWorkflowRunBirthKeysV1 } from '@happier-dev/protocol/workflows/wo
 import { ReviewNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { deriveExecutionRunIdFromActionRequestId, isAttachedExecutionRunStartV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
-import { openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
+import { readWorkflowRunStartRecipientV1, openRunStartChoicesReceiptV1, prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1, sealRunStartChoicesReceiptV1,
     type RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { projectArmedWorkflowLaunchFactsV1, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { readWorkflowStartRunIdV1, requiresWorkflowRunBirthV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -1144,6 +1147,12 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     approvedAction?: CarriedAskV1['approvedAction'];
     /** The secret this person's Agent asked for, beside their signed approval; never part of the input. */
     secretAnswer?: RequestedSecretAnswerV1;
+    browserFillAnswer?: Readonly<{
+        request: RunBrowserSecretFillRequestV1;
+        readValue(custodianAccountId: string): Promise<string | ActionExecuteFailure>;
+        artifactId: string;
+        requestId: string;
+    }>;
     requesterContext?: ActionExecutorContext;
     readCrewLeadMemory?: ActionExecutorContext['readCrewLeadMemory'];
     nativeServiceStartApproval?: ActionExecutorContext['nativeServiceStartApproval'];
@@ -2852,6 +2861,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             : combinedRun && confirmedInput?.inputDigest === confirmation?.inputDigest
                 ? { custodianAccountId: custody!.custodian.accountId, effectiveAccessClass: 'full' as const }
                 : undefined;
+        const confirmedWorkflow = confirmedRun?.success ? confirmedRun.data
+            : requesterDisclosure && combinedRun && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+                ? WorkflowRunStartRequestV1Schema.safeParse(input).data : undefined;
         const runDiscussionId = restrictedWorkflowCandidate && foreignGuest && confirmedRun?.success
             ? confirmedRun.data.origin?.discussion.discussionId ?? restrictedReplay?.discussionId : undefined;
         const startRuns = restrictedWorkflowCandidate && foreignGuest && custody?.accountMode === 'e2ee' && confirmedRun?.success
@@ -3297,19 +3309,19 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     };
                     workflowRunBirth = birth;
                     // A direct Workflow also brings the person's saved sources and selected launch facts.
-                    if (confirmedRun?.success) {
-                        const replay = readWorkflowFullReplayRequestV1(confirmedRun.data.source);
+                    if (confirmedWorkflow) {
+                        const replay = readWorkflowFullReplayRequestV1(confirmedWorkflow.source);
                         const prepared = restrictedReplay ? undefined
-                            : await readAccountWorkflowReplay(account, confirmedRun.data, root.machineId, contentRoot, params.signal, confirmedRun.data.runId);
+                            : await readAccountWorkflowReplay(account, confirmedWorkflow, root.machineId, contentRoot, params.signal, confirmedWorkflow.runId);
                         if (prepared?.kind === 'existing') return { ok: true, result: prepared.existing };
                         const replaySource = restrictedReplay ?? prepared?.source;
                         workflowReplaySourceKey = replaySource?.key;
                         const reviewKey = reviewDiscussionId ? await openReviewKey(reviewDiscussionId) : undefined;
                         if (reviewDiscussionId && !reviewKey) return { ...failure('review_record_unavailable'), effectAttempted: false };
-                        const materializationSource = readWorkflowRunMaterializationSourceV1(confirmedRun.data.source);
+                        const materializationSource = readWorkflowRunMaterializationSourceV1(confirmedWorkflow.source);
                         workflowRunSources = replay ? [] : restrictedWorkflowSources ?? await readWorkflowRunSavedSourcesV1(materializationSource,
                             artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
-                        const sources = { request: confirmedRun.data, savedSources: workflowRunSources };
+                        const sources = { request: confirmedWorkflow, savedSources: workflowRunSources };
                         const launchProfiles = new Map<string, RestrictedStartLaunchProfileV1>();
                         const startEnvironments: RunStartEnvironmentV1[] = [];
                         const cache = restrictedLaunchCache ?? new Map<string, ReturnType<typeof readForeignRunLaunchProfile>>();
@@ -3350,7 +3362,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const signIns = startEnvironments.length
                             ? { defaultsByAgentTargetKey: {}, accounts: [], ...lentSignIns,
                                 startEnvironments: await sealWorkflowStartEnvironmentsV1({ environments: startEnvironments,
-                                    scope: { homeId: root.serverIdentityId, accountId: account.accountId, runId: confirmedRun.data.runId,
+                                    scope: { homeId: root.serverIdentityId, accountId: account.accountId, runId: confirmedWorkflow.runId,
                                         installationId: root.installationId },
                                     recipientXWingPublicKey: startRecipient.installationXWing.publicKey, randomBytes: getRandomBytes }) }
                             : lentSignIns;
@@ -3372,9 +3384,17 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             ? { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, ...startContent } : signIns;
                         params.signal?.throwIfAborted();
                         const reviewChoices = reviewDiscussionId && (!reuseOriginalChoices || originalReview) ? [{ reviewId: reviewDiscussionId }] : [];
-                        const startChoicesReceipt = launchChoices.length || reviewChoices.length
-                            ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedRun.data.runId },
-                                [...launchChoices, ...reviewChoices], getRandomBytes)
+                        const hasFillStep = (replay ? replaySource?.stepActionIds : readRestrictedWorkflowRunStepActionIdsV1(sources))
+                            ?.includes(BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1);
+                        const startFillRecipient = hasFillStep && installationRecipient.installationBinding && installationRecipient.custodianRecipient
+                            ? { custodianAccountId: root.custodianAccountId,
+                                pin: { machineId: root.machineId, ...computeMachineInstallationKeyFingerprintsV1({
+                                    installationMlDsa65PublicKey: startRecipient.installationMlDsa65PublicKey,
+                                    installationXWingPublicKey: startRecipient.installationXWing.publicKey,
+                                }) } } : undefined;
+                        const startChoicesReceipt = launchChoices.length || reviewChoices.length || startFillRecipient
+                            ? sealRunStartChoicesReceiptV1(contentRoot, { ...root, runId: confirmedWorkflow.runId },
+                                [...launchChoices, ...reviewChoices], getRandomBytes, startFillRecipient)
                             : undefined;
                         workflowRunBirth = { ...birth, approvalProfiles, ...(originSelection ? { originSelection } : {}),
                             ...(startChoicesReceipt ? { startChoicesReceipt } : {}),
@@ -3845,6 +3865,32 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             const recipient = foreignGuest || params.invocation || sharedCopySource ? await readRecipient() : undefined;
             if (recipient === null) return failure('content_unavailable');
             try {
+                let fillPin: Awaited<ReturnType<typeof readSignInPin>>;
+                if (params.browserFillAnswer) {
+                    const { request } = params.browserFillAnswer;
+                    if (wake || !recipient || root.actionId !== APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+                        || request.machineId !== root.machineId || root.accountId !== account.accountId
+                        || account.credentialAuthorityKind !== 'account') return failure('installation_key_unbound');
+                    if (root.accountEncryptionMode === 'e2ee') {
+                        if (signedForeign) {
+                            const proof = request.startRecipientProof;
+                            if (!proof) return failure('run_start_recipient_unavailable');
+                            if (proof.installationId !== root.installationId) return failure('installation_key_mismatch');
+                            const { material } = await resolveActionAccountOwnerCrypto(account, params.signal, 'fresh-authority',
+                                undefined, { includeContentRoot: true });
+                            const admitted = material.contentRoot && readWorkflowRunStartRecipientV1(material.contentRoot,
+                                { ...root, runId: request.executionOrigin.runId }, proof.receipt);
+                            if (!admitted || admitted.custodianAccountId !== root.custodianAccountId) return failure('installation_key_mismatch');
+                            fillPin = admitted.pin;
+                        } else {
+                            fillPin = await readSignInPin(root.machineId, true);
+                            if (!fillPin) return failure('installation_key_unbound');
+                        }
+                        if (!isInstallationKeyPinnedV1(fillPin, root.machineId, recipient)) return failure('installation_key_mismatch');
+                    }
+                    account.assertCurrent();
+                    params.signal?.throwIfAborted();
+                }
                 if (reviewRun?.kind === 'follow_up' && reviewDiscussionId) {
                     if (!recipient || root.restrictedTarget || wake) return failure('admission_unavailable');
                     reviewRunKey = await openReviewKey(reviewDiscussionId) ?? undefined;
@@ -3852,7 +3898,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
                 if (recipient) {
-                    if (httpHeaderRevisions) {
+                    if (httpHeaderRevisions || params.browserFillAnswer) {
                         const settled = await attachRequesterPolicy();
                         if (settled) return settled;
                     }
@@ -3873,7 +3919,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const scopedWorkKeys = await scopedWorkEncryption?.readScopedWorkProofKeys({ homeId: root.serverIdentityId,
                         accountId: root.accountId, installationId: root.installationId }, params.signal, !startsScopedWork && workProof.includeHistory) ?? [];
                     if (!startsScopedWork) workProof.includedCurrentKey = scopedWorkKeys.length > 0;
+                    let browserAnswer: Extract<RequestedSecretAnswerV1, { kind: 'browser_fill' }> | undefined;
                     try {
+                        if (params.browserFillAnswer) {
+                            const { request, artifactId, requestId, readValue } = params.browserFillAnswer;
+                            const opened = await readValue(root.custodianAccountId);
+                            if (typeof opened !== 'string') return opened;
+                            browserAnswer = { kind: 'browser_fill', value: opened, request, artifactId, requestId };
+                        }
                         executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         ...(startsScopedWork ? { guestWorkKey: scopedWorkKeys[0] } : { guestWorkProofKeys: scopedWorkKeys }),
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
@@ -3883,14 +3936,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
                         ...(workflowReplaySourceKey ? { workflowReplaySourceKey } : {}),
                         ...(reviewRunKey ? { reviewRunKey } : {}), ...(roundRoles ? { reviewRoles: roundRoles } : {}),
-                        ...(params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
+                        ...(browserAnswer ? { secretAnswer: browserAnswer } : params.secretAnswer ? { secretAnswer: params.secretAnswer } : {}),
                         ...recipient, randomBytes: getRandomBytes,
-                        executorKeyPin: params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
-                        ...(foreignGuest && !syncRows.workspaceSyncRows ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
+                        executorKeyPin: fillPin ?? params.executorKeyPin ?? await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
+                        ...(foreignGuest && (params.browserFillAnswer || !syncRows.workspaceSyncRows) ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
                             custody.accountMode === 'plain' && isEncryptedSessionHere(account, spawnInput?.sourceContext?.sourceSessionId)
                                 ? 'historical' : 'active') }),
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                     } finally {
+                        if (browserAnswer) browserAnswer.value = '';
                         for (const key of scopedWorkKeys) key.fill(0);
                     }
                 }
@@ -4315,6 +4369,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
      */
     foreignCustodyInput?: (signal: AbortSignal | undefined, custodianAccountId: string) => Promise<Readonly<{ input: unknown;
         approvedAsk?: ApprovedAskForForeignMachine; approvedAction?: CarriedAskV1['approvedAction']; secretAnswer?: RequestedSecretAnswerV1 }> | ActionExecuteFailure | null>;
+    browserFillAnswer?: OriginalAccountActionTransportParams['browserFillAnswer'];
     answerOnOwnRestrictedMachine?: () => Promise<ActionExecuteResult>;
     executorKeyPin?: InstallationKeyPinV1;
     /** The current mounted host retained this binding on the contributed dispatch. */
@@ -4760,6 +4815,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(foreignInput?.approvedAsk ? { approvedAsk: foreignInput.approvedAsk } : {}),
         ...(foreignInput?.approvedAction ? { approvedAction: foreignInput.approvedAction } : {}),
         ...(foreignInput?.secretAnswer ? { secretAnswer: foreignInput.secretAnswer } : {}),
+        ...(params.browserFillAnswer ? { browserFillAnswer: params.browserFillAnswer } : {}),
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
         ...(params.readCrewLeadMemory ? { readCrewLeadMemory: params.readCrewLeadMemory } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),

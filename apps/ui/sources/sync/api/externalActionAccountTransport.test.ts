@@ -5326,7 +5326,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, toolRowsPath, { body: toolRow });
     }
 
-    it.each(['signed encrypted', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
+    it.each(['signed encrypted', 'saved secret fill', 'chosen Ask', 'chosen Allow', 'predecessor Account with a saved Session step and named model',
         'predecessor Account with a saved Session step and named model after a content key change',
         'predecessor Account with a background step', 'background step with requester content', 'encrypted replay',
         'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay', 'repeat after a lost reply',
@@ -5560,6 +5560,34 @@ describe('captured Account Action response decoding', () => {
                     } }] : [])],
             } };
         }
+        const fill = variant === 'saved secret fill';
+        const fillRecipient = fill ? await (async () => {
+            const { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
+            authored = { definition: { version: 1, defaults: {}, inputs: [], blocks: [{
+                kind: 'action', id: 'fill', actionId: BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1,
+                input: { locator: { kind: 'literal', value: '#password' },
+                    savedSecretReference: { kind: 'literal', value: { ref: 'saved-login' } } },
+            }] } };
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+            const recoverySecret = new Uint8Array(32).fill(91);
+            const pqSigningSeed = deriveAccountSigningSeedV2(recoverySecret);
+            const homeId = root.serverIdentityId;
+            const recipient = installationRecipientAnswerFixture(installation, installationId);
+            const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+                homeId, accountId: custodian.accountId, recoverySecret, incumbentSigningSeed: recoverySecret, pqSigningSeed,
+            });
+            const installationBinding = await signMachineInstallationBindingV1({
+                recoverySecret, randomBytes: getRandomBytes,
+                accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
+                payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
+                    installationMlDsa65Pk: recipient.installationMlDsa65PublicKey, installationXWingPk: recipient.installationXWingPublicKey },
+            });
+            if (!installationBinding) throw new Error('Expected the signed installation binding');
+            return { installationBinding, custodianRecipient };
+        })() : undefined;
         const originalInput = { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d',
             ...(replayWithNewInput ? { inputs: { params: { sessionId: 'own-here' } } } : occurrenceReplay ? { inputs: {} } : {}),
             ...(occurrenceReplayWithNewRoles ? { roleOverrides: [] } : {}), source: { kind: 'inline',
@@ -5772,7 +5800,7 @@ describe('captured Account Action response decoding', () => {
                     requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                     ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
                 ...(variant === 'signed plain' ? {} : { installationRecipient: { ...installationRecipientAnswerFixture(installation, installationId), accessClass: 'full',
-                    ...(variant === 'other installation key' ? { installationId: 'another-installation' } : {}) } }),
+                    ...fillRecipient, ...(variant === 'other installation key' ? { installationId: 'another-installation' } : {}) } }),
             } };
         } });
         const received = vi.fn();
@@ -5881,6 +5909,20 @@ describe('captured Account Action response decoding', () => {
             installationXWing: installationXWingFixture(installation.secretKey), purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
         const opened = openExternalActionRequesterAccountContextV1(address);
         if (!opened?.workflowRunBirth) throw new Error('Expected the Run key');
+        if (fill) {
+            const { startChoicesReceipt } = opened.workflowRunBirth;
+            expect(startChoicesReceipt).toBeTruthy();
+            const { readWorkflowRunStartRecipientV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+            const { computeMachineInstallationKeyFingerprintsV1 } = await import('@happier-dev/protocol/machines/identity/installationKeySchemas');
+            expect(readWorkflowRunStartRecipientV1(deriveAccountContentRootV2(secret), {
+                ...root, machineId, installationId, runId: input.runId,
+            }, startChoicesReceipt!)).toEqual({ custodianAccountId: custodian.accountId, pin: { machineId,
+                ...computeMachineInstallationKeyFingerprintsV1({
+                    installationMlDsa65PublicKey: decodeBase64(installationRecipientAnswerFixture(installation, installationId).installationMlDsa65PublicKey, 'base64url'),
+                    installationXWingPublicKey: decodeBase64(installationRecipientAnswerFixture(installation, installationId).installationXWingPublicKey, 'base64url'),
+                }) } });
+            return;
+        }
         const { deriveScopedWorkProofKeyV1 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         expect(opened.guestWorkKey === encodeBase64(deriveScopedWorkProofKeyV1(deriveAccountContentRootV2(secret), {
             homeId: root.serverIdentityId, accountId: root.accountId, installationId,
@@ -10344,3 +10386,121 @@ it.each([
     }
     expect(homes.requestsFor(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)).toHaveLength(0);
 });
+
+
+it.each([
+    'proved', 'another installation key', 'another Run', 'missing receipt',
+    'scheduled on own encrypted computer', 'scheduled with a substituted own key', 'own plain', 'guest plain',
+] as const)('settles a private Run Browser fill at its admitted installation (%s)', async kind => {
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { sealRunStartChoicesReceiptV1 } = await import('@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1');
+        const { computeMachineInstallationKeyFingerprintsV1 } = await import('@happier-dev/protocol/machines/identity/installationKeySchemas');
+        const actionId = APPROVAL_REQUEST_DECIDE_ACTION_ID_V1;
+        const secret = new Uint8Array(32).fill(91);
+        const ownEncrypted = kind === 'scheduled on own encrypted computer' || kind === 'scheduled with a substituted own key';
+        const own = ownEncrypted || kind === 'own plain';
+        const accountMode = kind === 'own plain' || kind === 'guest plain' ? 'plain' : 'e2ee';
+        const captured = accountMode === 'e2ee' ? await captureEncryptedActionHome(secret, 1) : account!;
+        const contentRoot = deriveAccountContentRootV2(secret);
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        if (accountMode === 'e2ee') {
+            homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+                c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                    material: { type: 'contentRoot', contentRoot }, payload: {} }) } } });
+        }
+        const machineId = 'machine-1';
+        const installationId = 'browser-installation';
+        const custodianAccountId = own ? captured.accountId : 'other-computer-owner';
+        const admittedKey = installationKeyPairFixture(new Uint8Array(32).fill(23));
+        const otherKey = installationKeyPairFixture(new Uint8Array(32).fill(17));
+        const pinnedRecipient = installationRecipientAnswerFixture(admittedKey, installationId);
+        const offeredRecipient = kind === 'another installation key' || kind === 'scheduled with a substituted own key'
+            ? installationRecipientAnswerFixture(otherKey, installationId) : pinnedRecipient;
+        if (ownEncrypted) {
+            const { sealMachineInstallationKeySelfBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: custodianAccountId }),
+                ...pinnedRecipient, accessClass: 'full' as const,
+                access: { custodian: { accountId: custodianAccountId, displayName: 'Owner' }, role: 'manage' as const,
+                    resourceMode: 'e2ee' as const, accessState: 'ready' as const },
+                installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes: getRandomBytes,
+                    target: { homeId: binding.serverIdentityId, accountId: custodianAccountId, machineId, installationId,
+                        installationMlDsa65PublicKey: decodeBase64(pinnedRecipient.installationMlDsa65PublicKey, 'base64url'),
+                        installationXWingPublicKey: decodeBase64(pinnedRecipient.installationXWingPublicKey, 'base64url') } }) };
+            homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+                body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+            }) });
+        }
+        const root = { ...binding, accountId: captured.accountId, actionId, requestId: 'private-fill-press',
+            target: { kind: 'machine' as const, machineId } };
+        const runId = ownEncrypted ? 'scheduled-run' : 'admitted-run';
+        const receipt = sealRunStartChoicesReceiptV1(contentRoot, { ...root, machineId, installationId,
+            runId: kind === 'another Run' ? 'different-run' : runId }, [], getRandomBytes, { custodianAccountId,
+            pin: { machineId, ...computeMachineInstallationKeyFingerprintsV1({
+                installationMlDsa65PublicKey: decodeBase64(pinnedRecipient.installationMlDsa65PublicKey, 'base64url'),
+                installationXWingPublicKey: decodeBase64(pinnedRecipient.installationXWingPublicKey, 'base64url'),
+            }) } });
+        const request = { serverId: root.serverIdentityId, machineId, purpose: '#password',
+            browserSessionId: 'browser', viewId: 'page', tabId: 'tab', frameId: 'frame', documentId: 'document',
+            navigationGeneration: 1, origin: 'https://example.test', field: { locator: '#password', fieldId: 'field', focusId: 'focus' },
+            executionOrigin: { kind: 'run' as const, runId, invocationRecordId: 'fill-invocation' },
+            savedSecretReference: { ref: 'guest-secret' },
+            ...(!own && accountMode === 'e2ee' && kind !== 'missing receipt' ? { startRecipientProof: { installationId, receipt } } : {}) };
+        const privateValue = 'requester-only-fixture';
+        const readValue = vi.fn(async () => privateValue);
+        const artifactId = 'private-fill-question';
+        const input = { artifactId, decision: 'approve', serverIdentityId: root.serverIdentityId };
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        homes.answer(serverId, mintPath, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-browser-proof',
+                binding: { ...root, machineId, installationId,
+                    admittedMachineRole: own ? 'manage' : 'use', accountEncryptionMode: accountMode, custodianAccountId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(envelope.idempotencyKey ? { idempotencyKey: envelope.idempotencyKey } : {}),
+                    ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                    ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}) },
+                installationRecipient: { ...offeredRecipient, accessClass: 'full' } }) };
+        } });
+        homes.answer(serverId, 'POST /v1/account/sign-ins/other-computer', { body: { token:
+            createAccountTokenForTests(captured.accountId, { currentAccount: true, signInId: 'private-fill-sign-in' }) } });
+        const received = vi.fn();
+        const decisionPath = `/v1/actions/${actionId}`;
+        homes.answer(serverId, decisionPath, { select: body => {
+            expect(JSON.stringify(body)).not.toContain(privateValue);
+            const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const opened = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization!,
+                machineId, installationId, serverIdentityId: root.serverIdentityId,
+                installationXWing: installationXWingFixture(admittedKey.secretKey), purpose: { kind: 'external_action' },
+                includeInvocation: true });
+            expect(opened?.secretAnswer).toEqual({ kind: 'browser_fill', artifactId, requestId: 'fill-invocation', request, value: privateValue });
+            if (!own || accountMode === 'plain') expect(opened?.credentials).not.toHaveProperty('encryption');
+            received();
+            const execution = { ok: true as const, result: { status: 'filled', code: 'filled' } };
+            const envelope = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope;
+            if (envelope.v === 1) return { body: { v: 1, actionId, requestId: root.requestId, execution } };
+            const material = openExternalActionInvocationTransportKeyV1({ authorization: executionAuthorization,
+                machineId, installationId, serverIdentityId: root.serverIdentityId,
+                installationXWing: installationXWingFixture(admittedKey.secretKey) });
+            if (!material && !own) throw new Error('Expected the invocation key sealed to the guest installation');
+            return { body: prepareExternalActionResponseV2({ request: envelope, binding: root,
+                executedMachineId: machineId, material: material ?? { type: 'contentRoot', contentRoot },
+                randomBytes: getRandomBytes, execution }).response };
+        } });
+        const result = await executeOriginalAccountActionTransport({ account: captured, accountMode, binding: root, input,
+            authority: 'present_user', invocation: { caller: { kind: 'host' }, authority: 'present_user', surface: 'ui' },
+            machineCustody: { accountMode, accessClass: 'full', installationId, custodian: { accountId: custodianAccountId },
+                installationMlDsa65PublicKey: offeredRecipient.installationMlDsa65PublicKey },
+            browserFillAnswer: { request, artifactId, requestId: 'fill-invocation', readValue } });
+        expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
+        if (kind === 'proved' || kind === 'scheduled on own encrypted computer' || accountMode === 'plain') {
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'filled', code: 'filled' } });
+            expect(readValue).toHaveBeenCalledExactlyOnceWith(custodianAccountId);
+            expect(received).toHaveBeenCalledOnce();
+        } else {
+            expect(result).toMatchObject({ ok: false, errorCode: kind === 'missing receipt' ? 'run_start_recipient_unavailable' : 'installation_key_mismatch' });
+            expect(readValue).not.toHaveBeenCalled();
+            expect(homes.requestsFor(decisionPath)).toHaveLength(0);
+        }
+    });

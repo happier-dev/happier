@@ -1,3 +1,4 @@
+import type { BrowserFocusedCredentialTargetV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type {
   BrowserAutomationActionKindV1,
   BrowserAutomationActionStatusV1,
@@ -31,6 +32,7 @@ export type BrowserAutomationAdapterExecuteResult = Readonly<{
   errorCode?: BrowserAutomationErrorCodeV1;
   resultSummary?: Readonly<Record<string, unknown>>;
   protectedOperand?: true;
+  protectedFieldLocator?: string;
   interactionResult?: BrowserInteractionResultV1;
   diagnostics?: Readonly<Record<string, unknown>>;
   /** Acknowledged input drain/cleanup, not a promise to undo already-dispatched effects. */
@@ -59,6 +61,7 @@ export type BrowserAutomationAdapter = Readonly<{
   getNavigationGeneration?(view: Readonly<{ browserSessionId: string; viewId: string }>): number | null;
   /** The safe address observed for this exact Browser generation. */
   readReviewPageUrl?(view: Readonly<{ browserSessionId: string; viewId: string }>, generation: number): string | undefined;
+  readCredentialTarget?(view: Readonly<{ browserSessionId: string; viewId: string }>, locator: string): Promise<BrowserFocusedCredentialTargetV1 | undefined>;
   prepareConfidentialFill?(request: BrowserAutomationSecretFillRequestV1): Promise<BrowserConfidentialFillPreparation>;
   execute(request: BrowserAutomationExecutionRequest, context?: BrowserAutomationAdapterExecutionContext): Promise<BrowserAutomationAdapterExecuteResult>;
 }>;

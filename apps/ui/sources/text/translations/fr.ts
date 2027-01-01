@@ -3118,6 +3118,8 @@ export const fr: TranslationStructure = {
       unknownBody: "Vérifie l’écran ; une nouvelle saisie est une nouvelle demande.",
       fieldUnsupported: "Ce champ ne peut pas encore être rempli de façon sécurisée ici.",
       fieldUnsupportedBody: "Happier ne peut pas confirmer le champ exact sur cet écran, donc rien n’a été saisi. Saisis-le toi-même là-bas.",
+      runRecipientUnknown: "Cette exécution ne peut pas recevoir ton secret.",
+      runRecipientUnknownBody: "Elle se déroule sur la machine d’une autre personne, et Happier ne peut pas être sûr de qui le recevrait. Rien n’a été saisi. Relance-la depuis l’app.",
       inputsDescription: "Saisis-le pour cette demande ou utilise un secret enregistré. Il va directement à cette action ; l’agent qui l’a demandé reçoit le résultat, jamais la valeur.",
       inputsDone: "Terminé",
       inputsUnknown: "Impossible de confirmer si cela a été exécuté. Ce ne sera pas relancé.",

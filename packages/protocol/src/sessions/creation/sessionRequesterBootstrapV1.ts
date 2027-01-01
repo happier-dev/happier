@@ -1,3 +1,4 @@
+import { RunBrowserSecretFillRequestV1Schema } from '../../browser/automation/v1.js';
 import { BrokerRunCredentialRefreshV1Schema } from '../../broker/brokerMachineCredentialV1.js';
 import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
 import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
@@ -661,8 +662,16 @@ export const WorkflowRunReviewKeyV1Schema = lazyZodSchema(() => z.extend(ReviewR
 }));
 
 /** The value a person sends for one requested secret. It names no request: the signed decision it travels with does. */
-const RequestedSecretAnswerV1Schema = lazyZodSchema(() => z.strictObject({ value: z.string().check(z.minLength(1)) }));
-export type RequestedSecretAnswerV1 = Readonly<z.infer<typeof RequestedSecretAnswerV1Schema>>;
+const RequestedSecretAnswerV1Schema = lazyZodSchema(() => {
+  const value = z.string().check(z.minLength(1));
+  return z.union([
+    z.strictObject({ value }),
+    z.strictObject({ kind: z.literal('browser_fill'), value,
+      artifactId: z.string().check(z.minLength(1)), requestId: z.string().check(z.minLength(1)),
+      request: RunBrowserSecretFillRequestV1Schema }),
+  ]);
+});
+export type RequestedSecretAnswerV1 = z.infer<typeof RequestedSecretAnswerV1Schema>;
 
 function admitsMachineSetupRequesterPresetV1({ authorization: { binding }, machineSetupPreset }: Readonly<{
   authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>; machineSetupPreset?: MachineSetupRequesterPresetV1 | undefined;
@@ -746,7 +755,8 @@ z.refine(plaintext => !plaintext.machineSetupPreset
   || plaintext.purpose.kind === 'external_action' && admitsMachineSetupRequesterPresetV1(plaintext)),
 z.refine(admitsWorkspaceSyncRowsV1),
 z.refine(({ authorization: { binding }, purpose, secretAnswer }) => !secretAnswer || purpose.kind === 'external_action'
-  && binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && binding.accountId !== binding.custodianAccountId),
+  && binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+  && ('kind' in secretAnswer || binding.accountId !== binding.custodianAccountId)),
 z.refine(({ credentials, workflowRunBirth }) => !workflowRunBirth || credentials.accountXWingPublicKey !== undefined)));
 const invocationTransportBindingShape = () => ({
   serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
@@ -1350,7 +1360,7 @@ function refuseInstallationKey(code: typeof INSTALLATION_KEY_REFUSAL_CODES_V1[nu
 }
 
 /** The box opens with the X-Wing key, so a pin has to name that one as well as the key the computer signs with. */
-function isInstallationKeyPinnedV1(pin: DeploymentTelemetryCollectorPinV1, machineId: string, recipient: InstallationRecipientV1): boolean {
+export function isInstallationKeyPinnedV1(pin: DeploymentTelemetryCollectorPinV1, machineId: string, recipient: InstallationRecipientV1): boolean {
   const keys = computeMachineInstallationKeyFingerprintsV1({ installationMlDsa65PublicKey: recipient.installationMlDsa65PublicKey,
     installationXWingPublicKey: recipient.installationXWing.publicKey });
   return pin.machineId === machineId && pin.installationKeyFingerprint === keys.installationKeyFingerprint

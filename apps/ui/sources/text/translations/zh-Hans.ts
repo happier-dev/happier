@@ -3109,6 +3109,8 @@ export const zhHans: TranslationStructure = {
       unknownBody: "请检查屏幕；新的输入是一个新请求。",
       fieldUnsupported: "此字段暂时无法在此安全填写。",
       fieldUnsupportedBody: "Happier 无法确认此屏幕上的确切字段，因此未输入任何内容。请自行在那里输入。",
+      runRecipientUnknown: "这次运行无法接收你的密钥。",
+      runRecipientUnknownBody: "它在别人的机器上运行，Happier 无法确定谁会收到密钥。没有输入任何内容。请从应用中重新启动。",
       inputsDescription: "为此请求输入，或使用已保存的密钥。值直接交给此操作；提出请求的智能体只收到结果，永远拿不到值。",
       inputsDone: "完成",
       inputsUnknown: "无法确认是否已执行。不会重试。",

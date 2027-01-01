@@ -1,3 +1,4 @@
+import { RunBrowserSecretFillRequestV1Schema } from '../browser/automation/v1.js';
 import { resolveWorkspaceWritesV1, type RoleWorkspaceWritesV1 } from '../prompts/roles/roleWorkspaceWritesV1.js';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from './actionApprovalRequestCreatedResultV1.js';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_RESTART_MANAGED_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, PROJECT_SERVICE_RESTART_START_ROLE } from '../local/services/actionIdsV1.js';
@@ -6314,6 +6315,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && !isPluginActionInvokeConfirmationV1(ctx)) ctx = { ...ctx, presentUserConfirmation: undefined };
     // Internal children consume the same admitted parent review.
     let childReviewRequired = childrenPreparation.reviewRequired;
+    const runFillOrigin = isNativeSecretFillAction(actionId)
+      ? RunBrowserSecretFillRequestV1Schema.safeParse(admittedInput).data?.executionOrigin : undefined;
+    if (runFillOrigin && (ctx.actionCaller?.kind !== 'workflowRun'
+      || ctx.workflowSessionInput?.purpose !== 'invocation' || ctx.workflowSessionInput.runId !== runFillOrigin.runId
+      || ctx.workflowSessionInput.invocationRecordId !== runFillOrigin.invocationRecordId)) {
+      return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false };
+    }
     const inputRequired = isNativeSecretFillAction(actionId)
       || spec.approvalPolicy?.shareConsent === true && computerSelection?.approvalDisplay.requiresTargetSelection === true
       || actionId === 'deployments.bindings.set' && hasPendingDeploymentBindingSelectionV1(admittedInput);
@@ -6516,6 +6524,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let approvalRouting: ActionApprovalRoutingDecision = requiredDirectoryApproval && baseApprovalRouting.required
       ? { ...baseApprovalRouting, result: 'required' as const }
       : baseApprovalRouting;
+    if (runFillOrigin && !options?.approvalReplay && !ctx.approvedActionReplay) approvalRouting = { required: true, flow: 'deferred', result: 'required' };
     if (actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1 && approvalRouting.required
       && options?.approvalReplay !== true && !ctx.approvedActionReplay) {
       if (!deps.workflowAction?.checkRetryApproval) {
@@ -12617,7 +12626,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     isActionEnabled: (actionId, context) => resolveAvailabilityForContext(getActionSpec(actionId), context, false, undefined,
       readExternalActionRequesterPolicy(actionId, context) ? () => null : readHostActionsSettings)?.available ?? false,
     declaredInputPaths: (actionId, input) => readConfidentialActionInputPaths(actionId, input, deps.listContributedActionDefinitions, { includeInactive: true }),
-    isOriginCurrent: (request, signal) => isApprovalExecutionOriginCurrentForRequest({ request, ...(signal ? { signal } : {}) }),
+    isOriginCurrent: (request, signal, replayArtifactId) => isApprovalExecutionOriginCurrentForRequest({ request, ...(signal ? { signal } : {}), ...(replayArtifactId ? { replayArtifactId } : {}) }),
     approveAutomaticChecks: approveApprovalAutomaticChecks,
     executeApproved: executeApprovedActionForRequest,
   });

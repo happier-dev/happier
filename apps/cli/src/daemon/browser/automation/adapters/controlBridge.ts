@@ -141,14 +141,41 @@ function activeTargetExpression(locator: ParsedLocator): string {
     const activeTarget = rect ? { ...rect, ...(label ? { label } : {}) } : undefined;`;
 }
 
+function readPortableCredentialLocator(element: Element, resolve: typeof resolveBrowserPointerTarget): string | null {
+  const names = (selector: string) => {
+    const target = resolve(Array.from(document.querySelectorAll(selector)), el => getComputedStyle(el).visibility, 'allowHidden');
+    return 'element' in target && target.element === element;
+  };
+  if (element.id) {
+    const selector = '#' + CSS.escape(element.id);
+    if (names(selector)) return selector;
+  }
+  const id = Element.prototype.getAttribute.call(element, 'data-testid');
+  if (id) {
+    const selector = '[data-testid="' + CSS.escape(id) + '"]';
+    if (names(selector)) return selector;
+  }
+  return null;
+}
+
+const portableCredentialLocator = (el: string) => `(${readPortableCredentialLocator.toString()})(${el}, ${resolveBrowserPointerTarget.toString()})`;
 const protectedOperandExpression = `const protectedOperand = (${synthesizeBrowserCheckPrivacyPredicate()})(el);`;
+const protectedFieldLocatorExpression = `protectedFieldLocator: protectedOperand && el.tagName !== 'IFRAME' && el.tagName !== 'FRAME' ? ${portableCredentialLocator('el')} : null`;
 
 // A field inside a frame counts as protected because this predicate reads one document.
+function protectedOperandEvidence(value: Readonly<{ protectedOperand?: unknown; protectedFieldLocator?: unknown }> | null | undefined) {
+  if (value?.protectedOperand !== true) return {};
+  const locator = value.protectedFieldLocator;
+  return { protectedOperand: true as const,
+    ...(typeof locator === 'string' && locator.length > 0 ? { protectedFieldLocator: locator } : {}) };
+}
+
 const focusedOperandExpression = (typing: boolean) => `(() => {
     const el = (${readBrowserFocusedElement.toString()})(document);
     if (!el) return {};
+    const protectedOperand = el.tagName === 'IFRAME' || el.tagName === 'FRAME' || (${synthesizeBrowserCheckPrivacyPredicate()})(el);
     return {
-      protectedOperand: el.tagName === 'IFRAME' || el.tagName === 'FRAME' || (${synthesizeBrowserCheckPrivacyPredicate()})(el),
+      protectedOperand, ${protectedFieldLocatorExpression},
       ${typing ? `rejected: !(${resolveBrowserTextEntryTarget.toString()})(el, ${isBrowserElementDisabled.toString()}, 'focused')` : ''}
     };
   })()`;
@@ -182,7 +209,7 @@ function elementCenterReader(
     ${activeTargetExpression(locator)}
     ${observeOperand ? protectedOperandExpression : ''}
     return { x: pointRect.left + pointRect.width / 2, y: pointRect.top + pointRect.height / 2, activeTarget
-      ${observeOperand ? ', protectedOperand' : ''} };
+      ${observeOperand ? `, protectedOperand, ${protectedFieldLocatorExpression}` : ''} };
   })`;
 }
 
@@ -213,10 +240,11 @@ function fieldEditExpression(selector: string | ParsedLocator, value: string, ac
     const value = ${JSON.stringify(value)};
     const isDisabled = ${isBrowserElementDisabled.toString()};
     let matched = false;
+    const protectedFieldLocator = ${action === 'setValue' ? `protectedOperand ? ${portableCredentialLocator('el')} : null` : 'null'};
     const result = (() => {
       ${action === 'setValue' ? setValueBody : selectOptionBody}
     })();
-    return { result, activeTarget, protectedOperand, matched };
+    return { result, activeTarget, protectedOperand, matched, protectedFieldLocator };
   })()`;
 }
 
@@ -529,12 +557,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const locator = evaluateValue(await dispatchPageCommand(handle, 'Runtime.callFunctionOn', {
         objectId, returnByValue: true, silent: true,
         functionDeclaration: `function() {
-          const names = selector => (${resolveBrowserPointerTarget.toString()})(
-            Array.from(document.querySelectorAll(selector)), el => getComputedStyle(el).visibility, 'allowHidden').element === this;
-          if (this.id) { const selector = '#' + CSS.escape(this.id); if (names(selector)) return selector; }
-          const id = Element.prototype.getAttribute.call(this, 'data-testid');
-          if (id) { const selector = '[data-testid="' + CSS.escape(id) + '"]'; if (names(selector)) return selector; }
-          return null;
+          return ${portableCredentialLocator('this')};
         }`,
       }));
       if (!current() || typeof locator !== 'string' || !locator || locator.length > 256) return undefined;
@@ -1024,13 +1047,14 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (!point) return { ok: false, errorCode: errorCode === 'selector_ambiguous' || errorCode === 'field_value_rejected'
         ? errorCode : 'selector_not_found' } as const;
       publishActiveTarget(value);
-      return { ok: true, point, protectedOperand: record(value)?.protectedOperand === true } as const;
+      return { ok: true, point, protectedOperand: record(value)?.protectedOperand === true,
+        protectedFieldLocator: record(value)?.protectedFieldLocator } as const;
     };
-    const observeOperand = async (target: Readonly<{ protectedOperand: boolean }> | null, typing = false) => {
+    const observeOperand = async (target: Readonly<{ protectedOperand: boolean; protectedFieldLocator: unknown }> | null, typing = false) => {
       const operand = target ?? record(evaluateValue(await readAndCheck(focusedOperandExpression(typing))));
       return {
         rejected: operand && 'rejected' in operand && operand.rejected === true,
-        protection: operand?.protectedOperand === true ? { protectedOperand: true as const } : {},
+        protection: protectedOperandEvidence(operand),
       };
     };
     const reviewsForms = command.payload.reviewForm === true;
@@ -1165,7 +1189,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
           const outcome = record(lookup.value);
           publishActiveTarget(outcome);
           const result = outcome?.result;
-          const protection = outcome?.protectedOperand === true ? { protectedOperand: true as const } : {};
+          const protection = protectedOperandEvidence(outcome);
           if (result === true) return { ok: true, ...protection };
           if (result === 'selector_ambiguous' || result === 'selector_not_found' || result === 'field_value_rejected') {
             return { ok: false, errorCode: result, ...protection, ...(outcome?.matched === true ? { data: { matched: true } } : {}) };

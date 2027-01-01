@@ -1,3 +1,8 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { captureWorkflowReviewV1 } from '@happier-dev/protocol/workflows/workflowReviewCaptureV1';
+import { buildReviewTest, readReviewTestSteps } from '../../../../../../ui/sources/components/reviews/keepTest/reviewTestDraft';
+import { joinReviewTryItReport } from '../../../workflows/reviewTryItReport';
+import { readBrowserAutomationReviewEvidence } from '../actions';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
@@ -167,8 +172,37 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
             await evaluate(`document.body.insertAdjacentHTML('beforeend',
                 '<input id="pass" type="password"><input id="code" autocomplete="one-time-code">' +
                 '<div data-private><select id="marked"><option>b</option></select></div>')`);
-            expect(await managed('type', { locator: '#pass', text: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
-            expect(await managed('setValue', { locator: '#code', value: 'sample' })).toMatchObject({ ok: true, protectedOperand: true });
+            const privateText = 'native-fixture-password';
+            const protectedType = await managed('type', { locator: '#pass', text: privateText });
+            expect(protectedType).toEqual({ ok: true, protectedOperand: true, protectedFieldLocator: '#pass' });
+            const requestId = 'type-password';
+            const actionId = 'browser.automation.type';
+            const evidence = readBrowserAutomationReviewEvidence({
+                ...view, v: 1, automationRequestId: requestId, actionKind: 'type',
+                navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'session', id: view.browserSessionId },
+                timeoutMs: 1000, payload: { locator: '#pass', text: privateText },
+            }, protectedType.protectedOperand, protectedType.protectedFieldLocator);
+            expect(evidence).toEqual({ withheldOperand: { protection: 'protected', locator: '#pass' } });
+            const round = { reviewId: 'review', roundOrdinal: 1 };
+            const reviewerId = 'tester';
+            const scenario = { scenarioId: 'sign-in', targetId: 'desktop', attempt: 1 };
+            const { tryIt } = joinReviewTryItReport({
+                round, reviewerId, tryIt: { app: { url: 'https://example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' }] },
+                answer: { tryIt: { notCovered: [], scenarios: [{ scenarioId: 'sign-in', title: 'Sign in', steps: [{
+                    stepId: 'enter-password', targetId: 'desktop', title: 'Enter the password', verdict: 'passed',
+                    requestIds: [requestId],
+                }] }] } },
+                views: new Map([['desktop', { actions: [{ requestId, actionId, status: 'succeeded', ...evidence }], recordings: [] }]]),
+            });
+            const draft = captureWorkflowReviewV1({ scenarios: [scenario] }, tryIt).drafts[0]!;
+            const { definition } = buildReviewTest({ definition: draft.definition!, steps: readReviewTestSteps(draft, tryIt.steps),
+                decisions: { 'enter-password': 'secret' }, address: '', agentId: null });
+            expect(definition.blocks.find(block => block.kind === 'action' && block.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1))
+                .toMatchObject({ input: { locator: { kind: 'literal', value: '#pass' },
+                    savedSecretReference: { kind: 'input', name: 'saved_secret' } } });
+            expect(JSON.stringify([tryIt, definition])).not.toContain(privateText);
+            expect(await managed('setValue', { locator: '#code', value: 'sample' }))
+                .toEqual({ ok: true, protectedOperand: true, protectedFieldLocator: '#code' });
             expect(await managed('select', { locator: '#marked', value: 'b' })).toMatchObject({ ok: true, protectedOperand: true });
             expect(await managed('type', { locator: '#single', text: 'sample' })).toEqual({ ok: true });
             await evaluate(`document.body.insertAdjacentHTML('beforeend',
@@ -190,7 +224,9 @@ it.skipIf(!executable)('edits exactly one visible field in managed Chromium and 
                 ['document.querySelector("#single")', false],
             ] as const) {
                 await evaluate(`${field}.focus()`);
-                const expected = protectedOperand ? { ok: true, protectedOperand: true } : { ok: true };
+                const expected = protectedOperand
+                    ? { ok: true, protectedOperand: true, ...(field.includes('#pass') ? { protectedFieldLocator: '#pass' } : {}) }
+                    : { ok: true };
                 expect.soft(await managed('type', { text: 'sample' }), field).toEqual(expected);
                 expect.soft(await managed('press', { key: '7' }), field).toEqual(expected);
                 expect.soft(await managed('press', { key: 'ArrowLeft' }), field).toEqual({ ok: true });

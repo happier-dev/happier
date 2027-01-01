@@ -1,3 +1,6 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import type { RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -37,11 +40,13 @@ import { confidentialEntryBlockTakesAnswer, readConfidentialPreparationBlock, re
 
 type Account = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
 type SavedChoice = Extract<PrivateSecretChoiceV1, { kind: 'saved' }>;
+type FillReference = RunBrowserSecretFillRequestV1['savedSecretReference'];
+const readComputerName = (machine: Parameters<typeof getMachineDisplayName>[0] | null) => machine ? getMachineDisplayName(machine) : undefined;
 type SelectSaved = (choice: SavedChoice, name: string | null) => void;
 
 /** The picker consumes the captured Account's resource catalog directly. */
 function SavedChoicePicker(props: Readonly<{ account: Account;
-    selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean; custodianAccountId?: string }>) {
+    selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; initialReference?: FillReference; referenceOnly?: boolean; custodianAccountId?: string }>) {
     const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope });
     const { custodianAccountId, account } = props;
     const computer = React.useMemo(() => custodianAccountId === undefined ? undefined
@@ -56,6 +61,20 @@ function SavedChoicePicker(props: Readonly<{ account: Account;
     }, [catalog.sharedEntries, computer]);
     const sharedEntries = React.useMemo(() => computer ? catalog.sharedEntries.filter(entry => sendable?.has(entry.ref))
         : catalog.sharedEntries, [catalog.sharedEntries, computer, sendable]);
+    const select = (ref: string) => {
+        const resolved = catalog.resolveReference(ref);
+        if (resolved.status !== 'ready' || !resolved.fingerprint) return;
+        props.onSelect({ kind: 'saved', ref, fingerprint: resolved.fingerprint,
+            revision: resolved.kind === 'personal' ? null : resolved.revision }, resolved.entry?.name ?? null);
+    };
+    React.useEffect(() => {
+        const reference = props.initialReference;
+        if (!reference || props.selected || props.disabled || catalog.status !== 'ready' || catalog.stale) return;
+        const entry = sharedEntries.find(candidate => candidate.ref === reference.ref);
+        const personal = catalog.personalSecrets.some(candidate => candidate.id === reference.ref);
+        if ((personal && reference.revision === undefined)
+            || (entry && (reference.revision === undefined || entry.revision === reference.revision))) select(reference.ref);
+    });
     if (props.referenceOnly && catalog.status === 'ready' && !catalog.stale && (!computer || sendable)
         && catalog.personalSecrets.length === 0 && sharedEntries.length === 0) {
         return <Item title={t('approvals.confidential.noSavedChoices')} titleLines={0} mode="info" showChevron={false} />;
@@ -65,15 +84,7 @@ function SavedChoicePicker(props: Readonly<{ account: Account;
                 sharedCatalogStale={catalog.stale}
         onRetrySharedCatalog={() => { void catalog.reload().catch(() => undefined); }}
         selectedId={props.selected?.ref} allowAdd={false} wrapInItemList={false} footer={null}
-        onSelectId={props.disabled ? undefined : ref => {
-            const resolved = catalog.resolveReference(ref);
-            if (resolved.status !== 'ready' || !resolved.fingerprint) return;
-            // Catalog material stays in its owner. Only the reviewed metadata
-            // crosses into the live private continuation; the executor rechecks it.
-            props.onSelect({ kind: 'saved', ref, fingerprint: resolved.fingerprint,
-                revision: resolved.kind === 'personal' ? null : resolved.revision },
-            resolved.entry?.name ?? null);
-        }} />;
+        onSelectId={props.disabled ? undefined : select} />;
 }
 
 
@@ -85,6 +96,7 @@ type Settlement = Readonly<{ kind: 'fill'; result: ConfidentialSecretContinuatio
 type RememberStatus = ConfidentialSecretContinuationResult['remember'];
 
 const EMPTY_DRAFT: Draft = { mode: 'once', value: '', saved: null, remember: false, name: '' };
+const DEFAULT_SAVED_DRAFT: Draft = { ...EMPTY_DRAFT, mode: 'saved' };
 /** The one credential a native fill asks for. */
 const FILL_INPUT_PATH = 'value';
 const NO_HOMES: readonly string[] = [];
@@ -132,14 +144,14 @@ function OpenedField(props: Readonly<{ children: React.ReactNode }>) {
  */
 function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft: Draft; testIDSuffix: string;
     prepared: Readonly<{ account: Account }> | null; disabled: boolean; defaultName: string;
-    typeOnly?: boolean; custodianAccountId?: string; onSubmit?: () => void;
+    typeOnly?: boolean; initialReference?: FillReference; custodianAccountId?: string; onSubmit?: () => void;
     onEditingChange?: (editing: boolean) => void;
     onChange: (next: Draft) => void }>) {
     const { draft, onChange, testIDSuffix: x } = props;
     const [revealed, setRevealed] = React.useState(false);
     return <>
         {draft.mode === 'saved' ? props.prepared ? <SavedChoicePicker account={props.prepared.account} selected={draft.saved?.choice ?? null}
-            disabled={props.disabled} referenceOnly={props.typeOnly} custodianAccountId={props.custodianAccountId}
+            disabled={props.disabled} referenceOnly={props.typeOnly || !!props.initialReference} initialReference={props.initialReference} custodianAccountId={props.custodianAccountId}
             onSelect={(choice, savedName) => onChange({ ...EMPTY_DRAFT, mode: 'saved', saved: { choice, name: savedName } })} />
             : <Item title={t('approvals.confidential.loading')} mode="info" showChevron={false} /> : <>
         <AskedField><Item title={t('secrets.fields.value')} mode="info" showChevron={false} accessoryLayout="stacked"
@@ -235,7 +247,10 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const [dismissedCause, setDismissedCause] = React.useState<ConfidentialEntryBlock['cause'] | null>(null);
     const { theme } = useUnistyles();
     const trayRowPaddingPx = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
-    const machineId = isActionInputs(reviewed) ? reviewed.machineId : null;
+    const runFill = !isActionInputs(reviewed) && reviewed.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+        && reviewed.request.executionOrigin?.kind === 'run' ? reviewed.request : null;
+    const machineId = isActionInputs(reviewed) ? reviewed.machineId : runFill?.machineId ?? null;
+    const computerName = useServerScopedMachine(props.serverId, runFill ? machineId : null, readComputerName);
     const otherOwner = useServerScopedMachine(props.serverId, machineId, readOtherMachineOwner);
     const custodianAccountId = useServerScopedMachine(props.serverId, machineId, machine => machine?.access?.custodian.accountId);
     const commandConsequence = command ? joinHappierFacts(otherOwner === null ? null : t('approvals.confidential.commandGoesTo', { owner: otherOwner }),
@@ -252,7 +267,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const started = React.useRef(false);
     const controller = React.useRef<AbortController | null>(null);
     const clearDraft = React.useCallback(() => { setDrafts({}); setSubmit(false); setEditing(false); }, []);
-    const draftFor = (path: string) => drafts[path] ?? EMPTY_DRAFT;
+    const draftFor = (path: string) => drafts[path] ?? (runFill ? DEFAULT_SAVED_DRAFT : EMPTY_DRAFT);
 
     React.useEffect(() => {
         mounted.current = true;
@@ -301,7 +316,8 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const sessionStopped = props.blocked?.cause === 'session_stopped';
     const block: ConfidentialEntryBlock | null = busy || (settlement && !notDelivered) ? null
         : props.blocked && !sessionStopped ? props.blocked
-        : isActionInputs(reviewed) && !machineId ? { cause: 'machine_missing' }
+        : (isActionInputs(reviewed) && !machineId || runFill && (!computerName || otherOwner === ''))
+            ? { cause: 'machine_missing' }
         : preparationBlock ?? (machineOffline ? { cause: 'machine_offline' }
         : notDelivered ? { cause: 'not_delivered' } : props.blocked);
     const blocked = block !== null;
@@ -401,7 +417,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     const submitOutcomeRow = submitOutcome ? <Item mode="info" showChevron={false} title={submitOutcome} /> : null;
     const targetRow = fill?.actionId === 'browser.automation.secret.fill' ? <Item title={t('approvals.confidential.target')}
         // The site and what the entry is for; the field's own id is routing evidence, not a fact for the person.
-        subtitle={joinHappierFacts(fill.request.origin, fill.request.purpose)}
+        subtitle={joinHappierFacts(fill.request.origin, fill.request.purpose, computerName, otherOwner)}
         subtitleLines={0} mode="info" showChevron={false} /> : null;
     const notice = block ? <ConfidentialEntryNotice block={block} presentation={props.tray ? 'tray' : 'row'}
         serverId={props.serverId} machineId={machineId} /> : null;
@@ -427,7 +443,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     };
     const entry = (input: ConfidentialActionInput, index: number) => <CredentialEntry input={input} draft={draftFor(input.path)}
         testIDSuffix={suffix(index)} prepared={prepared} disabled={disabled} defaultName={defaultName(input)}
-        typeOnly={Boolean(command)} custodianAccountId={command ? custodianAccountId : undefined} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
+        typeOnly={Boolean(command)} initialReference={runFill?.savedSecretReference} custodianAccountId={command || runFill ? custodianAccountId : undefined} onSubmit={command ? () => { setEditing(false); void continueFill(); } : undefined}
         onEditingChange={command && props.tray ? setEditing : undefined}
         onChange={next => updateDraft(input, next)} />;
     const modeChoice = (input: ConfidentialActionInput, index: number) => <CredentialModeChoice draft={draftFor(input.path)}
@@ -495,7 +511,7 @@ function ConfidentialSecretApprovalContent(props: ConfidentialSecretApprovalProp
     }
     return <>
         <ItemGroup title={t('approvals.confidential.title')} description={takesEntry ? t('approvals.confidential.description') : undefined}
-            action={takesEntry ? modeChoice(inputs[0]!, 0) : undefined}>
+            action={takesEntry && !runFill ? modeChoice(inputs[0]!, 0) : undefined}>
             {targetRow}
             {takesEntry ? entry(inputs[0]!, 0) : null}
             {takesEntry && fill.request.submit ? <Item title={fill.request.submit.label} subtitle={fill.request.submit.consequence}

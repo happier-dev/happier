@@ -1,3 +1,4 @@
+import { parseLocator, type ParsedLocator } from '@happier-dev/protocol/browser/automation/locators';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import type { BrowserAutomationActionKindV1, BrowserAutomationActionRequestV1, BrowserAutomationErrorCodeV1, BrowserCommandDispatchResultV1, BrowserCommandV1, BrowserInteractionResultV1 } from '@happier-dev/protocol';
 
@@ -29,7 +30,7 @@ export type BrowserAutomationCdpInputInput = BrowserAutomationViewRef & BrowserA
   payload: Readonly<Record<string, unknown>>;
 }>;
 
-export type BrowserAutomationCdpInputResult = Readonly<{ protectedOperand?: true }> & (
+export type BrowserAutomationCdpInputResult = Readonly<{ protectedOperand?: true; protectedFieldLocator?: string }> & (
   | Readonly<{ ok: true; data?: Readonly<Record<string, unknown>>; interactionResult?: BrowserInteractionResultV1 }>
   | Readonly<{ ok: false; errorCode?: BrowserAutomationErrorCodeV1; interruptionCompletion?: 'stopped' | 'uncertain'; interactionResult?: BrowserInteractionResultV1; data?: Readonly<Record<string, unknown>> }>
 );
@@ -46,7 +47,7 @@ export type BrowserAutomationCdpTransport = Readonly<{
   getNavigationGeneration?(view: BrowserAutomationViewRef): number | null;
   readReviewPageUrl?(view: BrowserAutomationViewRef, generation: number): string | undefined;
   prepareConfidentialFill?(request: BrowserAutomationSecretFillRequestV1): Promise<BrowserConfidentialFillPreparation>;
-  readFocusedCredentialTarget?(view: BrowserAutomationViewRef): Promise<BrowserFocusedCredentialTargetV1 | undefined>;
+  readFocusedCredentialTarget?(view: BrowserAutomationViewRef, locator?: ParsedLocator): Promise<BrowserFocusedCredentialTargetV1 | undefined>;
   /** Apply actor-aware page-dialog handling for the entire action, including navigation and queries. */
   executePageOperation?(
     input: BrowserAutomationViewRef & BrowserAutomationAdapterExecutionContext & Pick<BrowserAutomationActionRequestV1, 'dialogResponse' | 'requestedBy'>,
@@ -247,6 +248,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
           trustedInput,
           ...(inputResult.data ? { resultSummary: inputResult.data } : {}),
           ...(inputResult.protectedOperand ? { protectedOperand: true } : {}),
+          ...(inputResult.protectedFieldLocator ? { protectedFieldLocator: inputResult.protectedFieldLocator } : {}),
           ...(inputResult.interactionResult ? { interactionResult: inputResult.interactionResult } : {}),
         };
       }
@@ -285,6 +287,10 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
     supportedOperations: resolveCdpSupportedOperations(input.transport),
     getNavigationGeneration: input.transport.getNavigationGeneration,
     readReviewPageUrl: input.transport.readReviewPageUrl,
+    async readCredentialTarget(view, locator) {
+      try { return await input.transport.readFocusedCredentialTarget?.(view, parseLocator(locator)); }
+      catch { return undefined; }
+    },
     ...(input.transport.prepareConfidentialFill ? { prepareConfidentialFill: input.transport.prepareConfidentialFill } : {}),
     execute: (request, context = {}) => {
       const executionContext = { ...context, deadlineMs: context.deadlineMs

@@ -594,6 +594,10 @@ export class ApiClient {
     });
   }
 
+  async readBrowserCredentialTarget(...args: Parameters<NonNullable<BrowserAutomationRoutes['readCredentialTarget']>>) {
+    return await this.getBrowserDaemonAutomationRoutes?.()?.readCredentialTarget?.(...args);
+  }
+
   createConfidentialSecretFillExecutor(input: Readonly<{
     machineId(): string | null;
     secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;

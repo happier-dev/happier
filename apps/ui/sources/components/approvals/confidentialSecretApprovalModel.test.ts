@@ -2,7 +2,8 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { describe, expect, it } from 'vitest';
 
-import { readConfidentialActionInputsApproval, resolveConfidentialInputsOutcome } from './confidentialSecretApprovalModel';
+import { readConfidentialActionInputsApproval, resolveConfidentialFillOutcome, resolveConfidentialInputsOutcome } from './confidentialSecretApprovalModel';
+import { t } from '@/text';
 
 describe('Session command secret review', () => {
     it('shows the executor’s unlock repair after trying to use a saved vault reference', () => {
@@ -27,5 +28,14 @@ describe('Session command secret review', () => {
             request: actionArgs,
             commandDelivery: { purpose: actionArgs.purpose, variable: actionArgs.delivery.variable },
         });
+    });
+});
+
+describe('a secret that was not entered because its computer is not proved', () => {
+    it('names the step that helps, for another person’s computer and for one’s own', () => {
+        const outcome = (code: 'run_start_recipient_unavailable' | 'installation_key_unbound') =>
+            resolveConfidentialFillOutcome({ status: 'refused', code });
+        expect(outcome('run_start_recipient_unavailable').detail).toBe(t('approvals.confidential.runRecipientUnknownBody'));
+        expect(outcome('installation_key_unbound').detail).toBe(t('deploymentRecovery.remedy.installation_key_unbound'));
     });
 });

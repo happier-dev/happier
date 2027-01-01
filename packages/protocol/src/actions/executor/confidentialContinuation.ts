@@ -1,3 +1,4 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '../actionIdsBrowser.js';
 import { StoredApprovalRequestSchema, type ApprovalRequest, type StoredApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema, PrivateConfidentialContinuationV1Schema, type PrivateConfidentialContinuationV1, type PrivateSecretContinuationV1, type PrivateActionInputContinuationV1 } from '../../approvals/privateSecretContinuationV1.js';
 import { SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actionIds.js';
@@ -23,7 +24,7 @@ async function isDecidingHumanAdmissionCurrent(ctx: ActionExecutorContext): Prom
 export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutorDeps, 'approvalsGet' | 'approvalsUpdate'> & Readonly<{
   isActionEnabled(actionId: ActionId, context: ActionExecutorContext): boolean;
   declaredInputPaths(actionId: ActionId, input: unknown): readonly string[];
-  isOriginCurrent(request: ApprovalRequest, signal?: AbortSignal): Promise<boolean>;
+  isOriginCurrent(request: ApprovalRequest, signal?: AbortSignal, replayArtifactId?: string): Promise<boolean>;
   /** The Ask's automatic-check owner; the private answer is that Ask's human Approve. */
   approveAutomaticChecks(artifactId: string, request: StoredApprovalRequestV2, ctx: ActionExecutorContext):
     Promise<Readonly<{ request: StoredApprovalRequestV2; refused?: true }> | ActionExecuteFailure>;
@@ -51,8 +52,10 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
       }
       let request: ApprovalRequest = stored.data;
       const origin = stored.data.executionOriginV1;
-      if (continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
-        && (!origin.accountId || ctx.runtimeAccountId !== origin.accountId)) {
+      const runFill = continuation.actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 && !('kind' in continuation)
+        && continuation.request.executionOrigin?.kind === 'run';
+      if ((continuation.actionId === SECRET_REQUEST_ACTION_ID_V1 || runFill)
+        && (!origin.accountId || ctx.runtimeAccountId !== origin.accountId || (runFill && (!ctx.verifiedRunSecretAnswer || ctx.externalActionCredential)))) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
       }
       const homeId = origin.serverIdentityId ?? origin.serverId;
@@ -74,7 +77,7 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
         }
       }
       const recorded = buildActionExecuteResultFromRecordedApprovalExecution(request);
-      if (recorded) return recorded;
+      if (recorded && !runFill) return recorded;
       if (request.status === 'executing') {
         return { ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' };
       }
@@ -100,7 +103,7 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
         approvedActionReplay: { artifactId: continuation.artifactId } })) {
         return { ok: false, errorCode: 'action_disabled', error: 'action_disabled' };
       }
-      if (!await deps.isOriginCurrent(request, ctx.signal) || !await isDecidingHumanAdmissionCurrent(ctx)) {
+      if (!await deps.isOriginCurrent(request, ctx.signal, runFill ? continuation.artifactId : undefined) || !await isDecidingHumanAdmissionCurrent(ctx)) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
       }
       if (stored.data.automaticChecks) {
@@ -115,7 +118,7 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
         const now = Date.now();
         request = { ...request, status: 'approved', updatedAtMs: Math.max(now, request.updatedAtMs),
           decision: { kind: 'approve', decidedAtMs: now, authority: 'present_user' } };
-        const claimed = await deps.approvalsUpdate({ artifactId: continuation.artifactId, request, serverId: homeId });
+        const claimed = await deps.approvalsUpdate({ artifactId: continuation.artifactId, request, serverId: homeId, ...(runFill ? { expectedStatus: 'open' as const } : {}) });
         const failure = readActionFailureEnvelope(claimed);
         if (failure) return failure;
       }
@@ -125,7 +128,7 @@ export function createConfidentialApprovalContinuation(deps: Pick<ActionExecutor
           : { privateSecretContinuation: continuation }), observeExecution: true });
       return execution.ok ? execution.exec : execution;
     } finally {
-      // JavaScript cannot promise forensic string erasure; no owned durable reference remains.
+      if (continuation && !('kind' in continuation) && continuation.choice.kind === 'once') continuation.choice.value = '';
       continuation = null;
     }
   };

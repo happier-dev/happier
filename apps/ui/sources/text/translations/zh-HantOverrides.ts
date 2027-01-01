@@ -2533,6 +2533,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       unknownBody: "請檢查螢幕；新的輸入是一個新請求。",
       fieldUnsupported: "此欄位暫時無法在此安全填寫。",
       fieldUnsupportedBody: "Happier 無法確認此螢幕上的確切欄位，因此未輸入任何內容。請自行在那裡輸入。",
+      runRecipientUnknown: "這次執行無法接收你的密鑰。",
+      runRecipientUnknownBody: "它在別人的機器上執行，Happier 無法確定誰會收到密鑰。沒有輸入任何內容。請從應用程式重新啟動。",
       inputsDescription: "為此請求輸入，或使用已儲存的密鑰。值直接交給此操作；提出請求的智能體只收到結果，永遠拿不到值。",
       inputsDone: "完成",
       inputsUnknown: "無法確認是否已執行。不會重試。",

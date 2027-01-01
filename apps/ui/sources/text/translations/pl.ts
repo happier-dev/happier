@@ -3129,6 +3129,8 @@ export const pl: TranslationStructure = {
       unknownBody: "Sprawdź ekran; nowy wpis to nowa prośba.",
       fieldUnsupported: "Tego pola nie można tu jeszcze bezpiecznie wypełnić.",
       fieldUnsupportedBody: "Happier nie może potwierdzić dokładnego pola na tym ekranie, więc nic nie zostało wpisane. Wpisz je tam samodzielnie.",
+      runRecipientUnknown: "To uruchomienie nie może przyjąć Twojego sekretu.",
+      runRecipientUnknownBody: "Działa na maszynie innej osoby, a Happier nie ma pewności, kto by go otrzymał. Nic nie wpisano. Uruchom je ponownie w aplikacji.",
       inputsDescription: "Wpisz go dla tej prośby albo użyj zapisanego sekretu. Trafia prosto do tej akcji; agent, który poprosił, dostaje wynik, nigdy wartość.",
       inputsDone: "Gotowe",
       inputsUnknown: "Nie udało się potwierdzić, czy to zostało wykonane. Nie zostanie ponowione.",

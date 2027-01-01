@@ -171,7 +171,10 @@ export const ReviewTryItActionV1Schema = lazyZodSchema(() => z.strictObject({
   /** Review-safe projection of the request. */
   input: z.optional(StrictJsonValueSchema),
   /** The Review omits this request operand. An unobserved field has no confirmed protection status. */
-  withheldOperand: z.optional(z.strictObject({ protection: z.enum(['protected', 'unobserved']) })),
+  withheldOperand: z.optional(z.discriminatedUnion('protection', [
+    z.strictObject({ protection: z.literal('protected'), locator: z.optional(z.string().check(z.minLength(1))) }),
+    z.strictObject({ protection: z.literal('unobserved') }),
+  ])),
   status: z.enum(['succeeded', 'failed', 'canceled']),
   errorCode: z.optional(Id),
 }));

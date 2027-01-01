@@ -1,3 +1,4 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { randomBytes } from 'node:crypto';
 
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -87,6 +88,8 @@ review?: WorkflowActionStepReview): Promise<ActionPrepareResult | null> {
     const prepared = await deps.prepare(signed);
     return prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
   };
+  // The confidential question is the only confirmation. The admitted invocation opens it after it is recorded.
+  if (actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1) return { kind: 'ready', invocation: { run: invoke } };
   const reviewAuthorization = isReviewRecordStepActionIdV1(actionId) ? pressed?.reviewAuthorization : undefined;
   const approval = await prepareWorkflowRunActionApproval({
     runId: deps.runId, actionId, input, context, review, plain, pin, pressed: Boolean(pressed),
@@ -212,7 +215,7 @@ async function signEnrolledRunAction(deps: Parameters<typeof prepareEnrolledRunA
       return failed('credential_scope_denied');
     }
     // Command, SCM and Setup effects use this computer's admission for their exact signed step.
-    const admission = actionId === 'machines.command.run' || isPressedMachineSetupStepV1(binding) || isScmActionIdV1(actionId) ? deps.admission : undefined;
+    const admission = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || actionId === 'machines.command.run' || isPressedMachineSetupStepV1(binding) || isScmActionIdV1(actionId) ? deps.admission : undefined;
     if (admission && (admission.machineAdmission.actorAccountId !== binding.accountId
       || admission.machineAdmission.machineId !== binding.machineId)) return failed('credential_scope_denied');
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: minted.authorization, serverId: deps.serverId,

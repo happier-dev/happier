@@ -154,6 +154,8 @@ export function resolveConfidentialFillOutcome(fill: SecretFillSettlementV1): Co
     switch (fill.code) {
         case 'field_verification_unsupported':
             return { title: t('approvals.confidential.fieldUnsupported'), detail: t('approvals.confidential.fieldUnsupportedBody'), warning: true };
+        case 'run_start_recipient_unavailable':
+            return { title: t('approvals.confidential.runRecipientUnknown'), detail: t('approvals.confidential.runRecipientUnknownBody'), warning: true };
         case 'target_changed':
         case 'approval_changed':
             return { title: t('approvals.confidential.targetChanged'), detail: t('approvals.confidential.nothingEntered'), warning: true };
@@ -166,6 +168,8 @@ export function resolveConfidentialFillOutcome(fill: SecretFillSettlementV1): Co
         case 'saved_secret_corrupt':
         case 'saved_secret_changed':
             return { title: t('approvals.confidential.savedUnavailable'), detail: t('approvals.confidential.savedUnavailableBody'), warning: true };
+        case 'installation_key_unbound':
+            return { title: t('approvals.confidential.nothingEntered'), detail: t('deploymentRecovery.remedy.installation_key_unbound'), warning: true };
         default:
             return { title: t('approvals.confidential.refused'), detail: null, warning: true };
     }

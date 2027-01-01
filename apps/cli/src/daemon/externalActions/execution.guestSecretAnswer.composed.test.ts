@@ -1,3 +1,5 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import type { RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, type ApprovalRequest } from '@happier-dev/protocol';
@@ -81,4 +83,49 @@ it('refuses an answer to a request that changed since it was shown, and leaves i
     expect(await machine.deliver(await machine.sealDecision({ secretAnswer: { value }, openedAskDigest: 'a'.repeat(64) }))).toMatchObject({ ok: false });
     expect(machine.row()).toBe(shown);
   });
+}, 120_000);
+
+
+it('refuses another Run, another App and a replay at the signed answer boundary between encrypted Accounts', async () => {
+  const request: RunBrowserSecretFillRequestV1 = {
+    serverId: homeId, machineId, purpose: 'Sign in', browserSessionId: 'browser', viewId: 'view',
+    tabId: 'tab', frameId: 'frame', documentId: 'document', navigationGeneration: 1,
+    origin: 'https://example.test', field: { fieldId: 'password', focusId: 'focus', locator: '#password' },
+    executionOrigin: { kind: 'run', runId: 'run', invocationRecordId: 'invocation' },
+    savedSecretReference: { ref: 'guest-secret' },
+  };
+  const secretAnswer = { kind: 'browser_fill', value, artifactId: 'carried-ask-1', requestId: 'invocation', request } as const;
+  const cases = [
+    { signerId: requesterId, request: { ...request, executionOrigin: { ...request.executionOrigin, runId: 'other-run' } }, closed: false },
+    { signerId: custodianId, request, closed: false },
+    { signerId: requesterId, request, closed: true },
+  ];
+  for (const testCase of cases) {
+    await onAnotherPersonsMachine({ mode: 'e2ee', encryptedCustodian: true, signerId: testCase.signerId, async ask(serverId) {
+      let asked: ApprovalRequest | undefined;
+      const created = await createActionExecutor({
+        approvalsCreate: async ({ request }) => { asked = request; return { artifactId: secretAnswer.artifactId }; },
+      }).execute(BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1, request, {
+        surface: 'agent', authority: 'account_automation', serverId, serverIdentityId: homeId,
+        defaultSessionMachineId: machineId, runtimeAccountId: requesterId, actionRequestId: 'invocation',
+        actionCaller: { kind: 'workflowRun', runId: 'run',
+          authenticatedStarterV1: { requestRef: 'run-start', requester: { accountId: requesterId, serverId: homeId } },
+          authorization: {
+          principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+        } },
+        executionRunWorkflowRunId: 'run', workflowSessionInput: {
+          purpose: 'invocation', runId: 'run', invocationRecordId: 'invocation',
+        },
+      });
+      if (!asked || asked.v !== 2) throw new Error(`The Run created no Ask: ${JSON.stringify(created)}`);
+      const stored = testCase.closed ? { ...asked, status: 'canceled' as const } : asked;
+      return { request: stored, header: buildApprovalRequestArtifactHeaderV1(stored) };
+    } }, async machine => {
+      const row = machine.row();
+      const sealed = await machine.sealDecision({ secretAnswer: { ...secretAnswer, request: testCase.request } });
+      expect(JSON.stringify(sealed)).not.toContain(value);
+      expect(await machine.deliver(sealed)).toMatchObject({ ok: false });
+      expect(machine.row()).toBe(row);
+    });
+  }
 }, 120_000);

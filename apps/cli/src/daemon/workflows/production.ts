@@ -1,3 +1,6 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { WorkflowBrowserSecretFillInputV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
@@ -2831,6 +2834,7 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   admitWorkflowCheckout?: import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout'];
   credentials: StoredCredentials;
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
+  readBrowserCredentialTarget?: NonNullable<import('@/daemon/browser/automation/routes').BrowserAutomationRoutes['readCredentialTarget']>;
   sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
   remoteSessionStartup?: import('./sessionStepExecutor').WorkflowRemoteSessionStartup;
   prepareFreshSessionTarget?: import('@/session/creation/prepareSessionSpawnTarget').PrepareSessionSpawnTarget;
@@ -5531,7 +5535,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const pressed = params.execution.enrolledRunAdmission?.pressed;
       // A pressed Run can prepare its recorded Action, but must never fall back to the computer owner's sign-in.
       return (!pressed && context ? session?.(context) : null)
-          ?? (context && (!pressed || review) && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
+          ?? (context && (!pressed || review || actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1) && materializedLeaves.some(leaf => leaf.kind === 'action' && leaf.actionId === actionId)
             ? await (await import('./heldWorkflowAction')).prepareEnrolledRunAction({
             credentials: params.execution.credentials, runId: claim.runId, serverId: params.execution.serverId,
             serverIdentityId: params.execution.serverIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), machineId: params.machineId,
@@ -5550,6 +5554,26 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       (actionId, input, context, options) => prepare(actionId, input,
         actionId === SESSION_GOAL_ACTION_IDS_V1.set && context ? nameWorkflowGoalAccount(context, params.accountId) : context, options);
     const action = params.execution.action && { ...params.execution.action,
+      async resolveBrowserFill(...[input, invocationRecordId, machineId]: Parameters<NonNullable<WorkflowActionExecutor['resolveBrowserFill']>>) {
+        const receipt = 'startChoicesReceipt' in accepted && typeof accepted.startChoicesReceipt === 'string'
+          ? accepted.startChoicesReceipt : undefined;
+        const parsed = WorkflowBrowserSecretFillInputV1Schema.safeParse(input);
+        const home = params.execution.serverIdentityId;
+        if (!parsed.success || !home || machineId !== params.machineId) return undefined;
+        const { browserSessionId, viewId, locator, savedSecretReference } = parsed.data;
+        if (!browserSessionId || !viewId || readBrowserSurfaceSessionAccountIdV1(browserSessionId) !== params.accountId) return undefined;
+        const target = await params.execution.readBrowserCredentialTarget?.({ browserSessionId, viewId }, locator);
+        if (!target) return undefined;
+        const installationId = params.execution.enrolledRunAdmission?.machineAdmission.installationId
+          ?? params.execution.installationIdentity?.installationId;
+        return {
+          ...target, machineId, serverId: home, purpose: target.field.locator, savedSecretReference,
+          executionOrigin: { kind: 'run' as const, runId: claim.runId, invocationRecordId },
+          ...(installationId && receipt ? {
+            startRecipientProof: { installationId, receipt },
+          } : {}),
+        };
+      },
       executor: { ...params.execution.action.executor, prepare: nameGoalCaller(params.execution.action.executor.prepare) },
       ...(params.execution.enrolledRunAdmission?.pressed || (sessionStartup && params.execution.credentials.heldWorkflowRun) ? {
         executor: { ...params.execution.action.executor, prepare: nameGoalCaller((...args) => prepareHeldAction(args)) },

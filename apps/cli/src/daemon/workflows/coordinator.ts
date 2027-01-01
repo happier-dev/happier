@@ -1,3 +1,5 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { RunBrowserSecretFillRequestV1Schema, type RunBrowserSecretFillRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { projectWorkflowPlanSave } from './workflowActionContext';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
@@ -538,6 +540,8 @@ export type WorkflowActionStepReview = Readonly<{
 export type WorkflowActionExecutor = Readonly<{
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>
     & Partial<Pick<ReturnType<typeof createActionExecutor>, 'requestApprovalForAdmittedInvocation'>>;
+  resolveBrowserFill?: (input: Record<string, WorkflowJsonValue>, invocationRecordId: string, machineId: string) =>
+    Promise<RunBrowserSecretFillRequestV1 | undefined>;
   /** Settles a launch refusal or lets the coordinator run the local script. */
   prepareCodeStep?: (input: WorkflowJsonValue, context: ActionExecutorContext, review: WorkflowActionStepReview) =>
     Promise<Extract<ActionPrepareResult, { kind: 'settled' }> | undefined>;
@@ -5219,7 +5223,7 @@ function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined
     assertActive: () => deadline.signal.throwIfAborted(),
     pause: deadline.pause,
     resume: () => { if (dispatched && !signal.aborted) deadline.resume(); },
-    async run<T>(invoke: () => Promise<T>): Promise<T | undefined> {
+    async run<T>(invoke: () => Promise<T>, settlesOnAbort = false): Promise<T | undefined> {
       if (signal.aborted) return undefined;
       const ending = Promise.withResolvers<undefined>();
       const onDeadline = () => ending.resolve(undefined);
@@ -5228,7 +5232,7 @@ function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined
       dispatched = true;
       deadline.resume(timeoutMs);
       try {
-        return await Promise.race([invoke(), ending.promise]);
+        return settlesOnAbort ? await invoke() : await Promise.race([invoke(), ending.promise]);
       } finally {
         dispatched = false;
         deadline.stop();
@@ -5268,6 +5272,7 @@ async function executeActionBlock(
   let pendingApproval = row?.execution?.kind === 'action'
     ? ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output) : null;
   let approvalHold = pendingApproval?.success === true;
+  let approvalSignal = context.signal;
   const recordApprovalReleased = async () => {
     if (row?.lifecycle !== 'waiting_for_approval') return;
     try {
@@ -5654,7 +5659,9 @@ async function executeActionBlock(
       }
       input = completeActionSchemaConditionalInput(schema, projectWorkflowReadingReportInputV1(leaf, input));
     }
-    const validation = validateExecutionRunProfileResult(input, { kind: 'json', schema });
+    const validation = heldInput && actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1
+      ? { ok: RunBrowserSecretFillRequestV1Schema.safeParse(input).success }
+      : validateExecutionRunProfileResult(input, { kind: 'json', schema });
     if (!validation.ok) {
       await ensurePersisted();
       await context.deps.store.commitFact({ key: row.key, lifecycle: 'failed', reason: 'invalid_input',
@@ -5673,6 +5680,12 @@ async function executeActionBlock(
     workspace = actionWorkspace;
     if (resolvedWorkspace.publishWithAdmission) workspaceForAdmission = { descriptor: actionWorkspace };
     input = projectWorkflowFiniteActionInputV1({ machineId: actionWorkspace.machineId, actionId, input });
+    if (actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 && !heldInput) {
+      const resolved = await context.deps.action?.resolveBrowserFill?.(input, row.recordId, actionWorkspace.machineId);
+      if (!resolved) return await fail('target_unavailable');
+      const { sessionId: _sessionId, submit: _submit, ...bound } = resolved;
+      input = bound;
+    }
     const target = readTarget(input);
     const localInputId = replayRunNow?.localInputId ?? `workflow:${createHash('sha256').update(row.recordId).digest('hex')}:action`;
     const invocationRecordId = row.recordId;
@@ -5717,12 +5730,15 @@ async function executeActionBlock(
       ? AbortSignal.any([createLifetime.signal, storageSignal]) : createLifetime?.signal ?? runSignal;
     const deadline = leaf.timeoutMs === undefined ? undefined : createActionDeadline(leaf.timeoutMs, actionSignal);
     const effectSignal = deadline?.signal ?? actionSignal;
+    const confidentialFill = actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1;
+    if (confidentialFill && deadline) approvalSignal = deadline.signal;
     const recordApprovalHold = async (approval: ActionApprovalRequestCreatedResult) => {
-      deadline?.assertActive();
+      if (!confidentialFill) deadline?.assertActive();
       if (row?.execution?.kind !== 'action') throw new Error('workflow_invocation_fact_conflict');
       row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'waiting_for_approval', reason: 'approval_required',
         execution: { ...row.execution, output: approval } });
-      assertWorkflowAbortSignal(context);
+      // Give the existing observer the exact receipt even when Stop raced its creation.
+      if (!confidentialFill) assertWorkflowAbortSignal(context);
     };
     const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
     // The request id names the trusted status producer in this Run's own lexical frame.
@@ -6040,7 +6056,8 @@ async function executeActionBlock(
     const invoked = await context.holds.track(async () => {
       try {
         if (prepared.kind === 'settled') return prepared.result;
-        return deadline ? await deadline.run(() => prepared.invocation.run()) : await prepared.invocation.run();
+        // An Ask returned at the deadline still belongs to this invocation.
+        return deadline ? await deadline.run(() => prepared.invocation.run(), confidentialFill) : await prepared.invocation.run();
       }
       catch (error) {
         return parseActionExecuteFailure(error) ?? { ok: false as const, errorCode: 'action_failed', error: 'action_failed',
@@ -6129,9 +6146,10 @@ async function executeActionBlock(
         ...(target && row?.lifecycle === 'waiting_for_approval' ? { workflowTarget: {
           runId: context.runId, qualifiedActionId: formatQualifiedPluginActionId(target),
         } } : {}),
-        signal: context.signal ?? new AbortController().signal,
+        signal: approvalSignal ?? new AbortController().signal,
       }));
       assertWorkflowAbortSignal(context);
+      if (approvalSignal?.aborted) return await fail('code_step_timeout', 'failed', true);
       if (!observed.ok && isActionOutcomeUnknownErrorCodeV1(observed.errorCode)) {
         return await fail(observed.errorCode, 'outcome_uncertain', false, undefined, observed.failureCause);
       }

@@ -20,6 +20,20 @@ const round = { reviewId: 'ledger-review', roundOrdinal: 2 };
 const tryIt = { app: { url: 'https://ledger.example.test' }, targets: [{ targetId: 'desktop', kind: 'browser' as const }] };
 const reviewerId = 'tester-1';
 
+it('keeps one report action per protected entry instead of one per printable key', () => {
+  const requestIds = ['first-key', 'second-key', 'other-field'];
+  const actions = requestIds.map((requestId, index) => ({
+    requestId, actionId: 'browser.automation.press' as const, status: 'succeeded' as const,
+    withheldOperand: { protection: 'protected' as const, locator: index === 2 ? '#backup' : '#password' },
+  }));
+  const { tryIt: report } = joinReviewTryItReport({ round, reviewerId, tryIt,
+    answer: { tryIt: { notCovered: [], scenarios: [{ scenarioId: 'signin', title: 'Sign in', steps: [{
+      stepId: 'enter', targetId: 'desktop', title: 'Enter credentials', verdict: 'passed', requestIds,
+    }] }] } },
+    views: new Map([['desktop', { actions, recordings: [] }]]) });
+  expect(report.steps[0]?.actions).toEqual([actions[0], actions[2]]);
+});
+
 it('reads the view named in the current invocation’s prompt and never reuses the retry’s earlier view', async () => {
   const promptParams: Parameters<typeof renderWorkflowSessionStepInput>[0] = { input: { text: 'Try Ledger.', values: [
     { kind: 'review_session.v1', reviewerId, tryIt },

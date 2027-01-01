@@ -916,6 +916,24 @@ it.each([
   expect(kept.inputs.flatMap(item => item.name.endsWith('_operand') ? [item.default] : [])).toEqual(PIN_KEYS);
 });
 
+it('keeps a known protected field as one Browser Action and preselects only the saved input reference', () => {
+  const pin = PIN('protected');
+  const located = { ...pin, actions: pin.actions.map((action, index) => index < PIN_KEYS.length
+    ? { ...action, withheldOperand: { protection: 'protected' as const, locator: '#pin' } }
+    : action) };
+  const draft = readDraft(located);
+  const steps = readReviewTestSteps(draft, [located]);
+  const { definition } = buildReviewTest({ definition: draft.definition!, steps,
+    decisions: { pin: 'secret' }, address: '', agentId: null });
+  expect(definition.blocks.slice(1).map(block => block.kind === 'action' ? block.actionId : block.kind))
+    .toEqual(['browser.automation.secret.fill', 'browser.automation.press', 'browser.automation.check']);
+  expect(definition.blocks[1]).toMatchObject({ input: {
+    locator: { kind: 'literal', value: '#pin' }, savedSecretReference: { kind: 'input' },
+  } });
+  expect(JSON.stringify(definition)).not.toContain('withheldOperand');
+  expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
+});
+
 it.each([
   ['the key Space', [' '], 'Space'],
   ['Space among other keys', ['7', ' ', ' ', '1'], '7 Space × 2 1'],

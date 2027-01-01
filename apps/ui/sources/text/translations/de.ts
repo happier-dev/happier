@@ -2886,6 +2886,8 @@ export const de: TranslationStructure = {
       unknownBody: "Prüfe den Bildschirm; eine neue Eingabe ist eine neue Anfrage.",
       fieldUnsupported: "Dieses Feld kann hier noch nicht sicher ausgefüllt werden.",
       fieldUnsupportedBody: "Happier kann das genaue Feld auf diesem Bildschirm nicht bestätigen, daher wurde nichts eingegeben. Gib es dort selbst ein.",
+      runRecipientUnknown: "Dieser Lauf kann dein Geheimnis nicht annehmen.",
+      runRecipientUnknownBody: "Er läuft auf dem Rechner einer anderen Person, und Happier weiß nicht sicher, wer es bekäme. Es wurde nichts eingegeben. Starte den Lauf in der App neu.",
       inputsDescription: "Gib es für diese Anfrage ein oder verwende ein gespeichertes Secret. Es geht direkt an diese Aktion; der Agent, der gefragt hat, erhält das Ergebnis, nie den Wert.",
       inputsDone: "Erledigt",
       inputsUnknown: "Ob dies ausgeführt wurde, ließ sich nicht bestätigen. Es wird nicht wiederholt.",

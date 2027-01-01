@@ -1,3 +1,4 @@
+import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readConnectedWorkSuggestionActionId } from './sessionWorkSuggestion';
 import { dispatchInstalledWorkflowSessionStart } from '@/api/installedWorkflowActionAuthorization';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
@@ -494,6 +495,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
       sessionActionRpcTransport?: import('@/session/actions/createCliActionDeps').SessionActionRpcTransport;
       browserRuntimeActionExecute?: Parameters<typeof createCliActionExecutorFromCredentials>[0]['browserRuntimeActionExecute'];
+      readBrowserCredentialTarget?: import('./production').WorkflowProductionExecutionDeps['readBrowserCredentialTarget'];
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
       serverIdentityId?: string;
     }>) {
@@ -971,7 +973,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               return await actionExecutor.observeRecordedApprovalExecution({ artifactId, signal,
                 ...(workflowTarget ? { workflowTarget } : {}),
                 ...(onApproved ? { onApproved } : {}),
-                shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+                shouldWithdrawOnAbort: () => actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || stopsWorkflowOwnedWork(signal),
                 expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
                   accountId: params.accountId, serverIdentityId: input.serverIdentityId, machineId: input.machineId },
               });
@@ -1029,6 +1031,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           credentials: params.credentials,
           serverId,
           readTryItView: params.readTryItView,
+          ...(input.readBrowserCredentialTarget ? { readBrowserCredentialTarget: input.readBrowserCredentialTarget } : {}),
           ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}),
           ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
           ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
@@ -1185,7 +1188,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           observeApproval: async ({ artifactId, actionRequestId, actionId, machineId, signal }) => {
             if (!input.serverIdentityId) throw new Error('approval_context_unavailable');
             return await actionExecutor.observeRecordedApprovalExecution({ artifactId,
-              shouldWithdrawOnAbort: () => stopsWorkflowOwnedWork(signal),
+              shouldWithdrawOnAbort: () => actionId === BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 || stopsWorkflowOwnedWork(signal),
               expectedOrigin: { actionId, requestId: actionRequestId, accountId: params.accountId,
                 serverIdentityId: input.serverIdentityId, machineId: machineId ?? input.machineId },
               signal: signal ?? new AbortController().signal });

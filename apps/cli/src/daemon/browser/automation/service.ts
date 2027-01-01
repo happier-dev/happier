@@ -1,3 +1,4 @@
+import type { BrowserFocusedCredentialTargetV1 } from '@happier-dev/protocol/browser/automation/v1';
 import { BROWSER_AUTOMATION_NOT_IMPLEMENTED_ACTION_KINDS } from '@happier-dev/protocol/browser/automation/notImplemented';
 import { BrowserActiveTargetV1Schema } from '@happier-dev/protocol/browser/events/activeTarget';
 import type { BrowserActiveTargetV1, BrowserCommandV1, BrowserCommandDispatchResultV1, BrowserEventV1, BrowserAutomationActionKindV1, BrowserAutomationActionResultV1, BrowserAutomationControllerKindV1, BrowserAutomationControllerStateV1, BrowserAutomationErrorCodeV1, BrowserAutomationRequesterKindV1, BrowserAutomationRequesterRefV1, BrowserAutomationTimelineEntryV1, BrowserAutomationTimelineV1 } from '@happier-dev/protocol';
@@ -78,6 +79,7 @@ export type BrowserControllerAuthority = Readonly<{ authority: 'present_user' | 
 
 export type BrowserAutomationDaemonService = Readonly<{
   getInputControl(view: BrowserAutomationViewRef): SurfaceInputControl;
+  readCredentialTarget(view: BrowserAutomationViewRef, locator: string): Promise<BrowserFocusedCredentialTargetV1 | undefined>;
   prepareConfidentialFill(request: BrowserAutomationSecretFillRequestV1, context?: ActionExecutorContext): Promise<BrowserConfidentialFillPreparation>;
   execute(request: BrowserAutomationExecutionRequest, context?: BrowserCommandScope, actionId?: RuntimeActionIdV1): Promise<BrowserAutomationActionResultV1>;
   cancelActive(
@@ -339,7 +341,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
     const recordsReviewAction = actionId && request.requestedBy === 'agent'
       && (context?.callerSessionId === request.browserSessionId
         || context?.sessionBrowserPolicy?.sessionId === request.browserSessionId);
-    const record = (entry: BrowserAutomationTimelineEntryV1, result: BrowserAutomationActionResultV1, protectedOperand?: true) => {
+    const record = (entry: BrowserAutomationTimelineEntryV1, result: BrowserAutomationActionResultV1, protectedOperand?: true,
+      protectedFieldLocator?: string) => {
       const { status, errorCode, check } = result;
       const refusedBeforeExecution = entry.startedAtMs === undefined;
       let evidence: ReturnType<typeof readBrowserAutomationReviewEvidence> | undefined;
@@ -349,7 +352,8 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
           || redactTranscriptSecrets(check.observed) !== check.observed);
         // An admission refusal links the request to its chapter without claiming page evidence.
         evidence = refusedBeforeExecution ? {}
-          : readBrowserAutomationReviewEvidence(request, protectedOperand || (registeredSecret ? true : undefined));
+          : readBrowserAutomationReviewEvidence(request, protectedOperand || (registeredSecret ? true : undefined),
+            status === 'succeeded' && entry.navigationGenerationBefore === entry.navigationGenerationAfter ? protectedFieldLocator : undefined);
       }
       if (evidence?.withheldOperand && request.actionKind !== 'check') {
         const { url, text, value } = request.payload;
@@ -540,7 +544,7 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
         }), result, outcome.protectedOperand);
         return result;
       }
-      record(outcome.timelineEntry, outcome.result, outcome.protectedOperand);
+      record(outcome.timelineEntry, outcome.result, outcome.protectedOperand, outcome.protectedFieldLocator);
       if (outcome.result.status === 'succeeded' && isBrowserAutomationPageObservationV1(request)
         && owners.getControlEpoch(request) === controlEpoch
         && outcome.result.navigationGenerationBefore === outcome.result.navigationGenerationAfter
@@ -584,6 +588,10 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
   }
   return {
     getInputControl: view => owners.getInputControl(view),
+    async readCredentialTarget(view, locator) {
+      if (runtimeFor(view).inputControl.isClosed()) return undefined;
+      return await input.adapter.readCredentialTarget?.(view, locator);
+    },
     async prepareConfidentialFill(request, context) {
       if (!input.adapter.prepareConfidentialFill) return { status: 'refused', code: 'field_verification_unsupported' };
       const runtime = runtimeFor(request);

@@ -7779,6 +7779,38 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('returns the custodian-signed recipient with a Full encrypted guest Workflow start', async () => {
+            const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const shared = await sharedFullMachine('post-quantum E2EE');
+            const { app, fixture, requester, installation, homeId, machineId, installationId } = shared;
+            try {
+                await shared.registerInstallationKey();
+                const recoverySecret = new Uint8Array(32).fill(17 + 12);
+                const signedBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+                    accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+                    payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId,
+                        installationMlDsa65Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                        installationXWingPk: encodeProtocolBase64(installation.publicKey, 'base64url') } });
+                if (!signedBinding) throw new Error('Expected the custodian’s signed installation binding');
+                await db.machine.update({ where: { id: machineId }, data: { installationBinding: signedBinding } });
+                const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+                const runId = crypto.randomUUID();
+                const input = getActionSpec(actionId).inputSchema.parse({ runId, source: { kind: 'inline', definition: {
+                    version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'action', id: 'list', actionId: 'session.list', input: {} }] } } });
+                const workflowRequesterConfirmation = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+                    requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'full' } };
+                const { response } = await shared.mint(actionId, input, { workflowRequesterConfirmation });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(response.json())).toMatchObject({
+                    binding: { accountId: requester.accountId, custodianAccountId: fixture.account.id, fullRequesterStart: true },
+                    installationRecipient: { installationBinding: signedBinding, custodianRecipient: {} },
+                });
+            } finally { await app.close(); }
+        });
+
         it.each(['plain', 'classic E2EE'] as const)('reports why an encrypted guest cannot start a Workflow on a Restricted computer with a %s owner', async custodianMode => {
             const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
             const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } = await import('@happier-dev/protocol/actions/externalActionHttpError');

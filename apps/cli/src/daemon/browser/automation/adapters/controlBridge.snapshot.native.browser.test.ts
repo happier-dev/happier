@@ -765,7 +765,28 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     if ('status' in value) throw new Error(value.code);
                     return value;
                 };
+                const oldPage = await prepareConfidentialFill({ ...identity, serverId: 'home',
+                    origin: 'https://previous.example.test', machineId: 'machine', purpose: 'Sign in',
+                    savedSecretReference: { ref: 'a-saved-secret' },
+                    executionOrigin: { kind: 'run', runId: 'run', invocationRecordId: 'invocation' },
+                });
+                if ('status' in oldPage) throw new Error(oldPage.code);
+                try {
+                    expect(await oldPage.fill(new TextEncoder().encode('run-fixture-value')))
+                        .toEqual({ status: 'refused', code: 'target_changed' });
+                    expect(await evaluateProtected('document.querySelector("#secret").value')).toBe('');
+                } finally { await oldPage.finish(); }
                 await evaluateProtected('document.body.append(document.querySelector("#secret").cloneNode())');
+                const runTarget = await prepareConfidentialFill({ ...identity, serverId: 'home',
+                    machineId: 'machine', purpose: 'Sign in', savedSecretReference: { ref: 'a-saved-secret' },
+                    executionOrigin: { kind: 'run', runId: 'run', invocationRecordId: 'invocation' },
+                });
+                if ('status' in runTarget) throw new Error(runTarget.code);
+                try {
+                    expect(await runTarget.fill(new TextEncoder().encode('run-fixture-value')))
+                        .toEqual({ status: 'refused', code: 'target_changed' });
+                    expect(await evaluateProtected('[...document.querySelectorAll("input")].map(e => e.value)')).toEqual(['', '']);
+                } finally { await runTarget.finish(); }
                 const duplicate = await prepare();
                 try {
                     expect(await duplicate.fill(new TextEncoder().encode('fixture-value')))

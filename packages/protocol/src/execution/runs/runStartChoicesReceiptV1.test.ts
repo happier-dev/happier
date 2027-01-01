@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
 import { prepareBorrowedBackgroundRunModelV1 } from './borrowedPoolModelV1.js';
-import { prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1 } from './runStartChoicesReceiptV1.js';
+import { openRunStartChoicesReceiptV1, readWorkflowRunStartRecipientV1, sealRunStartChoicesReceiptV1,
+  prepareBorrowedReviewRoundModelV1, readReviewRoundStartSelectionV1, sealReviewRunnerChoiceV1 } from './runStartChoicesReceiptV1.js';
 import { deriveExecutionRunIdFromActionRequestId } from './runPrimitives.js';
 
 describe('Review round start selection', () => {
@@ -47,5 +48,32 @@ describe('Review round start selection', () => {
     const selected = await prepare;
     expect(selected.requestReviewer).toMatchObject({ connectedServices: neighbor, teamCredentialModel: { modelId: 'review-model' } });
     expect(selected.selection.input.connectedServices).toEqual(neighbor);
+  });
+});
+
+
+describe('Workflow Run start recipient', () => {
+  const accountRoot = new Uint8Array(32).fill(7);
+  const scope = { serverIdentityId: 'home', accountId: 'requester', machineId: 'computer',
+    installationId: 'installation', runId: 'run' };
+  const nonce = (length: number) => new Uint8Array(length).fill(4);
+  const recipient = { custodianAccountId: 'owner', pin: { machineId: scope.machineId,
+    installationKeyFingerprint: 'a'.repeat(43), installationXWingKeyFingerprint: 'b'.repeat(43) } };
+
+  it('can only open its authenticated pin for the Account, Run and installation that started it', () => {
+    const receipt = sealRunStartChoicesReceiptV1(accountRoot, scope, [], nonce, recipient);
+    expect(openRunStartChoicesReceiptV1(accountRoot, scope, receipt)).toEqual([]);
+    expect(readWorkflowRunStartRecipientV1(accountRoot, scope, receipt)).toEqual(recipient);
+    for (const change of [{ runId: 'other' }, { installationId: 'replacement' },
+      { accountId: 'owner' }, { serverIdentityId: 'different-home' }]) {
+      expect(readWorkflowRunStartRecipientV1(accountRoot, { ...scope, ...change }, receipt)).toBeNull();
+    }
+    expect(readWorkflowRunStartRecipientV1(new Uint8Array(32).fill(9), scope, receipt)).toBeNull();
+  });
+
+  it('still reads stored receipts that have choices alone without inferring a recipient', () => {
+    const receipt = sealRunStartChoicesReceiptV1(accountRoot, scope, [{ reviewId: 'review' }], nonce);
+    expect(openRunStartChoicesReceiptV1(accountRoot, scope, receipt)).toEqual([{ reviewId: 'review' }]);
+    expect(readWorkflowRunStartRecipientV1(accountRoot, scope, receipt)).toBeNull();
   });
 });

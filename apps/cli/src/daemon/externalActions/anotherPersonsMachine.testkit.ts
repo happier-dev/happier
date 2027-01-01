@@ -80,6 +80,7 @@ const tokenFor = (accountId: string, signature: string) =>
  */
 export async function onAnotherPersonsMachine<T>(input: Readonly<{
   mode: 'plain' | 'e2ee';
+  encryptedCustodian?: true;
   signerId?: string;
   plugins?: PluginFixtures;
   /** The bundled Plugins this Machine runs, under its owner's sign-in. */
@@ -144,7 +145,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
     });
     input.homeRoutes?.(app);
-    const installed: StoredCredentials = { token: tokenFor(custodianId, 'custodian-signature'), encryption: null };
+    const installed: StoredCredentials = { token: tokenFor(custodianId, 'custodian-signature'),
+      encryption: input.encryptedCustodian ? { type: 'legacy', secret: nacl.randomBytes(32) } : null };
     const runtime = input.bundledPlugins ? await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { ...input.bundledPlugins, resolveCurrentMachineId: () => machineId,
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
@@ -210,7 +212,8 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         if (!invocation || 'ok' in invocation) throw new Error('Requester policy was not admitted');
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           credentials: await encodeRequesterCredentials(requester),
-          ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(requester), transportMaterial: material } : {}),
+          ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(requester),
+            ...(signerId === custodianId ? {} : { transportMaterial: material }) } : {}),
           ...(extras.secretAnswer ? { secretAnswer: extras.secretAnswer } : {}),
           invocation, ...await readOwnInstallationRecipient(installation), randomBytes: nacl.randomBytes });
         return { actionId, role, authorization, envelope, material };
@@ -222,7 +225,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
       const createExternal = createDaemonExternalActionExecution({
         params: { machineId, serverId, serverBaseUrl: endpoint, credentials: installed,
           ...(input.runtimeActionExecute ? { runtimeActionExecute: input.runtimeActionExecute } : {}),
-          getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => 'plain' as const,
+          getApiMachineForSessions: () => new Proxy({ getMachineEncryptionMode: () => input.encryptedCustodian ? 'e2ee' as const : 'plain' as const,
             ...(operations ? { observeActionExecution: operations.observeExecution, runActionOperation: operations.runActionOperation } : {}) },
             { get: (own, key) => key === 'then' ? undefined : key in own ? Reflect.get(own, key) : vi.fn() }) as never,
           resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: FeaturesResponseSchema.parse({ features: {},
