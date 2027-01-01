@@ -1636,6 +1636,10 @@ describe('workflow Session step executor', () => {
       const runId = 'run-profile';
       const parent = 'teamAsk' in testCase ? await startWithTeamAsk()
         : { approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true };
+      const { approvalProfileId: parentProfile, approvalProfileTeamOrGroupDerived: parentTeamDerived } = parent;
+      if (typeof parentProfile !== 'string' || typeof parentTeamDerived !== 'boolean') {
+        throw new Error('The parent Session is missing its Team approval profile');
+      }
       const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
       const definition: WorkflowDefinitionV1 = {
         version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
@@ -1656,7 +1660,7 @@ describe('workflow Session step executor', () => {
             ...('parentAgent' in testCase ? {} : { startApprovedBy: { accountId } }),
             actionPolicy: { authority: 'account_automation',
               ...('parentAgent' in testCase
-                ? { approvalProfileId: parent.approvalProfileId, approvalProfileTeamOrGroupDerived: parent.approvalProfileTeamOrGroupDerived }
+                ? { approvalProfileId: parentProfile, approvalProfileTeamOrGroupDerived: parentTeamDerived }
                 : { approvalProfileId: 'builtin:read_only' }) },
             actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId },
               persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } },
@@ -1732,7 +1736,10 @@ describe('workflow Session step executor', () => {
         directory: { kind: 'literal', value: { kind: 'path', path: '/repo' } },
         agentTarget: { kind: 'literal', value: agentTarget },
       };
-      if (directSpawn) spawnInput.permissionMode = { kind: 'literal', value: testCase.triggerAsk };
+      if (directSpawn) {
+         if (!testCase.triggerAsk) throw new Error('The direct start fixture needs a requested permission mode');
+         spawnInput.permissionMode = { kind: 'literal', value: testCase.triggerAsk };
+       }
       if ('manualReplayPermission' in testCase) spawnInput.permissionMode = { kind: 'literal', value: 'yolo' };
       const spawn: WorkflowActionLeafV1 = { kind: 'action', id: 'spawn', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
         input: spawnInput, ...(directSpawn ? { execution: { approvalProfileId: 'builtin:full-trust' } }

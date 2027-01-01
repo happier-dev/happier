@@ -2245,6 +2245,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const scmCommandRunner = createHostScmCommandRunner({ isCurrent: () => true });
     const runtime: SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'] = {
       ...base.runtime,
+      ...base.hookRuntime,
       subscribeRuntimeEvents(listener) {
         runtimeEventListeners.add(listener);
         return () => { runtimeEventListeners.delete(listener); };

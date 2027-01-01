@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
+import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DOCUMENT_PREVIEWS_PLUGIN_ID, OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/action-ids';
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ArtifactBlobReferenceV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -219,13 +220,22 @@ it('opens an encrypted Full Use guest checkout without letting the guest inspect
   }, async machine => {
     const stage = join(resolvePluginStorePaths({ happyHomeDir: machine.pluginHome }).storageDir,
       DOCUMENT_PREVIEWS_PLUGIN_ID, 'fs', 'office');
-    const services = {
-      fs: { getPluginDataDirectory: async () => stage },
-      worktreeEnvironment: { admitCheckout: async () => checkout },
-      logger: { warn() {} },
-    } as PluginServices;
-    const ownerContext = { requesterAccount: { accountId: custodianId }, services,
-      signal: new AbortController().signal } as PluginInvocationContext;
+    const unavailable = createUnavailablePluginServices();
+    const services = createUnavailablePluginServices({ bindings: {
+      fs: { ...unavailable.fs, getPluginDataDirectory: async () => stage },
+      worktreeEnvironment: {
+        admitCheckout: async () => checkout,
+        readDotenv: async () => { throw new Error('Unexpected worktree dotenv read'); },
+        listDotenv: async () => { throw new Error('Unexpected worktree dotenv listing'); },
+      },
+      logger: { ...unavailable.logger, warn() {} },
+    } });
+    const ownerContext: PluginInvocationContext = {
+      plugin: { id: OFFICE_ACTION_REFS.edit.pluginId, version: '0.0.0-test' },
+      contribution: { id: OFFICE_ACTION_REFS.edit.localId, qualifiedId: formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit) },
+      surface: 'ui', invokedAtMs: Date.now(),
+      requesterAccount: { accountId: custodianId }, services, signal: new AbortController().signal,
+    };
     const place = { format: 'pptx', slide: 0, shapeId: 'slide:0:256:shape:1' } as const;
     const picture = await inspectPptxPicture({ bytes, place });
     if (!picture.replaceable) throw new Error('Expected the first picture to be editable');
@@ -317,9 +327,9 @@ it('writes and undoes a kept presentation in the plain guest’s Artifact Histor
     blobId: firstBlob, mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     sizeBytes: original.length, sha256: digest(original),
   } });
-  const blobs = new Map([[firstBlob, original]]);
+  const blobs = new Map<string, Buffer>([[firstBlob, original]]);
   const writes: string[] = [];
-  let currentBlob = firstBlob;
+  let currentBlob: string = firstBlob;
   await onAnotherPersonsMachine({
     mode: 'plain', ask: async () => ({ request: {}, header: {} }), signedActionIds: ['action.invoke'],
     bundledPlugins: { pluginIds: [DOCUMENT_PREVIEWS_PLUGIN_ID] },

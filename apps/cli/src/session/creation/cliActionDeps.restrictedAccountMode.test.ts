@@ -368,7 +368,7 @@ describe("another person's Restricted start on this Machine", () => {
     }, ...(mode === 'e2ee' ? { requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } } : {}) });
     if (mode === 'e2ee') retainRestrictedSessionBirthCarrier(authorization, {
       birth: { sessionId: 'guest-bot', ownerMetadata: { t: 'encrypted', c: 'sealed' }, dataEncryptionKey: 'wrapped', sessionDataKey: 'key',
-        ...(bringsSignIn ? { credentials: JSON.stringify({ token: 'guest-sign-in' }) } : {}) } });
+        ...(bringsSignIn ? { credentials: { token: 'guest-sign-in' } } : {}) } });
     const creationKey = SessionCreationKeyV1Schema.parse(`guest-bot-${mode}`);
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId },
       ...(fromConversation ? { profileId: 'requester-preset', sourceContext: { v: 1, kind: 'session_replay',

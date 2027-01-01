@@ -8,7 +8,8 @@ import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectE
 import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { readProjectRequestRowsScopeV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import type { PluginInvocationContext, PluginServices } from '@happier-dev/plugin-sdk';
+import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { revisionFromWorkspaceStat } from '@happier-dev/plugin-sdk/protocol';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
@@ -37,10 +38,11 @@ it('refuses signed Restricted guest Office Actions before discovery, a port or a
       const failureCause = { phase: 'execution_authorization', errorClass: 'RpcError',
         errorCode: 'access_denied', nativeErrorReason: RESTRICTED_MACHINE_REASON, httpStatus: null } as const;
       expect(await machine.deliver(sealed)).toMatchObject({ ok: false, errorCode: 'access_denied', failureCause });
-      const code = ExternalActionHttpErrorSchema.parse({
+      const parsed = ExternalActionHttpErrorSchema.parse({
         error: 'invalid_request', code: 'access_denied', requestId: sealed.envelope.requestId, failureCause,
-      }).code;
-      const relay = projectExternalActionHttpError(code, sealed.envelope.requestId, undefined, undefined, undefined, undefined, failureCause, 'daemon');
+      });
+      if (parsed.error !== 'invalid_request') throw new Error('Expected the invalid request projection');
+      const relay = projectExternalActionHttpError(parsed.code, sealed.envelope.requestId, undefined, undefined, undefined, undefined, failureCause, 'daemon');
       expect(relay.statusCode).toBe(400);
       expect(projectExternalActionHttpFailureV1(relay.payload)).toEqual({
         ok: false, errorCode: 'access_denied', error: 'access_denied', effectAttempted: false,
@@ -97,14 +99,23 @@ it('reads and discards a real refused draft through a signed encrypted Full Use 
   }, async machine => {
     // Produce the draft with the Office document writer against a real checkout and a competing write.
     const pluginData = resolvePluginStorePaths({ happyHomeDir: machine.pluginHome }).storageDir;
-    const services = {
-      fs: { getPluginDataDirectory: async () => join(pluginData, OFFICE_EDITOR_OPEN.pluginId, 'fs', 'office') },
-      worktreeEnvironment: { admitCheckout: async () => checkout },
-      logger: { warn() {} },
-    } as PluginServices;
-    const document = await admitWorkspaceOfficeDocument({
+    const unavailable = createUnavailablePluginServices();
+    const services = createUnavailablePluginServices({ bindings: {
+      fs: { ...unavailable.fs, getPluginDataDirectory: async () => join(pluginData, OFFICE_EDITOR_OPEN.pluginId, 'fs', 'office') },
+      worktreeEnvironment: {
+        admitCheckout: async () => checkout,
+        readDotenv: async () => { throw new Error('Unexpected worktree dotenv read'); },
+        listDotenv: async () => { throw new Error('Unexpected worktree dotenv listing'); },
+      },
+      logger: { ...unavailable.logger, warn() {} },
+    } });
+    const context: PluginInvocationContext = {
+      plugin: { id: OFFICE_EDITOR_OPEN.pluginId, version: '0.0.0-test' },
+      contribution: { id: OFFICE_EDITOR_OPEN.localId, qualifiedId: formatQualifiedPluginActionId(OFFICE_EDITOR_OPEN) },
+      surface: 'ui', invokedAtMs: Date.now(),
       requesterAccount: { accountId: requesterId }, services, signal: new AbortController().signal,
-    } as PluginInvocationContext, source, digest(first));
+    };
+    const document = await admitWorkspaceOfficeDocument(context, source, digest(first));
     const accepted = await document.write(saved, document.opened.head);
     if (!accepted.ok) throw new Error('Expected the first save to succeed');
     expect(await readFile(path)).toEqual(saved);

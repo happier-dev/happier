@@ -2803,11 +2803,12 @@ describe('createAccountArtifactStore', () => {
       sizeDeclaration: { sizes: ['medium', 'full'], defaultSize: 'medium' },
       inputs: { fields: [] }, inputSchema: { type: 'object', additionalProperties: false } } satisfies WidgetDefinitionDraftV1;
     const id = '11111111-1111-4111-8111-111111111111';
-    const created = await executor.execute('widgets.definition.create', { account, artifactId: id, definition }, { surface: 'ui', serverId: 'home' });
+    const presentPerson = { surface: 'ui', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } } as const;
+    const created = await executor.execute('widgets.definition.create', { account, artifactId: id, definition }, presentPerson);
     if (!created.ok) throw new Error(JSON.stringify(created));
     expect(created).toMatchObject({ ok: true, result: { definition: { id, name: 'Private count' } } });
     // Transport contract runs the host's approved replay; policy itself is covered at its owner.
-    const updated = await executor.execute('widgets.definition.update', { account, artifactId: id, patch: { name: 'Current count' } }, { surface: 'ui', serverId: 'home', bypassApprovals: true });
+    const updated = await executor.execute('widgets.definition.update', { account, artifactId: id, patch: { name: 'Current count' } }, { ...presentPerson, bypassApprovals: true });
     if (!updated.ok) throw new Error(JSON.stringify(updated));
     expect(updated)
       .toMatchObject({ ok: true, result: { definition: { name: 'Current count' } } });
@@ -2828,10 +2829,10 @@ describe('createAccountArtifactStore', () => {
       const uncertainId = '22222222-2222-4222-8222-222222222222';
       unavailableRecipientsFor = uncertainId;
       expect(await executor.execute('widgets.definition.create', { account, artifactId: uncertainId, definition },
-        { surface: 'ui', serverId: 'home' })).toMatchObject({ ok: false, errorCode: 'widget_definition_ack_unknown', details: { artifactId: uncertainId } });
+        presentPerson)).toMatchObject({ ok: false, errorCode: 'widget_definition_ack_unknown', details: { artifactId: uncertainId } });
       expect(rows.has(uncertainId)).toBe(true);
       unavailableRecipientsFor = undefined;
-      expect(await executor.execute('widgets.definition.get', { account, artifactId: uncertainId }, { surface: 'ui', serverId: 'home' }))
+      expect(await executor.execute('widgets.definition.get', { account, artifactId: uncertainId }, presentPerson))
         .toMatchObject({ ok: true, result: { definition: { id: uncertainId, name: definition.name } } });
     }
     const surface = { ...account, owner: { kind: 'pluginArea' as const, pluginId: 'example', pageId: 'overview', area: 'pinned' } };
@@ -4097,12 +4098,12 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     { caller: 'a person on a plugin’s own page', savedBy: 'person', context: { ...onPage, actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'ui' } } },
     { caller: 'an Agent', savedBy: 'agent', context: { ...onPage, actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'agent' } } },
     { caller: 'a Session behind a plugin’s own page', savedBy: 'agent', context: { ...onPage, actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'ui',
-      initiatingCaller: { kind: 'session', sessionId: 'agent-session' } } } },
+      initiatingCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } } },
     { caller: 'a plugin without somebody at its page', savedBy: 'agent', context: { surface: 'plugin', authority: 'account_automation',
       actionCaller: { kind: 'plugin', pluginId: 'office', originSurface: 'ui' } } },
     { caller: 'a person in History', savedBy: 'person', context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } },
     { caller: 'the Agent whose restore a person approved', savedBy: 'agent', accountId: 'proposer', context: { surface: 'ui', authority: 'present_user', approvedActionReplay: {
-      artifactId: 'approval', origin: { surface: 'agent', accountId: 'proposer', caller: { kind: 'session', sessionId: 'agent-session' } } } } },
+      artifactId: 'approval', origin: { surface: 'agent', authority: 'account_automation', accountId: 'proposer', caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } } } },
   ] satisfies readonly { caller: string; savedBy: 'person' | 'agent'; accountId?: string; context: ActionExecutorContext }[])('names $caller as the one who restored a version, not the one who made it', async ({ context, savedBy, accountId = 'editor' }) => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     const provenance = { savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'old-session' } };

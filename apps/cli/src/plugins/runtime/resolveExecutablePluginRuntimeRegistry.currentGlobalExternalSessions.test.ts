@@ -607,6 +607,7 @@ describe('current global External Sessions publication', () => {
                 await expect(current.list({ agentId: ROUTING_AGENT_ID, limit: 1 })).resolves.toMatchObject({
                     items: [expect.objectContaining({ ref: expect.objectContaining({ remoteSessionId: 'current-H' }) })],
                 });
+                if (!registry) throw new Error('Expected the active runtime registry');
                 expect(registry.pluginDiagnosticsByPluginId?.[PLUGIN_ID]?.some(
                     (diagnostic) => diagnostic.code === 'plugin_external_session_source_refused',
                 )).not.toBe(true);

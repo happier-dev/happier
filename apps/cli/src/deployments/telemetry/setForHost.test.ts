@@ -402,7 +402,7 @@ describe('Vercel collector exporter', () => {
         encryptionMode: 'plain',
         deploymentApp: collectorApp,
         ...machineRowKeysFixture({ publicKey: rowKey }),
-        metadata: collectorRoleMetadata,
+        metadata: { ...collectorRoleMetadata, ...installationKeyFingerprintsFixture(rowKey) },
       }),
       publicCollectorDomain: {
         async get({ domainId, environmentId }) {
@@ -658,7 +658,7 @@ describe('Cloudflare collector exporter', () => {
           encryptionMode: 'plain',
           deploymentApp: collectorApp,
           ...machineRowKeysFixture({ publicKey: rowKey }),
-          metadata: collectorRoleMetadata,
+          metadata: { ...collectorRoleMetadata, ...installationKeyFingerprintsFixture(rowKey) },
         };
       },
     });

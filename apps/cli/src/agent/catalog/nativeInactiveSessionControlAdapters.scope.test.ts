@@ -216,8 +216,15 @@ async function createScopedInactiveFixture(useReleasedSession = false, comparePr
           readAccountSettingsSnapshot: () => retainedCatalog && input.adapterParams.sessionId === 'b'
             ? { ...snapshot, profileCatalog: retainedCatalog }
             : snapshot,
-          readAccountLaunchProfiles: async () => ({ ...(retainedProfiles && input.adapterParams.sessionId === 'b'
-            ? retainedProfiles : readProfilesFromAccountSettings(snapshot.settings)), artifactsById: new Map() }),
+          readAccountLaunchProfiles: async () => {
+            const profileCatalog = input.adapterParams.sessionId === 'b' ? retainedCatalog : undefined;
+            return {
+              ...(profileCatalog && retainedProfiles ? retainedProfiles : readProfilesFromAccountSettings(snapshot.settings)),
+              artifactsById: new Map(),
+              profileCatalog: profileCatalog ?? { status: 'ready', source: 'legacy', authority: 'inactive', records: [],
+                diagnostics: [], referenceGuardRevision: 'absent', control: null, controlRevision: 'absent' },
+            };
+          },
           connectedServiceRefreshCoordinator: null, connectedAccountsOwner: account.owner,
           activatePurposeBindings: account.owner.activatePurposeBindings,
           qualifiedConnectedAccountApi: { listAccounts: request => listQualifiedConnectedAccountsV4({ token: account.credentials.token, ...request }),

@@ -8,7 +8,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorContext, RuntimeActionExecute } from '@happier-dev/protocol';
 import type { ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema,
   ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, projectExternalActionContributedActionEnvelopeV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
@@ -242,7 +242,7 @@ export async function onAnotherPersonsMachine<T>(input: Readonly<{
         const invocation = projectExternalActionRequesterInvocationV1({ actionId,
           account: { accountId: signerId, serverId: homeId }, target,
           context: pluginCaller ? { surface: 'ui', actionCaller: pluginCaller, authority: 'account_automation' }
-            : extras.confirmed ? bindPresentUserActionConfirmationV1(actionId, actionInput, hostContext) : hostContext,
+            : extras.confirmed ? bindPresentUserActionConfirmationV1(ActionIdSchema.parse(actionId), actionInput, hostContext) : hostContext,
           requesterPolicy: { requestId, input: actionInput, settings: { v: 1, actions: {} }, settingsVersion: 1,
             ...(extras.approvedAsk ? { approvedAsk: extras.approvedAsk } : {}),
             ...(extras.projectRows ? { settingsWithheld: true, projectRows: extras.projectRows } : {}) } });

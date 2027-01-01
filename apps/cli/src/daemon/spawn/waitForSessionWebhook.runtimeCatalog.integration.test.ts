@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setTimeout } from 'node:timers';
 
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
 import type { TrackedSession } from '../types';
@@ -333,7 +332,7 @@ describe('waitForSessionWebhook', () => {
     const replacementAwaiter = vi.fn();
     const replacementResolver = vi.fn();
     const replacementTimeoutCallback = vi.fn();
-    const replacementTimeout = setTimeout(replacementTimeoutCallback, 1_000);
+    const replacementTimeout = setTimeout(() => { replacementTimeoutCallback(); }, 1_000);
     trackedSessionsByKey.set(legacyPidSessionTrackingKey(pid), replacementTracked);
     spawnAwaiterByKey.set(legacyPidSessionTrackingKey(pid), replacementAwaiter);
     spawnResultResolverByKey.set(legacyPidSessionTrackingKey(pid), replacementResolver);
