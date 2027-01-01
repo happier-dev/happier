@@ -418,7 +418,7 @@ export async function builds({ entry, sha, tell }) {
   readers.sort(([, a], [, b]) => (entry.builds[a].at ?? 0) - (entry.builds[b].at ?? 0));
   const now = [...own, ...readers.slice(0, READERS)];
   const run = await launch(sha, '.', `node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --skip-plugin-publication ${now.map(([name]) => name).join(' ')}`,
-    { minutes: LONGEST, options: '--large --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
+    { minutes: LONGEST, options: '--large --queue-first --env=CI=true --env=HAPPIER_WORKSPACE_BUILD_MODE=source-dev' });
   const said = run.output.split('\n');
   const ends = said.flatMap((line, at) => {
     const [, name, how] = /^\[workspace-build\] (\S+): (\S+);/u.exec(line) ?? [];
@@ -795,7 +795,8 @@ export async function tests({ entry, sha, tell, only, busy = new Set() }) {
       const repeats = one.group.every(file => entry.open[file]?.reason === AGAIN);
       // Some journeys start a container. The workers without Docker have few places.
       const docker = ['core', 'database'].includes(one.kind);
-      const options = [docker && '--required-tools=docker', one.large && '--large', repeats && '--queue-last'].filter(Boolean).join(' ');
+      // What nobody has run yet serves everybody: on 1 January 2027 such runs waited 139 and 88 minutes among the large ones.
+      const options = [docker && '--required-tools=docker', one.large && '--large', repeats ? '--queue-last' : one.large && '--queue-first'].filter(Boolean).join(' ');
       const run = await (one.kind === 'database'
         ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: LONGEST, options })
         : launch(sha, one.folder, command(one), { minutes: 45, options }));

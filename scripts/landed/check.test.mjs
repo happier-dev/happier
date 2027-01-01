@@ -193,7 +193,7 @@ if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (cod
   start();
   write('.project/tmp/TWO/FROM-P03.md', '- an older word\n');
   const told = () => readFileSync(join(repo, '.project/tmp/TWO/FROM-P03.md'), 'utf8').trim().split('\n').slice(1);
-  const asked = () => { const text = existsSync(join(repo, 'asked')) ? readFileSync(join(repo, 'asked'), 'utf8') : ''; rmSync(join(repo, 'asked'), { force: true }); return [...text.matchAll(/--skip-plugin-publication (.*)/gu)].map(([, names]) => names); };
+  const asked = () => { const text = existsSync(join(repo, 'asked')) ? readFileSync(join(repo, 'asked'), 'utf8') : ''; rmSync(join(repo, 'asked'), { force: true }); assert.ok(!text || text.includes('--large --queue-first '), text); return [...text.matchAll(/--skip-plugin-publication (.*)/gu)].map(([, names]) => names); };
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const builds = async () => {
     const events = [];
@@ -1097,7 +1097,7 @@ test('a run that lost a part to memory keeps what was known, adds what failed, a
   write('apps/stack/bin/hstack-exec', launcher);
   commit('test: more memory', 'THREE');
   assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
-  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large (?!--queue-first)/u, 'they run again with more memory, and before nobody');
+  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first /u, 'they run again with more memory, and before the runs that wait');
 });
 
 for (const failing of [false, true]) {
@@ -1237,7 +1237,7 @@ test('ordinary tests have one place in the line, the others wait in the same lin
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
   const lines = () => readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
   const asked = lines();
-  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large']);
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large --queue-first']);
   entry.open['packages/a/src/big.integration.test.ts'] = { reason: 'they run again, as each night or after a change beside them', next: 'round', tried: 1 };
   assert.match((await tests()).page, /^Red now/mu);
   assert.match(lines()[asked.length], / --queue-last/u);
