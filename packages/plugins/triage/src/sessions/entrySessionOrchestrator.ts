@@ -581,7 +581,10 @@ async function deliverThenOpen(
                 sessionId: input.sessionId,
                 serverId: input.serverId,
                 delivery: requested,
-                ...(deps.takeOutsideTask === undefined ? {} : { claimedTask: taskClaim?.task }),
+                claimedTasks: [
+                    ...(deps.takeOutsideTask === undefined ? [] : [{ task: taskClaim?.task }]),
+                    ...attachmentClaims.map(({ entryRef, receipt }) => ({ entryRef, task: receipt.task })),
+                ],
                 onResult: (result) => {
                     if (requested.returnResult === true
                         || (hasTaskClaims && isSessionInputClearlyRefusedV1(result))) {

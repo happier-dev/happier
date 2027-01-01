@@ -1956,6 +1956,60 @@ describe('the Session-start Action a mounted header can actually press', () => {
         controller.dispose();
     });
 
+    it('tells one Session which Task it took for each of several issues, so each can be returned', async () => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const rows = new Map<string, AccountJsonKvRow>();
+        let minted = 0;
+        const port = {
+            read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
+            list: async (prefix: string) => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+            mutate: async (mutations: readonly Readonly<{ key: string; value: unknown; version: number }>[]) => ({
+                success: true as const,
+                results: mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { key, value, version: version + 1 });
+                    return { key, version: version + 1 };
+                }),
+            }),
+        };
+        const tasks = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.transition', input: unknown, claimant?: { sessionId: string }) =>
+            executeInternalTaskAction({ actionId, input, scope, port, claimant, requireCurrent() {}, createId: () => `issue-task-${++minted}` });
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+        const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.create'
+            ? tasks(id, input) : (invoker.execute as (id: unknown, input: unknown) => Promise<unknown>)(id, input), true, true);
+        // Two issues may carry the same title, so only their places in the message tell the Tasks apart.
+        const issues = ['issue-1', 'issue-2'].map(entryId => testkitEntryRef({ kindId: 'issue', entryId }));
+        const result = TriageStartEntrySessionResultV1Schema.parse(
+            await registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1)(TriageStartEntrySessionInputV1Schema.parse({
+                ...START_INPUT_BASE, entryRef: issues[0], workspaceMode: 'reference_only', destination: NEW_DESTINATION, finalOpen: 'suppressed',
+                delivery: { kind: 'send', text: 'Fix these.', idempotencyKey: 'several-issues', attachments: issues.map(entryRef => ({
+                    entryRef, display: START_INPUT_BASE.display, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID, title: 'The issue',
+                    take: { kind: 'outside', title: 'The issue' },
+                })) },
+            }), context));
+        expect(result).toMatchObject({ type: 'linked', delivery: 'accepted' });
+        if (!('sessionId' in result) || result.sessionId === undefined) throw new Error('Expected the started Session');
+
+        const messages = invoker.callsFor('session.message.send');
+        expect(messages).toHaveLength(1);
+        const { attachments } = messages[0]!.input as { attachments: readonly { value: { value: { entryRef: typeof issues[number] } } }[] };
+        const sent = attachments.map(({ value }) => value.value.entryRef);
+        const task = (taskId: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, scope.accountId) });
+        expect(sent).toEqual([issues[0], task('issue-task-1'), issues[1], task('issue-task-2')]);
+
+        // The worker returns only the second issue, with the address its message gave it.
+        const taskId = sent[3]!.entryId;
+        const held = await tasks('tasks.internal.read', { taskId });
+        if (held.status !== 'applied' || !('todo' in held)) throw new Error('Expected the taken Task');
+        expect(held.todo).toMatchObject({ state: 'started', attemptBinding: { sessionId: result.sessionId } });
+        expect(JSON.stringify(held.todo)).toContain('issue-2');
+        expect(await tasks('tasks.internal.transition', { taskId, expectedVersion: held.todo.version, state: 'ready_for_review',
+            claim: { kind: 'result', report: 'Fixed the second issue.' } }, { sessionId: result.sessionId }))
+            .toMatchObject({ status: 'applied', todo: { state: 'ready_for_review', report: 'Fixed the second issue.' } });
+        expect(await tasks('tasks.internal.read', { taskId: 'issue-task-1' })).toMatchObject({ todo: { state: 'started' } });
+    });
+
     it('keeps the draft and created Session when Take finds several Tasks after Fix starts', async () => {
         const { collections } = createTestkitCorpusCollections();
         const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
