@@ -3949,7 +3949,9 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
-    it.each([["plain", false], ["e2ee", false], ["plain", true], ["e2ee", true]] as const)("retries continued failures and settles clean repository readings once (%s, manual=%s)", async (mode, manual) => {
+    it.each([["plain", false, false], ["e2ee", false, false], ["plain", true, false], ["e2ee", true, false],
+        ["plain", true, true]] as const)(
+        "retries continued failures and settles clean repository readings once (%s, manual=%s, quiet=%s)", async (mode, manual, quiet) => {
         const [{ createProductionWorkflowRunCoordinator }, { createActionExecutor }, { createUnavailableActionTransportDeps },
             { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 }, { getActionSpec },
             { sealAccountScopedBlobCiphertext }] = await Promise.all([
@@ -4029,7 +4031,7 @@ describe("workflowRunService (integration)", () => {
                     observeRun: async () => { throw new Error("Unexpected native Run"); } } },
         });
         const scheduledFrom = Date.now() - 5 * 60_000;
-        const start = async (version: "a" | "b", tick: number, manual = false) => {
+        const start = async (version: "a" | "b", tick: number, manual = false, bypass = false) => {
             const at = scheduledFrom + tick * 60_000;
             const cause = AutomationRunCauseSchema.parse({ kind: "trigger", triggerId,
                 triggerRevision: scheduled.triggers[0]!.revision, triggerKind: "schedule",
@@ -4045,7 +4047,11 @@ describe("workflowRunService (integration)", () => {
             const action = { kind: "action" as const, id: `work-${version}`, actionId: "machines.list", input: {} };
             const workspace = { machineId, directory: "/repo", checkoutRootPath: "/repo" };
             const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
-                definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                definition: { version: 1, inputs: [], defaults: {}, blocks: quiet ? [
+                    action,
+                    { kind: "finish", id: "quiet-failure", runWhen: "failure", outcome: "no_work" },
+                    { kind: "finish", id: "quiet-success", outcome: "no_work" },
+                ] : [
                     { kind: "parallel", id: "attempt-repair", failurePolicy: "collect_outcomes",
                         branches: [{ id: "repair", blocks: [action] }] },
                 ], observationFingerprint: { kind: "literal", value: "same-reading" } },
@@ -4066,7 +4072,7 @@ describe("workflowRunService (integration)", () => {
                 })),
             }] : undefined;
             const pressed = { accountId, machineId, runId, origin: { kind: "direct" as const },
-                observationComparison: "compare" as const, accountCurrentness: witness, ...sealed, recipientKeyEnvelopes };
+                observationComparison: bypass ? "bypass" as const : "compare" as const, accountCurrentness: witness, ...sealed, recipientKeyEnvelopes };
             if (manual) await expect(admitWorkflowRun(pressed)).resolves.toMatchObject({ kind: "created" });
             const claimed = toAutomationV3WorkerClaimResponse(await claimAutomationRun({
                 accountId, machineId, scope: "workflow", leaseDurationMs: 60_000,
@@ -4085,13 +4091,18 @@ describe("workflowRunService (integration)", () => {
             return result;
         };
         try {
-            await expect(start("a", 0, manual)).resolves.toMatchObject({ state: "succeeded" });
+            const completed = quiet ? { state: "skipped", reason: "no_work" } : { state: "succeeded" };
+            await expect(start("a", 0, manual)).resolves.toMatchObject(completed);
             expect(calls).toBe(1);
             repairUnavailable = false;
-            await expect(start("a", 1, manual)).resolves.toMatchObject({ state: "succeeded" });
+            await expect(start("a", 1, manual)).resolves.toMatchObject(completed);
             expect(calls).toBe(2);
             await expect(start("a", 2, manual)).resolves.toMatchObject({ state: "skipped", reason: "unchanged" });
             expect(calls).toBe(2);
+            if (quiet) {
+                await expect(start("a", 3, manual, true)).resolves.toMatchObject(completed);
+                expect(calls).toBe(3);
+            }
             if (manual) return;
             await expect(start("b", 3)).resolves.toMatchObject({ state: "succeeded" });
             expect(calls).toBe(3);

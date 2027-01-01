@@ -2100,10 +2100,16 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
         }
         if (error instanceof WorkflowFinishNoWorkTermination) {
+          let completedWithFailures = false;
+          if (reserveObservation && error.skippedReason === 'no_work') {
+            const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, frozenChildren);
+            completedWithFailures = await hasCurrentWorkflowFailure(runId, trackedStore, path => locate(path)?.inCleanup === false);
+          }
           return {
             state: 'skipped',
             reason: error.skippedReason,
             skippedReason: error.skippedReason,
+            ...(completedWithFailures ? { completedWithFailures: true } : {}),
             ...observedTurns(),
             ...(error.summary !== undefined ? { skippedSummary: error.summary } : {}),
           };

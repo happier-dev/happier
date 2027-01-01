@@ -6291,9 +6291,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? await durableStore.readFinalReviewFingerprint(new Set(accepted.materializedLeaves
           ?.filter((leaf) => leaf.kind === 'action' && leaf.actionId === 'review.start').map((leaf) => leaf.blockId)))
         : undefined;
-      const releaseObservationReservation = result.state === 'succeeded' && result.completedWithFailures === true;
-      const committedObservationFingerprint = (result.state === 'succeeded' && !releaseObservationReservation)
-        || (result.state === 'skipped' && result.skippedReason === 'no_work')
+      const completedObservation = result.state === 'succeeded'
+        || (result.state === 'skipped' && result.skippedReason === 'no_work');
+      const releaseObservationReservation = completedObservation && result.completedWithFailures === true;
+      const committedObservationFingerprint = completedObservation && !releaseObservationReservation
         ? result.observationFingerprint : undefined;
       const resultEnvelope = result.finalResult
         ? serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({

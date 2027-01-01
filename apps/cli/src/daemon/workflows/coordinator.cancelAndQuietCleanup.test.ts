@@ -594,7 +594,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
     const store = createInMemoryWorkflowCoordinatorStore();
     const executed: string[] = [];
     let crashRootCleanup = true;
-    const workflow = definition(
+    const workflow: WorkflowDefinitionV1 = { ...definition(
       [
         {
           kind: 'group',
@@ -614,7 +614,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       {
         alwaysAtEnd: [step('run-cleanup')],
       },
-    );
+    ), observationFingerprint: { kind: 'literal', value: 'evidence' } };
     const coordinator = createWorkflowCoordinator({
       store,
       resolveWorkspace,
@@ -642,6 +642,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
         workDepth: 0,
         executionTarget,
         authorization,
+        reserveObservation: async () => true,
       }),
     ).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
 
@@ -655,6 +656,7 @@ describe('Workflow Cancel & Quiet finish(no_work) Cleanup and Settlement (D-R1, 
       workDepth: 0,
       executionTarget,
       authorization,
+      reserveObservation: async () => true,
     });
 
     expect(replayed).toEqual({
