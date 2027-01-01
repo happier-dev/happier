@@ -485,7 +485,8 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     && workflowInput.runId === caller.runId && (isSessionMessageApprovalActionV1(params.actionId) || params.actionId === SESSION_AGENT_TRANSITION_ACTION_ID_V1
       || params.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-send`
-      || params.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && !!params.context.workflowRoleReferences?.length
+      || params.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+        && (params.context.admittedWorkflowStepStart === EXECUTION_RUN_START_ACTION_ID_V1 || !!params.context.workflowRoleReferences?.length)
         && requestId === `${deriveWorkflowSessionInputLocalIdV2(workflowInput)}:execution-run-start`)
     ? workflowInput.invocationRecordId : undefined);
   // The turn a message starts runs at its step's depth.

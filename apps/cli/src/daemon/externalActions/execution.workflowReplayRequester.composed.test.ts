@@ -25,6 +25,8 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
+import type { AgentState } from '@/api/types';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit';
 import { registerMachineRpcHandlers } from '@/api/machine/rpcHandlers';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -84,13 +86,16 @@ type NativeRunOptions = Readonly<{ reviewVerification?: unknown;
   readApprovalProfileSelection?: () => Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }>;
   projectLaunchContext?: Readonly<{ requester?: Readonly<{ bootstrap: AdmittedRequesterSessionBootstrap }> }> }>;
 const nativeRun = await vi.hoisted(async () => ({ work: undefined as ((options: NativeRunOptions) => Promise<void>) | undefined,
-  started: [] as NativeRunOptions[] }));
+  started: [] as NativeRunOptions[], waitForTurn: undefined as (() => Promise<void>) | undefined }));
 // The vendor process is the boundary. The installed Machine receiver still admits the nested Run.
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
   createExecutionRunBridgeRuntime: (options: NativeRunOptions) => {
     const work = nativeRun.work;
     nativeRun.started.push(options);
-    return createTestExecutionRunHostRuntime(work ? { onSendPrompt: () => work(options) } : {});
+    return createTestExecutionRunHostRuntime({
+      ...(work ? { onSendPrompt: () => work(options) } : {}),
+      onWaitForTurnCompletion: nativeRun.waitForTurn,
+    });
   },
 }));
 
@@ -180,6 +185,7 @@ const custodyCases = [
   // An unsigned Start leaves the Ask without a signed root or input signature, so the
   // step's recorded receipt is the only link from that Ask to its Run.
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded' },
+  { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded', backgroundStep: true },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'different' },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'missing' },
   { custody: 'this Run', signedStart: false, normalizedAsk: 'recorded by another step' },
@@ -213,9 +219,10 @@ const custodyCases = [
 ] as const;
 
 it.each(custodyCases)(
-  'replays approved native Workflow Run work with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, started by: $startedBy, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies, native input: $nativeInput, API key: $apiKey, App sign-in: $appSignIn, interrupted: $interrupted)',
+  'replays approved native Workflow Run work with the Run requester custody, never the installed credential ($custody, signed Start: $signedStart, normalized Ask: $normalizedAsk, approved: $approvedAction, started by: $startedBy, frozen Role: $frozenRole, Run ends: $runEnds, profile from: $profileFrom, Ask: $ask, verifies: $verifies, native input: $nativeInput, API key: $apiKey, App sign-in: $appSignIn, interrupted: $interrupted, background step: $backgroundStep)',
   async (scenario) => {
     const { custody, signedStart } = scenario;
+    const backgroundStep = 'backgroundStep' in scenario;
     const normalizedAsk = 'normalizedAsk' in scenario ? scenario.normalizedAsk : undefined;
     const nativeInput = 'nativeInput' in scenario;
     const sessionInput = nativeInput && scenario.nativeInput === 'session';
@@ -237,7 +244,7 @@ it.each(custodyCases)(
     const approvalProfileId = profileFrom === 'step' ? 'step-profile' : profileFrom === 'deleted' ? 'deleted-profile' : profileFrom ? 'team-profile' : undefined;
     const verifiedRound = 'verifies' in scenario ? { reviewId: 'verified-review', roundOrdinal: 1 } : undefined;
     // These Starts reach the daemon's own Machine registration instead of a stand-in receiver.
-    const realMachine = nestedReview || 'ask' in scenario;
+    const realMachine = nestedReview || backgroundStep || 'ask' in scenario;
     nativeRun.started.length = 0;
     const frozenRole = 'frozenRole' in scenario ? ResolvedRoleV1Schema.parse({ roleId: 'accepted-role', name: 'Accepted role',
       instructions: roleInstructionsFromTextV1('Work as accepted.'), enabled: true, workspaceWrites: 'deny', secondOpinion: 'off',
@@ -247,7 +254,8 @@ it.each(custodyCases)(
     const providerRead = Promise.withResolvers<unknown>();
     const nativeWork = Promise.withResolvers<void>();
     let workflowSettled = false;
-    onTestFinished(() => { nativeRun.work = undefined; nativeWork.resolve(); });
+    onTestFinished(() => { nativeRun.work = undefined; nativeRun.waitForTurn = undefined; nativeWork.resolve(); });
+    if (backgroundStep) nativeRun.waitForTurn = () => nativeWork.promise;
     const endpoint = 'http://workflow-native-replay.test';
     if (runEnds) nativeRun.work = async options => {
       await approvalAnswered.promise;
@@ -346,7 +354,7 @@ it.each(custodyCases)(
       const runOwnerAccountId = custody === 'a Run owned by another Account' ? 'mallory' : 'owner';
       const workflowSessionInput = { purpose: 'invocation' as const, runId, invocationRecordId: 'review' };
       const localInputId = deriveWorkflowSessionInputLocalIdV2(workflowSessionInput);
-      const requestId = sessionInput ? deriveWorkflowSessionInputAskRequestIdV1(workflowSessionInput) : nativeInput ? `${localInputId}:execution-run-send` : `${runId}/review/0`;
+      const requestId = sessionInput ? deriveWorkflowSessionInputAskRequestIdV1(workflowSessionInput) : nativeInput ? `${localInputId}:execution-run-send` : backgroundStep ? `${localInputId}:execution-run-start` : `${runId}/review/0`;
       const starter = { requestRef: 'workflow-invocation', requester: { serverId: homeId, accountId: otherAccountStep ? 'mallory' : 'owner' } };
       const cwd = realMachine ? join(homeDir, 'reviewed-repository') : '/repo';
       if (realMachine) {
@@ -385,6 +393,10 @@ it.each(custodyCases)(
           ...(frozenRole ? { roleId: frozenRole.roleId } : runEnds === 'refused' ? { roleId: 'never-accepted' } : {}) }],
         ...(verifiedRound ? { reviewRound: verifiedRound, reviewReviewerId: 'step-2-reviewer-1', reviewRoundSettlement: 'workflow' } : {}),
         instructions: 'Presented to the Workflow' }
+        : backgroundStep ? { sessionId: null, intent: 'agent', cwd, connectedServices: null,
+          backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+          instructions: 'Presented to the Workflow', permissionMode: 'default', localInputId,
+          workflowOwnsRunFailure: true, retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response' }
         : { sessionId: null, intent: 'ask' in scenario ? 'task' : 'delegate', ...('ask' in scenario ? { connectedServices: null } : {}), ...(frozenRole ? { roleId: frozenRole.roleId } : {}),
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         instructions: normalizedAsk ? 'Presented to the Workflow' : 'Review the pinned change', permissionMode: normalizedAsk ? 'read-only' : 'read_only', retentionPolicy: 'ask' in scenario ? 'ephemeral' : 'resumable',
@@ -394,17 +406,20 @@ it.each(custodyCases)(
         message: 'Send the approved message', delivery: 'prompt', resume: true, localInputId })
         : normalizedAsk ? spec.inputSchema?.parse({ ...authoredInput, instructions: 'Review the pinned change' }) : authoredInput;
       if (nestedReview) expect(input).not.toEqual({ ...authoredInput, instructions: 'Review the pinned change' });
-      else if (normalizedAsk && !nativeInput && !homeAction && !pluginAction && !deployAction) {
+      else if (normalizedAsk && !nativeInput && !homeAction && !pluginAction && !deployAction && !backgroundStep) {
         expect('permissionMode' in authoredInput && authoredInput.permissionMode).toBe('read-only');
         expect(input).toMatchObject({ permissionMode: 'read_only' });
       }
       const round = { kind: 'result', producer: { blockId: 'prepare', scope: { kind: 'current' } }, path: ['reviewRound'] };
       const definition = { version: 1, inputs: [], defaults: {}, blocks: [
         ...(verifiedRound ? [{ kind: 'action', id: 'prepare', actionId: 'review.prepare_round', input: {} }] : []),
-        { kind: 'action', id: 'review', actionId: approvedActionId, input: verifiedRound ? { reviewRound: round } : {},
+        backgroundStep ? { kind: 'step', id: 'review', document: { text: 'Write after permission', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } } : { kind: 'action', id: 'review', actionId: approvedActionId, input: verifiedRound ? { reviewRound: round } : {},
           ...(verifiedRound ? { reviewVerification: round } : {}) } ] };
       const acceptedInput = { startedBy: 'user', authoredDefinition: definition, definition,
-        materializedLeaves: [{ sourceKey: '$root', blockId: 'review', kind: 'action', selection: profileFrom === 'step' ? { approvalProfileId } : {},
+        materializedLeaves: [backgroundStep ? { sourceKey: '$root', blockId: 'review', kind: 'step', selection: {},
+          authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'detached_run' } }
+          : { sourceKey: '$root', blockId: 'review', kind: 'action', selection: profileFrom === 'step' ? { approvalProfileId } : {},
           authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, actionId: approvedActionId,
           ...(frozenRole ? { inputRoles: { [frozenRole.roleId]: frozenRole } } : {}),
           actionInput: {}, actionContract: { inputSchema: { type: 'object' }, outputSchema: {} } }],
@@ -413,7 +428,7 @@ it.each(custodyCases)(
         source: { kind: 'inline' }, origin: { kind: 'direct', authenticatedStarterV1: starter,
           ...(profileFrom ? { actionPolicy: { authority: 'account_automation', approvalProfileId: profileFrom === 'deleted' ? approvalProfileId : 'team-profile',
             approvalProfileTeamOrGroupDerived: true } } : {}) },
-        authorization: { admittedPermissionCeiling: 'read-only',
+        authorization: { admittedPermissionCeiling: backgroundStep ? 'default' : 'read-only',
           principal: apiKey ? { kind: 'api', accountId: 'owner', principalId: 'owner', credentialId: apiKeyId }
             : startedByAgent ? { kind: 'session', sessionId: 'asking-session' } : { kind: 'host' },
           ...(startRoot ? { externalActionExecutionAuthorization: startRoot } : {}) } };
@@ -428,11 +443,11 @@ it.each(custodyCases)(
         serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...runSeal,
         binding: { v: 1, purpose: 'invocation_progress', accountId: runOwnerAccountId, runId, recordId: 'review', sequence: '1',
           parentRecordId: 'root', memberOrdinal: reviewOrdinal, attempt: '0' }, progress: { kind: 'happier.workflow-progress.v1',
-          blockKind: nativeInput ? 'step' : 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
+          blockKind: nativeInput || backgroundStep ? 'step' : 'action', invocationPath: { blockId: 'review', scope: [] }, attempt: '0',
           logicalInvocationRecordId: 'review', execution: { kind: 'action', actionId: approvedActionId,
             actionRequestId: normalizedAsk === 'recorded by another step' ? `${runId}/other/0` : requestId,
-            localInputId: nativeInput ? localInputId : 'local',
-            input: pluginAction && normalizedAsk === 'missing' ? { ...authoredInput, input: { other: true } } : authoredInput,
+            localInputId: nativeInput || backgroundStep ? localInputId : 'local',
+            input: backgroundStep ? { runtimeSelection: {} } : pluginAction && normalizedAsk === 'missing' ? { ...authoredInput, input: { other: true } } : authoredInput,
             ...(approvalArtifactId ? { output: { kind: 'approval_request_created', artifactId: approvalArtifactId,
               actionId: approvedActionId } } : {}) } } }));
       const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({ ...runSeal,
@@ -485,9 +500,10 @@ it.each(custodyCases)(
               workflowActionOrigin: { runId, requestId } } }) : startRoot;
         const askContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
             ...(appSignIn === 'encrypted Account, no Workflow' ? { actionCaller: { kind: 'host' as const } }
-              : { actionCaller: caller, executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, callerPermissionMode: 'read-only' as const }),
+              : { actionCaller: caller, executionRunWorkflowRunId: runId, agentStartWorkDepth: 1, callerPermissionMode: backgroundStep ? 'default' as const : 'read-only' as const }),
             serverId, serverIdentityId: homeId, runtimeAccountId: otherAccountStep ? 'mallory' : 'owner', actionRequestId: requestId,
-            ...(nativeInput ? { workflowSessionInput } : {}),
+            ...(nativeInput || backgroundStep ? { workflowSessionInput } : {}),
+            ...(backgroundStep ? { admittedWorkflowStepStart: EXECUTION_RUN_START_ACTION_ID_V1 } : {}),
             executionRunTargetMachineId: machineId, ...(approvalProfileId ? { approvalProfileId } : {}),
             ...(realMachine ? { externalActionTarget: { ...machineTarget, project: { machineId, directory: cwd } } } : {}),
             // The installed ingress signs the exact bound input of a signed Run's step, as executeExternalAction does.
@@ -603,7 +619,10 @@ it.each(custodyCases)(
           machineCalls.push(call);
           if (machineRpc) {
             call.answer = await (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
-              ? projectionRpc : machineRpc).invokeLocal(method, request, options);
+              ? projectionRpc : machineRpc).invokeLocal(method, request,
+                backgroundStep ? { ...options, localActionContext: { ...options?.localActionContext,
+                  executionRunPermissionRequestStore: options?.executionRunPermissionRequestStore,
+                } } : options);
             return call.answer;
           }
           if (method === RPC_METHODS.CAPABILITIES_DESCRIBE) return capabilities.describe();
@@ -740,7 +759,11 @@ it.each(custodyCases)(
           return;
         }
         // The step that asked still waits, as does a step of another Run with the same request.
-        const waiting = { executionRunPermissionRequestStore: { step: 'this Run' }, executionRunWorkflowObservationSink: { step: 'this Run' } };
+        let agentState: AgentState = {};
+        const stepPermissions = new AgentStateRequestStore({ logPrefix: '[test]', target: { scopeId: runId,
+          readState: () => agentState, updateState: async update => { agentState = update(agentState); } } });
+        const waiting = { executionRunPermissionRequestStore: backgroundStep ? stepPermissions : { step: 'this Run' },
+          executionRunWorkflowObservationSink: { step: 'this Run' } };
         const releaseSteps = [holdWorkflowStepInteraction({ runId, actionRequestId: requestId, context: waiting }),
           holdWorkflowStepInteraction({ runId: 'another-run', actionRequestId: requestId, context: {
             executionRunPermissionRequestStore: { step: 'another Run' }, executionRunWorkflowObservationSink: { step: 'another Run' } } })];
@@ -837,6 +860,34 @@ it.each(custodyCases)(
           return;
         }
         const starts = machineCalls.filter(call => call.method === SESSION_RPC_METHODS.EXECUTION_RUN_START);
+        if (backgroundStep) {
+          expect(starts, evidence).toHaveLength(1);
+          const start = starts[0]!;
+          expect(start.answer, evidence).toMatchObject({ runId: expect.any(String) });
+          const detachedRunId = (start.answer as { runId: string }).runId;
+          const observe = (waitForInputId?: string) => invokeLocalMachineAction(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+            { sessionId: null, runId: detachedRunId, ...(waitForInputId ? { waitForInputId } : {}) }, {
+              rpcContext: start.rpcContext,
+              localActionContext: { ...start.localActionContext, executionRunWorkflowRunId: runId },
+              executionRunPermissionRequestStore: stepPermissions,
+            });
+          try {
+            await vi.waitFor(async () => expect(await observe(), evidence).toMatchObject({ run: {
+              originWorkflowRunId: runId, workflowOwnsRunFailure: true,
+              inputTurns: { current: { state: 'active', inputIds: [localInputId] } },
+            } }));
+            const storeRebound = vi.spyOn(stepPermissions, 'rebindPersistenceTargetFrom');
+            const observation = observe(localInputId);
+            void observation.catch(() => undefined);
+            try {
+              await vi.waitFor(() => expect(storeRebound).toHaveBeenCalled());
+            } finally { nativeWork.resolve(); }
+            await expect(observation).resolves.toMatchObject({ run: {
+              inputTurns: { last: { state: 'completed', inputIds: [localInputId] } },
+            } });
+          } finally { nativeWork.resolve(); }
+          return;
+        }
         // The installed custodian credential never stands in for the Run's requester.
         expect(JSON.stringify(starts.map(call => call.rpcContext?.requesterSessionBootstrap ?? null)), evidence)
           .not.toContain(installed.token);

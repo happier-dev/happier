@@ -750,6 +750,7 @@ export type AdmittedWorkflowApprovalRequester = Readonly<{
   requestId: string;
   /** A host-principal Run is a host Workflow requester; other principals keep their own source. */
   principal: 'host' | 'requester';
+  admittedWorkflowStepStart?: ActionExecutorContext['admittedWorkflowStepStart'];
   workflowRoleReferences?: ActionExecutorContext['workflowRoleReferences'];
 }>;
 
@@ -776,7 +777,8 @@ export function readAdmittedWorkflowApprovalRequester(
 export async function acquireWorkflowApprovalRequester(input: Readonly<{
   requester: AdmittedWorkflowApprovalRequester; happyHomeDir: string; installationId: string; signal?: AbortSignal;
 }> & WorkflowRequesterCredentialBoundary): Promise<Readonly<{ context: Pick<ActionExecutorContext, 'admittedHostWorkflowRequester' | 'verifyMachineAdmissionCurrent'
-  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1' | 'workflowRoleReferences'>
+  | 'executionRunWorkflowRunId' | 'actionRequestId' | 'machineAdmission' | 'requesterWorkAttributionV1'
+  | 'admittedWorkflowStepStart' | 'workflowRoleReferences'>
   & Readonly<{ requesterSessionBootstrap: AdmittedRequesterSessionBootstrap }>; credentials: StoredCredentials;
   release(): Promise<void> }> | null> {
   const { serverId, machineId, runId, accountId, homeServerIdentityId, requestId, principal } = input.requester;
@@ -803,6 +805,7 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   const lent = lendRequesterSessionBootstrap(bootstrap, () => retained.release());
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
     requesterWorkAttributionV1: retained.attribution, requesterSessionBootstrap: lent.bootstrap,
+    ...(input.requester.admittedWorkflowStepStart ? { admittedWorkflowStepStart: input.requester.admittedWorkflowStepStart } : {}),
     ...(input.requester.workflowRoleReferences ? { workflowRoleReferences: input.requester.workflowRoleReferences } : {}),
     ...(principal === 'host' ? { admittedHostWorkflowRequester: machineAdmission } : {}),
     verifyMachineAdmissionCurrent }, release: lent.release };
