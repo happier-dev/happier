@@ -1,6 +1,6 @@
 import type { SessionSpawnNewInitialInputDispositionV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
@@ -177,7 +177,9 @@ export function projectSettledNewSessionFirstTurn(
         homePictures?: Extract<PendingMessage['pendingLaunch'], { state: 'unresolved' }>['homePictures'];
     }>,
     result: SessionSpawnNewInitialInputDispositionV1 | null,
-    authoredInput?: SessionSpawnNewInitialInputV1,
+    authoredInput?: Pick<SessionSpawnNewInitialInputV1, 'text' | 'reviewComments'> & Readonly<{
+        structuredInput?: RawIngressStructuredInputV1;
+    }>,
 ): void {
     if (result?.status === 'accepted' || result?.status === 'alreadyAccepted') {
         projectAcceptedNewSessionFirstTurn({ ...params, localId: result.localId });

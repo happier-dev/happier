@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1, COMPUTER_INPUT_ACTION_ID, REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
-import { TRIAGE_TASKS_TRANSITION_ACTION_REF_V1 } from '../actions/internalTaskActionIdsV1.js';
+import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1, TRIAGE_TASKS_TRANSITION_ACTION_REF_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readWorkflowActionOutputRefusalV1 } from './workflowActionOutputRefusalV1.js';
 import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
@@ -26,6 +26,31 @@ function publish(outcomes: readonly unknown[], verdict?: unknown, extra: object 
     ...extra,
   });
 }
+
+describe('a configured Triage send', () => {
+  const actionId = formatQualifiedPluginActionId(TRIAGE_SESSION_HANDOFF_ACTION_REF_V1);
+  const session = { serverId: 'home', sessionId: 'target' };
+
+  it('reports the Session admission code from the handoff receipt', () => {
+    expect(readWorkflowActionOutputRefusalV1(actionId, {
+      v: 1, handoff: { kind: 'sendResult', session, result: { status: 'rejected', code: 'session_input_archived' } },
+    })).toEqual({ code: 'session_input_archived' });
+  });
+
+  it.each([
+    ['rejected', { code: 'plugin_action_caller_unavailable' }],
+    ['outcomeUnknown', null],
+    ['accepted', null],
+    ['alreadyAccepted', null],
+  ])('uses the entry delivery verdict %s beside the configured handoff', (delivery, expected) => {
+    expect(readWorkflowActionOutputRefusalV1(actionId, {
+      v: 1,
+      handoff: { kind: 'uncertain', phase: 'send', session },
+      result: { type: 'openPending', sessionId: session.sessionId, disposition: 'existing', delivery,
+        ...(delivery === 'rejected' ? { deliveryFailure: { diagnostic: { codes: ['plugin_action_caller_unavailable'] } } } : {}) },
+    })).toEqual(expected);
+  });
+});
 
 describe('a person interrupts shared input', () => {
   it.each(['human_interrupted', 'user_canceled'] as const)('settles a Browser stop with its cause %s', errorCode => {

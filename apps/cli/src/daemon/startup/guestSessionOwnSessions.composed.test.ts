@@ -4179,10 +4179,7 @@ it.each(['available', 'missing'] as const)("takes only the requester's outside i
     const result = await coordinate({ ...claim, storageSignal: lifetime.signal });
     expect(JSON.stringify(await taskRows(home.accountId))).toBe(ownerBefore);
     expect(exactReads, JSON.stringify(result)).toEqual([expect.objectContaining({ accountId: guest.accountId })]);
-    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded', finalOutput: {
-      type: 'openPending', sessionId, retryDelivery: true, delivery: 'rejected',
-      deliveryFailure: { diagnostic: { codes: ['plugin_action_caller_unavailable'] } },
-    } });
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'interrupted', reason: 'plugin_action_caller_unavailable' });
     expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
     expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
     const guestTasks = (await taskRows(guest.accountId)).filter(row => row.key !== 'todo.index');

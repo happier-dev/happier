@@ -2,7 +2,7 @@ import { DiscussionGuestPassOnSourceV1Schema } from '@happier-dev/protocol/discu
 import { DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/references';
 import { InternalTaskStartAdmissionV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
-import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { PlanOutputV1Schema, type PlanOutputV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
@@ -226,11 +226,15 @@ const retainedTaskFirstTurnSchema = z.object({
     })),
 });
 
+type RetainedTaskFirstTurn = Omit<z.infer<typeof retainedTaskFirstTurnSchema>, 'structuredInput'> & Readonly<{
+    structuredInput?: RawIngressStructuredInputV1;
+}>;
+
 type UndeliveredFirstMessage = Readonly<{
     localId: string;
     currentness: SessionDraftCurrentness;
     attachmentSourceIds: readonly string[];
-    taskFirstTurn?: z.infer<typeof retainedTaskFirstTurnSchema>;
+    taskFirstTurn?: RetainedTaskFirstTurn;
 }>;
 
 const botTemplateTryDraftSchema = z.object({
