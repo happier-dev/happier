@@ -278,7 +278,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 if (signedPublication && request.operation === 'pick') {
                     const [pick] = request.teamCredentialBindings;
                     if (request.teamCredentialBindings.length === 1 && pick?.slot.kind === 'provider_model'
-                        && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined) {
+                        && pick.resourceId !== null && pick.deliveryMode === 'brokered' && pick.nativeDelivery === undefined) {
                         const model = binding.enrolledWorkflowRunStep?.teamModel;
                         signedStepTeamModel = Boolean(actor.enrolledStepIssuer && model
                             && pick.resourceId === model.resourceId && pick.teamId === model.teamId
