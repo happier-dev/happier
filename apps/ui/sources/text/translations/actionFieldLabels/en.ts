@@ -1,4 +1,13 @@
 export const actionFieldLabelsEn = {
+    "Owning task": "Linked task",
+    "Start settings": "Start settings",
+    "Review handover": "Review handover",
+    "Fix checkout": "Checkout for the fix",
+    "Ttl": "DNS cache time (seconds)",
+    "Binding kind": "Account link type",
+    "Meter id": "Usage meter",
+    "Witness": "Reset evidence",
+    "Observed at ms": "Time checked (milliseconds)",
     "About": "About",
     "Added": "Added",
     "Bindings": "Bindings",

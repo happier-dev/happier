@@ -1,6 +1,15 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsIt = {
+    "Owning task": "Attività collegata",
+    "Start settings": "Impostazioni di avvio",
+    "Review handover": "Passaggio di consegne della revisione",
+    "Fix checkout": "Copia di lavoro per la correzione",
+    "Ttl": "Durata della cache DNS (secondi)",
+    "Binding kind": "Tipo di collegamento dell’account",
+    "Meter id": "Contatore di utilizzo",
+    "Witness": "Prova del ripristino",
+    "Observed at ms": "Ora della verifica (millisecondi)",
     "About": "Riguarda",
     "Added": "Aggiunto",
     "Bindings": "Collegamenti",

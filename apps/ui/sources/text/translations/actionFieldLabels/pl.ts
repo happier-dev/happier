@@ -1,6 +1,15 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsPl = {
+    "Owning task": "Powiązane zadanie",
+    "Start settings": "Ustawienia uruchamiania",
+    "Review handover": "Przekazanie przeglądu",
+    "Fix checkout": "Kopia robocza do poprawki",
+    "Ttl": "Czas pamięci podręcznej DNS (sekundy)",
+    "Binding kind": "Typ powiązania konta",
+    "Meter id": "Licznik użycia",
+    "Witness": "Potwierdzenie resetu",
+    "Observed at ms": "Czas sprawdzenia (milisekundy)",
     "About": "Dotyczy",
     "Added": "Dodany",
     "Bindings": "Powiązania",

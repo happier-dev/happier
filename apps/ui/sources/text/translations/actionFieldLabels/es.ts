@@ -1,6 +1,15 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsEs = {
+    "Owning task": "Tarea vinculada",
+    "Start settings": "Configuración de inicio",
+    "Review handover": "Traspaso de la revisión",
+    "Fix checkout": "Copia de trabajo para la corrección",
+    "Ttl": "Tiempo de caché DNS (segundos)",
+    "Binding kind": "Tipo de vínculo de la cuenta",
+    "Meter id": "Medidor de uso",
+    "Witness": "Prueba del restablecimiento",
+    "Observed at ms": "Hora de comprobación (milisegundos)",
     "About": "Sobre",
     "Added": "Añadido",
     "Bindings": "Vínculos",

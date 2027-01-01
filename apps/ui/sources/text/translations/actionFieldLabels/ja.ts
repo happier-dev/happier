@@ -1,6 +1,15 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsJa = {
+    "Owning task": "関連タスク",
+    "Start settings": "開始時の設定",
+    "Review handover": "レビューの引き継ぎ",
+    "Fix checkout": "修正用の作業コピー",
+    "Ttl": "DNS キャッシュ時間（秒）",
+    "Binding kind": "アカウント連携の種類",
+    "Meter id": "使用量メーター",
+    "Witness": "リセットの確認情報",
+    "Observed at ms": "確認時刻（ミリ秒）",
     "About": "対象",
     "Added": "追加済み",
     "Bindings": "バインディング",

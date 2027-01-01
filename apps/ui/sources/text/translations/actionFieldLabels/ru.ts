@@ -1,6 +1,15 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsRu = {
+    "Owning task": "Связанная задача",
+    "Start settings": "Настройки запуска",
+    "Review handover": "Передача проверки",
+    "Fix checkout": "Рабочая копия для исправления",
+    "Ttl": "Время хранения в кэше DNS (секунды)",
+    "Binding kind": "Тип привязки аккаунта",
+    "Meter id": "Счётчик использования",
+    "Witness": "Подтверждение сброса",
+    "Observed at ms": "Время проверки (миллисекунды)",
     "About": "О чём",
     "Added": "Добавлен",
     "Bindings": "Привязки",

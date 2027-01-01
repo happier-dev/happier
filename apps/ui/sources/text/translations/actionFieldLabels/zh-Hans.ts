@@ -1,6 +1,15 @@
 import type { ActionFieldLabels } from './en';
 
 export const actionFieldLabelsZhHans = {
+    "Owning task": "关联任务",
+    "Start settings": "启动设置",
+    "Review handover": "审查交接",
+    "Fix checkout": "用于修复的工作副本",
+    "Ttl": "DNS 缓存时间（秒）",
+    "Binding kind": "账户关联类型",
+    "Meter id": "用量计量项",
+    "Witness": "重置凭证",
+    "Observed at ms": "检查时间（毫秒）",
     "About": "关于",
     "Added": "已添加",
     "Bindings": "绑定",
