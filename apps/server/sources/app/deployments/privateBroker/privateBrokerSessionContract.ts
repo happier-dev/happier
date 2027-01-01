@@ -71,7 +71,11 @@ export function readPrivateBrokerApiKeyHostedAction(actionId: string, input: unk
     return { actionId: formatQualifiedPluginActionId(action), input: operand === undefined ? {} : operand };
 }
 
-export const privateBrokerSessionRequestSchema = z.union([
+// Written out: the inferred type of the whole union is too long for a declaration file.
+type PrivateBrokerSessionRequest = z.output<typeof accountSessionRequestSchema>
+    | (z.output<typeof BrokerApiKeyHostedJobV1Schema> & { kind: 'models' })
+    | { kind: 'models-api-key-hint'; apiKeyHint: z.output<typeof privateBrokerApiKeyHintInputSchema> };
+export const privateBrokerSessionRequestSchema: z.ZodMiniType<PrivateBrokerSessionRequest> = z.union([
     accountSessionRequestSchema,
     z.extend(BrokerApiKeyHostedJobV1Schema, { kind: z.literal('models') }),
     z.strictObject({ kind: z.literal('models-api-key-hint'), apiKeyHint: privateBrokerApiKeyHintInputSchema }),
