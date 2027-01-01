@@ -860,6 +860,24 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
 })> | Readonly<{
     kind: "session_context";
     recentTurns: number;
+    session?: undefined | {
+        field: "sessionId";
+        kind: "session";
+        producer: {
+            blockId: string;
+            scope: WorkflowReferenceScope<true>;
+        };
+        optional?: true | undefined;
+    } | {
+        kind: "result";
+        producer: {
+            blockId: string;
+            scope: WorkflowReferenceScope<true>;
+        };
+        path: (number | string)[];
+        optional?: true | undefined;
+        preserveInPrompt?: true | undefined;
+    };
 }> | Readonly<{
     kind: "session_context_field";
     field: "goal.currentRevision" | "goal.tokenBudget" | "usage.tokensUsed";
@@ -901,6 +919,7 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
         scope: WorkflowReferenceScope<true>;
     };
     field?: "sessionId" | undefined;
+    optional?: true | undefined;
 } | {
     kind: "workspace";
     producer: {
@@ -937,6 +956,24 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
 })> | Readonly<{
     kind: "session_context";
     recentTurns: number;
+    session?: undefined | {
+        field: "sessionId";
+        kind: "session";
+        producer: {
+            blockId: string;
+            scope: WorkflowReferenceScope;
+        };
+        optional?: true | undefined;
+    } | {
+        kind: "result";
+        producer: {
+            blockId: string;
+            scope: WorkflowReferenceScope;
+        };
+        path: (number | string)[];
+        optional?: true | undefined;
+        preserveInPrompt?: true | undefined;
+    };
 }> | Readonly<{
     kind: "session_context_field";
     field: "goal.currentRevision" | "goal.tokenBudget" | "usage.tokensUsed";
@@ -978,6 +1015,7 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
         scope: WorkflowReferenceScope;
     };
     field?: "sessionId" | undefined;
+    optional?: true | undefined;
 } | {
     kind: "workspace";
     producer: {
