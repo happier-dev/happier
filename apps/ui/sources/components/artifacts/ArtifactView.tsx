@@ -710,7 +710,7 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     const opensStudio = canEdit && isDesignArtifactKindV1(kind) && kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1 && (!props.addressedScope
         || selectActiveServerAccountScopeForServer(activeScope, props.addressedScope.serverId)?.accountId === props.addressedScope.accountId);
     const openStudio = async () => {
-        const design = await import('@happier-dev/plugins-design');
+        const design = await import('@happier-dev/plugins-design/studio-paths');
         const subPath = design.resolveDesignStudioArtifactPath(kind, artifact.id);
         if (subPath) router.push(buildPluginAppPageRoutePath({ pluginId: design.DESIGN_PLUGIN_ID, localId: design.DESIGN_STUDIO_ID, subPath }) as Href);
     };

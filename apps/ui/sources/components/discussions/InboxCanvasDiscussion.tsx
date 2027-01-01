@@ -11,7 +11,7 @@ type CanvasNotice = Readonly<{ artifactId: string; discussionId: string; message
 export async function resolveInboxCanvasDiscussionPage(notice: CanvasNotice, signal: AbortSignal): Promise<string | null> {
     const artifact = await createArtifactActionsClient(notice.scope).getArtifact(notice.artifactId, { signal });
     if (signal.aborted || !artifact.ok || artifact.value.artifact?.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) return null;
-    const { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, designStudioSystemCommentPath } = await import('@happier-dev/plugins-design');
+    const { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, designStudioSystemCommentPath } = await import('@happier-dev/plugins-design/studio-paths');
     return buildPluginAppPageRoutePath({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID,
         subPath: designStudioSystemCommentPath(notice.artifactId, {
             kind: 'discussion', discussion: { serverId: notice.scope.serverId, discussionId: notice.discussionId }, messageId: notice.messageId,

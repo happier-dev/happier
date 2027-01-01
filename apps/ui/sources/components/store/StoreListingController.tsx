@@ -344,7 +344,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content, p
                             openBot(heldCopy.version);
                         } else if (editorArtifactKind) {
                             const lifetime = captureActiveServerAccountScopeLifetime();
-                            const design = await import('@happier-dev/plugins-design');
+                            const design = await import('@happier-dev/plugins-design/studio-paths');
                             if (!lifetime?.isCurrent() || lifetime.scope.serverId !== recipient.serverId || lifetime.scope.accountId !== recipient.accountId) return null;
                             const subPath = design.resolveDesignStudioArtifactPath(
                                 editorArtifactKind, heldCopy.artifactId);

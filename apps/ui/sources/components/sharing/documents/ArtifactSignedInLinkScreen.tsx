@@ -90,7 +90,7 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
                         }
                         // Whoever opens the link to their own Design gets the Design itself, not what others see of it.
                         if (isDesignArtifactKindV1(artifact.header.kind) && artifact.ownerAccountId !== binding.scope.accountId) {
-                            const [design, ownerDisplayName] = await Promise.all([import('@happier-dev/plugins-design'), readOwnerDisplayName()]);
+                            const [design, ownerDisplayName] = await Promise.all([import('@happier-dev/plugins-design/studio-paths'), readOwnerDisplayName()]);
                             if (!execution.isCurrent()) return;
                             const subPath = design.resolveDesignStudioArtifactPath(artifact.header.kind, artifact.artifactId);
                             if (subPath) {

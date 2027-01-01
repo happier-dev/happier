@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 
-import { prepareDesignLivePageRoundAttachment } from '@happier-dev/plugins-design';
+import { prepareDesignLivePageRoundAttachment } from '@happier-dev/plugins-design/visitor-test';
 
 import { openDeploymentOnlyUsPage } from '@/components/projects/deployments/versions/openDeploymentOnlyUsPage';
 import { readDeploymentEventWeek } from '@/components/projects/deployments/versions/projectDeploymentEvents';

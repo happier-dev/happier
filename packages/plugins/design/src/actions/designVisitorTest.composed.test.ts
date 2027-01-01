@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
 import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT } from './designMixActions.js';
-import { prepareDesignLivePageRoundAttachment, prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest } from './designVisitorTest.js';
+import { prepareDesignLivePageRoundAttachment, prepareDesignVisitorTestHandoff } from './designVisitorTest.js';
+import { prepareSavedDesignVisitorTest } from './designSavedVisitorTest.js';
 import { designImproveSetup } from '../ui/designImproveResults.js';
 import { readDesignStudioVisitorImprovement } from '../ui/designStudioRoutes.js';
 

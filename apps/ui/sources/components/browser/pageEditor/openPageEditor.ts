@@ -1,5 +1,5 @@
 import { ActionApprovalRequestCreatedResultAnswerSchema } from '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1';
-import type { DesignLivePageVisitorTest } from '@happier-dev/plugins-design';
+import type { DesignLivePageVisitorTest } from '@happier-dev/plugins-design/visitor-test';
 import { type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';

@@ -32,7 +32,7 @@ export async function adoptStoreDesign(
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
 ): Promise<string> {
-  const { DESIGN_PLUGIN_ID, DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design');
+  const { DESIGN_PLUGIN_ID, DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design/action-ids');
   const { outcome } = await launchPluginSurfaceAction({
     action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.storeAdopt },
     input: { kind, source },

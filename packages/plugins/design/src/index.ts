@@ -6,6 +6,7 @@ export { DesignProposalCreateResultSchema } from './actions/designProposalContra
 export { DESIGN_STUDIO_ID } from './ui/designPage.js';
 export { designStudioSystemCommentPath, designStudioSystemsPath, resolveDesignStudioArtifactPath } from './ui/designStudioRoutes.js';
 export { runDesignRenderAction, type DesignRenderEffects } from './actions/designRenderActions.js';
-export { prepareDesignLivePageRoundAttachment, type DesignLivePageVisitorTest, prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest, visitorTestImplementMessage } from './actions/designVisitorTest.js';
+export { prepareDesignLivePageRoundAttachment, type DesignLivePageVisitorTest, prepareDesignVisitorTestHandoff, visitorTestImplementMessage } from './actions/designVisitorTest.js';
+export { prepareSavedDesignVisitorTest } from './actions/designSavedVisitorTest.js';
 export { readDesignHandoff } from './ui/designMessages.js';
 export { compileSavedDesignCover } from './ui/native/compileDesignWorkCover.js';

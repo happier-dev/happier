@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ScrollViewProps } from 'react-native';
 
-import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, designStudioSystemsPath } from '@happier-dev/plugins-design';
+import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, designStudioSystemsPath } from '@happier-dev/plugins-design/studio-paths';
 import { deriveArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';

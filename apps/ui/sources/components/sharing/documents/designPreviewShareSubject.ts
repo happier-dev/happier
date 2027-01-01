@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from '@happier-dev/plugins-design';
+import type { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from '@happier-dev/plugins-design/preview-contracts';
 import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { StorePublishedAsV1Schema, type StorePublishedAsV1 } from '@happier-dev/protocol/registries';
@@ -80,7 +80,7 @@ function createDesignPreviewReader(scope: ServerAccountScope, ref: WorkRef) {
         if (!isCurrent()) return [];
         const { previews, cloudPreviews, readQuestion } = await reads.run('previews', async signal => {
             const [{ DesignPreviewListResultSchema, readDesignPreviewLinkQuestion }, outcome] = await Promise.all([
-                import('@happier-dev/plugins-design'),
+                import('@happier-dev/plugins-design/preview-contracts'),
                 runDesignPreviewAction(scope, 'previewList', { ref }, () => !signal.aborted),
             ]);
             if (!outcome.ok) throw previewActionFailure(outcome);

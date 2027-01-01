@@ -1,8 +1,9 @@
 import { isRecord } from '@happier-dev/plugin-sdk';
-import { DeploymentEnvironmentRefV1Schema } from '@happier-dev/plugin-sdk/resources';
+import {
+    CanvasDesignIdV1Schema as designId,
+    DeploymentEnvironmentRefV1Schema,
+} from '@happier-dev/plugin-sdk/resources';
 import { z } from 'zod';
-
-import { designId } from '../artifacts/designMarkup.js';
 
 export const DesignPanelVisitorReachSchema = z.enum(['page', 'release']);
 export type DesignPanelVisitorReach = z.infer<typeof DesignPanelVisitorReachSchema>;

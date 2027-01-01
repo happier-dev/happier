@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const UI_SOURCES = resolve(__dirname, '../..');
@@ -26,6 +26,27 @@ describe('W78 Web Cold Bundle & Chunk P1 cost contracts', () => {
         expect(hasValueImportFrom(host, '@happier-dev/plugins-design')).toBe(false);
         const { DESIGN_HOME_ID } = await import('@happier-dev/plugins-design/action-ids');
         expect(DESIGN_HOME_ID).toBe('design-home');
+    });
+
+    it('keeps the root @happier-dev/plugins-design barrel out of all non-test apps/ui sources', () => {
+        const rootImport = /(?:^\s*import\s+[^;]*?from\s+['"]@happier-dev\/plugins-design['"]|\bimport\(\s*['"]@happier-dev\/plugins-design['"]\s*\))/mu;
+        const violations: string[] = [];
+        const walk = (dir: string) => {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+                const full = resolve(dir, entry.name);
+                if (entry.isDirectory()) {
+                    if (entry.name === '__tests__') continue;
+                    walk(full);
+                } else if (/\.[cm]?tsx?$/u.test(entry.name) && !entry.name.includes('.test.') && !entry.name.includes('.spec.')) {
+                    const src = readFileSync(full, 'utf8');
+                    if (rootImport.test(src)) {
+                        violations.push(relative(UI_SOURCES, full).replaceAll('\\', '/'));
+                    }
+                }
+            }
+        };
+        walk(UI_SOURCES);
+        expect(violations).toEqual([]);
     });
 
     it('keeps @happier-dev/plugins-triage/manifest out of pluginSurfaceActionDispatch', async () => {

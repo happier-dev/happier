@@ -5,7 +5,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 export async function runDesignPreviewAction(scope: ServerAccountScope, action: 'read' | 'update' | 'previewList' | 'previewPublish' | 'previewFreeze' | 'builtList' | 'builtRead',
     input: PluginUiJsonValueV1, isCurrent: () => boolean, signal?: AbortSignal): Promise<PluginSurfaceActionDispatchOutcome> {
     const [design, dispatcher, credential, frontDoor] = await Promise.all([
-        import('@happier-dev/plugins-design'), import('@/components/plugins/surfaces/launchPluginSurfaceAction'),
+        import('@happier-dev/plugins-design/action-ids'), import('@/components/plugins/surfaces/launchPluginSurfaceAction'),
         import('@/sync/domains/scope/serverCredentialAccountScope'), import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
     ]);
     const resolution = await credential.resolveServerCredentialAccountScope(scope.serverId);

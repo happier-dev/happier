@@ -356,7 +356,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 intent = readAvailability().readCurrentAccountIntent(DESIGN_PLUGIN_ID);
             }
             if (intent === null || intent?.enabled === false) return undefined;
-            const { readHomeDesignPreviewWorkArtifactId } = await import('@happier-dev/plugins-design');
+            const { readHomeDesignPreviewWorkArtifactId } = await import('@happier-dev/plugins-design/preview-sources');
             const accountStorage = createPluginUiAccountStorageScope({
                 pluginId: DESIGN_PLUGIN_ID, accountLifetime, signal, readAvailability,
             });

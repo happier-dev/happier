@@ -143,7 +143,7 @@ async function readFinishedDesignPictureUris(execute: ExecuteDesignAction, row: 
     try {
         const opened = await openFinishedDesign(execute, row.id, projectSourceId, projectKey, lifetime, signal);
         if (!opened.ok || opened.artifact.seq !== row.seq) return NO_PICTURES;
-        const { compileSavedDesignCover } = await import('@happier-dev/plugins-design');
+        const { compileSavedDesignCover } = await import('@happier-dev/plugins-design/saved-cover');
         throwIfAborted(signal);
         return compileSavedDesignCover(opened.artifact, opened.bytes, theme)
             .map(({ svg }) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
@@ -200,7 +200,15 @@ export async function buildFinishedDesign(id: string, context: BuildFinishedDesi
         const opened = await openFinishedDesign(execute, id, projectSourceId, projectWorkspaceRefV1(checkout).projectKey, lifetime, signal);
         if (!opened.ok) return { kind: 'unavailable', reason: opened.reason };
         const { artifact, bytes } = opened;
-        const { prepareSavedDesignVisitorTest, prepareDesignVisitorTestHandoff, readDesignHandoff, visitorTestImplementMessage } = await import('@happier-dev/plugins-design');
+        const [
+            { prepareSavedDesignVisitorTest },
+            { prepareDesignVisitorTestHandoff, visitorTestImplementMessage },
+            { readDesignHandoff },
+        ] = await Promise.all([
+            import('@happier-dev/plugins-design/saved-visitor-test'),
+            import('@happier-dev/plugins-design/visitor-test'),
+            import('@happier-dev/plugins-design/handoff-messages'),
+        ]);
         throwIfAborted(signal);
         const visitorTest = prepareSavedDesignVisitorTest({ serverId, projectSourceId, environmentId }, artifact, bytes);
         if (!visitorTest) return { kind: 'unavailable', reason: 'design_content_unavailable' };

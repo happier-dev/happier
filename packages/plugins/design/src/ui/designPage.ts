@@ -1,11 +1,11 @@
 import type { PluginUiViewV2Input } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_HOME_ID } from '../actions/designActionIds.js';
+import { DESIGN_STUDIO_ID } from './designStudioPaths.js';
 
 export { DESIGN_HOME_ID } from '../actions/designActionIds.js';
+export { DESIGN_STUDIO_ID } from './designStudioPaths.js';
 export const DESIGN_PAGE_ID = 'project-design';
-/** The hosted Studio page: the canvas (`work/<id>`), the Soul preview (`system/<id>`) and the flows that end in one. */
-export const DESIGN_STUDIO_ID = 'design-studio';
 export const DESIGN_DETAILS_ID = 'session-design';
 export const DESIGN_PROJECT_REPO_FILE_VIEWER_ID = 'project-design-file';
 export const DESIGN_SESSION_REPO_FILE_VIEWER_ID = 'session-design-file';
