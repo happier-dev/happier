@@ -1632,7 +1632,7 @@ describe('signed Account Action transport purpose', () => {
     const { app, owner, guest, makeToken, signedPost } = await createForeignMachineSecurityMutationFixture();
     try {
       const tokens = (accountId: string) => db.accountApiToken.count({ where: { accountId } });
-      await makeToken(guest.id);
+      const guestToken = await makeToken(guest.id);
       // 7dcd86cde7f: signing out everywhere takes the person's own App sign-in.
       const signOut = await signedPost('account.sessions.signOutEverywhere', ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, { revokeApiTokens: true });
       expect(signOut.statusCode, signOut.body).toBe(403);
@@ -1640,7 +1640,7 @@ describe('signed Account Action transport purpose', () => {
       expect(await tokens(guest.id)).toBe(1);
       const revoked = await signedPost('account.apiTokens.revokeAll', ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, {});
       expect(revoked.statusCode, revoked.body).toBe(200);
-      expect(revoked.json()).toEqual({ revokedCount: 1 });
+      expect(revoked.json()).toEqual({ revokedCount: 1, revokedTokenIds: [guestToken.tokenId] });
       expect(await tokens(guest.id)).toBe(0);
       expect(await tokens(owner.id)).toBe(1);
     } finally { await app.close(); }
