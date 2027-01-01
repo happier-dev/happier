@@ -7,7 +7,6 @@ import { SMTPServer } from 'smtp-server';
 import { simpleParser } from 'mailparser';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile, stat } from 'node:fs/promises';
-import { createPluginTypeScriptCandidateScope, loadVerifiedPluginModule } from '../../../../../../apps/cli/src/plugins/runtime/loadPluginModule.js';
 import { ImapFlow } from 'imapflow';
 import type { ConnectedAccountAuthenticationContext, ConnectedAccountCredentialStore, ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError, type ComposerAttachmentResolveResultV1, type JsonValue, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
@@ -903,7 +902,15 @@ describe('IMAP/SMTP transport against real TLS protocol servers', () => {
     let createLoadedTransport: typeof createImapSmtpTransport;
 
     beforeAll(async () => {
-      // Vitest imports the CLI loader. The loader itself still loads the source transport.
+      // Load the real CLI host through Vitest, outside the plugin's compiler project.
+      const { createPluginTypeScriptCandidateScope, loadVerifiedPluginModule } = await vi.importActual<{
+        createPluginTypeScriptCandidateScope(options: { rootPath: string }): Promise<object>;
+        loadVerifiedPluginModule(options: {
+          entryPath: string;
+          loadMode: 'source-ts';
+          generationScope: object;
+        }): Promise<Readonly<Record<string, unknown>>>;
+      }>('../../../../../../apps/cli/src/plugins/runtime/loadPluginModule.js');
       const loaded = await loadVerifiedPluginModule({
         entryPath: fileURLToPath(new URL('./client.ts', import.meta.url)), loadMode: 'source-ts',
         generationScope: await createPluginTypeScriptCandidateScope({ rootPath: fileURLToPath(new URL('../../../', import.meta.url)) }),
