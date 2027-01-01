@@ -238,7 +238,8 @@ function Picture({ side, window, travel, colors, coveredShare }: FrameProps & Re
   if (side.picture === undefined) return <View style={FILL}>{side.placeholder}</View>;
   const end = ((top + height) / width - window.y) / window.height;
   return <>
-  {side.uncovered && end < 0.94 ? <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: percent(Math.max(0, end)), alignItems: 'center', justifyContent: 'center', padding: 8 }}>
+  {/* Under a divider, in the part that still shows. */}
+  {side.uncovered && end < 0.94 ? <View style={{ position: 'absolute', left: percent(coveredShare ?? 0), right: 0, bottom: 0, top: percent(Math.max(0, end)), alignItems: 'center', justifyContent: 'center', padding: 8 }}>
     <MetaText style={{ color: colors.secondaryText, textAlign: 'center' }}>{side.uncovered}</MetaText>
   </View> : null}
   <View style={[{ position: 'absolute', left: percent(-window.x / window.width), top: percent((top / width - window.y) / window.height),

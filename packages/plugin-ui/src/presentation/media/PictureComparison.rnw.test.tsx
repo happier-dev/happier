@@ -124,6 +124,10 @@ describe('HappierPictureComparison', () => {
       before={{ ...props.before, size: { width: 1440, height: 3000, screen: 900 } }} after={{ ...props.after, size: { width: 1440, height: 900 }, uncovered: 'Not seen' }} />);
     expect(view.container.querySelector('[aria-label="Built 3"]')?.textContent).toContain('Not seen');
     expect(view.container.querySelector('[aria-label="Design"]')?.textContent).not.toContain('Not seen');
+    await view.render(<HappierPictureComparison {...props} view="slider"
+      before={{ ...props.before, size: { width: 1440, height: 3000, screen: 900 } }} after={{ ...props.after, size: { width: 1440, height: 900 }, uncovered: 'Not seen' }} />);
+    const unseen = [...view.container.querySelectorAll<HTMLElement>('[data-testid="pair-after"] *')].filter((part) => part.textContent === 'Not seen' && part.style.left).at(-1)!;
+    expect(unseen.style.left).toBe('50%');
     view.unmount();
   });
 });
