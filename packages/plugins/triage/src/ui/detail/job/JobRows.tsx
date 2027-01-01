@@ -70,7 +70,7 @@ export function useTriageJobPieceAnatomy({ model, words, renderWho, doerOf, onOp
       glyphPicture: TRIAGE_JOB_ROW_MARK,
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
-      titleQuiet: piece => piece.group === 'done' || piece.group === 'canceled',
+      titleQuiet: piece => piece.group === 'waiting' || piece.group === 'done' || piece.group === 'canceled',
       byline: piece => facts(piece, 1),
       card: { dense: true, emptyNarrow: true, facts: piece => facts(piece, 2), footer: { heightAtNormalText: 28,
         render: piece => piece.group === 'ready_for_review' || piece.group === 'needs_you' ? <TriageJobPieceStep piece={piece} words={words} onOpen={onOpen} /> : null } },
