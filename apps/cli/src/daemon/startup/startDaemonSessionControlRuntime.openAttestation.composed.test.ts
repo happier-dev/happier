@@ -491,6 +491,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   tracked.admittedProviderBindingMetadata = admittedBinding;
   const launchedSelection = readSessionCapabilitySelectionFromMetadataV1({ skillSelectionV1: chosenSkills });
   tracked.launchedCapabilitySelection = launchedSelection;
+  tracked.replacesOwnWorkOnOpen = true;
   tracked.spawnOptions = { ...tracked.spawnOptions!, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' };
   tracked.happySessionMetadataFromLocalWebhook = createTestMetadata({ flavor: 'codex', path: '/moved/checkout',
     machineId: 'reported-machine',
@@ -514,7 +515,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   // placement, and nothing else the runner reported.
   const started = tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })?.ownerMetadata;
   expect(started).toMatchObject({ runtime: { lifecycleState: 'running', hostPid: runner.pid,
-    hostProcessStartTimeMs: runner.processStartTimeMs } });
+    hostProcessStartTimeMs: runner.processStartTimeMs, previousOwnWorkEndedAtMs: 5 } });
   expect(JSON.stringify(started)).toContain('/moved/checkout');
   expect(JSON.stringify(started)).toContain('"machineId":"machine"');
   expect(JSON.stringify(started)).not.toContain('reported-machine');

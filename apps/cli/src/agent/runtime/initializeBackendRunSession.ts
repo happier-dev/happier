@@ -5,6 +5,7 @@ import { logger } from '@/ui/logger'
 import type { ApiSessionClient } from '@/api/session/sessionClient'
 import type { AgentState, Metadata, SessionCreationOutcome } from '@/api/types'
 import type { SessionAttachMetadataIdentityPolicy } from '@happier-dev/protocol'
+import { hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder'
 import type { createBaseSessionForAttach } from '@/agent/runtime/createBaseSessionForAttach'
 import {
   applyStartupMetadataUpdateToSession,
@@ -394,27 +395,32 @@ export async function initializeBackendRunSession(
     throwIfAborted()
     recordStartupPhase('attach_snapshot')
 
+    if (snapshot && allowsRetainedHeadlessContinuation) {
+      const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
+      const retainedHandle = snapshot.terminal ? buildActiveTerminalHostHandleFromMetadata(snapshot.terminal) : null
+      if (snapshot.terminal?.controlServiceabilityV1?.retired !== true
+        && (retainedHandle || attachment.status === 'unreadable'
+          || (attachment.status === 'present' && attachment.info.version === 2))) {
+        const ownership = await readSessionRunnerLockStatus({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
+        preservesRetainedTerminal = attachment.status === 'present' && attachment.info.version === 2
+          && ownership.ok && ownership.lock.pid === process.pid
+          && snapshot.terminal !== undefined
+          && snapshot.terminal.controlServiceabilityV1?.attachmentId === attachment.info.attachmentId
+          && terminalMetadataMatchesHostHandle(snapshot.terminal, attachment.info.handle)
+        if (!preservesRetainedTerminal && !(attachment.status === 'present' && attachment.info.version === 3)) {
+          throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_UNAVAILABLE',
+            'Retained terminal-host startup could not confirm the current attachment and runner custody')
+        }
+      }
+    }
+    const replacesOwnWork = !deferOwnerStartupMetadata
+      && baseSession.sessionCreationOutcome?.disposition !== 'created'
+      && !hasSessionHolderAdoptToken()
+      && !preservesRetainedTerminal
+
     if (snapshot) {
       const startupMetadata = { ...opts.metadata }
-      if (allowsRetainedHeadlessContinuation) {
-        const attachment = await readTerminalHostAttachmentState({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
-        const retainedHandle = snapshot.terminal ? buildActiveTerminalHostHandleFromMetadata(snapshot.terminal) : null
-        if (snapshot.terminal?.controlServiceabilityV1?.retired !== true
-          && (retainedHandle || attachment.status === 'unreadable'
-            || (attachment.status === 'present' && attachment.info.version === 2))) {
-          const ownership = await readSessionRunnerLockStatus({ happyHomeDir: configuration.happyHomeDir, sessionId: existingSessionId })
-          preservesRetainedTerminal = attachment.status === 'present' && attachment.info.version === 2
-            && ownership.ok && ownership.lock.pid === process.pid
-            && snapshot.terminal !== undefined
-            && snapshot.terminal.controlServiceabilityV1?.attachmentId === attachment.info.attachmentId
-            && terminalMetadataMatchesHostHandle(snapshot.terminal, attachment.info.handle)
-          if (!preservesRetainedTerminal && !(attachment.status === 'present' && attachment.info.version === 3)) {
-            throw new PluginTerminalHostError('PLUGIN_TERMINAL_HOST_UNAVAILABLE',
-              'Retained terminal-host startup could not confirm the current attachment and runner custody')
-          }
-        }
-        if (preservesRetainedTerminal) delete startupMetadata.terminal
-      }
+      if (preservesRetainedTerminal) delete startupMetadata.terminal
       const startupNowMs = nowFn()
       const preparedStackSkills = !pendingBirth && opts.credentials?.token ? await prepareSessionStackSkillMigration(snapshot,
         { credentials: opts.credentials, signal: opts.signal }) : undefined
@@ -451,6 +457,7 @@ export async function initializeBackendRunSession(
             session,
             next: normalizeLegacySessionModeMetadataCompat(startupMetadata),
             nowMs: startupNowMs,
+            replacesOwnWork,
             permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
             sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
             modelOverride: opts.startupMetadataOverrides.modelOverride,
@@ -493,6 +500,7 @@ export async function initializeBackendRunSession(
               session,
               next: normalizeLegacySessionModeMetadataCompat(opts.metadata),
               nowMs: startupNowMs,
+              replacesOwnWork,
               permissionModeOverride: opts.startupMetadataOverrides.permissionModeOverride,
               sessionModeOverride: opts.startupMetadataOverrides.sessionModeOverride,
               modelOverride: opts.startupMetadataOverrides.modelOverride,

@@ -17297,9 +17297,13 @@ export async function startDaemonSessionControlRuntime(
                         hostProcessStartTimeMs: runner.processStartTimeMs, startedAtMs: Date.now(),
                         attachMetadataIdentityPolicy: tracked.spawnOptions?.attachMetadataIdentityPolicy ?? null,
                         reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
+                        replacesOwnWork: tracked.replacesOwnWorkOnOpen === true,
                         appliedCapabilitySelection: tracked.launchedCapabilitySelection,
                       } : undefined;
-                    if (start) tracked.launchedCapabilitySelection = undefined;
+                    if (start) {
+                      tracked.launchedCapabilitySelection = undefined;
+                      tracked.replacesOwnWorkOnOpen = undefined;
+                    }
                     const providerSessionId = recorded.request.kind === 'create' || operation.replacesProviderSessionId ? recorded.providerSessionId : null;
                     const identity = tracked.hostedSession && !tracked.scopedSessionRequester && (openedRuntimeDescriptor || providerSessionId !== null)
                       ? {

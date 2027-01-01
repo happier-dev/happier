@@ -1,4 +1,5 @@
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { applySessionLifecycle } from './identity/metadata/sessionLifecycle';
 import type { Metadata, PermissionMode } from '@/api/types';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -389,6 +390,7 @@ export function mergeSessionMetadataForStartup(opts: {
     current: Metadata;
     next: Metadata;
     nowMs: number;
+    replacesOwnWork?: boolean;
     permissionModeOverride?: PermissionModeOverride | null;
     sessionModeOverride?: SessionModeOverride | null;
     modelOverride?: ModelOverride | null;
@@ -411,6 +413,13 @@ export function mergeSessionMetadataForStartup(opts: {
             ? { runtimeDescriptorV1: opts.current.runtimeDescriptorV1 }
             : {}),
     }, 'running', opts.nowMs);
+    if (opts.replacesOwnWork && !isExternalSessionTakeoverRequiredV1(opts.current)
+        && (opts.current.lifecycleState !== 'running' || opts.current.lifecycleStateSince !== opts.nowMs)) {
+        // A clean Stop knows the end. After a crash, the new start bounds the old process's work.
+        merged.previousOwnWorkEndedAtMs = opts.current.lifecycleState === 'stopped'
+            ? opts.current.lifecycleStateSince ?? opts.nowMs
+            : opts.nowMs;
+    }
     // Plain-runner absence belongs to the stopped process. A newly admitted
     // runner must not inherit it and appear permanently absent after disconnect.
     if (opts.next.terminal === undefined && typeof opts.next.hostPid === 'number'

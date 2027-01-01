@@ -6,6 +6,9 @@ import { initializeBackendRunSession } from './initializeBackendRunSession';
 import { DaemonSessionReadinessError, reportSessionToDaemonIfRunning } from './startupSideEffects';
 import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { withSessionRunnerOwnership } from '@/daemon/sessionRunnerLock';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { logger } from '@/ui/logger';
 
 describe('initializeBackendRunSession attachment', () => {
@@ -130,6 +133,69 @@ describe('initializeBackendRunSession attachment', () => {
     expect(result.attachedToExistingSession).toBe(true);
     expect(stored.version).toBe('0.2.29');
     expect(reports.map(metadata => metadata.version)).toEqual([configuration.currentCliVersion]);
+  });
+
+  it.each([
+    { launch: 'resume', expectedCutoff: 5_000 },
+    { launch: 'terminal handover', expectedCutoff: undefined },
+    { launch: 'outside Session takeover', expectedCutoff: undefined },
+  ] as const)('publishes the owner cutoff for $launch', async ({ launch, expectedCutoff }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'startup-own-work-' }, async ({ homeDir }) => {
+      const sessionId = 'retained-session';
+      let stored = createTestMetadata({ startedBy: 'daemon', lifecycleState: 'stopped', lifecycleStateSince: 5_000 });
+      if (launch === 'terminal handover') {
+        const attachment = await writeTerminalHostAttachmentInfo({
+          happyHomeDir: homeDir, sessionId,
+          handle: { kind: 'tmux', sessionName: 'work', paneId: '%1',
+            attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+        });
+        stored = { ...stored, lifecycleState: 'running', terminal: { mode: 'tmux', tmux: { target: 'work:%1' },
+          controlServiceabilityV1: { v: 1, attachmentId: attachment.attachmentId, state: 'servable', observedAt: 5_000 },
+        } };
+      }
+      const takeover = launch === 'outside Session takeover';
+      if (takeover) {
+        stored = { ...stored, startedBy: undefined, externalSessionV1: {
+          v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1', linkedAtMs: 1_000,
+          source: { kind: 'codexHome', home: 'user' },
+        } };
+      }
+      const state = { controlledByUser: false };
+      const session = {
+        sessionId,
+        ensureMetadataSnapshot: async () => stored,
+        getMetadataSnapshot: () => stored,
+        canWriteOwnerMetadata: () => true,
+        updateMetadata: async (update: (current: Metadata) => Metadata) => { stored = update(stored); },
+        close: async () => undefined,
+      } as unknown as ApiSessionClient;
+      const result = await withSessionRunnerOwnership(() => initializeBackendRunSession({
+        api: { sessionSyncClient: () => session },
+        existingSessionId: sessionId,
+        sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+          metadata: stored, metadataVersion: 1, agentState: state, agentStateVersion: 1,
+        } },
+        metadata: createTestMetadata({ startedBy: 'daemon', terminal: { mode: 'plain' } }),
+        state, uiLogPrefix: '[resume]', startupMetadataOverrides: { permissionModeOverride: null },
+        ...(launch === 'terminal handover' ? { retainedTerminalRecovery: 'adopt' as const } : {}),
+        deferOwnerStartupMetadata: takeover,
+      }, {
+        nowFn: () => 10_000,
+        reportSessionToDaemonIfRunningFn: async () => undefined,
+        persistTerminalAttachmentInfoIfNeededFn: async () => undefined,
+        sendTerminalFallbackMessageIfNeededFn: () => undefined,
+      }));
+      if (takeover) {
+        expect(stored.lifecycleState).toBe('stopped');
+        expect(result.publishDeferredOwnerStartupMetadata).toBeDefined();
+        // Takeover claims the outside Session before its owner start is published.
+        stored = { ...stored, startedBy: 'daemon' };
+        await result.publishDeferredOwnerStartupMetadata?.();
+      }
+      expect(stored).toMatchObject({ lifecycleState: 'running', lifecycleStateSince: 10_000 });
+      expect(stored.previousOwnWorkEndedAtMs).toBe(expectedCutoff);
+      if (launch === 'terminal handover') expect(stored.terminal?.mode).toBe('tmux');
+    });
   });
 
   it('reports a start the daemon never acknowledged as ended by the host', async () => {

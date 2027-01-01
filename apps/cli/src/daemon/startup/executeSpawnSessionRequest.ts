@@ -2645,7 +2645,12 @@ export async function executeSpawnSessionRequest(
                     if (connectedServiceAuth?.nativeHomeDirectCredentialResources) {
                         trackedSession.nativeHomeDirectCredentialResources = connectedServiceAuth.nativeHomeDirectCredentialResources;
                     }
-                    if (options.scopedSessionReopen || normalizedExistingSessionId && !options.freshSessionCreation) trackedSession.reopensSession = true;
+                    if (options.scopedSessionReopen || normalizedExistingSessionId && !options.freshSessionCreation) {
+                        trackedSession.reopensSession = true;
+                        if (!effectiveOptionsForSpawn.adoptSessionHolder && !options.persistedTakeoverAdmission) {
+                            trackedSession.replacesOwnWorkOnOpen = true;
+                        }
+                    }
                     if (scopedSessionRequester) {
                         trackedSession.scopedSessionRequester = launchOptions.scopedSessionReopen?.requester ?? scopedSessionRequester;
                         trackedSession.followedApprovalProfile = followedApprovalProfile;

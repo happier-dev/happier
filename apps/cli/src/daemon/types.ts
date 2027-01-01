@@ -101,6 +101,8 @@ export interface TrackedSession {
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   /** This launch starts an existing Session again, not a new one. In memory only; afterwards its open Agent tells the same. */
   reopensSession?: boolean;
+  /** The admitted reopen launches a replacement Agent. Used only for this launch's first Open. */
+  replacesOwnWorkOnOpen?: true;
   /** Generation-bound pre-exit chain observations; ephemeral evidence, never marker-persisted. */
   ownerRemainderCapture?: OwnerRemainderCapture;
   /** Live private Account ports; never serialized in a marker or respawn descriptor. */

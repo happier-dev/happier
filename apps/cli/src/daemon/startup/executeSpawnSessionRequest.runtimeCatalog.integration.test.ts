@@ -4942,6 +4942,7 @@ describe('executeSpawnSessionRequest', () => {
     });
     expect(result).toEqual({ type: 'success', sessionId: 'existing-session-1' });
     expect(tracked.reopensSession).toBe(reopens);
+    expect(tracked.replacesOwnWorkOnOpen).toBe(reopens);
     // The selection the new process starts with, not the one its predecessor ran.
     if (skills) expect(tracked.launchedCapabilitySelection?.skills).toMatchObject(skills);
   });

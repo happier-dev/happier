@@ -837,6 +837,8 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   // Lifecycle state management
   lifecycleState?: 'running' | 'archiveRequested' | 'archived' | string,
   lifecycleStateSince?: number,
+  /** Cutoff for work owned by a previous Agent process. */
+  previousOwnWorkEndedAtMs?: number,
   lifecycleStateReason?: SessionLifecycleStateReason,
   archivedBy?: string,
   archiveReason?: string,

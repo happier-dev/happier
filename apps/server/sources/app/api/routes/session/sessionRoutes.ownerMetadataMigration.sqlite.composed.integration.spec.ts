@@ -1,4 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import {
+    openSessionOwnerMetadataEnvelopeV1,
+    sealSessionOwnerMetadataEnvelopeV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
     afterAll,
@@ -155,6 +159,50 @@ describe("session owner metadata migration route (SQLite integration)", () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({
                 ownerMetadata: JSON.stringify(successor), metadataVersion: 2,
             });
+        });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('persists the prior Agent cutoff in a %s owner tuple', async encryptionMode => {
+        const stamp = new Date();
+        const material = { type: 'contentRoot', contentRoot: randomBytes(32) } as const;
+        const account = await db.account.create({ data: {
+            encryptionMode,
+            ...(encryptionMode === 'e2ee' ? {
+                ...createSignedAccountContentBinding(), accountScopedWriteV2At: stamp,
+            } : {}),
+        } });
+        const expectedOwnerMetadata = encryptionMode === 'plain' ? PLAIN_OWNER_METADATA : ENCRYPTED_OWNER_METADATA;
+        const sharedMetadata = encryptionMode === 'plain' ? SHARED_METADATA : 'shared-ciphertext';
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: crypto.randomUUID(), encryptionMode, metadataLayoutVersion: 1,
+            metadata: sharedMetadata, ownerMetadata: JSON.stringify(expectedOwnerMetadata),
+            metadataVersion: 0, agentStateVersion: 0,
+        } });
+        const previousOwnWorkEndedAtMs = stamp.getTime() - 10_000;
+        const owner = { v: 1, runtime: {
+            lifecycleState: 'running', lifecycleStateSince: stamp.getTime(), previousOwnWorkEndedAtMs,
+        } } as const;
+        const ownerMetadata = encryptionMode === 'plain' ? { t: 'plain', v: owner } : sealSessionOwnerMetadataEnvelopeV1({
+            ownerMetadata: owner, material, randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: stamp.getTime() }),
+        });
+
+        await withAuthenticatedTestApp(app => sessionRoutes(app), async app => {
+            const response = await app.inject({
+                method: 'PATCH', url: `/v2/sessions/${session.id}`,
+                headers: { 'x-test-user-id': account.id, 'x-happier-account-stored-content-protocol': '2' },
+                payload: {
+                    mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata, ownerMetadata,
+                    sharedMetadata: { ciphertext: sharedMetadata, expectedVersion: 0 },
+                    agentState: { ciphertext: null, expectedVersion: 0 },
+                },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const stored = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            expect(stored).toMatchObject({ ownerMetadata: JSON.stringify(ownerMetadata), metadataVersion: 1 });
+            expect(openSessionOwnerMetadataEnvelopeV1({
+                accountMode: encryptionMode, envelope: JSON.parse(stored.ownerMetadata ?? 'null'), material,
+            })).toEqual({ ok: true, ownerMetadata: owner });
         });
     });
 
