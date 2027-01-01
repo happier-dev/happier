@@ -2435,6 +2435,11 @@ describe('mounted Design panel result', () => {
         const wanted = state === 'original retained' ? original : state === 'offline' ? selection : head;
         expect(element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain(
             state === 'original retained' ? 'As drawn' : state === 'offline' ? 'Previous refinement' : 'Latest drawing');
+        if (state === 'original pruned' || state === 'As drawn pruned') {
+            expect.soft(element.textContent).not.toContain('You refined');
+            expect.soft(button('As drawn')).toBeUndefined();
+            expect(current).toEqual({ revision: head });
+        }
         await act(async () => button('Build this')!.click());
         expect(await deliveredFrame(home)).toMatchObject({ destination: { ref, revision: wanted } });
     });

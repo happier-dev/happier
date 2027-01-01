@@ -5,9 +5,10 @@ import { z } from 'zod/v4';
 const roundNumber = z.number().int().nonnegative();
 const runSelectionSchema = z.object({ selectedRound: roundNumber.default(0) }).catchall(z.unknown());
 
+const refinementShowing = z.enum(['drawn', 'refined']);
 const refinementSchema = z.object({
     revision: ArtifactRevisionV1Schema,
-    showing: z.enum(['drawn', 'refined']),
+    showing: refinementShowing.optional(),
     original: z.optional(ArtifactRevisionV1Schema),
 });
 
@@ -21,7 +22,7 @@ export type DesignRevisionReadOptions = Readonly<{ signal: AbortSignal; round?: 
 export type DisplayedDesignRevision = Readonly<{
     revision: ArtifactRevisionV1;
     original?: ArtifactRevisionV1;
-    refinement?: Omit<z.infer<typeof refinementSchema>, 'original'>;
+    refinement?: Readonly<{ revision: ArtifactRevisionV1; showing: z.infer<typeof refinementShowing> }>;
 }>;
 
 function revisionKey(ref: CanvasNodeRefV1['ref']): string {
@@ -35,7 +36,9 @@ function runKey(ref: CanvasNodeRefV1['ref'], runId: string): string {
 function projectDisplayedRevision(value: unknown, original: ArtifactRevisionV1, isRound: boolean): DisplayedDesignRevision {
     const saved = refinementSchema.safeParse(value).data;
     if (!saved) return { revision: original };
-    const { original: retained, ...refinement } = saved;
+    const { original: retained, revision, showing } = saved;
+    if (!showing) return { revision };
+    const refinement = { revision, showing };
     const drawn = retained ?? original;
     return {
         revision: refinement.showing === 'drawn' ? drawn : refinement.revision,
@@ -83,12 +86,12 @@ export function designDisplayedRevision(host: Pick<PluginUiHostApi, 'deviceState
                 : projectDisplayedRevision(await read(revisionKey(ref), options), original, false);
         },
         async write(ref: CanvasNodeRefV1['ref'], revision: ArtifactRevisionV1, options: DesignRevisionReadOptions,
-            showing: NonNullable<DisplayedDesignRevision['refinement']>['showing'] = 'refined', original?: ArtifactRevisionV1) {
+            showing: z.infer<typeof refinementShowing> | null = 'refined', original?: ArtifactRevisionV1) {
             const { round } = options;
             const retained = round
                 ? original ?? (await readRun(ref, round.runId, options)).displayed(round.round, revision).original
                 : undefined;
-            const value = { revision, showing, ...(retained ? { original: retained } : {}) };
+            const value = { revision, ...(showing ? { showing } : {}), ...(retained ? { original: retained } : {}) };
             const result = await host.deviceState?.(round
                 ? { operation: 'update', scope: 'plugin', key: runKey(ref, round.runId), initial: {}, set: { [String(round.round)]: value } }
                 : { operation: 'write', scope: 'plugin', key: revisionKey(ref), value }, options).catch(() => undefined);

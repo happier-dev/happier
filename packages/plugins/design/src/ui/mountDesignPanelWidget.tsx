@@ -230,7 +230,7 @@ async function openCandidate(outcome: PanelOutcome, home: string, signal: AbortS
             if (!recovered) throw error;
             read = recovered;
             revision = read.opened.revision;
-            refinement = sameDesignRevision(revision, originalRef.revision) ? undefined : { revision, showing: 'refined' };
+            refinement = undefined;
         }
         const { opened, preview } = read;
         const ref = { ...originalRef, revision };
@@ -240,7 +240,8 @@ async function openCandidate(outcome: PanelOutcome, home: string, signal: AbortS
             index,
             variant: { ...variant, ...preview, title: opened.title || variant.title, status: 'ready', frameId, ...(hypothesis ? { hypothesis } : {}),
                 ...(refinement ? { refinement: { revision: refinement.revision.bodyVersion, showing: refinement.showing } } : {}) },
-            selection: { index, ref, frameId, opened, original: originalRef.revision, refinement },
+            selection: { index, ref, frameId, opened, refinement,
+                ...(refinement || sameDesignRevision(revision, originalRef.revision) ? { original: originalRef.revision } : {}) },
         };
     } catch (error) {
         signal.throwIfAborted();
@@ -1240,9 +1241,9 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
                 const selection = row.selection;
                 if (displayed && selection && !sameDesignRevision(displayed.revision, selection.ref.revision)) {
-                    const { ref, refinement } = selection;
-                    if (refinement) await input.displayedRound?.write(ref, refinement.revision, options);
-                    else await input.displayedRound?.clear(ref, options);
+                    const { ref } = selection;
+                    if (selection.original) await input.displayedRound?.clear(ref, options);
+                    else await input.displayedRound?.write(ref, ref.revision, options, null);
                     if (lifetime.signal.aborted || outcomes.get(outcome.index) !== outcome) return;
                 }
                 rows.set(row.index, row);
