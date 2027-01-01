@@ -1747,6 +1747,7 @@ describe("automationClaimService (integration)", () => {
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.team.deleteMany(),
+            () => db.artifact.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });

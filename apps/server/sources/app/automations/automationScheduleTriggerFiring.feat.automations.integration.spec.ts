@@ -184,6 +184,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.accountPushToken.deleteMany(),
+            () => db.artifact.deleteMany(),
             () => db.account.deleteMany(),
         ]);
     });
