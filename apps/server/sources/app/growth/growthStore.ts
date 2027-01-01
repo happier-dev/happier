@@ -266,8 +266,8 @@ export async function projectActivatedScheduledSocialDraftInTx(
             || press.schedulePermission.permissionId !== pin.permission.permissionId
             || press.schedulePermission.permissionDigest !== pin.permission.permissionDigest
             || press.entries[0]?.entryDigest !== pin.entryDigest
-            || !outcome || typeof outcome !== 'object' || Array.isArray(outcome) || outcome.status !== 'partial'
-            || typeof outcome.brokerOperationId !== 'string') return 'target_unavailable';
+            || !outcome || typeof outcome !== 'object' || !('status' in outcome) || outcome.status !== 'partial'
+            || !('brokerOperationId' in outcome) || typeof outcome.brokerOperationId !== 'string') return 'target_unavailable';
 
         if (!row.value.parts.some(part => part.media?.length)) return { mediaHandoffs: [] };
         // The schedule's current handoffs belong to its waiting targets. Recover
@@ -280,7 +280,7 @@ export async function projectActivatedScheduledSocialDraftInTx(
         });
         const previous = previousRuns.find(run => {
             const target = readCloudSocialRunTarget(run);
-            return target?.press?.request.operationId === outcome.brokerOperationId && target.postIds.includes(id);
+            return target?.press?.request.operationId === outcome.brokerOperationId && target?.postIds.includes(id);
         });
         const handoffs = StoredCloudMediaHandoffsSchema.safeParse(previous?.cloudMediaHandoffs);
         return handoffs.success
