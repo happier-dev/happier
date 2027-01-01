@@ -1006,6 +1006,7 @@ export const en = {
             refundOutcomeUnknown: 'Polar didn’t confirm the refund. Check the order in Polar before trying again.',
             refundReasonNoVerifiedOrder: 'there’s no verified order to refund',
             refundReasonAlreadyRefunded: 'the last order was already refunded',
+            refundReasonEndedNormally: 'the plan had already run to its normal end. You can still refund the order in Polar',
             refundReasonProviderMismatch: 'the last order wasn’t paid through Polar',
             refundReasonAttemptStarted: 'a refund of that order is already under way',
             refundReasonProviderUnavailable: 'Polar didn’t answer',

@@ -1,5 +1,5 @@
 import { z } from "zod/mini";
-import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingQueueListInputV1Schema, HomeBillingQueueListResultV1Schema, HomeBillingPersonGetInputV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanSetInputV1Schema, HomeBillingPlanSetResultV1Schema, HomeBillingPlanCancelInputV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingCreditsAdjustInputV1Schema, HomeBillingCreditsAdjustResultV1Schema, HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, HOME_BILLING_RESYNC_ACTION_ID_V1, HomeBillingResyncActionInputV1Schema, HomeBillingResyncActionResultV1Schema, HomeBillingResetGrantInputV1Schema, HomeBillingResetGrantResultV1Schema, HomeBillingBulkInputV1Schema, HomeBillingBulkApplyInputV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingBulkApplyResultV1Schema, HomeGovernanceErrorV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
+import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingQueueListInputV1Schema, HomeBillingQueueListResultV1Schema, HomeBillingPersonGetInputV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanSetInputV1Schema, HomeBillingPlanSetResultV1Schema, HomeBillingPlanCancelInputV1Schema, HomeBillingPlanCancelResultV1Schema, type HomeBillingPlanCancelResultV1, HomeBillingCreditsAdjustInputV1Schema, HomeBillingCreditsAdjustResultV1Schema, HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, HOME_BILLING_RESYNC_ACTION_ID_V1, HomeBillingResyncActionInputV1Schema, HomeBillingResyncActionResultV1Schema, HomeBillingResetGrantInputV1Schema, HomeBillingResetGrantResultV1Schema, HomeBillingBulkInputV1Schema, HomeBillingBulkApplyInputV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingBulkApplyResultV1Schema, HomeGovernanceErrorV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
@@ -12,7 +12,7 @@ import { readBillingConfig } from '@/app/billing/readBillingConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import { resyncHomeBilling } from '@/app/home/governance/resyncHomeBilling';
-import { refundLastVerifiedPolarOrder, type PolarLastOrderRefundResult } from '@/app/billing/refundLastPolarOrder';
+import { refundLastVerifiedPolarOrder } from '@/app/billing/refundLastPolarOrder';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -206,7 +206,7 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             };
             const timing = request.body.timing ?? 'now';
             const deferredRefund = { status: 'refused', reason: 'provider_unavailable' } as const;
-            const recordCancellation = (subscriptionId: string, refund: PolarLastOrderRefundResult | { status: 'not_requested' }) =>
+            const recordCancellation = (subscriptionId: string, refund: Extract<HomeBillingPlanCancelResultV1, { kind: 'polar' }>['refund']) =>
                 inTx(tx => recordHomeAdministrationEventInTx(tx, {
                     actor: { kind: 'account', accountId: request.userId },
                     target: { kind: 'account', id: accountId },
@@ -220,6 +220,11 @@ export function registerHomeBillingRoutes(app: Fastify): void {
             try {
                 if (retrySubscriptionId) {
                     const observed = await readPolarAccountPlanRevocation(polar, accountId, retrySubscriptionId, config.config, env);
+                    if (observed?.status === 'ended_normally') {
+                        const refund = { status: 'refused', reason: 'ended_normally' } as const;
+                        await recordCancellation(retrySubscriptionId, refund);
+                        return await reply.send({ kind: 'polar' as const, subscriptionId: retrySubscriptionId, providerRecoveryNeeded: false, refund });
+                    }
                     if (observed?.status !== 'revocation_observed') {
                         return await reply.code(409).send({ error: 'home_billing_provider_managed' as const });
                     }

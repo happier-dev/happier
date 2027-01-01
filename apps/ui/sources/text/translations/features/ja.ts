@@ -10268,6 +10268,7 @@ const ja: typeof en = {
             refundOutcomeUnknown: 'Polar が返金を確認しませんでした。再試行する前に Polar で注文を確認してください。',
             refundReasonNoVerifiedOrder: '返金できる確認済みの注文がありません',
             refundReasonAlreadyRefunded: '直近の注文はすでに返金済みです',
+            refundReasonEndedNormally: 'プランはすでに通常どおり終了していました。注文の返金は引き続き Polar で行えます',
             refundReasonProviderMismatch: '直近の注文は Polar で支払われていません',
             refundReasonAttemptStarted: 'この注文の返金がすでに進行中です',
             refundReasonProviderUnavailable: 'Polar が応答しませんでした',

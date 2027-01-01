@@ -10339,6 +10339,7 @@ const pl: typeof en = {
             refundOutcomeUnknown: 'Polar nie potwierdził zwrotu. Sprawdź zamówienie w Polar, zanim spróbujesz ponownie.',
             refundReasonNoVerifiedOrder: 'nie ma zweryfikowanego zamówienia do zwrotu',
             refundReasonAlreadyRefunded: 'ostatnie zamówienie zostało już zwrócone',
+            refundReasonEndedNormally: 'plan dobiegł już swojego normalnego końca. Nadal możesz zwrócić to zamówienie w Polar',
             refundReasonProviderMismatch: 'ostatnie zamówienie nie zostało opłacone przez Polar',
             refundReasonAttemptStarted: 'zwrot tego zamówienia już trwa',
             refundReasonProviderUnavailable: 'Polar nie odpowiedział',

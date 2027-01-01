@@ -10208,6 +10208,7 @@ const zhHans: typeof en = {
             refundOutcomeUnknown: 'Polar 没有确认退款。请先在 Polar 中查看该订单，再重试。',
             refundReasonNoVerifiedOrder: '没有可退款的已验证订单',
             refundReasonAlreadyRefunded: '最近一笔订单已退款',
+            refundReasonEndedNormally: '套餐已正常到期。你仍可在 Polar 中为该订单退款',
             refundReasonProviderMismatch: '最近一笔订单不是通过 Polar 付款的',
             refundReasonAttemptStarted: '该订单的退款已在进行中',
             refundReasonProviderUnavailable: 'Polar 没有响应',

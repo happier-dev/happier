@@ -148,6 +148,21 @@ describe('billing administration activity', () => {
         expect(entry.detail).not.toContain('homeGovernance.billing.timeline.refundRefused');
     });
 
+    it('shows a refund refused after normal expiry in Activity and billing history', () => {
+        const event = billing('billing.plan.cancel', {
+            revoked: 0, subscriptionId: 'sub-1', timing: 'now', refundStatus: 'refused', refundReason: 'ended_normally',
+        });
+        expect(presentHomeAuditEvent(event)).toMatchObject({
+            subject: expect.stringContaining('homeGovernance.billing.sheets.refund'),
+            verb: '· homeGovernance.billing.sheets.refundRefused',
+        });
+        if (!isHomeBillingEvent(event)) throw new Error('billing event');
+        const entry = presentHomeBillingLedgerEvent(event);
+        expect(entry.title).toBe('homeGovernance.billing.sheets.refund');
+        expect(entry.detail).toContain('homeGovernance.billing.sheets.refundRefused');
+        expect(entry.detail).not.toContain('homeGovernance.billing.timeline.now');
+    });
+
     it('signs a credit correction and keeps other events out of the billing timeline', () => {
         const removed = billing('billing.credits.adjust', { meter: 'sandbox_credits', amount: -2000, key: 'k-1' });
         if (!isHomeBillingEvent(removed)) throw new Error('billing event');

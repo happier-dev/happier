@@ -50,6 +50,8 @@ function refundReason(reason: RefusedReason): string {
       return t('homeGovernance.billing.sheets.refundReasonNoVerifiedOrder');
     case 'already_refunded':
       return t('homeGovernance.billing.sheets.refundReasonAlreadyRefunded');
+    case 'ended_normally':
+      return t('homeGovernance.billing.sheets.refundReasonEndedNormally');
     case 'provider_mismatch':
       return t('homeGovernance.billing.sheets.refundReasonProviderMismatch');
     case 'attempt_already_started':

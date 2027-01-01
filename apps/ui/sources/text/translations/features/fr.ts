@@ -10344,6 +10344,7 @@ const fr: typeof en = {
             refundOutcomeUnknown: 'Polar n’a pas confirmé le remboursement. Vérifiez la commande dans Polar avant de réessayer.',
             refundReasonNoVerifiedOrder: 'aucune commande vérifiée à rembourser',
             refundReasonAlreadyRefunded: 'la dernière commande a déjà été remboursée',
+            refundReasonEndedNormally: 'le plan était déjà arrivé à son terme normal. Vous pouvez encore rembourser la commande dans Polar',
             refundReasonProviderMismatch: 'la dernière commande n’a pas été payée via Polar',
             refundReasonAttemptStarted: 'un remboursement de cette commande est déjà en cours',
             refundReasonProviderUnavailable: 'Polar n’a pas répondu',

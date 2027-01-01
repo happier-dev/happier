@@ -5,7 +5,7 @@ import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfi
 import { AccountStatusV1Schema, HomeRoleV1Schema } from './roles.js';
 
 export const HomeBillingRefundRefusalReasonV1Schema = lazyZodSchema(() => z.enum([
-  'no_verified_order', 'already_refunded', 'provider_mismatch', 'attempt_already_started', 'provider_unavailable', 'provider_rejected',
+  'no_verified_order', 'already_refunded', 'ended_normally', 'provider_mismatch', 'attempt_already_started', 'provider_unavailable', 'provider_rejected',
 ]));
 
 /**

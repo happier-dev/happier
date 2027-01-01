@@ -485,6 +485,14 @@ function unconfirmedCancellationLabel(summary: Extract<BillingEvent, { action: '
     }
 }
 
+function normalEndRefundLabel(summary: Extract<BillingEvent, { action: 'billing.plan.cancel' }>['summary']) {
+    if (summary.refundStatus === 'refused' && summary.refundReason === 'ended_normally') {
+        return t('homeGovernance.billing.sheets.refundRefused', {
+            reason: t('homeGovernance.billing.sheets.refundReasonEndedNormally'),
+        });
+    }
+}
+
 /** Billing on the Activity page: "Ada set Tom's plan to Plus", area Billing, the note as its one line. */
 function describeBilling(event: BillingEvent, target: string): Described {
     const note = billingNote(event);
@@ -498,6 +506,13 @@ function describeBilling(event: BillingEvent, target: string): Described {
             // Activity is not a billing surface and reads no plans of the Home: the plan keeps its catalog name.
             return { verb: t('homeGovernance.billing.timeline.planSetActivity', { target, plan: homeBillingPlanName(event.summary.planId, null) }), area, changes };
         case 'billing.plan.cancel': {
+            const normalEndRefund = normalEndRefundLabel(event.summary);
+            if (normalEndRefund) {
+                return {
+                    verb: `· ${normalEndRefund}`, area, changes,
+                    subject: `${t('homeGovernance.billing.sheets.refund')} · ${target}`,
+                };
+            }
             const unconfirmed = unconfirmedCancellationLabel(event.summary);
             if (unconfirmed) {
                 return {
@@ -561,6 +576,15 @@ export function presentHomeBillingLedgerEvent(
             return { ...base, glyph: 'arrows-down-up', title: t('homeGovernance.billing.timeline.planSet', { plan: homeBillingPlanName(event.summary.planId, plans) }), detail: [how, ...tail].join(' · ') };
         }
         case 'billing.plan.cancel': {
+            const normalEndRefund = normalEndRefundLabel(event.summary);
+            if (normalEndRefund) {
+                return {
+                    ...base,
+                    glyph: 'x-circle',
+                    title: t('homeGovernance.billing.sheets.refund'),
+                    detail: [normalEndRefund, ...tail].join(' · '),
+                };
+            }
             const unconfirmed = unconfirmedCancellationLabel(event.summary);
             // A refund waits for the confirmed end, so nobody has refused one yet.
             const refund = unconfirmed ? null : event.summary.refundStatus === 'submitted' ? t('homeGovernance.billing.timeline.refundSubmitted')

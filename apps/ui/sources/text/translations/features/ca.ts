@@ -10311,6 +10311,7 @@ const ca: typeof en = {
             refundOutcomeUnknown: 'Polar no ha confirmat el reemborsament. Comprova la comanda a Polar abans de tornar-ho a provar.',
             refundReasonNoVerifiedOrder: 'no hi ha cap comanda verificada per reemborsar',
             refundReasonAlreadyRefunded: 'l’última comanda ja s’ha reemborsat',
+            refundReasonEndedNormally: 'el pla ja havia arribat al seu final normal. Encara pots reemborsar la comanda a Polar',
             refundReasonProviderMismatch: 'l’última comanda no es va pagar amb Polar',
             refundReasonAttemptStarted: 'ja hi ha un reemborsament d’aquesta comanda en curs',
             refundReasonProviderUnavailable: 'Polar no ha respost',

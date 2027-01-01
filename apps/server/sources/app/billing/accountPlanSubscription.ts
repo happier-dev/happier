@@ -251,7 +251,8 @@ export async function readPolarAccountPlanRevocation(
     const endedAt = Date.parse(ended.ended_at ?? '');
     if (!Number.isFinite(canceledAt) || !Number.isFinite(endedAt)) return;
     // Polar sets both timestamps together on immediate revocation. Period-end expiry retains the earlier cancellation time.
-    if (canceledAt !== endedAt) return { status: 'replaced' as const };
+    if (canceledAt < endedAt) return { status: 'ended_normally' as const };
+    if (canceledAt > endedAt) return { status: 'replaced' as const };
     return { status: 'revocation_observed' as const, subscriptionId: ended.id, customerId: ended.customer_id ?? null };
 }
 
@@ -291,6 +292,7 @@ export async function cancelPolarAccountPlanSubscription(
             throw readError;
         });
         if (!observed) throw error;
+        if (observed.status !== 'revocation_observed') return { status: 'replaced' };
         return observed;
     }
     return { status: 'revoked', subscriptionId, customerId };

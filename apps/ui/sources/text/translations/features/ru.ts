@@ -10348,6 +10348,7 @@ const ru: typeof en = {
             refundOutcomeUnknown: 'Polar не подтвердил возврат. Проверьте заказ в Polar, прежде чем пробовать снова.',
             refundReasonNoVerifiedOrder: 'нет подтверждённого заказа для возврата',
             refundReasonAlreadyRefunded: 'последний заказ уже возвращён',
+            refundReasonEndedNormally: 'план уже завершился в обычный срок. Вернуть деньги за заказ всё ещё можно в Polar',
             refundReasonProviderMismatch: 'последний заказ оплачен не через Polar',
             refundReasonAttemptStarted: 'возврат по этому заказу уже выполняется',
             refundReasonProviderUnavailable: 'Polar не ответил',

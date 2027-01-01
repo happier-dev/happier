@@ -10229,6 +10229,7 @@ const zhHant: typeof en = {
             refundOutcomeUnknown: 'Polar 沒有確認退款。請先在 Polar 中查看該訂單，再重試。',
             refundReasonNoVerifiedOrder: '沒有可退款的已驗證訂單',
             refundReasonAlreadyRefunded: '最近一筆訂單已退款',
+            refundReasonEndedNormally: '方案已正常到期。你仍可在 Polar 中為該訂單退款',
             refundReasonProviderMismatch: '最近一筆訂單不是透過 Polar 付款的',
             refundReasonAttemptStarted: '該訂單的退款已在進行中',
             refundReasonProviderUnavailable: 'Polar 沒有回應',

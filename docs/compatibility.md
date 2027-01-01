@@ -22928,6 +22928,7 @@ The cancellation audit summary now records an optional `refundReason`. Earlier
 refusals without a reason retain their retry offer. `no_verified_order` and
 `already_refunded` end the offer. Use matching 0.3 Home and audit readers for
 the additional field. Existing rows need no migration.
+A retry refused with `ended_normally` also ends the offer after Polar confirms normal expiry.
 
 ## Explicit Design checkout recovery (unreleased 0.3)
 

@@ -723,6 +723,34 @@ describe('the billing sheets', () => {
     ]);
   });
 
+  it('explains why a normally ended plan cannot be refunded here and clears the offer after refresh', async () => {
+    const person = freePerson();
+    const home = await addHome({ person: { ...person, polarRefundRetrySubscriptionId: 'sub-ended' } });
+    harness.answer(home, CANCEL_PATH, {
+      select: () => {
+        harness.answer(home, PERSON_PATH, { body: person });
+        return { body: {
+          kind: 'polar', subscriptionId: 'sub-ended', providerRecoveryNeeded: false,
+          refund: { status: 'refused', reason: 'ended_normally' },
+        } };
+      },
+    });
+    const screen = await renderWithBilling(home);
+
+    await openSheet(screen, 'home-billing-person-refund-retry', 'home-billing-cancel-body');
+    await pressPrimary(screen);
+
+    await waitForHomeGovernance(() => {
+      expect(hasTestId(screen, 'home-billing-cancel-done')).toBe(true);
+      expect(JSON.stringify(screen.tree.toJSON())).toContain(
+        t('homeGovernance.billing.sheets.refundRefused', {
+          reason: t('homeGovernance.billing.sheets.refundReasonEndedNormally'),
+        }),
+      );
+      expect(hasTestId(screen, 'home-billing-person-refund-retry')).toBe(false);
+    });
+  });
+
   it('retries a refund for the subscription that ended, not for the plan they have today', async () => {
     const home = await addHome({ person: { ...polarPerson(), polarRefundRetrySubscriptionId: 'sub-ended' } });
     const screen = await renderWithBilling(home);

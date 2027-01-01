@@ -72,7 +72,7 @@ export async function readHomePolarRefundRetrySubscriptionIdInTx(tx: Tx, account
         if (subscriptionId === undefined || seenSubscriptions.has(subscriptionId)) continue;
         seenSubscriptions.add(subscriptionId);
         if (timing === "now" && refundStatus === "refused"
-            && refundReason !== "no_verified_order" && refundReason !== "already_refunded") return subscriptionId;
+            && refundReason !== "no_verified_order" && refundReason !== "already_refunded" && refundReason !== "ended_normally") return subscriptionId;
     }
 }
 

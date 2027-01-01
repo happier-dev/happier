@@ -10320,6 +10320,7 @@ const de: typeof en = {
             refundOutcomeUnknown: 'Polar hat die Erstattung nicht bestätigt. Prüfe die Bestellung in Polar, bevor du es erneut versuchst.',
             refundReasonNoVerifiedOrder: 'es gibt keine bestätigte Bestellung zum Erstatten',
             refundReasonAlreadyRefunded: 'die letzte Bestellung wurde bereits erstattet',
+            refundReasonEndedNormally: 'der Plan war bereits regulär zu Ende gelaufen. Du kannst die Bestellung weiterhin in Polar erstatten',
             refundReasonProviderMismatch: 'die letzte Bestellung wurde nicht über Polar bezahlt',
             refundReasonAttemptStarted: 'eine Erstattung dieser Bestellung läuft bereits',
             refundReasonProviderUnavailable: 'Polar hat nicht geantwortet',
