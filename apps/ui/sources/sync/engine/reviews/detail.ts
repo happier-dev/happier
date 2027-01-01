@@ -114,7 +114,16 @@ export function observeReviewDetail(scope: ServerAccountScope, reviewId: string,
         opened = undefined;
         return borrowed;
     } } : identity;
-    if (options?.includeRecord) recordConsumers.set(target.key, (recordConsumers.get(target.key) ?? 0) + 1);
+    if (options?.includeRecord) {
+        const count = recordConsumers.get(target.key) ?? 0;
+        recordConsumers.set(target.key, count + 1);
+        const snapshot = getReviewDetailSnapshot(target.key);
+        if (count === 0 && snapshot.status === 'ready' && snapshot.data?.record === undefined) {
+            // Metadata can wake the first record reader before the metadata-only
+            // flight settles. Queue the body read instead of joining that flight.
+            void loader.invalidate(target).catch(() => {});
+        }
+    }
     const release = loader.observe(target);
     let released = false;
     return () => {
