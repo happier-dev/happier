@@ -6488,7 +6488,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 if (from === 'own_page') expect(refusal).toMatchObject({ code: 'present_user_required' });
                 if (from.startsWith('board_button')) {
                     const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
-                    expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(t('settingsActions.reasons.presentUserRequired'));
+                    expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe(t('askSomebody.needsPerson.action'));
                 }
                 return;
             }

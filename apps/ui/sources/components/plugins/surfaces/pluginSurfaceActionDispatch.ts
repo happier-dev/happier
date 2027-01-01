@@ -1583,7 +1583,7 @@ async function settleDaemonActionPresentUserIntent(
             invocationAuthority: hostContext?.agentAuthoredContent === true || hostContext?.contentFromAnotherPerson === true
                 ? 'account_automation' : declarationAuthority,
         }) === 'present_user_required') {
-        return clientActionFailure('present_user_required', { message: t('settingsActions.reasons.presentUserRequired'), effectAttempted: false });
+        return clientActionFailure('present_user_required', { message: t('askSomebody.needsPerson.action'), effectAttempted: false });
     }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
         invocationAuthority, hostContext, undefined, requestedByDaemon, declarationAuthority)) {
