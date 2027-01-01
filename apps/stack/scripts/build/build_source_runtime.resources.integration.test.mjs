@@ -46,6 +46,11 @@ test('source daemon serves every bundled packaged Resource through admitted acti
   const cliDir = join(repoDir, 'apps/cli');
   const manifest = JSON.parse(await readFile(join(canonicalRepo, 'apps/cli/package.json'), 'utf8'));
   const plugins = manifest.bundledDependencies.filter(name => name.startsWith('@happier-dev/plugins-'));
+  // Captured files keep their source permissions. Replace the fixture's copies
+  // by path instead of trying to rewrite an existing read-only file.
+  for (const path of ['package.json', 'tsconfig.json', 'src/index.ts']) {
+    await rm(join(cliDir, path), { force: true });
+  }
   await writeFile(join(cliDir, 'package.json'), JSON.stringify({
     name: manifest.name, type: 'module', exports: {}, imports: manifest.imports,
     dependencies: manifest.dependencies, bundledDependencies: plugins,
