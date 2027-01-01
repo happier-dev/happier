@@ -127,6 +127,7 @@ export const readConnectedAccountsInOthersSession: ReadLentConnectedAccounts = c
 export async function openLentConnectedAccounts(input: Readonly<{
   read: ReadLentConnectedAccounts;
   ownMachine?: boolean;
+  requesterAccountId?: string;
   connectedServices: unknown;
   reloadController: Parameters<typeof createSessionGrantConnectedAccounts>[0]['reloadController'];
 }>) {
@@ -139,5 +140,6 @@ export async function openLentConnectedAccounts(input: Readonly<{
     }
   }
   return createSessionGrantConnectedAccounts({ grants: lent.accounts, registry: {}, reloadController: input.reloadController,
+    requesterAccountId: input.requesterAccountId,
     ...(lent.runTeamCredentials ? { teamCredentials: lent.runTeamCredentials, teamCredentialConsumer: 'execution_run' } : {}) });
 }

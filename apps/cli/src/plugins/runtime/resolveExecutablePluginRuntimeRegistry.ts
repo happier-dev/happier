@@ -571,6 +571,21 @@ function resolveManagedDependencyHostPlatform(): 'darwin' | 'linux' | 'win32' {
 // The literal canonical id always parses; the database plugin owns this read-only Action.
 const DESIGN_BUILD_REVIEW_READER_DISPLAY_COUNT = 20;
 
+/** For whom a caller's work runs, kept on the work it causes. */
+function projectInvocationRequester(caller: PluginInvocationServicesSeed): Pick<PluginInvocationServicesSeed, 'approvalContext'
+    | 'externalActionContext' | 'initiatingActionCaller' | 'admittedRequesterAccountId' | 'requesterAccount'
+    | 'requesterSavedSecretCustodyWithheld' | 'accountUseRefusal'> {
+    return {
+        ...(caller.approvalContext ? { approvalContext: caller.approvalContext } : {}),
+        ...(caller.externalActionContext ? { externalActionContext: caller.externalActionContext } : {}),
+        ...(caller.initiatingActionCaller ? { initiatingActionCaller: caller.initiatingActionCaller } : {}),
+        ...(caller.admittedRequesterAccountId === undefined ? {} : { admittedRequesterAccountId: caller.admittedRequesterAccountId }),
+        ...(caller.requesterAccount ? { requesterAccount: caller.requesterAccount } : {}),
+        ...(caller.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
+        ...(caller.accountUseRefusal ? { accountUseRefusal: caller.accountUseRefusal } : {}),
+    };
+}
+
 const DATABASE_ACCESS_READ_REF = parseQualifiedPluginActionId(DATABASE_ACCESS_READ_ACTION_ID_V1)!;
 export async function resolveExecutablePluginRuntimeRegistry(
     params?: Readonly<{
@@ -1551,6 +1566,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 ))
                 : dynamicResourceProducers,
             bindDynamicResourceAccountStorage,
+            readInstalledAccountId: () => sessionCredentials ? readAccountIdFromToken(sessionCredentials.token) : null,
             readDemandAccountId: () => !params?.accountExecution && !scopedActionRuntime && sessionCredentials
                 && getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(sessionCredentials)
                 ? readAccountIdFromToken(sessionCredentials.token) : null,
@@ -2986,6 +3002,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             sourceCustody,
             correlationId: randomUUID(),
             surface: 'mcp' as const,
+            ...projectInvocationRequester(contextParams.callerSeed),
             ...(contextParams.callerSeed.session ? { session: contextParams.callerSeed.session } : {}),
             ...(contextParams.callerSeed.currentSession
                 ? { currentSession: contextParams.callerSeed.currentSession }
@@ -6513,13 +6530,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 resolveCurrentPluginMaterializationRef(binding.pluginId),
             correlationId: randomUUID(),
             surface: namesAccount ? caller.surface : 'agent' as const,
-            ...(caller.approvalContext ? { approvalContext: caller.approvalContext } : {}),
-            ...(caller.externalActionContext ? { externalActionContext: caller.externalActionContext } : {}),
-            ...(caller.initiatingActionCaller ? { initiatingActionCaller: caller.initiatingActionCaller } : {}),
-            ...(caller.admittedRequesterAccountId === undefined ? {} : { admittedRequesterAccountId: caller.admittedRequesterAccountId }),
-            ...(caller.requesterAccount ? { requesterAccount: caller.requesterAccount } : {}),
-            ...(caller.requesterSavedSecretCustodyWithheld ? { requesterSavedSecretCustodyWithheld: true as const } : {}),
-            ...(caller.accountUseRefusal ? { accountUseRefusal: caller.accountUseRefusal } : {}),
+            ...projectInvocationRequester(caller),
             signal: lifetime.signal,
             redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
             isOccurrenceCurrent: () => (
@@ -7780,6 +7791,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 localId: registration.localId, ...runtime })];
         }),
         invocationServiceOwners,
+        installedAccountId: notificationAccountId,
         systemToolsForPlugin: resolvePluginSystemTools,
         resolvePlugin(ref) {
             const target = resolveExactActivationTarget(ref.pluginId);
@@ -8692,6 +8704,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     : { executionRunId: input.scope.executionRunId };
                 const resolver = target && resolvedRuntimeRegistryOwner?.createPluginMcpSessionResolver?.({ pluginId,
                     pluginVersion: target.manifest.version, signal: input.signal, addDisposable: input.addDisposable, permissionHandler: input.permissionHandler,
+                    ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId } : {}),
                     resolveHostSession: async () => ({ bindingId: input.scope.kind === 'session' ? input.scope.sessionId : input.scope.executionRunId,
                         ...resolutionInput, directory: input.directory,
                         servers, ...(input.currentSession ? { currentSession: input.currentSession } : {}) }),
@@ -8782,12 +8795,15 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         sourceCustody,
                         correlationId: randomUUID(),
                         surface: 'agent',
+                        ...(mcpParams.requesterAccountId && mcpParams.requesterAccountId !== notificationAccountId
+                            ? { admittedRequesterAccountId: mcpParams.requesterAccountId } : {}),
                         ...(hostSession.sessionId ? { session: Object.freeze({ id: hostSession.sessionId }) } : {}),
                         currentSession: hostSession.currentSession,
                         signal: mcpParams.signal ?? new AbortController().signal,
                         isOccurrenceCurrent,
                     });
                     const projected: ResolvedSessionMcpServer[] = [...hostSession.servers];
+                    const refused = new Set<string>();
                     for (const [index, selected] of hostSession.servers.entries()) {
                         const ref = parseMcpPluginItemIdV1(selected.id);
                         const declaration = ref && authoritativeContributes.mcpServers?.find(entry => entry.pluginId === mcpParams.pluginId
@@ -8907,9 +8923,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             });
                             sessionAttachments.set(attachmentKey, attachment);
                         }
-                        projected[index] = (await attachment).resolved;
+                        try {
+                            projected[index] = (await attachment).resolved;
+                        } catch (error) {
+                            mcpParams.signal?.throwIfAborted();
+                            // A Session goes on without this server and names it. A Run has no way to say so.
+                            if (!hostSession.sessionId || !isPluginError(error) || error.code !== 'plugin_mcp_peer_failed') throw error;
+                            refused.add(selected.id);
+                        }
                     }
-                    return Object.freeze(projected.sort((left, right) => (
+                    return Object.freeze(projected.filter(server => !refused.has(server.id)).sort((left, right) => (
                         left.id.localeCompare(right.id) || left.name.localeCompare(right.name)
                     )));
                 },
@@ -9527,6 +9550,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     })).record.files } : {}),
                     isSourceCurrent: agentParams.isOccurrenceCurrent,
                     ...(currentOccurrenceId && resourcesOwner ? { liveOwner: resourcesOwner } : {}),
+                    ...(agentParams.requesterAccountId === undefined ? {} : { requesterAccountId: agentParams.requesterAccountId }),
                 })
                 : null;
             const services = invocationServiceOwners.createOperationServices(
@@ -9701,6 +9725,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     && candidateOccurrenceIdsByPluginId.get(pluginId) === occurrenceId
                 ),
                 resources: resourcesOwner,
+                ...(promptParams.requesterAccountId === undefined ? {} : { requesterAccountId: promptParams.requesterAccountId }),
                 agent: {
                     pluginId: agent.pluginId!,
                     localId: agent.identity?.localId ?? agent.definition.id,

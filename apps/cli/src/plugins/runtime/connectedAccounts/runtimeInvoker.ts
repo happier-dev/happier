@@ -119,6 +119,8 @@ export function createConnectedAccountHostRuntimeInvoker(params: Readonly<{
         }>[];
     }> | null;
     resolveHostPolicy: ResolvePluginInvocationHostPolicy;
+    /** The Account this computer itself works for; anybody else is named to the plugin's services. */
+    installedAccountId?: string | null;
     createServices(
         seed: PluginInvocationServicesSeed,
         binding: PluginInvocationServiceBinding,
@@ -369,6 +371,8 @@ export function createConnectedAccountHostRuntimeInvoker(params: Readonly<{
             surface: 'cli',
             signal,
             redactionLifetimeSignal: lifetime.redactionLifetimeSignal,
+            ...(input.requesterAccountId && input.requesterAccountId !== params.installedAccountId
+                ? { admittedRequesterAccountId: input.requesterAccountId } : {}),
             isOccurrenceCurrent: () => !signal.aborted && lease.isCurrent(),
         });
         const assertCurrent = (phase?: ConnectedAccountCallbackCurrentnessPhase) =>

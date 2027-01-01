@@ -406,6 +406,25 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     } finally { await profile.happierMcpServer.stop(); }
   });
 
+  it.each([false, true])('opens without a plugin server that refuses its person and names it, unless every server is required (%s)', async strict => {
+    const notices: unknown[] = [];
+    const captured = { ...snapshot([server('selected'), server('refusing')]), settings: accountSettingsParse({ mcpServersStrictMode: strict }) };
+    const opening = resolveRunnerMcpServers({ session: { ...session(),
+      enqueueSessionEventCommitted: async event => { notices.push(event); return { persisted: true, delivered: true }; },
+      getPluginMcpPort: () => ({ prepare: async () => ({ preparationId: '8888511a-7215-4f28-a706-ce09732d4194', items: [], discoverNativeServers: async () => [],
+        materialize: async servers => servers.filter(item => item.name !== 'refusing'), dispose: async () => {},
+      }) }),
+    }, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
+      machineId: 'machine-1', directory: '/tmp/repo', agentId: 'claude', agentAcceptsUserMcp: true,
+      includeHappierMcpServer: false });
+    if (strict) return await expect(opening.then(profile => profile.happierMcpServer.stop())).rejects.toThrow('refusing');
+    const profile = await opening;
+    try {
+      expect(Object.keys(profile.mcpServers)).toEqual(['selected']);
+      expect(notices.map(readSessionCapabilityNoticeV1)).toMatchObject([{ items: [{ kind: 'mcp_server', name: 'refusing', itemId: 'refusing', detail: 'mcp_list_failed' }] }]);
+    } finally { await profile.happierMcpServer.stop(); }
+  });
+
   it.each([false, true])('keeps a birth-unavailable resume MCP-free only for a canonically empty explicit selection (forced include: %s)', async forced => {
     let catalogReads = 0;
     const captured = { ...snapshot([server('selected')]), get mcpServerCatalog(): ActiveAccountSettingsSnapshot['mcpServerCatalog'] {

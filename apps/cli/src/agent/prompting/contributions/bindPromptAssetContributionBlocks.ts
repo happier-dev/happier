@@ -1,4 +1,5 @@
 import type { PromptBlockV1 } from '@happier-dev/protocol';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import type { ResolvedPromptAssetContribution } from '@/plugins/projection/registry/types';
 import type { PluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
@@ -24,6 +25,8 @@ export async function bindPromptAssetContributionBlocks(params: Readonly<{
   resolveContributionOccurrence(pluginId: string): PluginRuntimeOccurrenceId | null;
   isContributionOccurrenceCurrent(pluginId: string, occurrenceId: PluginRuntimeOccurrenceId): boolean;
   resources: StablePluginResourcesOwner | undefined;
+  /** For whom the prompt is built, when the caller knows. */
+  requesterAccountId?: string | null;
   agent: Readonly<{ pluginId: string; localId: string }>;
   selectedAsset?: Readonly<{ pluginId: string; localId: string }>;
   onOptionalUnavailable?: (fact: OptionalPromptAssetUnavailable) => void;
@@ -77,6 +80,7 @@ export async function bindPromptAssetContributionBlocks(params: Readonly<{
         const service = await params.resources.bindForResource({
           pluginId: request.resourcePluginId,
           resourceId: request.resourceLocalId,
+          ...(params.requesterAccountId === undefined ? {} : { requester: { accountId: params.requesterAccountId } }),
           signal: params.signal,
           isOccurrenceCurrent: params.isOccurrenceCurrent,
         });
@@ -90,6 +94,10 @@ export async function bindPromptAssetContributionBlocks(params: Readonly<{
             maxBytes: MAX_PLUGIN_PROMPT_ASSET_BYTES,
             signal: params.signal,
           });
+        } catch (error) {
+          if (params.requesterAccountId === undefined || params.selectedAsset) throw error;
+          // What can't be read for another person is a missing optional asset, like any other.
+          throw new PluginError({ code: 'plugin_resource_missing', message: 'Prompt asset resource is not available for this person' }, { cause: error });
         } finally {
           params.signal.throwIfAborted();
           if (!params.isOccurrenceCurrent() || !params.isContributionOccurrenceCurrent(request.pluginId, request.occurrenceId)) {

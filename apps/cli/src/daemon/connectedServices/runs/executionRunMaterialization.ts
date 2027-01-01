@@ -107,6 +107,7 @@ import {
 type ResolveAuthForSpawnInput = Readonly<{ parentSessionId: string | null;
     lentConnectedAccounts?: ReadLentConnectedAccounts;
     lentAccountsOwnMachine?: boolean;
+    lentAccountsRequesterId?: string;
     requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'] }> & Pick<
     Parameters<typeof resolveConnectedServiceAuthForSpawn>[0],
     | 'agentId'
@@ -298,7 +299,7 @@ export type CreateExecutionRunConnectedServicesBridgeDeps = Readonly<{
     purposeBindingOwner: Readonly<{
         activatePurposeBindings(input: Parameters<ConnectedAccountPurposeBindingOwner['activatePurposeBindings']>[0],
             context: Readonly<{ parentSessionId: string | null; signal?: AbortSignal;
-                lentConnectedAccounts?: Readonly<{ read: ReadLentConnectedAccounts; connectedServices: unknown; owner?: ConnectedAccountPurposeBindingOwner }>;
+                lentConnectedAccounts?: Readonly<{ read: ReadLentConnectedAccounts; requesterAccountId?: string; connectedServices: unknown; owner?: ConnectedAccountPurposeBindingOwner }>;
                 requesterSessionRuntimeContext?: RequesterSessionRuntimeContext | null;
                 requesterSessionBootstrap?: CapturedExecutionRunRunnerIdentity['requesterSessionBootstrap'] }>): RunPurposeBindingActivation | Promise<RunPurposeBindingActivation>;
     }>;
@@ -688,7 +689,7 @@ export function createExecutionRunConnectedServicesBridge(
                             : {}),
                     }, { parentSessionId: input.runner.parentSessionId, requesterSessionBootstrap: input.runner.requesterSessionBootstrap,
                         ...(input.runner.lentConnectedAccounts ? { lentConnectedAccounts: {
-                            read: input.runner.lentConnectedAccounts, connectedServices: input.connectedServicesBindings } } : {}),
+                            read: input.runner.lentConnectedAccounts, requesterAccountId: input.runner.requesterAccountId, connectedServices: input.connectedServicesBindings } } : {}),
                         requesterSessionRuntimeContext: input.requesterSessionRuntimeContext,
                         ...(input.signal ? { signal: input.signal } : {}) });
                 purposeBindingLease = activation.lease;
@@ -1152,7 +1153,7 @@ export function createExecutionRunConnectedServicesBridge(
                             ...(runner.parentSessionId ? { sessionId: runner.parentSessionId } : {}),
                         },
                         ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: runner.lentConnectedAccounts,
-                            lentAccountsOwnMachine: runner.lentAccountsOwnMachine } : {}),
+                            lentAccountsOwnMachine: runner.lentAccountsOwnMachine, lentAccountsRequesterId: runner.requesterAccountId } : {}),
                         agentId,
                         connectedServicesBindingsRaw: input.connectedServices,
                         materializationKey: runKey,
@@ -1210,7 +1211,7 @@ export function createExecutionRunConnectedServicesBridge(
                                     : {}),
                             }, { parentSessionId: runner.parentSessionId, requesterSessionBootstrap: runner.requesterSessionBootstrap,
                                 ...(runner.lentConnectedAccounts ? { lentConnectedAccounts: {
-                                    read: runner.lentConnectedAccounts, connectedServices: input.connectedServices,
+                                    read: runner.lentConnectedAccounts, requesterAccountId: runner.requesterAccountId, connectedServices: input.connectedServices,
                                     ...(lentAccountsOwner ? { owner: lentAccountsOwner } : {}) } } : {}),
                                 requesterSessionRuntimeContext: requesterContext,
                                 ...(signal ? { signal } : {}) });

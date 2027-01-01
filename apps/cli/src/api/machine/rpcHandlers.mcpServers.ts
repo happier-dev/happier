@@ -1,3 +1,4 @@
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { randomUUID } from 'node:crypto';
 import { isHomeDirPath, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
 import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
@@ -562,6 +563,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             const testSessionId = `mcp-test:${context?.transportRequestId ?? randomUUID()}`;
             const attached = await pluginLease.registry.materializePluginMcpServers({
               scope: { kind: 'session', sessionId: testSessionId }, directory: request.directory,
+              requesterAccountId: operationContext ? readAccountIdFromToken(operationContext.credentials.token) ?? undefined : undefined,
               signal: context?.signal, addDisposable: attachment => pluginAttachments.push(attachment),
               servers: Object.values(resolution.resolved.serversByName).map(server => ({
                 id: server.serverId, name: server.name, title: server.config.title,
@@ -572,7 +574,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             const item = resolution.resolved.serversByName[resolution.serverName];
             await assertCurrent();
             const server = attached.find(server => server.id === item?.serverId);
-            if (!server || !item) throw new Error('materialize_missing_config');
+            if (!item) throw new Error('materialize_missing_config');
+            // Left out is how a plugin's own server says no, and here it is the only one.
+            if (!server) throw new PluginError({ code: 'plugin_mcp_peer_failed', message: 'MCP peer request failed' });
             resolution = { ...resolution, resolved: { ...resolution.resolved, serversByName: {
               [resolution.serverName]: applyAttachedPluginMcpTransport(item, server.transport),
             } } };

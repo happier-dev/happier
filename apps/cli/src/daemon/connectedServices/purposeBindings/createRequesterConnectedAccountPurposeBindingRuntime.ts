@@ -77,7 +77,7 @@ export function createRequesterConnectedAccountPurposeBindingRuntime(input: Read
     configuration: persistence.configuration, configurationOwner });
   // An encrypted guest's due Run uses the same grants as its Sessions. It has no Account key.
   const materialization = foreignHeldRun
-    ? createSessionGrantConnectedAccountRuntime<QualifiedConnectedAccountRuntimeQuota, PluginRuntimeRegistryLease['registry']>(findGrant, input.reloadController)
+    ? createSessionGrantConnectedAccountRuntime<QualifiedConnectedAccountRuntimeQuota, PluginRuntimeRegistryLease['registry']>(findGrant, input.reloadController, input.accountId)
     : established;
   const assertCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();

@@ -139,7 +139,7 @@ import { GENERATED_PLUGIN_UI_ARTIFACTS_ROOT_RELATIVE_PATH } from '@/plugins/inst
 import { PluginContextServiceError } from '@/plugins/runtime/context/errors';
 import type { DeclaredDaemonPluginSecretAdministrationPort } from '@/plugins/runtime/context/secrets';
 import { createPluginInvocationLifetime } from '@/plugins/runtime/invocation/lifetime';
-import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
+import { isResourceReadByAnotherPerson, projectGuestResourceRequesterContext, projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { isCustodianMachineAdmission, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { RequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -513,21 +513,24 @@ export async function projectResourceRequesterContext(
     context?: RpcHandlerContext,
     mountedSurface = false,
     resolveExecutionOrigin?: DaemonContributionRegistryProjectionRegistrationOptions['resolvePluginProjectionExecutionOriginContext'],
+    installedAccountId: string | null = null,
 ) {
     if (!context) return undefined;
     const executorContext = buildActionExecutorContextForRpc({ ...context, actionId: 'action.invoke' });
     if (context.originalActionEnvelope && context.callerInputAuthorization) {
         return projectPluginResourceRequesterContext(executorContext, context.localActionContext);
     }
-    const admission = mountedSurface ? executorContext.machineAdmission : undefined;
-    if (!admission) return projectPluginResourceRequesterContext(executorContext);
+    const admission = executorContext.machineAdmission;
+    if (mountedSurface ? !admission : !isResourceReadByAnotherPerson({ context: executorContext }, installedAccountId)) {
+        return projectPluginResourceRequesterContext(executorContext);
+    }
 
-    // Mounted reads carry the receiving Machine's authenticated Home to nested Actions.
+    // Mounted and guest reads carry the receiving Machine's authenticated Home to nested Actions.
     const serverId = executorContext.serverId ?? context.localActionContext?.serverId;
     const serverIdentityId = executorContext.serverIdentityId
-        ?? (executorContext.callerInputAuthorization || serverId ? undefined
+        ?? (executorContext.callerInputAuthorization || serverId || !admission ? undefined
             : readMachineHomeId(await resolveExecutionOrigin?.(), admission.machineId));
-    return projectPluginResourceRequesterContext(executorContext, {
+    return (mountedSurface ? projectPluginResourceRequesterContext : projectGuestResourceRequesterContext)(executorContext, {
         ...executorContext,
         ...(serverId ? { serverId } : {}),
         ...(serverIdentityId ? { serverIdentityId } : {}),
@@ -3140,6 +3143,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(requesterAccountId ? { requesterAccountId } : {}),
                 ...(context ? { requesterContext: await projectResourceRequesterContext(
                     context, request.data.context?.kind === 'surface', opts?.resolvePluginProjectionExecutionOriginContext,
+                    opts?.readHostResourceAccountId?.() ?? null,
                 ) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,
@@ -3398,6 +3402,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                 ...(requesterAccountId ? { requesterAccountId } : {}),
                 ...(context ? { requesterContext: await projectResourceRequesterContext(
                     context, request.data.context?.kind === 'surface', opts?.resolvePluginProjectionExecutionOriginContext,
+                    opts?.readHostResourceAccountId?.() ?? null,
                 ) } : {}),
                 expectedCallerOccurrenceId: request.data.expectedCallerOccurrenceId,
                 callerPluginId: request.data.callerPluginId,

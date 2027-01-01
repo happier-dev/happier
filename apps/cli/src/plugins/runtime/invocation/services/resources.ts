@@ -28,6 +28,7 @@ import {
     subscribeActiveAccountSettingsKeys,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ImmutablePluginGenerationRecord } from '@/plugins/store/registry/generationStore';
+import { isResourceReadByAnotherPerson, projectGuestServiceRequesterContext, type PluginResourceRequester } from './resourceRequesterContext';
 
 export const MAX_PLUGIN_RESOURCE_BYTES = 16 * 1024 * 1024;
 export const MAX_PLUGIN_BRAND_ICON_BYTES = 256 * 1024;
@@ -59,6 +60,8 @@ export type ResourceGeneration = Readonly<{
 export type PluginResourceRequesterContext = Pick<PluginDynamicResourceInvocationOptionsV1, 'agentCaller' | 'authority'> & Readonly<{
     /** Host-private Action context carried by the admitted Resource requester. */
     approvalContext?: ActionExecutorContext;
+    /** Account storage stays the shared one of this computer, although Actions run as the requester. */
+    sharedAccountStorage?: true;
 }>;
 
 type BindPluginResources = Readonly<{
@@ -70,6 +73,8 @@ type BindPluginResources = Readonly<{
     /** Captured authenticated Machine actor; never a Resource operand. */
     requesterAccountId?: string;
     requesterContext?: PluginResourceRequesterContext;
+    /** For whom admitted plugin work reads; the owner decides whether that is another person. */
+    requester?: PluginResourceRequester;
     /** Captured admitted Action identity, used only to locate an existing demand. */
     demandInvocation?: Readonly<{ accountId: string; occurrenceId: string }>;
     query?: PluginDynamicResourceInvocationOptionsV1['query'];
@@ -397,6 +402,8 @@ type DynamicResourceCustody = Pick<PluginDynamicResourceInvocationOptionsV1,
 
 type ResourceDemandHost = Readonly<{
     readDemandAccountId?(): string | null;
+    /** The Account this computer's own reads run for; `null` while nobody is signed in. */
+    readInstalledAccountId?(): string | null;
     bindDynamicResourceCustody?(binding: Parameters<BindDynamicResourceActions>[0] & Readonly<{
         requesterAccountId: string;
         requesterContext?: PluginResourceRequesterContext;
@@ -920,7 +927,7 @@ async function readDynamicBytes(
             resourceId: resource.id,
             occurrenceId: resource.occurrenceId,
             hostAccessRequests: resource.hostAccessRequests,
-            requester: { ...requesterContext, accountId: requesterAccountId },
+            requester: requesterContext?.sharedAccountStorage ? {} : { ...requesterContext, accountId: requesterAccountId },
             signal,
             isOccurrenceCurrent,
     }));
@@ -1037,6 +1044,7 @@ export async function createStablePluginResourcesOwner(params: Readonly<{
             : {}),
         ...(params.bindDynamicResourceActions ? { bindDynamicResourceActions: params.bindDynamicResourceActions } : {}),
         ...(params.readDemandAccountId ? { readDemandAccountId: params.readDemandAccountId } : {}),
+        ...(params.readInstalledAccountId ? { readInstalledAccountId: params.readInstalledAccountId } : {}),
         ...(params.bindDynamicResourceCustody ? { bindDynamicResourceCustody: params.bindDynamicResourceCustody } : {}),
         ...(params.invokeDemand ? { invokeDemand: params.invokeDemand } : {}),
         ...(params.accountContext ? { accountContext: params.accountContext } : {}),
@@ -1165,6 +1173,8 @@ export async function createRetainedRunnerPluginResources(
     params: Parameters<typeof createStableRetainedPluginResourcesOwner>[0] & Readonly<{
         files?: ImmutablePluginGenerationRecord['files'];
         liveOwner?: StablePluginResourcesOwner;
+        /** The other person this runner works for. */
+        requesterAccountId?: string | null;
     }>,
 ) {
     const packaged = params.declarations.filter(declaration => !isDynamicPluginResourceContributionV2(declaration));
@@ -1188,6 +1198,7 @@ export async function createRetainedRunnerPluginResources(
             const files = filesOwner.bind(binding);
             const dynamic = liveOwner.bind({
                 ...binding,
+                ...(params.requesterAccountId === undefined ? {} : { requester: { accountId: params.requesterAccountId } }),
                 isOccurrenceCurrent: () => filesOwner.hasPlugin(binding.pluginId) && binding.isOccurrenceCurrent(),
             });
             return Object.freeze({
@@ -3029,7 +3040,12 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 ...(sessionAccessAdmission ? { sessionAccessAdmission } : {}),
             });
         },
-        bind(bindParams): BoundPluginResourcesService {
+        bind(requested): BoundPluginResourcesService {
+            const { requester } = requested;
+            const forAnotherPerson = requester !== undefined
+                && isResourceReadByAnotherPerson(requester, params.readInstalledAccountId?.() ?? null);
+            const bindParams: BindPluginResources = forAnotherPerson
+                ? { ...requested, requesterContext: projectGuestServiceRequesterContext(requester) } : requested;
             if (!admittedPluginIds.has(bindParams.pluginId)) {
                 return fail('plugin_generation_stale', 'Plugin occurrenceId is stale');
             }
@@ -3130,6 +3146,9 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     const resource = find(id, bindParams.query !== undefined);
                     const normalizedOptions = normalizeReadOptions(options);
                     if (resource.source === 'dynamic') {
+                        if (requester?.accountId === null && resource.scope !== 'surface') {
+                            return fail('plugin_resource_context_unavailable', 'Nobody knows for whom this Resource is read');
+                        }
                         const acquired = acquireDynamicContext(
                             resource,
                             boundContext,

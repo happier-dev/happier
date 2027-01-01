@@ -1788,6 +1788,7 @@ export async function executeSpawnSessionRequest(
                     sessionGrantConnectedAccounts = createSessionGrantConnectedAccounts({
                         grants: committed.session.restrictedConnectedServices ?? new Map(),
                         registry: appliedPluginRuntimeLease.registry,
+                        ...(requesterAccountId ? { requesterAccountId } : {}),
                         ...(committed.session.restrictedTeamCredentials ? { teamCredentials: committed.session.restrictedTeamCredentials } : {}),
                         reloadController: pluginReloadController });
                 }

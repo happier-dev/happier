@@ -5198,6 +5198,9 @@ context's `sessionId`. Unknown facts are omitted and a detached checkout does
 not fabricate a branch. These are context facts, not execution or credential
 authority. Branch/HEAD changes replace Resource demand without replacing the
 surface's physical page/frame lifetime. Global Resource context is unchanged.
+A `global` or `session` Resource shares its state on a computer, but when a guest
+reads it, the Actions it calls run with the guest's own accounts. That holds for every
+way in: a page, an Action, a hook, an Agent, an MCP server or a prompt asset.
 
 In unreleased 0.3 source, daemon dynamic Resources may provide a
 `createProducer` factory returning flat `read`, `observe` and `dispose` callbacks.

@@ -5,11 +5,19 @@ import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/p
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol';
 import type { ActionCaller, ActionPluginCaller } from '@happier-dev/protocol/actions';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol';
 import { resolvePluginMachineExecutionOrigin } from '@/plugins/runtime/resolvePluginMachineExecutionOrigin';
+
+/** A new contributed child owns its target expectation, confirmation and hooks; the rest of the admitted source stays. */
+export function projectContributedChildContext(context: ActionExecutorContext): ActionExecutorContext {
+    const { actionAutomationAdmission: _parentAdmission, prepareAdmittedExecutionOrigin: _parentExecutionOrigin, ...childContext } = context;
+    return { ...childContext, presentUserConfirmation: undefined,
+        presentUserApproval: undefined, expectedContributedActionOccurrenceId: undefined };
+}
 
 /** The admitted plugin caller in its SDK shape. Without complete host-stamped provenance there is no plugin caller. */
 export function projectPluginInvocationCaller(

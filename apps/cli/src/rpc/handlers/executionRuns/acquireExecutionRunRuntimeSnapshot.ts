@@ -1,6 +1,7 @@
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveInvocationContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import type { ExecutionRunRpcHandlerContext } from './registerExecutionRunRpcHandlers';
 
@@ -27,6 +28,8 @@ export async function acquireExecutionRunRuntimeSnapshot(
             return await runtimeRegistryLease.registry.resolvePromptAssetBlocks({
             agentId,
             selectedAsset: promptAsset,
+            requesterAccountId: ctx.savedSecretOperationContext
+              ? readAccountIdFromToken(ctx.savedSecretOperationContext.credentials.token) ?? undefined : undefined,
             ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
             ...(ctx.machineId ? { machineId: ctx.machineId } : {}),
           });

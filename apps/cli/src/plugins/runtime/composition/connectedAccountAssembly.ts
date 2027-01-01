@@ -25,6 +25,8 @@ export function assembleConnectedAccountRuntime(input: Readonly<{
         ? Result
         : never;
     resolvePlugin: Parameters<typeof createConnectedAccountHostRuntimeInvoker>[0]['resolvePlugin'];
+    /** The Account this computer itself works for. */
+    installedAccountId: string | null;
     systemToolsForPlugin(pluginId: string): ExecSystemToolServiceV1 | undefined;
     invocationServiceOwners: Pick<
         InvocationServiceOwners,
@@ -51,6 +53,7 @@ export function assembleConnectedAccountRuntime(input: Readonly<{
     const invoker = createConnectedAccountHostRuntimeInvoker({
         resolveRuntime: contributions.resolve,
         resolvePlugin: input.resolvePlugin,
+        installedAccountId: input.installedAccountId,
         resolveHostPolicy: input.invocationServiceOwners.resolveInvocationHostPolicy,
         createServices(seed, binding) {
             const systemTools = input.systemToolsForPlugin(seed.plugin.id);

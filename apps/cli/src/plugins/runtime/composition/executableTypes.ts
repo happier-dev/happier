@@ -487,6 +487,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         params: Readonly<{
             pluginId: string;
             pluginVersion: string;
+            /** For whom the attached servers answer, when the caller knows. */
+            requesterAccountId?: string;
             signal?: AbortSignal;
             permissionHandler?: Pick<import('@/agent/permissions/providerEnforced/handler').ProviderEnforcedPermissionHandler, 'handleToolCall'>;
             addDisposable?: (disposable: Readonly<{
@@ -507,6 +509,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     projectMcpServerItems?(catalog: McpServerCatalogV1, projectRefusals?: Pick<ReadonlyMap<string, unknown>, 'has'>): Promise<readonly McpPluginItemV1[]>;
     materializePluginMcpServers?(input: Readonly<{
         scope: PluginExecutionScopeV1; directory: string; servers: readonly ResolvedSessionMcpServer[]; signal?: AbortSignal;
+        /** For whom the attached servers answer, when the caller knows. */
+        requesterAccountId?: string;
         currentSession?: HostCurrentSessionUiServices;
         permissionHandler?: Pick<import('@/agent/permissions/providerEnforced/handler').ProviderEnforcedPermissionHandler, 'handleToolCall'>;
         addDisposable(disposable: Readonly<{ dispose(): void | Promise<void> }>): unknown;
@@ -541,6 +545,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
             binding: AgentExecutionRunRunnerBindingV1;
             runnerSnapshotIdentity?: string;
             sessionId: string;
+            /** The person this Agent works for when that isn't this computer's own Account; `null` where nobody is known. */
+            requesterAccountId?: string | null;
             exactPurposeBindingSubjectId?: string;
             connectedAccountsOwner?: StablePluginConnectedAccountsOwner;
             managedDependencyRetention?:
@@ -663,6 +669,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
         agentId: string;
         onOptionalUnavailable?: (fact: OptionalPromptAssetUnavailable) => void;
         selectedAsset?: Readonly<{ pluginId: string; localId: string }>;
+        /** For whom the prompt is built, when the caller knows; `null` where nobody is known. */
+        requesterAccountId?: string | null;
         sessionId?: string;
         featureIds?: readonly string[];
         machineId?: string;

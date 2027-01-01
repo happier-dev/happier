@@ -601,6 +601,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
       const attached = await input.runtimeRegistry.materializePluginMcpServers({
         scope: { kind: 'execution_run', executionRunId: input.executionRunId },
         directory: input.directory,
+        requesterAccountId: readAccountIdFromToken(operationContext.credentials.token) ?? undefined,
         signal,
         currentSession: input.currentSession,
         servers: Object.values(servers).map(server => ({
@@ -1231,6 +1232,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   const resolvedExtras = resolvedMcpServers ? Object.fromEntries(Object.entries(resolvedMcpServers)
     .map(([name, config]) => [name, { kind: 'stdio' as const, config }])) : undefined;
   if (resolvedExtras) setCustomServers(resolvedExtras);
+  // Selected plugin servers whose own code refused to list their tools for this Session's person.
+  let refusedPluginServerNames: readonly string[] = [];
   const preparePluginSelection = async (selection: typeof resolvedSelection) => {
     if (!accountSettings || !accountCredentials || !mcpSettings || !selection
       || (!daemonPluginPreparation && !pluginRegistry?.materializePluginMcpServers)) return selection;
@@ -1242,10 +1245,15 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     }));
     const attached = daemonPluginPreparation ? await daemonPluginPreparation.materialize(selected)
       : await pluginRegistry!.materializePluginMcpServers!({ scope: { kind: 'session', sessionId: params.session.sessionId }, directory: params.directory,
+      requesterAccountId: readAccountIdFromToken(accountCredentials.token) ?? undefined,
       permissionHandler: params.mcpPermissionHandler,
       servers: selected, signal: run?.signal ?? params.session.getRuntimeLifetimeSignal?.() ?? undefined,
       addDisposable: attachment => pluginAttachments.push(attachment) });
     recordStartupPhase('plugin_materialization', undefined, materializationStartedAt);
+    refusedPluginServerNames = selected.map(server => server.name).filter(name => !attached.some(server => server.name === name));
+    if (selection.strictMode && refusedPluginServerNames.length > 0) {
+      throw new Error(`Failed to materialize MCP server ${refusedPluginServerNames.join(', ')}: mcp_list_failed`);
+    }
     return { ...selection, selectedServersByName: Object.fromEntries(attached.map(server => [server.name,
       applyAttachedPluginMcpTransport(selection.selectedServersByName[server.name]!, server.transport)])) };
   };
@@ -1631,7 +1639,8 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     : undefined;
   const extra = resolvedMcpServers ?? managedNativeConfigs;
   const merged = mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra });
-  const warningsByName = new Map(materialized.warnings
+  const warningsByName = new Map([...materialized.warnings,
+    ...refusedPluginServerNames.map(serverName => ({ serverName, code: 'invalid_server' as const, detail: 'mcp_list_failed' }))]
     .filter(warning => !Object.hasOwn(merged, warning.serverName))
     .map(warning => [warning.serverName, warning]));
   try {

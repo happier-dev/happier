@@ -33,6 +33,7 @@ export async function cloneEnrolledWorkflowRepository(input: Readonly<{
     const { owner } = await openLentConnectedAccounts({
       read: createRunLentConnectedAccountsReader(signIns),
       ownMachine: machineAdmission.actorAccountId === machineAdmission.custodianAccountId,
+      requesterAccountId: machineAdmission.actorAccountId,
       connectedServices: { v: 2, bindingsByServiceId: {
         [buildQualifiedPluginContributionKey(gitAccount.service)]: {
           source: 'connected', selection: 'profile', profileId: gitAccount.accountId,

@@ -67,7 +67,7 @@ import type { PluginUiSelectedActionInputCarrierV1, PluginUiTargetedContribution
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AdmittedTargetedOperationExecutionRequest } from '../actions/executeContributedAction';
-import { resolvePluginActionCaller, resolvePluginInvocationCallerExecutionOrigin } from './actionCaller';
+import { projectContributedChildContext, resolvePluginActionCaller, resolvePluginInvocationCallerExecutionOrigin } from './actionCaller';
 import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import type { AgentInvocationTurnAdmissionWitness, PluginExternalActionContext, PluginInvocationServicesSeed } from './types';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
@@ -607,11 +607,9 @@ export function createPluginInvocationActionsService(params: Readonly<{
             });
         }
         throwIfContributedActionCallerInactive(params.seed, signal, actionCaller);
-        // A new contributed child owns its target expectation and confirmation.
         // The reviewedParent issuer below supplies any exact reviewed-child authority.
         const inherited = readApprovalContext();
-        const originalApprovalContext = inherited ? { ...inherited, presentUserConfirmation: undefined,
-            presentUserApproval: undefined, expectedContributedActionOccurrenceId: undefined } : undefined;
+        const originalApprovalContext = inherited ? projectContributedChildContext(inherited) : undefined;
         const sessionInputSource = readAgentInputSource(agentWitness);
         const approvalContext = machinePlacement || sessionInputSource || agentWitness?.nativeRealtimeAdmission
             ? { ...originalApprovalContext, ...machinePlacement, ...(sessionInputSource ? { sessionInputSource } : {}),

@@ -50,7 +50,7 @@ export async function continueSessionGrantUsageLimitReset<
     const grant = selectedGrant;
     if (!grant) return 'unavailable';
     const owner = createSessionGrantConnectedAccountRuntime<QualifiedConnectedAccountQuotaObservation, TRegistry>(
-      () => grant, reloadController,
+      () => grant, reloadController, requester.attribution.accountId,
     );
     try {
       const reading = await owner.invokeWithReceipt({

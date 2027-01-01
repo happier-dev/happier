@@ -474,6 +474,8 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     isRuntimeRegistryCurrent(registry: TRegistry): boolean;
   }>;
   readScope: ConnectedAccountEstablishedReadScope;
+  /** The Account this owner works for, passed on to the service's runtime. */
+  requesterAccountId?: string;
   isAccountRuntimeCurrent?: (signal?: AbortSignal) => Promise<boolean>;
   runAccountOperation?: <T>(operation: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
   getAccountEncryptionMode(signal?: AbortSignal, options?: Readonly<{ usage?: 'fresh-authority' }>): Promise<ConnectedServiceAccountEncryptionMode>;
@@ -1196,6 +1198,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
           operation: input.operation.kind === 'prepareScopeChange'
             ? { ...input.operation, request: { ...input.operation.request, selection: initial.credential.metadata.scopeSelection } }
             : input.operation,
+          ...(params.requesterAccountId ? { requesterAccountId: params.requesterAccountId } : {}),
           readCredentialRedactionValue: redaction.readCredentialRedactionValue,
           assertProviderCallAllowed: input.assertProviderCallAllowed,
           context: Object.freeze({
@@ -1387,6 +1390,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
             expectedRuntimeConfigurationRevision: input.sourceVersion,
           }),
           operation: input.operation,
+          ...(params.requesterAccountId ? { requesterAccountId: params.requesterAccountId } : {}),
           context: Object.freeze({ account: input.account, configuration, credentials }),
           isConfigurationCurrent: async (candidate) => candidate === configuration
             && await isAccountRuntimeCurrent(input.signal) && await input.isCurrent(),

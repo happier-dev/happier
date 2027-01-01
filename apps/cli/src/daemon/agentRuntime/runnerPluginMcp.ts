@@ -3,6 +3,7 @@ import { parseMcpPluginItemIdV1 } from '@happier-dev/protocol/mcp/servers/settin
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { TrackedSession } from '@/daemon/types';
+import { readSessionAccountId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import { registerSessionSpawnResourceCleanup, type SpawnResourceCleanupByKey } from '@/daemon/sessions/cleanupSessionResources';
 import { detectProviderMcpServers } from '@/mcp/providerDetection/detectProviderMcpServers';
@@ -184,6 +185,7 @@ export function createDaemonRunnerPluginMcp(input: Readonly<{
         }) : operation.servers;
         const materializing = preparation.lease.registry.materializePluginMcpServers({
           scope: { kind: 'session', sessionId: context.sessionId }, directory: preparation.directory, signal,
+          requesterAccountId: readSessionAccountId(tracked),
           servers: admitted.map(server => ({ ...server, scope: { sessionId: context.sessionId, directory: preparation.directory } })),
           addDisposable: attachment => preparation.attachments.push(attachment),
         });

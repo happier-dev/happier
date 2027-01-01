@@ -129,6 +129,8 @@ export type ConnectedAccountRuntimeEstablishedTarget = Readonly<{
 }>;
 export type ConnectedAccountRuntimeEstablishedInvocation<TOperation extends ConnectedAccountRuntimeEstablishedOperation = ConnectedAccountRuntimeEstablishedOperation> = Readonly<{
     target: ConnectedAccountRuntimeEstablishedTarget; operation: TOperation;
+    /** The Account whose work this is. */
+    requesterAccountId?: string;
     /** Host-only owner classification; absent for callers without an admitted configuration pair. */
     readCredentialRedactionValue?(key: string, value: string | null): string | null;
     context: Pick<ConnectedAccountEstablishedReadContext, 'account' | 'configuration' | 'credentials'>;

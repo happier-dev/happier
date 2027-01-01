@@ -109,6 +109,20 @@ export function isAnotherAccountsSession(session: Parameters<typeof readSessionA
 }
 
 /**
+ * The person a Session or its Run works for when that isn't the Account this daemon runs for: a Run's own person first.
+ * `null` is a Run of somebody whom nobody knows.
+ */
+export function readOtherWorkAccountId(
+  session: Parameters<typeof readSessionAccountId>[0] | null | undefined,
+  nativeRequester: Readonly<{ requester: Readonly<{ accountId: string }> }> | null | undefined,
+  custodianAccountId: string | null | undefined,
+): string | null | undefined {
+  const accountId = nativeRequester === undefined ? session ? readSessionAccountId(session) : undefined
+    : nativeRequester?.requester.accountId ?? null;
+  return accountId && accountId === custodianAccountId ? undefined : accountId;
+}
+
+/**
  * This Session runs for another person whose encrypted Account can't be read here: its key stays on their devices,
  * also when their sign-in came along with the start. Settings, accounts and native login are only what the start lent.
  * The person's own Restricted computer, and a cold one that only holds their Run, can't read it either.

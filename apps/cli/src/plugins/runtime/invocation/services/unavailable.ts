@@ -53,6 +53,7 @@ import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { ExecSystemToolServiceV1 } from '@/plugins/runtime/exec/privateContract';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readPluginInvocationRequester, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { bindGrowthPlacement } from './growthPlacement';
 import { bindHomeMedia } from './homeMedia';
@@ -629,8 +630,11 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                 params.resources === undefined
                 || !params.resources.hasPlugin(seed.plugin.id)
             ) return null;
+            const accountId = seed.admittedRequesterAccountId
+                ?? (seed.requesterAccount ? readAccountIdFromToken(seed.requesterAccount.credentials.token) : null);
             return params.resources.bind({
                 pluginId: seed.plugin.id,
+                requester: { ...(seed.approvalContext ? { context: seed.approvalContext } : {}), ...(accountId ? { accountId } : {}) },
                 signal: seed.signal,
                 isOccurrenceCurrent: seed.isOccurrenceCurrent,
                 ...(seed.approvalContext?.runtimeAccountId && seed.occurrenceId ? { demandInvocation: {

@@ -557,6 +557,8 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     featureIds?: readonly string[];
     projectId?: string;
     sessionRequester?: TargetHookSessionRequester;
+    /** The other person this work runs for; `null` where nobody is known. */
+    requesterAccountId?: string | null;
     signal?: AbortSignal;
   }>,
 ): Promise<AgentCompositionResolution> {
@@ -572,7 +574,8 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     const dispatchComposition = () => dispatchPluginHookEvent({
       runtimeRegistry,
       event: envelope,
-      context: { signal: params.signal, sessionRequester: params.sessionRequester },
+      context: { signal: params.signal, sessionRequester: params.sessionRequester,
+        ...(params.requesterAccountId ? { actionRequesterAccountId: params.requesterAccountId } : {}) },
       handlerTimeoutMs: AGENT_COMPOSITION_HANDLER_TIMEOUT_MS,
       aggregateTimeoutMs: AGENT_COMPOSITION_AGGREGATE_TIMEOUT_MS,
       dispatchMode: 'concurrent',
@@ -708,6 +711,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
       return await runtimeRegistry.resolvePromptAssetBlocks({
         agentId: routingId ?? params.agentId,
         sessionId: params.sessionId,
+        ...(params.requesterAccountId === undefined ? {} : { requesterAccountId: params.requesterAccountId }),
         selectedAsset,
         ...(params.machineId ? { machineId: params.machineId } : {}),
         ...(params.featureIds ? { featureIds: params.featureIds } : {}),

@@ -145,7 +145,7 @@ import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openScopedSessionProviderBinding, reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, keepScopedSessionAutomaticUsageLimitWait,
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readOtherWorkAccountId, readScopedRequesterSessionCustody, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, keepScopedSessionAutomaticUsageLimitWait,
   readScopedSessionAutomaticUsageLimitWait, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
@@ -4159,7 +4159,7 @@ export async function startDaemonSessionControlRuntime(
           try {
             lentAccounts = keepsAccountContentClosed(tracked, params.externalActionAccountId)
               ? await openLentConnectedAccounts({ read: createSessionLentConnectedAccountsReader(tracked),
-                connectedServices: parsedBindings.data, reloadController: pluginRuntimeController })
+                connectedServices: parsedBindings.data, requesterAccountId: readSessionAccountId(tracked), reloadController: pluginRuntimeController })
               : null;
             accountContext = lentAccounts ? null : await resolveSessionAccountContext(
               sessionId,
@@ -8252,7 +8252,7 @@ export async function startDaemonSessionControlRuntime(
           throw createForegroundProviderError('connected_service_credential_reconnect_required');
         }
         lent = createSessionGrantConnectedAccounts({
-          grants: signed.grants.connectedServices, registry: lease.registry, reloadController: pluginRuntimeController,
+          grants: signed.grants.connectedServices, registry: lease.registry, requesterAccountId: readSessionAccountId(tracked), reloadController: pluginRuntimeController,
         }).owner;
       }
       if (lent) {
@@ -11435,10 +11435,10 @@ export async function startDaemonSessionControlRuntime(
           );
         }, undefined, undefined, requesterSessionBootstrap);
       },
-      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, lentAccountsOwnMachine, admitTeamGroupMember, ...input }) => {
+      resolveAuthForSpawn: async ({ parentSessionId, requesterSessionBootstrap, lentConnectedAccounts, lentAccountsOwnMachine, lentAccountsRequesterId, admitTeamGroupMember, ...input }) => {
         if (lentConnectedAccounts) {
           const { owner, credentialRevisionsByServiceId } = await openLentConnectedAccounts({ read: lentConnectedAccounts,
-            connectedServices: input.connectedServicesBindingsRaw, ownMachine: lentAccountsOwnMachine, reloadController: pluginRuntimeController });
+            connectedServices: input.connectedServicesBindingsRaw, ownMachine: lentAccountsOwnMachine, requesterAccountId: lentAccountsRequesterId, reloadController: pluginRuntimeController });
           return await resolveConnectedServiceAuthForLaunch({ ...input, ...(parentSessionId ? { sessionId: parentSessionId } : {}),
             activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot, null, owner),
             connectedAccountsOwner: owner, grantedCredentialRevisionsByServiceId: credentialRevisionsByServiceId,
@@ -17935,10 +17935,12 @@ export async function startDaemonSessionControlRuntime(
                 };
               }
               const operationRequest = request.operation.request;
+              const requesterAccountId = readOtherWorkAccountId(trackedSession, runSnapshot?.nativeRequester, params.externalActionAccountId);
               if (operationRequest.kind === 'lifecycleHook') {
                 return { ok: true as const, result: { kind: 'turn_contributions' as const, status: 'resolved' as const,
                   contributions: AgentRuntimeDaemonTurnContributionsResultV1Schema.parse({ kind: 'lifecycleHook',
-                    result: await dispatchPluginHookEvent({ runtimeRegistry: lease.registry, event: operationRequest.event }),
+                    result: await dispatchPluginHookEvent({ runtimeRegistry: lease.registry, event: operationRequest.event,
+                      ...(requesterAccountId ? { context: { actionRequesterAccountId: requesterAccountId } } : {}) }),
                   }) } };
               }
               const attribution = trackedSession?.requesterWorkAttributionV1 ?? trackedSession?.spawnOptions?.requesterWorkAttributionV1;
@@ -18009,6 +18011,7 @@ export async function startDaemonSessionControlRuntime(
                     {
                       sessionId,
                       sessionRequester,
+                      requesterAccountId,
                       agentId: retainedAgent.agentId,
                       agentCatalogEntry: agentCatalogEntry ?? null,
                       runtimeFamily: operationRequest.runtimeFamily,
@@ -18044,6 +18047,7 @@ export async function startDaemonSessionControlRuntime(
                 const promptAssetBlocks =
                   await lease.registry.resolvePromptAssetBlocks({
                     agentId: retainedAgent.agentId,
+                    requesterAccountId,
                     onOptionalUnavailable: () => { optionalPromptAssetsUnavailable = true; },
                     ...(context.signal ? { signal: context.signal } : {}),
                     sessionId,
@@ -18486,9 +18490,7 @@ export async function startDaemonSessionControlRuntime(
             const operation = request.operation;
             // A password saved on this computer opens its server for the computer's own Account only.
             // Anybody else attaches without one, and that server says whether it needs it.
-            const forAnotherAccount = runSnapshot?.nativeRequester !== undefined
-              ? runSnapshot.nativeRequester?.requester.accountId !== params.externalActionAccountId
-              : trackedSession !== undefined && isAnotherAccountsSession(trackedSession, params.externalActionAccountId ?? null);
+            const forAnotherAccount = readOtherWorkAccountId(trackedSession, runSnapshot?.nativeRequester, params.externalActionAccountId) !== undefined;
             const resolved = await withRetainedRunnerAgentServiceBinding(
               retainedAgent,
               runner.snapshotIdentity,

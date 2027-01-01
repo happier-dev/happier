@@ -71,7 +71,7 @@ import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBind
 import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { noConnectedAccountsOwner } from '@/daemon/connectedServices/sessionGrants/sessionGrantConnectedAccounts';
-import { isAnotherAccountsSession, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { isAnotherAccountsSession, readOtherWorkAccountId, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -1320,6 +1320,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
             binding: retainedAgent,
             runnerSnapshotIdentity: runner.snapshotIdentity,
             sessionId,
+            requesterAccountId: readOtherWorkAccountId(tracked, runSnapshot?.nativeRequester, params.externalActionAccountId),
             ...connectedAccountBinding.binding,
             managedDependencyRetention:
               tracked.runnerManagedDependencyRetentionV1 ?? {

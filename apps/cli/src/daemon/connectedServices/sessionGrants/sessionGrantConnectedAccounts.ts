@@ -39,9 +39,10 @@ export function createSessionGrantConnectedAccountRuntime<
   TQuota extends ConnectedAccountRuntimeQuotaBase,
   TRegistry extends ConnectedAccountEstablishedRuntimeRegistry<TQuota>,
 >(findGrant: (account: QualifiedConnectedAccountRef) => RestrictedDaemonSessionConnectedServiceGrant | undefined,
-  reloadController: SessionGrantRuntimeReloadController<TRegistry>) {
+  reloadController: SessionGrantRuntimeReloadController<TRegistry>, requesterAccountId?: string) {
   return createConnectedAccountEstablishedRuntimeOwner<TQuota, TRegistry>({
     reloadController,
+    ...(requesterAccountId ? { requesterAccountId } : {}),
     readScope: createEstablishedAccountReadScope({}),
     // Grant content is opened plaintext; it is never an Account envelope.
     getAccountEncryptionMode: async () => 'plain',
@@ -91,6 +92,8 @@ export function createSessionGrantConnectedAccountRuntime<
 export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedAccountEstablishedRuntimeRegistry>(input: Readonly<{
   grants: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   registry: TRegistry;
+  /** The person the accounts were lent for. */
+  requesterAccountId?: string;
   teamCredentials?: readonly Readonly<{
     pick: Pick<RestrictedDaemonSessionTeamGrant['pick'], 'resourceId' | 'slot'>;
     disclosedMember: RestrictedDaemonSessionTeamGrant['disclosedMember'];
@@ -105,7 +108,7 @@ export function createSessionGrantConnectedAccounts<TRegistry extends ConnectedA
   const grants = [...input.grants.values()];
   const findGrant = (account: QualifiedConnectedAccountRef) =>
     grants.find(grant => sameQualifiedConnectedAccountRef(grant.account, account));
-  const established = createSessionGrantConnectedAccountRuntime(findGrant, input.reloadController);
+  const established = createSessionGrantConnectedAccountRuntime(findGrant, input.reloadController, input.requesterAccountId);
   const listing = createConnectedAccountPurposeTargetAccountListing({
     async readTargetAccountInventory({ target, signal }) {
       signal.throwIfAborted();

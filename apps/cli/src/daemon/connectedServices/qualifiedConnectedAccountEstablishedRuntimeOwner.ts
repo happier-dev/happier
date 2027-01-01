@@ -3,6 +3,7 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createConnectedAccountEstablishedRuntimeOwner, type BrokerConnectedAccountCredentialOpener, readQualifiedConnectedAccountConfigurationMaterial as readConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type QualifiedConnectedAccountCredentialSelection, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountCredentialSeal, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialConflictError, mutateQualifiedConnectedAccountCredentialHealthV4, readQualifiedConnectedAccountConfigurationV4, readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { admitConnectedAccountContentSeal, openConnectedAccountContent } from './accountScopedCryptoMaterial';
@@ -140,6 +141,7 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
     kind: 'credential', accountMode, credentials: params.credentials, serverBaseUrl, randomBytes, signal });
   const owner = createConnectedAccountEstablishedRuntimeOwner<QualifiedConnectedAccountRuntimeQuota, TRegistry>({
     ...params,
+    requesterAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
     readScope: createEstablishedAccountReadScope(params),
     onExportProjectionPublicationFailure: error => {
       const directExportFailure = error instanceof QualifiedConnectedAccountCredentialConflictError
