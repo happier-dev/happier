@@ -830,6 +830,7 @@ import {
 } from './engine/sessions/sessionMessagesPagePipeline';
 import type { SessionTranscriptLoadIssue } from './store/domains/transcriptLoading';
 import { fetchUserMessageHistoryPage, type FetchUserMessageHistoryPageResult } from './engine/sessions/fetchUserMessageHistoryPage';
+import { readSessionTranscriptSelection } from './api/session/readSessionTranscriptSelection';
 import {
     createSessionTranscriptRetentionController,
     type HydratedContentRetention,
@@ -9870,6 +9871,26 @@ class Sync {
             return null;
         }
         return candidate as unknown as SessionMessagesEncryption;
+    }
+
+    public async readSessionTranscriptSelection(sessionId: string, seqs: readonly number[], signal: AbortSignal) {
+        const session = storage.getState().sessions[sessionId];
+        if (!session || signal.aborted) return [];
+        const authority = this.resolveTranscriptAuthority(session, readExternalSessionLinkFromSession(session));
+        if (authority.kind === 'live_agent' || authority.kind === 'unavailable') return [];
+        return await this.withSessionTranscriptRead(sessionId, async read => filterExternalSessionTranscriptAuthorityMessages(
+            await readSessionTranscriptSelection({
+                sessionId,
+                seqs,
+                agentId: readSessionPresentationAgentId(session),
+                encryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+                request: read.request,
+                getSessionEncryption: id => read.encryption?.getSessionEncryption(id) ?? null,
+                shouldContinue: read.pageOptions.isCurrent,
+                signal: read.signal,
+            }),
+            authority,
+        ), signal);
     }
 
     public fetchUserMessageHistoryPage = async (

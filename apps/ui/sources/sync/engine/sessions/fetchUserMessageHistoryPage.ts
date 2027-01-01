@@ -3,7 +3,7 @@ import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { isHostWrittenInput, isUnattributedHostInput, readHostFollowInput, readMessageDisplayText } from "@happier-dev/session-core/messages";
+import { isHostWrittenInput, isUnattributedHostInput, readHostFollowInput, readMessageDisplayText, transcriptBlockIndexFromContentIndex } from "@happier-dev/session-core/messages";
 
 import {
     runSessionMessagesPagePipeline,
@@ -43,6 +43,7 @@ export type SessionMessageHistoryRemoteRow = Readonly<{
     seq: number;
     createdAt: number;
     role: SessionMessageHistoryRemoteRole;
+    transcriptBlockIndex?: number;
     text: string;
     /** Set on a followed update, whose text is written for the Agent and never shown. */
     followInput?: SessionFollowInputV1;
@@ -85,23 +86,21 @@ function clampAgentHistoryText(value: string): string {
  */
 function readAgentHistoryText(
     content: Extract<NormalizedMessage, { role: 'agent' }>['content'],
-): Readonly<{ role: SessionMessageHistoryRemoteRole; text: string }> | null {
-    let agentText: string | null = null;
-    let toolText: string | null = null;
-    for (const block of content) {
+): Pick<SessionMessageHistoryRemoteRow, 'role' | 'text' | 'transcriptBlockIndex'> | null {
+    type AgentPreview = Pick<SessionMessageHistoryRemoteRow, 'role' | 'text' | 'transcriptBlockIndex'>;
+    let agentPreview: AgentPreview | null = null;
+    let toolPreview: AgentPreview | null = null;
+    for (const [index, block] of content.entries()) {
+        const transcriptBlockIndex = transcriptBlockIndexFromContentIndex(index);
         if (block.type === 'text') {
             const text = block.text.trim();
-            if (text) agentText = text;
-            continue;
-        }
-        if (block.type === 'tool-call' && !block.permission) {
+            if (text) agentPreview = { role: 'assistant', text: clampAgentHistoryText(text), transcriptBlockIndex };
+        } else if (block.type === 'tool-call' && !block.permission) {
             const text = (block.description ?? block.name).trim();
-            if (text) toolText = text;
+            if (text) toolPreview = { role: 'tool', text: clampAgentHistoryText(text), transcriptBlockIndex };
         }
     }
-    if (agentText) return { role: 'assistant', text: clampAgentHistoryText(agentText) };
-    if (toolText) return { role: 'tool', text: clampAgentHistoryText(toolText) };
-    return null;
+    return agentPreview ?? toolPreview;
 }
 
 function buildHistoryRow(message: NormalizedMessage, ownerAccountId?: string): SessionMessageHistoryRemoteRow | null {

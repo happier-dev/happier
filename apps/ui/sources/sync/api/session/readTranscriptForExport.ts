@@ -1,10 +1,5 @@
-import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import {
-    buildSessionMessagesPath,
-    SessionMessageSelectionAbsentV1Schema,
-    type SessionMessagesPageV1,
-} from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { buildSessionMessagesPath, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { requestExactSessionTranscriptSequence } from './requestExactSessionTranscriptSequence';
 import { isSideQuestionTranscriptCallId } from '@happier-dev/protocol/execution/runs/index';
 import { serializeTranscript, type TranscriptExportFormat } from './serializeTranscript';
 import { openPlainToolOutput, readSessionToolOutputResult } from './sessionToolOutput';
@@ -15,8 +10,6 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import { log } from '@/log';
 import { readTranscriptExecutionRunToolFields } from '@/sync/domains/session/subagents/executionRuns/deriveTranscriptExecutionRunStateIndex';
-
-const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 export type HostedTranscriptExport = Readonly<{
     sessionId: string;
@@ -159,19 +152,14 @@ export async function readTranscriptForExport(params: HostedTranscriptExport): P
     if (wanted) {
         observations = [];
         for (const messageSeq of new Set(params.seqs)) {
-            const path = buildSessionMessagesPath({ sessionId: params.sessionId, scope: 'all', messageSeq, includeToolOutput: true });
-            const response = await request(path);
-            if (!response.ok) {
-                if (response.status === 404 && SessionMessageSelectionAbsentV1Schema.safeParse(await response.json().catch(() => null)).success) continue;
-                throw new Error(`Could not read transcript selection (HTTP ${response.status})`);
-            }
-            const exact = sessionMessagesPageAnswer.parse(await response.json());
-            if (exact.selectedMessageSeq !== messageSeq) {
-                throw new Error('This Home cannot read exact transcript selections');
-            }
+            const selection = await requestExactSessionTranscriptSequence({
+                sessionId: params.sessionId, messageSeq, includeToolOutput: true, request,
+            });
+            if (selection.status === 'missing') continue;
+            if (selection.status === 'unsupported') throw new Error('This Home cannot read exact transcript selections');
             // Paged Tool context can arrive after this admission. It cannot change which sequences were admitted.
             wanted.add(messageSeq);
-            observations.push(...(await readPage(path, undefined, exact)).normalizedMessages);
+            observations.push(...(await readPage(selection.path, undefined, selection.page)).normalizedMessages);
         }
 
         const unpairedTools = readUnpairedSelectedTools(observations, wanted, params.includeSubagents !== false);

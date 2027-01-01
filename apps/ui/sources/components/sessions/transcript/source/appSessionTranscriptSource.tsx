@@ -714,6 +714,7 @@ function AppSessionTranscriptSourceRoot(props: AppSourceProviderProps) {
                         return result;
                     } finally { olderLoadCount -= 1; notify(); }
                 },
+                readSelection: props.readOnly === true ? undefined : (seqs, signal) => sync.readSessionTranscriptSelection(sessionId, seqs, signal),
                 loadTargetWindow: props.readOnly === true ? null : (target, options) => sync.loadTargetWindowMessages(sessionId, target, options),
                 loadFindPage: props.readOnly === true ? null : async (direction, options) => {
                     if (direction === 'older') return source.history.loadOlder!(options);

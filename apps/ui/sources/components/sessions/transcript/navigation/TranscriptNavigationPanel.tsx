@@ -19,6 +19,7 @@ import {
     summarizeTranscriptNavigationEntries,
     type TranscriptNavigationFilter,
 } from './transcriptNavigationFilters';
+import { useTranscriptNavigationPinPreviews, type ReadTranscriptNavigationPinMessages } from './useTranscriptNavigationPinPreviews';
 import type {
     TranscriptNavigationEntry,
     TranscriptNavigationEntryPressHandler,
@@ -43,6 +44,7 @@ export type TranscriptNavigationPanelProps = Readonly<{
     /** The session is unreachable: the list is last-known, as of this moment. */
     offline?: Readonly<{ asOfMs: number | null; reason: string }> | null;
     onEntryPress: TranscriptNavigationEntryPressHandler;
+    readPinnedMessages?: ReadTranscriptNavigationPinMessages;
     onRequestClose?: () => void;
     /** True while the session transcript has not produced its first page yet. */
     isLoading?: boolean;
@@ -120,7 +122,8 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
     const hasEarlierTranscript = props.hasEarlierTranscript ?? !historyComplete;
     const factsHistoryComplete = historyComplete && !hasEarlierTranscript;
     const summary = React.useMemo(() => summarizeTranscriptNavigationEntries(props.entries), [props.entries]);
-    const entries = React.useMemo(() => filterTranscriptNavigationEntries(props.entries, filter), [filter, props.entries]);
+    const filteredEntries = React.useMemo(() => filterTranscriptNavigationEntries(props.entries, filter), [filter, props.entries]);
+    const { entries, retry } = useTranscriptNavigationPinPreviews(filteredEntries, filter === 'pinned', props.readPinnedMessages);
     const partial = React.useMemo(
         () => isTranscriptNavigationFilterPartial({ entries: props.entries, filter, historyComplete: factsHistoryComplete }),
         [factsHistoryComplete, filter, props.entries],
@@ -251,6 +254,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                     sessionStart={filter === 'all' && historyComplete ? props.sessionStart ?? null : null}
                     footer={footer}
                     onEntryPress={props.onEntryPress}
+                    onRetryPinPreview={retry}
                     onRequestClose={props.onRequestClose}
                     testIDPrefix={testIDPrefix}
                 />

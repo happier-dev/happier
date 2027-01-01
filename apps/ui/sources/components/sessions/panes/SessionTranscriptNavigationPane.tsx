@@ -5,6 +5,9 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { getAgentCore } from '@/agents/catalog/catalog';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
+import { buildLoadedMessageRow } from '@/components/sessions/transcript/navigation/buildTranscriptNavigationLoadedMessages';
+import type { ReadTranscriptNavigationPinMessages } from '@/components/sessions/transcript/navigation/useTranscriptNavigationPinPreviews';
 import { TranscriptNavigationPanel } from '@/components/sessions/transcript/navigation/TranscriptNavigationPanel';
 import type { TranscriptNavigationFilter } from '@/components/sessions/transcript/navigation/transcriptNavigationFilters';
 import type { TranscriptNavigationSessionStart } from '@/components/sessions/transcript/navigation/TranscriptNavigationEntryList';
@@ -25,7 +28,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -151,6 +154,17 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
     const activeEntryId = useTranscriptNavigationCurrentAnchorId(sessionId);
     const visibleEntryIds = useTranscriptNavigationVisibleAnchorIds(sessionId);
     const serverId = source.serverId ?? undefined;
+    const scope = useActiveServerAccountScope();
+    const storageKind = useSessionSelector(sessionId, serverId, getSessionStorageKind);
+    const { ownerAccountId } = source.useAuthorship();
+    const sessionRestart = source.useSessionRestart?.();
+    const readSelection = source.history.readSelection;
+    const readPinnedMessages = React.useMemo<ReadTranscriptNavigationPinMessages | undefined>(() => {
+        if (!scope || storageKind !== 'persisted' || !readSelection) return undefined;
+        return async (seqs, signal) => (await readSelection(seqs, signal)).map(
+            message => buildLoadedMessageRow(sessionId, message, undefined, sessionRestart, ownerAccountId),
+        );
+    }, [ownerAccountId, readSelection, scope, sessionId, sessionRestart, storageKind]);
     const machineName = useSessionMachineName(sessionId, serverId);
     const sessionStart = useSessionStart(sessionId, serverId, machineName);
     const [earlierStatus, setEarlierStatus] = React.useState<'idle' | 'loading' | 'error'>('idle');
@@ -207,6 +221,7 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
                 loadEarlierFailed={earlierStatus === 'error'}
                 sessionStart={sessionStart}
                 onEntryPress={handleEntryPress}
+                readPinnedMessages={readPinnedMessages}
                 onRequestClose={props.onRequestClose}
                 isLoading={!isLoaded}
                 testIDPrefix={testIDPrefix}

@@ -75,6 +75,8 @@ export type TranscriptNavigationEntry = Readonly<{
     pinned: boolean;
     pinnedAtMs: number | null;
     loaded: boolean;
+    /** Preview loading belongs to the Pinned panel. `loaded` still describes the jump target. */
+    pinPreviewStatus?: 'loading' | 'unavailable';
     /**
      * What happened in the turn. Absent when its rows are not loaded (a remote history row carries
      * only role and text): unknown is never shown as zero.

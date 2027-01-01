@@ -83,6 +83,7 @@ export type TranscriptNavigationEntryListProps = Readonly<{
     /** One quiet line after the last row: what a filter shows, partial history, loading earlier. */
     footer?: React.ReactNode;
     onEntryPress: TranscriptNavigationEntryPressHandler;
+    onRetryPinPreview?: (entry: TranscriptNavigationEntry) => void;
     onRequestClose?: () => void;
     testIDPrefix: string;
 }>;
@@ -515,6 +516,7 @@ type TimelineEntryRowProps = Readonly<{
     onFocusEntry: (entryId: string) => void;
     onPress: (entry: TranscriptNavigationEntry) => void;
     pressState: EntryPressState | null;
+    onRetryPinPreview?: TranscriptNavigationEntryListProps['onRetryPinPreview'];
     reducedMotion: boolean;
     showApprovals: boolean;
     staggerIndex: number;
@@ -545,7 +547,7 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
     // A turn with no reply preview is either still waiting for the agent (only ever the
     // newest turn) or anchored outside the loaded window. Saying "waiting" for an older
     // turn would be a lie about the session's state.
-    const pendingReplyText = secondaryText || waiting || answer
+    const pendingReplyText = secondaryText || waiting || answer || entry.kind === 'pinned-user'
         ? null
         : entry.loaded === false
             ? t('session.transcriptNavigation.replyNotLoaded')
@@ -636,14 +638,23 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
                                 testID={`${props.testIDPrefix}-entry-facts:${entry.id}`}
                             />
                         ) : null}
-                        {props.pressState === 'error' ? (
+                        {entry.pinPreviewStatus === 'loading' ? (
+                            <Text style={styles.pendingText} accessibilityLiveRegion="polite">{t('common.loading')}</Text>
+                        ) : null}
+                        {props.pressState === 'error' || entry.pinPreviewStatus === 'unavailable' ? (
                             <View testID={`${props.testIDPrefix}-entry-error:${entry.id}`} style={styles.errorRow}>
-                                <Text numberOfLines={1} style={styles.errorText}>
-                                    {t('session.transcriptNavigation.jumpFailed')}
-                                </Text>
+                                {props.pressState === 'error' ? (
+                                    <Text numberOfLines={1} style={styles.errorText}>
+                                        {t('session.transcriptNavigation.jumpFailed')}
+                                    </Text>
+                                ) : null}
                                 <HappierPressable
-                                    testID={`${props.testIDPrefix}-entry-retry:${entry.id}`}
-                                    onPress={() => props.onPress(entry)}
+                                    testID={`${props.testIDPrefix}-${props.pressState === 'error' ? 'entry-retry' : 'pin-preview-retry'}:${entry.id}`}
+                                    onPress={event => {
+                                        event?.stopPropagation?.();
+                                        if (props.pressState === 'error') props.onPress(entry);
+                                        else props.onRetryPinPreview?.(entry);
+                                    }}
                                     accessibilityRole="button"
                                     accessibilityLabel={t('common.retry')}
                                 >
@@ -948,6 +959,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 onFocusEntry={setFocusedEntryId}
                 onPress={handleEntryPress}
                 pressState={pressStates.get(item.entry.id) ?? null}
+                onRetryPinPreview={props.onRetryPinPreview}
                 reducedMotion={reducedMotion}
                 showApprovals={showApprovals}
                 staggerIndex={index < TIMELINE_STAGGER_ROW_LIMIT ? index : -1}
@@ -962,6 +974,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         newestEntryId,
         newestTurn,
         nowMs,
+        props.onRetryPinPreview,
         pressStates,
         reducedMotion,
         rows,

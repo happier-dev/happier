@@ -1,6 +1,8 @@
 import { placeTranscriptPermissionProjections } from '@happier-dev/session-core/messages';
 import {
+    buildSessionMessagePinFallbackIdentity,
     resolveSessionMessagePinRowIdentityKey,
+    sessionMessagePinFallbackIdentityKey,
 } from "@happier-dev/session-core/pins";
 
 import { normalizeTranscriptNavigationTextPreview } from './transcriptNavigationTextPreview';
@@ -232,6 +234,13 @@ function pinnedKindForRole(role: TranscriptNavigationRole): TranscriptNavigation
     return 'deep-link-target';
 }
 
+type PinTarget = Pick<TranscriptNavigationEntry, 'sessionId' | 'seq' | 'transcriptBlockIndex' | 'routeMessageId' | 'role'>;
+
+function pinFallbackKey(target: PinTarget): string | null {
+    const identity = buildSessionMessagePinFallbackIdentity(target);
+    return identity ? sessionMessagePinFallbackIdentityKey(identity) : null;
+}
+
 function buildLoadedMessagePinIndex(
     loadedMessages: readonly TranscriptNavigationLoadedMessage[],
 ): Readonly<{
@@ -243,43 +252,27 @@ function buildLoadedMessagePinIndex(
     for (let index = 0; index < loadedMessages.length; index += 1) {
         const message = loadedMessages[index]!;
         if (message.contextSegment) continue;
-        const identityKey = resolveSessionMessagePinRowIdentityKey({
-            sessionId: message.sessionId,
-            seq: message.seq,
-            transcriptBlockIndex: message.transcriptBlockIndex,
-            routeMessageId: message.routeMessageId,
-            role: message.role,
-        });
+        const identityKey = resolveSessionMessagePinRowIdentityKey(message);
         if (identityKey && !firstIndexByIdentityKey.has(identityKey)) {
             firstIndexByIdentityKey.set(identityKey, index);
         }
-        const seq = normalizeFiniteInteger(message.seq);
-        if (seq !== null && seq >= 0) {
-            const block = normalizeFiniteInteger(message.transcriptBlockIndex);
-            const fallbackKey = `${seq}|${block !== null && block >= 0 ? block : 'null'}|${normalizeRole(message.role)}`;
-            if (!firstIndexByFallbackKey.has(fallbackKey)) {
-                firstIndexByFallbackKey.set(fallbackKey, index);
-            }
+        const fallbackKey = pinFallbackKey(message);
+        if (fallbackKey && !firstIndexByFallbackKey.has(fallbackKey)) {
+            firstIndexByFallbackKey.set(fallbackKey, index);
         }
     }
     return { firstIndexByIdentityKey, firstIndexByFallbackKey };
 }
 
-function findLoadedMessageForPinIndexed(
+export function findTranscriptNavigationPinMessage(
     loadedMessages: readonly TranscriptNavigationLoadedMessage[],
-    index: Readonly<{
-        firstIndexByIdentityKey: ReadonlyMap<string, number>;
-        firstIndexByFallbackKey: ReadonlyMap<string, number>;
-    }>,
-    pin: TranscriptNavigationPin,
+    pin: PinTarget,
+    index = buildLoadedMessagePinIndex(loadedMessages),
 ): TranscriptNavigationLoadedMessage | null {
-    const identityKey = pinRowIdentityKey(pin);
+    const identityKey = resolveSessionMessagePinRowIdentityKey(pin);
     const identityMatchIndex = identityKey ? index.firstIndexByIdentityKey.get(identityKey) : undefined;
-    const seq = normalizeFiniteInteger(pin.seq);
-    const block = normalizeFiniteInteger(pin.transcriptBlockIndex);
-    const fallbackMatchIndex = seq !== null && seq >= 0
-        ? index.firstIndexByFallbackKey.get(`${seq}|${block !== null && block >= 0 ? block : 'null'}|${normalizeRole(pin.role)}`)
-        : undefined;
+    const fallbackKey = pinFallbackKey(pin);
+    const fallbackMatchIndex = fallbackKey ? index.firstIndexByFallbackKey.get(fallbackKey) : undefined;
 
     let bestIndex: number | undefined;
     if (identityMatchIndex !== undefined && fallbackMatchIndex !== undefined) {
@@ -531,7 +524,7 @@ function buildPinnedEntry(params: Readonly<{
     if (seq === null) return null;
 
     const loadedPreview = params.loadedMessage?.text ?? null;
-    const label = normalizeTextPreview(params.pin.label) ?? loadedPreview ?? params.nearestUserTurn?.promptPreview ?? '';
+    const label = normalizeTextPreview(params.pin.label) ?? loadedPreview ?? '';
     const fallbackLabelKind = label ? null : fallbackLabelKindForPinnedRole(role);
     const isUser = role === 'user';
     const promptPreview = isUser
@@ -582,6 +575,7 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
         .map(normalizeLoadedMessage)
         .sort(compareLoadedMessage);
     const pins = buildUniquePins(sessionId, params.pins);
+    const remoteMessages = params.remoteMessages.map(normalizeLoadedMessage);
     // One row set, one positional pairing pass: remote rows are ordinary unloaded transcript rows,
     // so a head-partial turn (loaded reply, user row outside the window) pairs like any other.
     const turnRows = params.remoteMessages.length === 0
@@ -589,7 +583,7 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
         : mergeRemoteNavigationMessages(
             sessionId,
             loadedMessages,
-            params.remoteMessages.map(normalizeLoadedMessage),
+            remoteMessages,
         ).sort(compareLoadedMessage);
     // The sequence sort puts AgentState-only requests at the end. Restore the transcript's
     // permission placement after merging, so a prompt from either source can anchor the request.
@@ -615,6 +609,7 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
     }
 
     let loadedMessagePinIndex: ReturnType<typeof buildLoadedMessagePinIndex> | null = null;
+    let remoteMessagePinIndex: ReturnType<typeof buildLoadedMessagePinIndex> | null = null;
     for (let index = 0; index < pins.length; index += 1) {
         const pin = pins[index]!;
         if (representedUserPins.has(pin)) continue;
@@ -624,7 +619,11 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
         if (!loadedMessagePinIndex) {
             loadedMessagePinIndex = buildLoadedMessagePinIndex(loadedMessages);
         }
-        const loadedMessage = findLoadedMessageForPinIndexed(loadedMessages, loadedMessagePinIndex, pin);
+        let loadedMessage = findTranscriptNavigationPinMessage(loadedMessages, pin, loadedMessagePinIndex);
+        if (!loadedMessage && remoteMessages.length > 0) {
+            remoteMessagePinIndex ??= buildLoadedMessagePinIndex(remoteMessages);
+            loadedMessage = findTranscriptNavigationPinMessage(remoteMessages, pin, remoteMessagePinIndex);
+        }
         const pinnedEntry = buildPinnedEntry({
             sessionId,
             pin,

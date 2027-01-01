@@ -147,7 +147,7 @@ describe('fetchUserMessageHistoryPage', () => {
 
         expect(result.status).toBe('loaded');
         expect(result.status === 'loaded' ? result.rows : []).toEqual([
-            { messageId: 'm2', routeMessageId: 'server:m2', seq: 2, createdAt: 20, role: 'assistant', text: 'first answer' },
+            { messageId: 'm2', routeMessageId: 'server:m2', seq: 2, createdAt: 20, role: 'assistant', text: 'first answer', transcriptBlockIndex: 0 },
             { messageId: 'm1', routeMessageId: 'server:m1', seq: 1, createdAt: 10, role: 'user', text: 'first prompt' },
         ]);
     });

@@ -123,6 +123,8 @@ export type SessionTranscriptSource = Readonly<{
         loadOlder: ((options?: Parameters<typeof sync.loadOlderMessages>[1]) => Promise<TranscriptOlderPageLoadResult>) | null;
         /** Find consumes both missing frontiers without leaving an active historical window. */
         loadFindPage?: ((direction: 'older' | 'newer', options?: Parameters<typeof sync.loadOlderMessages>[1]) => Promise<TranscriptOlderPageLoadResult>) | null;
+        /** Read preview rows without applying them to the live transcript. */
+        readSelection?: (seqs: readonly number[], signal: AbortSignal) => ReturnType<typeof sync.readSessionTranscriptSelection>;
         loadTargetWindow: ((target: TranscriptTargetWindowRequest, options?: Parameters<typeof sync.loadTargetWindowMessages>[2]) => ReturnType<typeof sync.loadTargetWindowMessages>) | null;
     }>;
     loadToolOutput?: (target: SessionToolOutputReadTarget) => Promise<SessionToolOutputRead>;

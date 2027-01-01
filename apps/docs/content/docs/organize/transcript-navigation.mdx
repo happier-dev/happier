@@ -19,6 +19,10 @@ two modes:
 - **Pinned** — only messages you pinned, so a long session can carry its own
   index of the parts that matter.
 
+In development builds, opening **Pinned** in a stored session loads previews
+for older messages while keeping your place in the transcript. If a preview
+fails to load, choose **Retry** on its row.
+
 Jumping works even when the target has not been loaded yet: Happier fetches the
 history around it first and only reports success once the message is actually on
 screen at the requested position. You will not be told you arrived somewhere you
