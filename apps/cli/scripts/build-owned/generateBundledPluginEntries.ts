@@ -4361,7 +4361,7 @@ function collectVisibleMessageResolverSources(
 
 type BundledTranslationPackage = Readonly<{
   pluginPackageId: string;
-  manifest: Readonly<{ contributes?: unknown }>;
+  manifest: Readonly<{ id?: unknown; contributes?: unknown }>;
 }>;
 
 function readBundledPluginUiTranslationMessages(
@@ -4388,11 +4388,15 @@ function readBundledPluginUiTranslationMessages(
   return messages;
 }
 
-export function collectBundledPluginUiTranslations(
+export function collectBundledPluginUiTranslationsWithPluginKeyRanges(
   pluginPackages: readonly BundledTranslationPackage[],
   rootDir = CANONICAL_GENERATOR_REPO_ROOT,
-): JsonObject {
+): Readonly<{
+  translations: JsonObject;
+  keyRangesByLocale: Readonly<Record<string, Readonly<Record<string, readonly (readonly [number, number])[]>>>>;
+}> {
   const messagesByLocale = new Map<string, Map<string, { owner: string; value: string }>>();
+  const keysByLocaleAndPluginId = new Map<string, Map<string, Set<string>>>();
   // Bundled packages may each embed the same shared UI source. The aggregate
   // owns one locale/key table, so identical source text is one contribution;
   // only divergent values are an ambiguous contract failure. Sort only to make
@@ -4401,6 +4405,9 @@ export function collectBundledPluginUiTranslations(
   for (const pluginPackage of [...pluginPackages].sort((left, right) => (
     left.pluginPackageId.localeCompare(right.pluginPackageId)
   ))) {
+    const pluginId = typeof pluginPackage.manifest.id === 'string' && pluginPackage.manifest.id.trim().length > 0
+      ? pluginPackage.manifest.id.trim()
+      : pluginPackage.pluginPackageId;
     const contributes = isRecord(pluginPackage.manifest.contributes)
       ? pluginPackage.manifest.contributes
       : {};
@@ -4413,10 +4420,15 @@ export function collectBundledPluginUiTranslations(
       const messages = readBundledPluginUiTranslationMessages(pluginPackage, translation, rootDir);
       const localeMessages = messagesByLocale.get(translation.locale) ?? new Map();
       messagesByLocale.set(translation.locale, localeMessages);
+      const localePluginKeys = keysByLocaleAndPluginId.get(translation.locale) ?? new Map();
+      keysByLocaleAndPluginId.set(translation.locale, localePluginKeys);
+      const pluginKeys = localePluginKeys.get(pluginId) ?? new Set<string>();
+      localePluginKeys.set(pluginId, pluginKeys);
       for (const [key, value] of Object.entries(messages)) {
         if (typeof value !== 'string') {
           throw new Error(`Invalid bundled UI translation '${key}' in ${pluginPackage.pluginPackageId}`);
         }
+        pluginKeys.add(key);
         const existing = localeMessages.get(key);
         if (existing) {
           if (existing.value !== value) {
@@ -4431,25 +4443,57 @@ export function collectBundledPluginUiTranslations(
     }
   }
 
-  return Object.fromEntries(
-    [...messagesByLocale.entries()]
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([locale, messages]) => [
-        locale,
-        Object.fromEntries(
-          [...messages.entries()]
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([key, entry]) => [key, entry.value]),
-        ),
-      ]),
-  ) as JsonObject;
+  const translationsEntries: [string, Record<string, string>][] = [];
+  const keyRangesByLocaleEntries: [string, Record<string, readonly (readonly [number, number])[]>][] = [];
+  for (const [locale, messages] of [...messagesByLocale.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))) {
+    // Match canonicalizeJsonValue's exact UTF-16 code-unit sort order so Object.keys(flatBundle)
+    // matches Object.keys(BUNDLED_PLUGIN_TRANSLATIONS) emitted by renderJsonLiteral by construction.
+    const flatBundle = Object.fromEntries(
+      [...messages.entries()]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, entry]) => [key, entry.value]),
+    );
+    translationsEntries.push([locale, flatBundle]);
+    const keyIndex = new Map(Object.keys(flatBundle).map((key, index) => [key, index]));
+    const localePluginKeys = keysByLocaleAndPluginId.get(locale) ?? new Map();
+    const rangesByPluginId = Object.fromEntries(
+      [...localePluginKeys.entries()]
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([pluginId, keys]) => {
+          const indices = [...keys]
+            .map(key => keyIndex.get(key))
+            .filter((index): index is number => index !== undefined)
+            .sort((left, right) => left - right);
+          const ranges: [number, number][] = [];
+          for (const index of indices) {
+            const last = ranges[ranges.length - 1];
+            if (last && last[1] + 1 === index) last[1] = index;
+            else ranges.push([index, index]);
+          }
+          return [pluginId, ranges];
+        }),
+    );
+    keyRangesByLocaleEntries.push([locale, rangesByPluginId]);
+  }
+
+  return {
+    translations: Object.fromEntries(translationsEntries) as JsonObject,
+    keyRangesByLocale: Object.fromEntries(keyRangesByLocaleEntries),
+  };
+}
+
+export function collectBundledPluginUiTranslations(
+  pluginPackages: readonly BundledTranslationPackage[],
+  rootDir = CANONICAL_GENERATOR_REPO_ROOT,
+): JsonObject {
+  return collectBundledPluginUiTranslationsWithPluginKeyRanges(pluginPackages, rootDir).translations;
 }
 
 function renderBundledPluginTranslationOutputs(
   pluginPackages: readonly BundledTranslationPackage[],
   rootDir: string,
 ): readonly CoherentProjectionOutput[] {
-  const translations = collectBundledPluginUiTranslations(pluginPackages, rootDir);
+  const { translations, keyRangesByLocale } = collectBundledPluginUiTranslationsWithPluginKeyRanges(pluginPackages, rootDir);
   const { uiTranslationKeysOutPath } = resolveGeneratorHostProjectionOutPaths(rootDir);
   const localeDir = resolveBundledPluginTranslationLocaleDirectory(rootDir);
   const locales = new Set(Object.keys(translations));
@@ -4461,7 +4505,7 @@ function renderBundledPluginTranslationOutputs(
   return [
     ...[...locales].sort().map(locale => ({
       outPath: join(localeDir, locale + '.generated.ts'),
-      out: renderBundledPluginTranslationsTs(translations, locale),
+      out: renderBundledPluginTranslationsTs(translations, locale, keyRangesByLocale[locale]),
     })),
     { outPath: uiTranslationKeysOutPath, out: renderBundledPluginTranslationKeysTs(translations) },
   ];

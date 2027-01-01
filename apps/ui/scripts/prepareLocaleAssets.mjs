@@ -512,7 +512,7 @@ async function compileLocaleAssets({ uiPackageDir,
                     builder.onLoad({ filter: /.*/, namespace: 'locale' }, ({ path: lang }) => {
                         const host = lang === 'zh-Hans' ? 'zhHans' : lang === 'zh-Hant' ? 'zhHant' : lang;
                         return {
-                            contents: `${bootstrap}import { ${host} } from './translations/${lang}';\nimport { BUNDLED_PLUGIN_TRANSLATIONS } from './bundledPluginTranslations/${lang}.generated';\nexport const bundle = { host: ${host}, plugins: BUNDLED_PLUGIN_TRANSLATIONS };`,
+                            contents: `${bootstrap}import { ${host} } from './translations/${lang}';\nimport * as pluginTranslations from './bundledPluginTranslations/${lang}.generated';\nexport const bundle = { host: ${host}, plugins: pluginTranslations.BUNDLED_PLUGIN_TRANSLATIONS, ...(pluginTranslations.BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID ? { pluginKeyRangesByPluginId: pluginTranslations.BUNDLED_PLUGIN_TRANSLATION_KEY_RANGES_BY_PLUGIN_ID } : {}) };`,
                             loader: 'ts', resolveDir: resolve(uiPackageDir, 'sources/text'),
                         };
                     });

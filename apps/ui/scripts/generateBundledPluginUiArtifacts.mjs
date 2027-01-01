@@ -2,7 +2,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, utimes,
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { listBundledPluginUiArtifactExports, PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
 import {
   projectBundledPluginUiDeclaration, projectBundledPluginUiTargetDeclarations, projectBundledPluginUiFirstPaintDeclaration,
@@ -389,6 +389,12 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     }
   };
 
+  const supportedLocalePath = existsSync(resolve(repoRoot, 'apps/ui/sources/text/_all.ts'))
+    ? resolve(repoRoot, 'apps/ui/sources/text/_all.ts')
+    : fileURLToPath(new URL('../sources/text/_all.ts', import.meta.url));
+  const { SUPPORTED_LANGUAGE_CODES } = await import(pathToFileURL(supportedLocalePath).href);
+  const supportedLocales = new Set(SUPPORTED_LANGUAGE_CODES);
+
   for (const pluginDirectory of pluginDirectories) {
     const candidatePackageName = `${PLUGIN_PACKAGE_PREFIX}${pluginDirectory}`;
     if (excludedPackageNames.has(candidatePackageName)) continue;
@@ -505,6 +511,11 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     const pluginResources = [];
     const resourceFiles = new Map();
     const declaration = declarations.get(pluginId);
+    const supportedTranslationResourceIds = new Set(
+      (declaration?.normalizedManifest?.contributes.ui?.translations ?? [])
+        .filter(entry => typeof entry?.resourceId === 'string' && supportedLocales.has(entry.locale))
+        .map(entry => entry.resourceId),
+    );
     for (const resource of declaration?.normalizedManifest?.contributes.resources ?? []) {
       if (resource.source === 'dynamic' || resource.kind !== 'asset' || resource.contentType !== 'application/json') continue;
       const relativePath = `${PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY}/${resource.path}.bundle`;
@@ -520,7 +531,10 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
         } catch (error) {
           throw new Error(`Invalid packaged Resource file for '${packageName}': '${resource.path}' (${String(error)})`);
         }
+        if (supportedTranslationResourceIds.has(resource.id)) continue;
         resourceFiles.set(relativePath, file);
+      } else if (supportedTranslationResourceIds.has(resource.id)) {
+        continue;
       }
       pluginResources.push({ pluginId, resourceId: resource.id, releaseVersion: packageVersion,
         digest: computePluginUiArtifactSha256DigestV1(file.bytes), relativePath });

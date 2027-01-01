@@ -280,4 +280,48 @@ describe('translation packaged Resource byte sources', () => {
             expect(fetch).toHaveBeenCalledTimes(2);
         } finally { vi.unstubAllGlobals(); }
     });
+
+    it('reads bundled first-party translation resources from the app locale bundle key-range index without duplicate packaged assets', async () => {
+        const { readFileSync } = await import('node:fs');
+        const { resolve } = await import('node:path');
+        const knownPluginId = 'happier.channel.slack';
+        const expectedMessages = JSON.parse(readFileSync(
+            resolve(import.meta.dirname, '../../../../../../..', 'packages/plugins/channel-slack/assets/i18n/en.json'),
+            'utf8',
+        )) as Record<string, string>;
+        const manifest = PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id: knownPluginId, version: '0.0.0', displayName: 'Slack',
+            runtime: { apiVersion: 1 },
+            contributes: {
+                resources: [{ id: 'i18n-en', kind: 'asset', path: 'assets/i18n/en.json', contentType: 'application/json' }],
+                ui: {
+                    renderers: [{ id: 'page', kind: 'declarative', root: { kind: 'text', text: 'Slack' } }],
+                    views: [{ id: 'home', container: 'appPage', target: { kind: 'app' },
+                        title: 'Slack', renderer: 'page' }],
+                    translations: [
+                        { locale: 'en-GB', resourceId: 'i18n-en' },
+                        { locale: 'en', resourceId: 'i18n-en' },
+                    ],
+                },
+            },
+        });
+        const reader = createPluginAccountAvailabilityReader({ scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] },
+            hostBundledUi: [{ pluginId: manifest.id, pluginVersion: manifest.version,
+                displayName: 'Slack', packageName: '@happier-dev/plugins-channel-slack',
+                normalizedManifest: manifest, artifactGraphs: [],
+                entriesById: projectPluginPortableUiDeclarationsV1(manifest) }],
+        });
+        const current = reader.readAccountUiProjection();
+        if (!current) throw new Error('Expected bundled Account UI projection');
+        const readBytes = createPluginUiTranslationResourceByteReader({
+            ...lifetime(),
+            readCurrentProjection: () => current,
+        });
+        const result = await readBytes(current, knownPluginId, 'i18n-en');
+        expect(result).not.toBeNull();
+        expect(JSON.parse(new TextDecoder().decode(result!))).toEqual(expectedMessages);
+        // Unknown plugin or pinned digest still fails closed without falling back.
+        await expect(readBytes(projection(true), pluginId, 'locale-en')).resolves.toBeNull();
+    });
 });
