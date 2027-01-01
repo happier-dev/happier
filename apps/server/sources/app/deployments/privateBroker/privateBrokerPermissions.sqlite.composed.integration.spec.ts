@@ -122,6 +122,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             const uploads: unknown[] = [];
             let providerStatus: 429 | 500 | undefined;
             let rejectContinuationPart = false;
+            let xProfileId = 'fixture-user';
             let holdPostNow: (() => Promise<void>) | undefined;
             let lostManualReply: { operationId: string; receipt: unknown } | undefined;
             let holdDueMember: { text: string; send: () => Promise<Response> } | undefined;
@@ -166,7 +167,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         access_token: 'fixture-token', refresh_token: 'fixture-refresh', expires_in: 3600,
                     });
                     if (url.endsWith('/users/me')) return Response.json({ data: {
-                        id: 'fixture-user', username: 'broker-test', name: 'Broker Test',
+                        id: xProfileId, username: 'broker-test', name: 'Broker Test',
                     } });
                     const body = init?.body;
                     const sent = JSON.parse(body instanceof Uint8Array ? new TextDecoder().decode(body) : String(body));
@@ -252,7 +253,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         });
                         expect(activated.statusCode, activated.body).toBe(201);
                         const keptCompletion = await selected.readCompletion(activated.json());
-                        expect(keptCompletion).toMatchObject({ accountId: 'fixture-user' });
+                        expect(keptCompletion).toMatchObject({ accountId: provider === 'x' ? xProfileId : 'fixture-user' });
                         if (!keptCompletion) throw new Error('Expected the App to verify completion');
                         const { entryDigest, signedEntry } = selected;
                         const entry = { v: 1 as const, entryDigest, signedEntry, completion: keptCompletion };
@@ -663,10 +664,18 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 });
                 if (!continuation) throw new Error('Expected the App to sign the continuation');
                 const sendsBeforeContinuation = sends.length;
-                const continued = await fromHome(HOME_BROKER_JOBS_PATH_V1, continuation);
+                const firstPublishedAt = partial.json().result.targets[0].outcome.publishedAt;
+                expect(firstPublishedAt).toEqual(expect.any(Number));
+                const continuationClock = vi.spyOn(Date, 'now').mockReturnValue(Math.max(Date.now(), firstPublishedAt + 1_000));
+                let continued;
+                try {
+                    continued = await fromHome(HOME_BROKER_JOBS_PATH_V1, continuation);
+                } finally {
+                    continuationClock.mockRestore();
+                }
                 expect(continued.statusCode, continued.body).toBe(200);
                 expect(continued.json().result.targets[0].outcome).toMatchObject({
-                    status: 'published', posts: [{ id: 'published-post' }, { id: 'published-post' }],
+                    status: 'published', publishedAt: firstPublishedAt, posts: [{ id: 'published-post' }, { id: 'published-post' }],
                 });
                 expect(sends.slice(sendsBeforeContinuation)).toEqual([
                     expect.objectContaining({ text: 'Unsent reply' }),
@@ -1551,6 +1560,59 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 expect(refused.statusCode, refused.body).toBe(403);
                 expect(refused.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
                 expect(sends).toHaveLength(sendCount);
+
+                const publishedSibling = { entryDigest: third.entryDigest, destination: third.signedEntry.entry.ref,
+                    parts: [{ text: 'Already published sibling' }] };
+                const newProfileDraft = { targets: [
+                    { ...reconnectInput.targets[0]!, entryDigest: connected.entryDigest }, publishedSibling,
+                ] };
+                const scheduledWithOldProfile = await enrollment({
+                    draft: newProfileDraft, entryDigests: [connected.entryDigest, third.entryDigest],
+                });
+                expect((await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, scheduledWithOldProfile.body)).statusCode).toBe(201);
+                const replacedPostId = randomUUID();
+                expect(await store.createScheduledSocialPost({
+                    ...row, id: replacedPostId, account: reconnectInput.targets[0]!.destination,
+                    parts: reconnectInput.targets[0]!.parts,
+                    brokerPublication: { brokerId, permission: scheduledWithOldProfile.ref, entryDigest: connected.entryDigest },
+                })).toMatchObject({ ok: true });
+                const publishedSiblingId = randomUUID();
+                expect(await store.createScheduledSocialPost({
+                    ...row, id: publishedSiblingId, account: publishedSibling.destination, parts: publishedSibling.parts,
+                    brokerPublication: { brokerId, permission: scheduledWithOldProfile.ref, entryDigest: third.entryDigest },
+                })).toMatchObject({ ok: true });
+                const pressSibling = await prepareInstalledBrokerPress(authority, {
+                    actionId, brokerId, entries: [third], proofLifetimeMs,
+                    input: { targets: [publishedSibling] }, schedulePermission: scheduledWithOldProfile.ref,
+                });
+                if (!pressSibling) throw new Error('Expected the App to sign the selected sibling');
+                const runPinned = async (ids: string[], socialBrokerPress?: typeof pressSibling.press) =>
+                    executeBrokerScheduledSocialIfPinned({
+                        claim: { runId: randomUUID(), attempt: 1, leaseExpiresAt: new Date(scheduledFor + proofLifetimeMs),
+                            requesterAccountId: accountId, automationId: subject.automationId, jobKind: 'social_publish',
+                            siteId, scheduledPostId: ids[0]!, teamId: null, mediaHandoffs: [], occurrenceKey: randomUUID(),
+                            causeScheduledFor: scheduledFor, ...(socialBrokerPress ? { manual: true, socialBrokerPress } : {}) },
+                        postIds: ids, posts: await store.readScheduledSocialPosts(ids, { siteId, teamId: null }),
+                        env: process.env, signal, occurrenceSignal: signal,
+                        issueGrowthMediaDeliveryGrant: async () => null, acquireMediaBody: async () => null,
+                        retainReceipt: async () => { throw new Error('Expected normal Home History settlement'); },
+                    });
+                expect(await runPinned([publishedSiblingId], pressSibling.press)).toMatchObject([{ status: 'published' }]);
+                const siblingHistory = await store.readScheduledSocialPost(publishedSiblingId);
+                expect(siblingHistory?.value.outcome).toMatchObject({ status: 'published', brokerOperationId: expect.any(String) });
+                xProfileId = 'different-provider-user';
+                try {
+                    await connect('connected-x-two', connected.entryDigest);
+                } finally {
+                    xProfileId = 'fixture-user';
+                }
+                const beforeReplacedDue = sends.length;
+                await expect(runPinned([replacedPostId, publishedSiblingId])).resolves
+                    .toMatchObject([{ status: 'failed', code: 'broker_credential_replaced' }, { status: 'failed' }]);
+                expect((await store.readScheduledSocialPost(replacedPostId))?.value.outcome)
+                    .toMatchObject({ status: 'failed', code: 'broker_credential_replaced' });
+                expect(await store.readScheduledSocialPost(publishedSiblingId)).toEqual(siblingHistory);
+                expect(sends).toHaveLength(beforeReplacedDue);
             } finally {
                 transport.mockRestore();
                 await mediaApi.close();

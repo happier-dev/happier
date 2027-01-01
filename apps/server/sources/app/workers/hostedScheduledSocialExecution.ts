@@ -271,10 +271,11 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
         : await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, job, BrokerJobSuccessV1Schema, receiptSignal, input.env);
     const receipt = response.ok ? brokerGroupReceipt.safeParse(response.result) : undefined;
     if (response.ok && !receipt?.success) throw refusal('cloud_effect_outcome_unknown');
-    if (!response.ok && (claim.manual || response.errorCode !== 'broker_credential_withdrawn')) throw refusal(response.errorCode);
+    if (!response.ok && (claim.manual || (response.errorCode !== 'broker_credential_withdrawn'
+        && response.errorCode !== 'broker_credential_replaced'))) throw refusal(response.errorCode);
     const operationId = receipt?.data?.operationId;
-    const receipts = receipt?.data?.targets ?? prepared.map(({ entryDigest }) => ({
-        entryDigest, outcome: { status: 'failed' as const, code: 'broker_credential_withdrawn' },
+    const receipts = response.ok ? receipt?.data?.targets ?? [] : prepared.map(({ entryDigest }) => ({
+        entryDigest, outcome: { status: 'failed' as const, code: response.errorCode },
     }));
     if (receipts.length > prepared.length || receipts.some((receipt, index) => receipt.entryDigest !== prepared[index]?.entryDigest)) {
         throw refusal('cloud_effect_outcome_unknown');
@@ -292,7 +293,8 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
         const target = targets[index]!;
         const saved = target.saved!;
         const previous = selectedScheduledOutcome(saved.value, claim.triggerRevision);
-        if (!isDeepStrictEqual(previous, outcome)) {
+        // A pre-send credential refusal does not replace an earlier publication receipt.
+        if ((response.ok || previous == null) && !isDeepStrictEqual(previous, outcome)) {
             try {
                 const value = StrictJsonValueSchema.parse(outcome);
                 const result = await store.putScheduledSocialPost(
