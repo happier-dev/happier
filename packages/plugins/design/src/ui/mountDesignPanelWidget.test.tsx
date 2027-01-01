@@ -6096,10 +6096,15 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(reopened.element.querySelector('[aria-label="Previous exploration"]')).toBeNull();
     });
 
-    it.each(['already used', 'never used'] as const)('previews and applies a picked image %s by the destination drawing', async usage => {
+    it.each([
+        { usage: 'already used', access: 'edit', attempt: null },
+        { usage: 'never used', access: 'edit', attempt: 'Build this' },
+        { usage: 'never used', access: 'edit', attempt: 'Propose' },
+        { usage: 'never used', access: 'comment', attempt: 'Propose' },
+    ] as const)('recovers from $attempt with a picked image $usage by a destination with $access access', async ({ usage, access, attempt }) => {
         const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
         const pictures = ['local-cover', 'source-cover'].map(assetId => ({ assetId, mime: 'image/png', bytes }));
-        const native = await createDesignMixFixture({ targetSession, pictures });
+        const native = await createDesignMixFixture({ targetSession, pictures, team: attempt === 'Propose', teamAccess: access });
         onTestFinished(native.dispose);
         native.titles.set('destination', 'Pricing');
         const variants = ['destination', 'first'].map((artifactId, index) => {
@@ -6123,7 +6128,7 @@ describe('Design Panel journeys from the mounted card', () => {
             executeAction: (async (id: string, input: unknown) => {
                 if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
-                if (id === DESIGN_ACTION_IDS.mixApply) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                if (id === DESIGN_ACTION_IDS.mixApply || id === DESIGN_ACTION_IDS.mixHandoff) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
                 return native.executeNative(id, input);
             }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
         }, undefined, undefined, ({ artifactId, revision }) => native.storedBodyAt(artifactId, revision).bytes);
@@ -6136,7 +6141,27 @@ describe('Design Panel journeys from the mounted card', () => {
         const drawing = page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
         expect(drawing?.querySelector('img[alt="Selected cover"]')?.getAttribute('src'))
             .toBe('data:image/png;base64,iVBORw0KGgo=');
-        await page.click('Apply to Pricing');
+        if (attempt) {
+            await page.click(attempt);
+            expect(native.proposals).toHaveLength(0);
+            expect(native.sends).toHaveLength(0);
+            expect(native.revisions.get('destination')?.bodyVersion).toBe(1);
+            const refusal = page.element.querySelector('[role=alert]');
+            if (access === 'comment') {
+                expect(refusal?.textContent).toContain('can’t be copied.');
+                expect(page.element.querySelector('button[aria-label="Explore again"], button.again')?.textContent).toContain('Explore again');
+                const remove = refusal?.nextElementSibling as HTMLButtonElement | undefined;
+                expect(remove?.textContent).toMatch(/^Remove /);
+                await act(async () => remove?.click());
+                expect(page.element.querySelector('[role=alert]')).toBeNull();
+                return;
+            }
+            if (attempt === 'Build this') expect(refusal?.textContent).toContain('Apply this Mix before sending it to the agent.');
+            if (attempt === 'Propose') {
+                expect(refusal?.querySelector('button')?.textContent).toBe('Apply to Pricing');
+                await page.click('Apply to Pricing', refusal!);
+            } else await page.click('Apply to Pricing');
+        } else await page.click('Apply to Pricing');
         expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
         const saved = native.rows.get('destination')!;
         const assetId = usage === 'already used' ? 'local-cover' : createDesignPackageAssetV1('image/png', bytes).assetId;
@@ -6145,6 +6170,10 @@ describe('Design Panel journeys from the mounted card', () => {
             .toContainEqual(expect.objectContaining({ tag: 'img', assetId }));
         const reopened = decodeDesignPackageV1(native.storedBodyAt('destination', native.revisions.get('destination')!).bytes!);
         expect(reopened.assets.get(assetId)?.bytes).toEqual(bytes);
+        if (attempt === 'Build this') {
+            await page.click('Build this');
+            expect(native.sends).toHaveLength(1);
+        }
     });
 
     it('can remove an uncopiable part and still mix the retained selection', async () => {

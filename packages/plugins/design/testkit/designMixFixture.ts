@@ -63,8 +63,9 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false }: {
+export async function createDesignMixFixture({ team = false, teamAccess = 'edit', firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput, requireHandoffApproval = false }: {
     team?: boolean;
+    teamAccess?: 'comment' | 'edit';
     designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
     proposalSessionId?: string;
@@ -247,7 +248,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     if (stored.bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, stored.bytes);
                     return ArtifactActionOutputSchemasV1[id].parse({ artifact: {
                         artifactId, ownerAccountId: team && artifactId === 'destination' ? 'installed-owner' : accountScope.accountId,
-                        access: team && artifactId === 'destination' ? 'edit' : 'owner', publicAudience: 'none',
+                        access: team && artifactId === 'destination' ? teamAccess : 'owner', publicAudience: 'none',
                         header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, ...(titles.has(artifactId) ? { title: titles.get(artifactId) } : {}) },
                         revision: { headerVersion: current.headerVersion, bodyVersion },
                         body: stored.body,
@@ -257,8 +258,8 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                 case 'artifact.access.grants.list':
                     return ArtifactAccessActionOutputSchemasV1[id].parse({
                         artifactId: 'destination', ownerAccountId: team ? 'installed-owner' : accountScope.accountId,
-                        access: team ? 'edit' : 'owner', grants: team ? [{ principal: { kind: 'team', teamId: 'team' },
-                            accessLevel: 'edit', createdByAccountId: 'installed-owner', createdAt: 1, display: { name: 'Design Team' } }] : [],
+                        access: team ? teamAccess : 'owner', grants: team ? [{ principal: { kind: 'team', teamId: 'team' },
+                            accessLevel: teamAccess, createdByAccountId: 'installed-owner', createdAt: 1, display: { name: 'Design Team' } }] : [],
                     });
                 case 'artifact.update': {
                     const edit = ArtifactActionInputSchemasV1[id].parse(value);

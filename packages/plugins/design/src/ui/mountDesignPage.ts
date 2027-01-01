@@ -1325,13 +1325,25 @@ export async function mountDesignPage(context: RenderContext) {
                 let pendingBuild: Promise<DesignHandoff> | undefined;
                 let busy = false;
                 let dismissed = false;
-                function run(operation: () => Promise<void>) {
+                const applyLabel = say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: title });
+                function run(operation: () => Promise<void>, attempt?: 'build' | 'propose') {
                     if (busy) return;
                     busy = true;
                     publishPreview();
                     void operation().catch(async error => {
-                        controls.notice({ tone: 'failed', text: isPluginError(error) && error.code === 'design_mix_apply_first'
-                            ? say('plugins.design.ui.applyThisMixBeforeSending', 'Apply this Mix before sending it to the agent.') : await refusalText(error, say('plugins.design.ui.theMixCouldNotBe', 'The Mix could not be completed.')) });
+                        if (panelSignal.aborted) return;
+                        const needsMedia = attempt && composed.media && isPluginError(error) && error.code === 'design_mix_asset_unavailable';
+                        if (needsMedia && destination.opened.canEdit === false) {
+                            if (!dismissed) preview.onBack();
+                            controls.refuse(error);
+                            return;
+                        }
+                        if ((needsMedia && attempt === 'build') || (isPluginError(error) && error.code === 'design_mix_apply_first')) {
+                            controls.notice({ tone: 'failed', text: say('plugins.design.ui.applyThisMixBeforeSending', 'Apply this Mix before sending it to the agent.') });
+                            return;
+                        }
+                        controls.notice({ tone: 'failed', text: await refusalText(error, say('plugins.design.ui.theMixCouldNotBe', 'The Mix could not be completed.')),
+                            ...(needsMedia ? { action: { label: applyLabel, onPress: () => saveMix() } } : {}) });
                     }).finally(() => {
                         busy = false;
                         if (!signal.aborted) publishPreview();
@@ -1397,7 +1409,7 @@ export async function mountDesignPage(context: RenderContext) {
                         }
                         if (!isRecord(result) || result.kind !== 'applied') throw new Error(say('plugins.design.ui.theDesignMixOutcomeIs', 'The Design Mix outcome is unavailable.'));
                         await adoptRevision(ArtifactRevisionV1Schema.parse(result.revision));
-                    });
+                    }, request ? 'propose' : undefined);
                 }
                 // One id for this Mix, so pressing Propose again after a lost answer finds the same proposal.
                 const proposalId = globalThis.crypto.randomUUID();
@@ -1436,7 +1448,7 @@ export async function mountDesignPage(context: RenderContext) {
                                 pendingBuild = undefined;
                                 if (!panelSignal.aborted) publishPreview();
                             });
-                        });
+                        }, appliedRevision ? undefined : 'build');
                     },
                 };
                 publishPreview();

@@ -78,6 +78,7 @@ type MountInput = Readonly<{
         preview: (preview: DesignPanelMix | undefined) => void;
         clearSelection: () => Promise<void>;
         notice: (notice: DesignPanelNotice) => void;
+        refuse: (failure: unknown) => void;
         readPinned: (source: NonNullable<DesignMixPart['source']>) => Promise<DesignArtifactEditorOpened>;
         refresh: (candidate: DesignPanelCandidateSelection, revision: ArtifactRevisionV1) => Promise<void>;
     }) => Promise<void>;
@@ -836,12 +837,17 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 },
                 clearSelection: () => clearCurrentSelection(mixParts),
                 notice: setNotice,
+                refuse: presentRefusal,
                 readPinned,
                 async refresh(candidate, revision) {
                     await refreshSelected(candidate.index, { saved: { revision, original: candidate.original, refinement: { revision, showing: 'refined' } } });
                 },
             });
         } catch (error) {
+            presentRefusal(error);
+        }
+
+        function presentRefusal(error: unknown) {
             if (!sameMixParts(latestSelection.current.parts, mixParts)) return;
             const details = isPluginError(error) ? error.details : undefined;
             const source = isRecord(details) ? DesignPinnedFrameSchema.safeParse(details.source).data : undefined;
@@ -849,7 +855,10 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
             const part = source && layerId ? mixParts.find(part =>
                 designMixPartKey(part) === designMixPartKey({ ...part, layerId, source })) : undefined;
             const reason = errorMessage(error, say('plugins.design.ui.theMixPreviewCouldNot', 'The Mix preview could not be made.'));
-            if (part) setRefusal({ part: part.name, reason, onRemove: () => removePart(part) });
+            if (part) {
+                setNotice(undefined);
+                setRefusal({ part: part.name, reason, onRemove: () => removePart(part) });
+            }
             else setNotice({ text: reason, tone: 'failed' });
         }
     }
