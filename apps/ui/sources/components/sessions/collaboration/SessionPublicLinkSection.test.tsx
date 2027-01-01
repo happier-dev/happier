@@ -1,18 +1,19 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import type { SessionPublicLinkSettingsV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import { notifySessionPublicLinkInvalidated } from '@/sync/domains/social/sessionPublicLinkInvalidation';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
+import * as sessionAccessApi from '@/sync/api/session/sessionAccessApi';
 import { SessionPublicLinkSection, useSessionCollaborationPublicLink } from './SessionPublicLinkSection';
 import type { RenderScreenResult } from '@/dev/testkit/render/renderScreen';
 
@@ -21,14 +22,17 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-const publication = vi.hoisted(() => ({
-    getPublicLink: vi.fn(),
-    createPublicLink: vi.fn(),
-    removePublicLink: vi.fn(),
-    clientOptions: [] as unknown[],
+const { SessionAccessApiError, createSessionAccessClient } = sessionAccessApi;
+type SessionAccessClient = ReturnType<typeof createSessionAccessClient>;
+
+const publication = {
+    getPublicLink: vi.fn<SessionAccessClient['getPublicLink']>(),
+    createPublicLink: vi.fn<SessionAccessClient['createPublicLink']>(),
+    removePublicLink: vi.fn<SessionAccessClient['removePublicLink']>(),
+    clientOptions: [] as Parameters<typeof createSessionAccessClient>[0][],
     /** Every bearer the transport generated, in request order. */
     issuedTokens: [] as string[],
-}));
+};
 const modal = vi.hoisted(() => ({ update: vi.fn(), hide: vi.fn(), alert: vi.fn(), confirm: vi.fn(async () => true) }));
 const serverProfile = vi.hoisted(() => ({
     get: vi.fn(() => ({
@@ -39,39 +43,6 @@ const serverProfile = vi.hoisted(() => ({
     })),
 }));
 
-// The canonical Session-access Action client is the replaced boundary; the
-// mounted controller, its reconciliation, and its presentation stay real.
-vi.mock('@/sync/api/session/sessionAccessApi', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@/sync/api/session/sessionAccessApi')>();
-    return {
-        ...actual,
-        createSessionAccessClient: (options: Parameters<typeof actual.createSessionAccessClient>[0]) => {
-            publication.clientOptions.push(options);
-            const withFormat = (settings: Record<string, unknown> | null) => settings === null ? null : {
-                ...settings, keyDerivation: 'fragment_v1', viewerOrigin: 'https://public-viewer.example.test',
-            };
-            return {
-                // Keep the new transcript/policy owner real even in this
-                // incumbent publication reconciliation harness.
-                readPublicVisualNetworkConsequence: actual.createSessionAccessClient(options).readPublicVisualNetworkConsequence,
-                getPublicLink: async () => withFormat(await publication.getPublicLink()),
-                createPublicLink: async (input: unknown) => {
-                    const issue = (options as { onPublicLinkIssued?: (material: { lookupId: string; secret: string }) => void })
-                        .onPublicLinkIssued;
-                    // The real leaf reports the bearer it generated before it
-                    // dispatches, so recovery evidence survives a lost response.
-                    // Each request mints its own bearer, which is what makes a
-                    // falsely promoted one observable.
-                    const issued = `generated-by-transport-${publication.issuedTokens.length + 1}`;
-                    publication.issuedTokens.push(issued);
-                    issue?.({ lookupId: issued, secret: `fragment-${issued}` });
-                    return withFormat(await publication.createPublicLink(input));
-                },
-                removePublicLink: publication.removePublicLink,
-            };
-        },
-    };
-});
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
     runWithServerRequestAuthorityForServerAccountScope: async (
         options: { scope: unknown },
@@ -167,6 +138,10 @@ async function makeLink(screen: RenderScreenResult): Promise<void> {
     await screen.pressByTestIdAsync('session-public-link-options-create');
 }
 
+function withViewerFormat(settings: SessionPublicLinkSettingsV1): SessionPublicLinkSettingsV1 {
+    return { ...settings, keyDerivation: 'fragment_v1', viewerOrigin: 'https://public-viewer.example.test' };
+}
+
 describe('SessionPublicLinkSection', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -179,6 +154,28 @@ describe('SessionPublicLinkSection', () => {
         publication.getPublicLink.mockReset();
         publication.createPublicLink.mockReset();
         publication.removePublicLink.mockReset();
+        // The hoisted partial mock loaded the controller with the real
+        // client. Attach the scripted replies to its resolved module binding.
+        const clientSpy = vi.spyOn(sessionAccessApi, 'createSessionAccessClient').mockImplementation((options) => {
+            publication.clientOptions.push(options);
+            return {
+                ...createSessionAccessClient(options),
+                getPublicLink: async () => {
+                    const settings = await publication.getPublicLink();
+                    return settings === null ? null : withViewerFormat(settings);
+                },
+                createPublicLink: async (input) => {
+                    // The incumbent controller fixture models a distinct issued
+                    // bearer for each request, including a lost response.
+                    const issued = 'generated-by-transport-' + (publication.issuedTokens.length + 1);
+                    publication.issuedTokens.push(issued);
+                    await options.onPublicLinkIssued?.({ lookupId: issued, secret: 'fragment-' + issued });
+                    return withViewerFormat(await publication.createPublicLink(input));
+                },
+                removePublicLink: publication.removePublicLink,
+            };
+        });
+        onTestFinished(() => { clientSpy.mockRestore(); });
         modal.alert.mockReset();
         modal.confirm.mockReset().mockResolvedValue(true);
         resetServerFeaturesClientForTests();
@@ -220,7 +217,7 @@ describe('SessionPublicLinkSection', () => {
     it('opens a Share sheet Link tab on the setup itself, with the primary create and nothing to cancel', async () => {
         publication.getPublicLink.mockResolvedValue(null);
         publication.createPublicLink.mockResolvedValue({ id: 'p1', expiresAt: null, useCount: 0, maxUses: null, isConsentRequired: true, updatedAt: 1 });
-        publication.removePublicLink.mockResolvedValue(undefined);
+        publication.removePublicLink.mockResolvedValue({ changed: true });
         const screen = await renderScreen(<PublicLink presentation="inline" />);
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
         expect(screen.findByTestId('session-public-link-consent')).not.toBeNull();
@@ -273,7 +270,7 @@ describe('SessionPublicLinkSection', () => {
     });
 
     it('admits one publication request while a create is in flight', async () => {
-        const deferred = createDeferred<Record<string, unknown>>();
+        const deferred = createDeferred<SessionPublicLinkSettingsV1>();
         publication.getPublicLink.mockResolvedValue(null);
         publication.createPublicLink.mockImplementation(() => deferred.promise);
         const screen = await renderScreen(<PublicLink />);
@@ -290,7 +287,7 @@ describe('SessionPublicLinkSection', () => {
     });
 
     it('delegates turning the link off to the Action client once for rapid activations', async () => {
-        const deferred = createDeferred<void>();
+        const deferred = createDeferred<{ changed: boolean }>();
         publication.getPublicLink.mockResolvedValueOnce({ id: 'p1', expiresAt: null, useCount: 3, maxUses: null, isConsentRequired: false, updatedAt: 1 }).mockResolvedValue(null);
         publication.removePublicLink.mockImplementation(() => deferred.promise);
         const screen = await renderScreen(<PublicLink />);
@@ -299,7 +296,7 @@ describe('SessionPublicLinkSection', () => {
         await act(async () => { screen.pressByTestId('session-public-link-turn-off'); });
         expect(modal.confirm).not.toHaveBeenCalled();
         expect(publication.removePublicLink).toHaveBeenCalledTimes(1);
-        await act(async () => { deferred.resolve(); });
+        await act(async () => { deferred.resolve({ changed: true }); });
         await vi.waitFor(() => expect(status(screen)).toBe('Off'));
         expect(publication.removePublicLink).toHaveBeenCalledTimes(1);
     });
@@ -560,16 +557,17 @@ describe('SessionPublicLinkSection', () => {
         );
         await vi.waitFor(() => expect(publication.getPublicLink).toHaveBeenCalledTimes(3));
         publication.getPublicLink.mockClear();
+        publication.clientOptions.length = 0;
 
         notifySessionPublicLinkInvalidated({ serverId: 'home-one', sessionId: 'session-1' });
 
         await vi.waitFor(() => expect(publication.getPublicLink).toHaveBeenCalledTimes(2));
         // Every refreshed read is bound to the exact qualified Home/Account and
         // Session, never to whichever Home happens to be active.
-        expect(publication.clientOptions.every((options) => {
-            const bound = options as { scope: unknown; sessionId: string };
-            return JSON.stringify(bound.scope) === JSON.stringify(scope) || JSON.stringify(bound.scope) === JSON.stringify(otherScope);
-        })).toBe(true);
+        expect(publication.clientOptions.map(({ scope, sessionId }) => ({ scope, sessionId }))).toEqual([
+            { scope, sessionId: 'session-1' },
+            { scope, sessionId: 'session-1' },
+        ]);
     });
 
     it('keeps the last good publication visible when an invalidation refresh is offline', async () => {
