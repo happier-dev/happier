@@ -85,7 +85,8 @@ import { createHash } from 'node:crypto';
 import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries,
   foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
   observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
-  retainWorkflowMetricCrossingV1, workflowCheckNumberFormatOptions, type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+  retainWorkflowMetricCrossingV1, workflowCheckNumberFormatOptions, type CompleteMetricPeriod, type MetricAnomalyEvaluation,
+  type WorkflowMetricCrossingV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, WorkflowReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget, workflowSequenceKeyV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -1685,7 +1686,7 @@ type RetainedBrowserAnswers = Parameters<NonNullable<WorkflowBrowserActionContex
 
 export type WorkflowCoordinatorDependencies = Readonly<{
   tellSharedChartCheckRecipients?: (params: Readonly<{
-    runId: string; kind: SharedChartCheckOccurrenceKindV1; signal?: AbortSignal;
+    runId: string; kind: SharedChartCheckOccurrenceKindV1; crossing?: WorkflowMetricCrossingV1; signal?: AbortSignal;
   }>) => Promise<void>;
   /** Accept custody for publication after committing the passed verdict. */
   retainAnswerRecording?: (recording: RetainedBrowserAnswers) => void;
@@ -6629,14 +6630,21 @@ async function executeActionBlock(
   };
   const actionResult = validated.ok ? validated.value : null;
   let sharedChartNoticeError: string | undefined;
-  if (context.deps.tellSharedChartCheckRecipients && alertNotice?.notice && !recovery?.partial && !context.signal?.aborted
+  if (context.deps.tellSharedChartCheckRecipients && alertNotice?.notice && alertNotice.notice.kind !== 'list'
+    && !recovery?.partial && !context.signal?.aborted
     && context.automationCause?.kind === 'trigger' && scope.length === 0
     && selectWorkflowMetricCheckNow(context.definition)?.condition === leaf.onlyWhen
     && readWorkflowAlertDelivery(actionResult, row.execution)) {
     try {
+      const kind = alertNotice.notice.kind === 'recovery' ? 'recovered' : 'noticed';
+      const chart = alertNotice.notice.curve;
+      const point = chart?.points[chart.pointIndex];
+      const crossing = chart && point ? {
+        period: { from: point.periodStart, to: point.periodEnd }, value: point.value,
+        limit: kind === 'noticed' ? chart.limit?.value ?? null : null, chart,
+      } : undefined;
       await context.deps.tellSharedChartCheckRecipients({
-        runId: context.runId, kind: alertNotice.notice.kind === 'recovery' ? 'recovered' : 'noticed',
-        ...(context.signal ? { signal: context.signal } : {}),
+        runId: context.runId, kind, crossing, ...(context.signal ? { signal: context.signal } : {}),
       });
     } catch (error) {
       sharedChartNoticeError = readAxiosResponseErrorCode(error) ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED;

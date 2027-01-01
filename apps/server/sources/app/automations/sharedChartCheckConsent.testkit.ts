@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent,
     sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
-import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema,
+    readOwnedNoticeMetricCurveV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sharedChartCheckConsentPathV1, SharedChartCheckConsentSuccessV1Schema,
     type SharedChartCheckConsentMutationV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
@@ -29,8 +30,8 @@ export async function createSharedChartCheckConsentFixture(
             : await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' }, select: { id: true } });
         const ownerId = owner.id;
         const encryptedViewers = new Map<string, Awaited<ReturnType<typeof createEnrolledE2eeFixtureAccount>>>();
-        const createViewer = async (): Promise<string> => {
-            if (mode === 'plain') return (await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } })).id;
+        const createViewer = async (viewerMode = mode): Promise<string> => {
+            if (viewerMode === 'plain') return (await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } })).id;
             const viewer = await createEnrolledE2eeFixtureAccount();
             encryptedViewers.set(viewer.id, viewer);
             return viewer.id;
@@ -108,23 +109,40 @@ export async function createSharedChartCheckConsentFixture(
             }));
             if (!revoked.ok) throw new Error(revoked.error);
         };
-        const readNotices = async (accountId: string) => {
+        const openNotices = async (accountId: string, field: 'header' | 'body') => {
             const rows = await db.artifact.findMany({
                 where: { accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }), deletedAt: null },
             });
+            const reader = accountId === ownerId && 'openDataKey' in owner ? owner : encryptedViewers.get(accountId);
             return Promise.all(rows.map(async row => {
                 const bytes = openArtifactStoredContentBytes({
-                    accountId, artifactId: row.id, field: 'header', mode, content: row.header, dataEncryptionKey: row.dataEncryptionKey,
+                    accountId, artifactId: row.id, field, mode: reader ? 'e2ee' : 'plain',
+                    content: row[field], dataEncryptionKey: row.dataEncryptionKey,
                 });
-                if (!bytes) throw new Error('Inbox notice has no readable header envelope');
-                if (mode === 'plain') return AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(bytes));
-                const reader = accountId === ownerId && 'openDataKey' in owner ? owner : encryptedViewers.get(accountId);
-                const key = reader ? await reader.openDataKey(row.dataEncryptionKey, 'account-notice') : null;
+                if (!bytes) throw new Error('Inbox notice has no readable envelope');
+                if (!reader) return { id: row.id, content: decodePlainArtifactStoredContent(bytes) };
+                const key = await reader.openDataKey(row.dataEncryptionKey, 'account-notice');
                 if (!key) throw new Error('The Account could not open this Inbox notice');
                 const opened = await openSessionDataKeyBundle(bytes, key);
-                if (opened.status !== 'authenticated') throw new Error('The Inbox notice header did not authenticate');
-                return AccountNoticeArtifactHeaderV1Schema.parse(opened.value);
+                if (opened.status !== 'authenticated') throw new Error('The Inbox notice did not authenticate');
+                return { id: row.id, content: opened.value };
             }));
+        };
+        const readNotices = async (accountId: string) => (await openNotices(accountId, 'header'))
+            .map(({ content }) => AccountNoticeArtifactHeaderV1Schema.parse(content));
+        const readNumberNotices = async (accountId: string) => {
+            const headers = new Map((await openNotices(accountId, 'header')).map(({ id, content }) => [id, content]));
+            return (await openNotices(accountId, 'body')).map(({ id, content }) => {
+                if (typeof content !== 'object' || content === null || !('body' in content) || typeof content.body !== 'string') {
+                    throw new Error('Expected the Inbox body envelope');
+                }
+                const body = AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(content.body));
+                const curve = readOwnedNoticeMetricCurveV1({
+                    artifactId: id, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+                    header: headers.get(id), body: content.body,
+                }, accountId);
+                return { body, curve };
+            }).filter(({ body }) => body.source.kind === 'host' && body.source.topic === 'shared_chart_check');
         };
         const consent = async (accountId: string, mutation: SharedChartCheckConsentMutationV1) => {
             const app = createAuthenticatedTestApp();
@@ -140,7 +158,7 @@ export async function createSharedChartCheckConsentFixture(
                 await app.close();
             }
         };
-        return { automationId, triggerId, chartRef, owner, ownerId, viewerId, createViewer, grant, grantEdit, revoke, readNotices, consent, close,
+        return { automationId, triggerId, chartRef, owner, ownerId, viewerId, createViewer, grant, grantEdit, revoke, readNotices, readNumberNotices, consent, close,
             createOtherChart: () => createDocument(ANALYTICS_VIEW_ARTIFACT_KIND_V1, 'Another Chart') };
     } catch (error) {
         await close();

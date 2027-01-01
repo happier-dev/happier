@@ -223,6 +223,40 @@ it('names the View of a notice its Home could not name', async () => {
   expect(screen.getTextContent()).toContain('Paid orders');
 }, 60_000);
 
+it('shows somebody told by another person’s check its number and curve, and offers only the chart', async () => {
+  await home();
+  getStorage().getState().applyArtifacts(['told', 'back', 'sealed'].map(id => ({ id: `view-specimen-shared-${id}`, header: { title: `Orders ${id}` }, title: `Orders ${id}`,
+    headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true })));
+  const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="numberShared" /></ListPresentationProvider>);
+  disposals.push(() => screen.unmount());
+  await waitForHomeGovernance(() => expect(drawnCurves(screen)).toHaveLength(2));
+  const told = drawnCurves(screen).find(curve => curve.points[curve.pointIndex].value === 12);
+  expect(told.limit).toEqual({ value: 5, side: 'above' });
+  const label = (id: string) => String(screen.root.findAll(node => String(node.props.testID ?? '').endsWith(`:${id}`)
+    && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel);
+  const period = (curve: typeof told) => new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' })
+    .format(curve.points[curve.pointIndex].periodStart);
+  await waitForHomeGovernance(() => expect(label('specimen-shared-told')).toContain('Orders told'));
+  expect(label('specimen-shared-told')).toContain('A check on a shared chart noticed something');
+  expect(label('specimen-shared-told')).toContain(`12 on ${period(told)}`);
+  expect(label('specimen-shared-told')).toContain('Above 5');
+  // Back within the limit: the number alone, never as if 4 were above 5.
+  expect(label('specimen-shared-back')).toContain('A shared chart is back to normal');
+  expect(label('specimen-shared-back')).toContain('4 on ');
+  expect(label('specimen-shared-back')).not.toContain('Above 5');
+  // The limit is the wish of whoever set the check up.
+  expect(screen.getTextContent()).not.toContain('You wanted to know');
+  // Without a curve the row is what it was: what happened and where.
+  expect(label('specimen-shared-sealed').split(/\s*·\s*/)).toEqual(['A check on a shared chart noticed something', 'Orders sealed']);
+  expect(noticeButtons(screen, 'open')).toHaveLength(2);
+  for (const word of ['ask', 'see', 'change', 'pause', 'resume']) expect(noticeButtons(screen, word)).toEqual([]);
+  for (const id of ['told', 'back', 'sealed']) expect(await openNoticeRow(screen, `specimen-shared-${id}`)).toContain(`/view-specimen-shared-${id}?`);
+  const open = noticeButtons(screen, 'open').find(id => id.includes('shared-told'))!;
+  routerPush.mockClear();
+  await screen.pressByTestIdAsync(open);
+  await waitForHomeGovernance(() => expect(String(routerPush.mock.lastCall?.[0])).toContain('/view-specimen-shared-told?'));
+}, 60_000);
+
 it('asks an Agent why with what the notice says, once', async () => {
   await home();
   const screen = await renderScreen(<ListPresentationProvider value="page"><InboxStatesSpecimen scene="number" /></ListPresentationProvider>);

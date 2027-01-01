@@ -32,6 +32,20 @@ describe('private Account notices', () => {
     expect(readOwnedNoticeMetricCurveV1(malformed, 'owner')).toBeUndefined();
   });
 
+  it('retains the shared Chart Check curve without admitting the owner’s notice words', () => {
+    const source = { kind: 'host', topic: 'shared_chart_check', event: 'noticed', occurredAtMs: 3600000,
+      chartRef: { artifactId: 'chart' } };
+    const content = { v: 1, type: 'update', resolved: false, source };
+    const metricCurve = { points: [{ value: 12, periodStart: 0, periodEnd: 3600000 }],
+      pointIndex: 0, limit: { side: 'above', value: 5 } };
+    expect(AccountNoticeArtifactBodyV1Schema.parse({ ...content, metricCurve }).metricCurve).toEqual(metricCurve);
+    const ownerWords = { ...content, body: 'You wanted to know above 5.' };
+    expect(AccountNoticeArtifactBodyV1Schema.safeParse({ ...ownerWords, metricCurve }).success).toBe(false);
+    expect(AccountNoticeArtifactHeaderV1Schema.safeParse({
+      ...ownerWords, title: 'Your alert is above 5', status: 'open', kind: 'account_notice.v1',
+    }).success).toBe(false);
+  });
+
   it('settles only positively identified private retired sources without admitting them as current notices', () => {
     const content = { v: 1, type: 'update', resolved: false, source: { kind: 'host', topic: 'follow_update' },
       notice: { topic: 'follow_update', follow: { original: { source: { kind: 'workflow_run', runId: 'held' }, revision: 1 },

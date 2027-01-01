@@ -752,15 +752,14 @@ export function foldWorkflowMetricAlertObservations(
   const investigation = { comparable, crossing: comparable && prior ? investigationCrossing : undefined };
   if (!latest || !state) return { kind: 'skip' as const, availability, investigation };
   const crossing = crossings.at(-1);
-  // The Inbox chart identifies the crossing used to open its investigation.
-  const noticeCurvePeriodTo = crossing ?? latestReading?.periodTo;
   const noticePeriodTo = readings.reduce<number | undefined>((selectedPeriodTo, reading) =>
     reading.kind === 'severe' && (crossing === undefined || reading.periodTo >= crossing)
       ? reading.periodTo : selectedPeriodTo,
-  noticeCurvePeriodTo);
+  crossing ?? latestReading?.periodTo);
   const noticeReading = latestReading?.periodTo === noticePeriodTo
     ? latestReading : earlierReadings.find(reading => reading.periodTo === noticePeriodTo);
-  return { kind: delivery ?? latest.kind, state, readings, latestReading, noticeReading, noticeCurvePeriodTo,
+  // Mark the investigation's crossing when there is one, otherwise the reading the notice tells.
+  return { kind: delivery ?? latest.kind, state, readings, latestReading, noticeReading, noticeCurvePeriodTo: crossing ?? noticePeriodTo,
     earlierReadings, crossings, availability, investigation };
 }
 

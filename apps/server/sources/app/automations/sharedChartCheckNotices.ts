@@ -1,5 +1,6 @@
 import { derivePrivateArtifactSourceIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 
 import { writeAccountNoticeInTx } from '@/app/activity/writeAccountNotice';
 import { backgroundDeliveryAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -16,6 +17,7 @@ export async function tellSharedChartCheckRecipients(input: Readonly<{
     occurredAtMs: number;
     kind: SharedChartCheckOccurrenceKindV1;
     expectedChartArtifactId: string;
+    metricCurve?: WorkflowMetricNoticeCurveV1;
 }>): Promise<void> {
     if (!await reserveSharedChartCheckOccurrence(input)) return;
     const artifactId = input.expectedChartArtifactId;
@@ -41,6 +43,7 @@ export async function tellSharedChartCheckRecipients(input: Readonly<{
                     accountId: recipient.accountId,
                     title: 'shared_chart_check',
                     logModule: 'shared-chart-check-notices',
+                    plainMetricCurve: input.metricCurve,
                     body: {
                         v: 1, type: 'update', resolved: false,
                         source: { kind: 'host', topic: 'shared_chart_check', event: input.kind,

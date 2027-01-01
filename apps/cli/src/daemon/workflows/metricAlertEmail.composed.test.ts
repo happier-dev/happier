@@ -1,4 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { PromptDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { execFileSync } from 'node:child_process';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -276,9 +278,9 @@ async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
   const bearer = await createAccountTokenForTests(fixture.ownerId, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
   const app = createAuthenticatedTestApp({ authentication: 'real' });
   onTestFinished(() => app.close());
-  let relayCalls = 0;
-  app.addHook('onRequest', async request => {
-    if (request.routeOptions.url === AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH) relayCalls++;
+  const relayBodies: unknown[] = [];
+  app.addHook('preValidation', async request => {
+    if (request.routeOptions.url === AUTOMATION_SHARED_CHART_CHECK_NOTICE_HTTP_PATH) relayBodies.push(request.body);
   });
   registerAutomationV3Routes(app);
   const serverUrl = await app.listen({ port: 0, host: '127.0.0.1' });
@@ -324,7 +326,7 @@ async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
   }
   return {
     ...fixture, accept, ask, consent, otherViewer, machineId: machine.machineId,
-    relayCalls: () => relayCalls,
+    relayCalls: () => relayBodies.length, relayBodies,
     async claim(runId: string) {
       const claim = await client.claimRun({ machineId: machine.machineId, scope: 'workflow', leaseDurationMs: 30_000 });
       if (!claim.automation || claim.run.id !== runId) throw new Error('Expected the Computer to claim this Check Run');
@@ -370,8 +372,14 @@ async function startSharedCheckHome(mode: 'plain' | 'e2ee') {
         assignments: { create: { machineId: machine.machineId, admittedMachineInstallationId: machine.installationId } },
       } });
     },
-    tell: (runId: string, kind: 'noticed' | 'recovered', signal?: AbortSignal, attempt = 1) => client.tellSharedChartCheckRecipients({
-      runId, kind, machineId: machine.machineId, attempt, ...(signal ? { signal } : {}),
+    tell: (
+      runId: string,
+      kind: 'noticed' | 'recovered',
+      signal?: AbortSignal,
+      attempt = 1,
+      crossing?: Parameters<typeof client.tellSharedChartCheckRecipients>[0]['crossing'],
+    ) => client.tellSharedChartCheckRecipients({
+      runId, kind, mode, crossing, machineId: machine.machineId, attempt, ...(signal ? { signal } : {}),
     }),
   };
 }
@@ -704,7 +712,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           return PromptDocReadResultV1Schema.parse(result.result).markdown;
         },
         ...(shared && (!coordination || coordination.sharedChartCheckArtifactId === viewRef.artifactId)
-          ? { tellSharedChartCheckRecipients: ({ runId, kind, signal }) => shared.tell(runId, kind, signal, coordination?.attempt) }
+          ? { tellSharedChartCheckRecipients: ({ runId, kind, crossing, signal }) => shared.tell(runId, kind, signal, coordination?.attempt, crossing) }
           : {}),
         resolveWorkspace: experiment ? createCoordinatorWorkspaceResolver({
           projectWorkspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' },
@@ -1298,6 +1306,15 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         if (acceptedAtClaim) expect(sharedClaims.get(runId)).toHaveProperty('sharedChartCheckArtifactId', shared.chartRef.artifactId);
         else expect.soft(sharedClaims.get(runId), `Chart id at look ${offset}`).not.toHaveProperty('sharedChartCheckArtifactId');
         expect.soft(shared.relayCalls() - relayCallsBefore, `relay calls at look ${offset}`).toBe(acceptedAtClaim ? 1 : 0);
+        if (acceptedAtClaim) {
+          const relayed = shared.relayBodies[relayCallsBefore];
+          if (mode === 'plain') {
+            expect(relayed).toHaveProperty('crossing');
+          } else {
+            expect(relayed).toHaveProperty('occurredAtMs');
+            expect(relayed).not.toHaveProperty('crossing');
+          }
+        }
       }
       if (shared) {
         expect(workbench.readSecretsFor.slice(readsBefore)).toEqual([accountId]);
@@ -1310,14 +1327,23 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
             kind: 'host', topic: 'shared_chart_check', event, occurredAtMs: jump + when * unit,
             chartRef: { artifactId: shared.chartRef.artifactId },
           }));
-          const notices = (await shared.readNotices(recipient)).filter(({ source }) =>
-            source.kind === 'host' && source.topic === 'shared_chart_check');
-          expect(notices.map(({ source }) => source)).toEqual(expect.arrayContaining(expected));
+          const notices: { body: ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>; curve?: WorkflowMetricNoticeCurveV1 }[]
+            = await shared.readNumberNotices(recipient);
+          expect(notices.map(({ body }) => body.source)).toEqual(expect.arrayContaining(expected));
           expect.soft(notices).toHaveLength(expected.length);
-          for (const notice of notices) {
-            expect(notice).toMatchObject({ type: 'update', resolved: false });
-            expect(notice).not.toHaveProperty('body');
-            expect(notice).not.toHaveProperty('metricCurve');
+          for (const { body, curve } of notices) {
+            expect(body).toMatchObject({ type: 'update', resolved: false });
+            expect(body).not.toHaveProperty('body');
+            if (mode === 'e2ee') {
+              expect(curve).toBeUndefined();
+              continue;
+            }
+            const source = body.source;
+            if (source.kind !== 'host' || source.topic !== 'shared_chart_check') throw new Error('Expected a shared chart notice');
+            const periodEnd = source.occurredAtMs;
+            const readingOffset = (periodEnd - jump) / unit - 1;
+            const reading = sharedInboxScenario.observed.find(([offset]) => offset === readingOffset)?.[1];
+            expect(curve?.points[curve.pointIndex]).toMatchObject({ periodEnd, value: reading });
           }
         }
       }

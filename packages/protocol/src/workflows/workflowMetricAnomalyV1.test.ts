@@ -340,6 +340,7 @@ test.each([
   { values: [44, 42, 25], previouslyTold: true, notice: [25, 4], crossings: [], position: 'in a later look' },
   { values: [44, 25, 42], notice: [25, 3], crossings: [2], investigation: 2, position: 'before an ordinary reading' },
   { values: [44, 25, 60], notice: [25, 3], crossings: [2], position: 'before recovery' },
+  { values: [44, 25, 60], previouslyTold: true, notice: [25, 3], crossings: [], position: 'in a later look before recovery' },
   { values: [44, 25, 60, 42], notice: [42, 5], crossings: [2, 5], investigation: 5, position: 'before a new crossing' },
 ])('selects the notice reading $position and retains the crossing periods', ({
   values, previouslyTold, notice: [value, endDay], crossings, investigation,
@@ -375,7 +376,7 @@ test.each([
     kind: value === 25 ? 'severe' : 'breach', value, periodFrom: (endDay - 1) * day, periodTo: endDay * day,
     crossedLimit: value === 25 ? 30 : 50,
   });
-  assert.equal(result.noticeCurvePeriodTo, (crossings.at(-1) ?? periods.length) * day);
+  assert.equal(result.noticeCurvePeriodTo, (crossings.at(-1) ?? endDay) * day);
 });
 
 test('two completed crossings count in order when they arrive with a missing day', () => {

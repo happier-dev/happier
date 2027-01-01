@@ -35,7 +35,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'numberSealed' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'number' | 'numberBack' | 'numberSealed' | 'numberShared' | 'way' | 'failedStep' | 'questions' | 'questionsOldest' | 'helperQuestions' | 'helperQuestionsOverview' | 'machineCause' | 'machineCauseRepaired' | 'accountCause' | 'accountCauseSignedIn';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';
@@ -144,6 +144,26 @@ function sealedNumberNotice(now: number, scope: ServerAccountScope | null) {
   return { artifact, header: artifact.header };
 }
 
+/** Told by somebody else's check on a shared chart: a number past its limit, one that is back, and what an encrypted Account gets. */
+function sharedNumberNotices(now: number, scope: ServerAccountScope | null) {
+  const HOUR = 60 * MINUTE;
+  const until = Math.floor(now / DAY) * DAY - DAY + 11 * HOUR;
+  const notice = (id: string, event: 'noticed' | 'recovered', at: number, values?: readonly number[]) => {
+    const source = { kind: 'host', topic: 'shared_chart_check', event, occurredAtMs: until, chartRef: { artifactId: `view-${id}` } } as const;
+    const artifact = createAccountNoticeArtifactFixture({ id, createdAt: at, sourceServerId: scope?.serverId ?? SERVER,
+      ...(scope ? { ownerAccountId: scope.accountId } : {}), header: { title: 'shared_chart_check', source, page: undefined, type: 'update' },
+      body: JSON.stringify(AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source, type: 'update', resolved: false, ...(values ? { metricCurve: {
+        points: values.map((value, index) => ({ value, periodStart: until - (values.length - index) * HOUR, periodEnd: until - (values.length - 1 - index) * HOUR })),
+        pointIndex: values.length - 1, limit: { value: 5, side: 'above' } } } : {}) })) });
+    return { artifact, header: artifact.header };
+  };
+  return [
+    notice('specimen-shared-told', 'noticed', now - 3 * HOUR, [2, 3, 2, 4, 3, 3, 12]),
+    notice('specimen-shared-back', 'recovered', now - 4 * HOUR, [3, 2, 9, 11, 4]),
+    notice('specimen-shared-sealed', 'noticed', now - 5 * HOUR),
+  ];
+}
+
 /** Notices of numbers as the Home stores them: two that crossed need the person, one that is back is an update. */
 function numberNotices(now: number, scope: ServerAccountScope | null) {
   const today = Math.floor(now / DAY) * DAY;
@@ -223,7 +243,7 @@ function buildModel(scene: InboxStatesSpecimenScene, scope: ServerAccountScope |
       accountServerId: SERVER, notices: [], sessionsById: source.sessionsById,
     }));
   }
-  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'numberSealed' ? [sealedNumberNotice(now, scope)] : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
+  const numbers = scene === 'number' || scene === 'numberBack' ? numberNotices(now, scope) : scene === 'numberSealed' ? [sealedNumberNotice(now, scope)] : scene === 'numberShared' ? sharedNumberNotices(now, scope) : scene === 'way' ? [createWayNoticeFixture(now, scope)] : [];
   if (numbers.length > 0) {
     items.splice(0, items.length, ...buildInboxItems({ sessionPresentation, workGroups: [], workflowServerId: null,
       accountServerId: scope?.serverId ?? SERVER, notices: numbers }));
@@ -358,5 +378,5 @@ export function InboxStatesSpecimen(
   if (machineCause || accountCause || helpers || props.scene === 'questions' || props.scene === 'questionsOldest') {
     return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view="needs_you" header={null} focusedItem={props.focusedItem} />;
   }
-  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' || props.scene === 'numberBack' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} focusedItem={props.focusedItem} />;
+  return <InboxContentList testID="inbox-states.list" pageColumn="wide" model={model} presentation="screen" view={props.scene === 'managedComputer' || props.scene === 'failedStep' || props.scene === 'numberBack' || props.scene === 'numberShared' ? 'updates' : needsYou ? 'needs_you' : 'mentions'} header={null} focusedItem={props.focusedItem} />;
 }

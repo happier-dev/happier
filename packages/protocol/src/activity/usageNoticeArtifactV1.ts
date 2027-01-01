@@ -372,7 +372,8 @@ export const AccountNoticeArtifactBodyV1Schema = lazyZodSchema(() => z.strictObj
   ...accountNoticeContent, metricCurve: z.optional(WorkflowMetricNoticeCurveV1Schema),
   listItems: z.optional(AccountNoticeListItemsV1Schema),
 }).check(z.refine(value => validNoticeContent(value) && (
-  value.metricCurve === undefined && value.listItems === undefined || isNotifyMeNotice(value)
+  (value.metricCurve === undefined || canCarryNoticeMetricCurve(value)) &&
+  (value.listItems === undefined || isNotifyMeNotice(value))
 ))));
 
 /** Preserve ordinary notice excerpts and project list notices from their header-safe content. */
@@ -519,6 +520,10 @@ function isNotifyMeNotice(notice: Pick<AccountNoticeArtifactHeaderV1, 'source'>)
   return notice.source.kind === 'host' && notice.source.topic === 'notify_me';
 }
 
+function canCarryNoticeMetricCurve(notice: Pick<AccountNoticeArtifactHeaderV1, 'source'>): boolean {
+  return isNotifyMeNotice(notice) || notice.source.kind === 'host' && notice.source.topic === 'shared_chart_check';
+}
+
 function readAccountNoticeArtifactContentV1(input: Readonly<{ header?: unknown; body?: unknown }>) {
   const header = readAccountNoticeArtifactHeaderV1(input.header);
   if (!header || typeof input.body !== 'string') return null;
@@ -576,12 +581,12 @@ function isPrivateNoticeOwner(artifact: OwnedNoticeArtifact, accountId: string |
     && artifact.shared !== true && artifact.publicAudience === 'none';
 }
 
-/** Read optional curve data only for an opened, private Notify me notice. */
+/** Read the curve retained with an opened private notice. */
 export function readOwnedNoticeMetricCurveV1(artifact: OwnedNoticeArtifact,
   accountId: string | null | undefined): WorkflowMetricNoticeCurveV1 | undefined {
   if (!isPrivateNoticeOwner(artifact, accountId)) return undefined;
   const opened = readAccountNoticeArtifactContentV1(artifact);
-  if (!opened || !isNotifyMeNotice(opened.header)) return undefined;
+  if (!opened || !canCarryNoticeMetricCurve(opened.header)) return undefined;
   return AccountNoticeMetricCurveV1Schema.safeParse(opened.raw).data?.metricCurve;
 }
 

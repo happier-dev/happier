@@ -34,6 +34,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { UsageNoticeInboxRow } from '@/components/inbox/cards/UsageNoticeInboxRow';
 import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
 import { CommunityReportTriageAction } from '@/components/inbox/cards/CommunityReportTriageAction';
+import { sayToldReading } from '@/components/workflows/checks/CheckToldChart';
 import { readAccountNoticeMetricCurve, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { MachineVitalsNoticeInboxRow, readMachineVitalsNotice } from '@/components/inbox/cards/MachineVitalsNoticeInboxRow';
 import { InboxReadySessionRow } from '@/components/inbox/InboxReadySessionRow';
@@ -218,15 +219,16 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     // Where it comes from leads the line, unless the title already says it.
     const source = item.sourceLabel ?? (item.source.displayName && item.source.displayName !== item.title ? item.source.displayName : null);
     const viewNotice = readNumberNoticeSource(noticeEntry?.header);
-    const numberNotice = props.page ? viewNotice : null;
-    const numberScope = useActiveServerAccountScope(item.source.serverId, viewNotice !== null || item.sharedChartCheck !== undefined);
+    const onCard = props.page && viewNotice !== null;
+    const shared = viewNotice?.ownCheck === null;
+    const numberScope = useActiveServerAccountScope(item.source.serverId, viewNotice !== null);
     // The Home can't name an encrypted Account's View in what it writes; this device can, so two alerts can be told apart.
-    const unnamedView = item.sharedChartCheck?.chartRef.artifactId
-        ?? (!said && viewNotice?.open?.kind === 'data_view' ? viewNotice.open.artifactId : undefined);
+    const unnamedView = said ? undefined : viewNotice?.viewId;
     const [viewTitle] = useArtifactTitleProjections(numberScope, unnamedView === undefined ? NO_VIEWS : [unnamedView]);
     const fact = said ?? viewTitle;
-    const curve = React.useMemo(() => numberNotice !== null && noticeEntry
-        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, numberNotice]);
+    const curve = React.useMemo(() => onCard && noticeEntry
+        ? readAccountNoticeMetricCurve(noticeEntry.artifact, numberScope?.accountId) : undefined, [noticeEntry, numberScope?.accountId, onCard]);
+    const toldReading = React.useMemo(() => shared && curve ? sayToldReading(curve) : [], [curve, shared]);
     // On the page these two stand on their own card, with their answers under the row.
     const framed = Boolean(curve) || asWayCard;
     const communityReportId = readInboxNoticeCommunityReportId(noticeEntry?.header);
@@ -251,7 +253,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         : item.focus.kind === 'execution_run' ? `inbox.run.${item.focus.id}`
         : item.focus.kind === 'managed_machine' ? `inbox.machine-deletion.${item.focus.id}` : `inbox.item.${item.key}`} title={way ? wayQuestion(way) : item.title}
         facts={[source, item.expectedDuring ? t('inbox.actionOperations.expectedDuring', { operation: item.expectedDuring.kind }) : null,
-            item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, props.sharedCheck?.chart, fact]}
+            item.discussion && item.discussion.newMessageCount > 1 ? t('inbox.work.rows.newMessages', { count: item.discussion.newMessageCount }) : null, props.sharedCheck?.chart, fact, ...toldReading]}
         byline={byline}
         selected={props.selected} showDivider={props.showDivider && !framed}
         // A number's card has the time at its edge on a phone too, not on a line of its own under the sentence.
@@ -288,9 +290,9 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
         {row(open)}
         <InboxRowControls style={styles.way}><WayToHelpNotice testID={`inbox.item.${item.key}.way`} entry={noticeEntry} serverId={item.source.serverId} titled /></InboxRowControls>
     </InboxNumberCard>;
-    return curve && numberNotice !== null
-        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={item.title} curve={curve} checkIdentity={numberNotice.check}
-            itemKey={item.key} noticeId={item.source.id} actionRequestId={numberNotice.actionRequestId} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
+    return curve && viewNotice !== null
+        ? <InboxNumberNotice row={row} onOpenCheck={route => { void openCheck(route); }} testID={`inbox.item.${item.key}.number`} title={shared ? fact ?? item.title : item.title} curve={curve} shared={shared} checkIdentity={viewNotice.ownCheck?.check}
+            itemKey={item.key} noticeId={item.source.id} actionRequestId={viewNotice.ownCheck?.actionRequestId ?? null} sentence={fact ?? item.title} route={item.pageRoute} asked={props.investigated}
             serverId={item.source.serverId} phone={props.narrow} opened={props.selected} menu={noticeMenu} onOpen={() => { void open(); }} />
         : row(open);
 });

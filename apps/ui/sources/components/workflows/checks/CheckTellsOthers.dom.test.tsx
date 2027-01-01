@@ -110,7 +110,7 @@ it('shows on a check\'s own page who asks and who is told, and lets its owner ac
     await app.until(() => app.text('check-others.mia')?.includes('Mia') && app.text('check-others.noah')?.includes('Noah'));
     expect(app.text('check-others.mia')).toContain('Asks to be told');
     expect(app.text('check-others.noah')).toContain('Is told');
-    expect(app.text('check-others')).toContain('They only hear that it happened, not the number.');
+    expect(app.text('check-others')).toContain('They get the number, its limit and the chart’s last values, even if they can’t read its source. Where an account is encrypted, they only hear that it happened.');
     await app.press('check-others.mia.accept');
     await app.until(() => app.find('check-others.mia.remove'));
     await app.press('check-others.noah.remove');
@@ -131,7 +131,7 @@ it('asks in the Inbox with the person and the chart named, and sends the answer 
     const consent = await restoreCheck([MIA], [{ kind: 'host', topic: 'shared_chart_check_consent', event: 'asked', checkRef: CHECK, requesterAccountId: 'mia', requestId: MIA.requestId }]);
     const app = await open(<Inbox view="needs_you" />);
     await app.until(() => document.body.textContent?.includes('Mia asks to be told by your check') && document.body.textContent.includes('Orders'));
-    expect(document.body.textContent).toContain('They would only hear that it happened, not the number.');
+    expect(document.body.textContent).toContain('They would get the number, its limit and the chart’s last values, even if they can’t read its source. If either account is encrypted, they only hear that it happened.');
     const decline = document.querySelector<HTMLElement>('[data-testid$=".decline"]')!;
     await act(async () => decline.click());
     await app.until(() => !document.querySelector('[data-testid$=".decline"]'));

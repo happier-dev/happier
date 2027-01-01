@@ -331,7 +331,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     return;
                 }
                 const tellAfterOwnerNotice = async (
-                    notice: { occurrenceId: string; occurredAtMs: number; kind: 'noticed' | 'recovered' },
+                    notice: Pick<Parameters<typeof tellSharedChartCheckRecipients>[0],
+                        'occurrenceId' | 'occurredAtMs' | 'kind' | 'metricCurve'>,
                 ): Promise<boolean> => {
                     if (signal.aborted) return false;
                     try {
@@ -405,6 +406,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             if (effect.kind !== 'missingUpdates' && !await tellAfterOwnerNotice({
                                 occurrenceId: effect.originRunId, occurredAtMs: effect.time,
                                 kind: effect.kind === 'deliverRecovery' ? 'recovered' : 'noticed',
+                                metricCurve: effect.metricCurve,
                             })) {
                                 sharedNoticeFailed = true;
                             }
@@ -456,7 +458,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     }
                     if (outcome.kind === 'succeeded' && outcome.deliveryOutcome === 'delivered' && outcome.alertObservation
                         && !await tellAfterOwnerNotice({
-                            occurrenceId: claim.runId, occurredAtMs: claim.causeScheduledFor,
+                            occurrenceId: claim.runId, occurredAtMs: outcome.alertObservation.lastObservedPeriodTo,
                             kind: outcome.alertObservation.signal === 'recovered' ? 'recovered' : 'noticed',
                         })) {
                         outcome = { ...outcome, errorCode: outcome.errorCode ?? AUTOMATION_SHARED_CHART_CHECK_NOTICE_FAILED };

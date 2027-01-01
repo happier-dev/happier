@@ -6013,9 +6013,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const coordinator = createWorkflowCoordinator({
       ...(homeViewCheck ? { homeViewCheck } : {}),
       ...(sharedChartCheckClient ? {
-        tellSharedChartCheckRecipients: ({ runId, kind, signal }) =>
+        tellSharedChartCheckRecipients: ({ runId, kind, crossing, signal }) =>
           sharedChartCheckClient.tellSharedChartCheckRecipients({
-            runId, kind, signal, machineId: params.machineId, attempt: claim.attempt,
+            runId, kind, crossing, mode: encryption.runCrypto.mode, signal, machineId: params.machineId, attempt: claim.attempt,
           }),
       } : {}),
       retainAnswerRecording(recording) { answerRecording = recording; },

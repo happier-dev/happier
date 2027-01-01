@@ -17,6 +17,7 @@ import {
   automationSharedChartCheckNoticeHttpPath,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { SharedChartCheckOccurrenceKindV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
+import type { WorkflowMetricCrossingV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PRESSED_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -233,12 +234,14 @@ export function createAutomationClaimClient(params: {
       );
     },
     async tellSharedChartCheckRecipients(input: Readonly<{
-      machineId: string; runId: string; attempt: number; kind: SharedChartCheckOccurrenceKindV1; signal?: AbortSignal;
+      machineId: string; runId: string; attempt: number; kind: SharedChartCheckOccurrenceKindV1;
+      mode: 'plain' | 'e2ee'; crossing?: WorkflowMetricCrossingV1; signal?: AbortSignal;
     }>): Promise<void> {
       input.signal?.throwIfAborted();
       const path = automationSharedChartCheckNoticeHttpPath(input.runId);
       const body = AutomationV3WorkerSharedChartCheckNoticeRequestSchema.parse({
         machineId: input.machineId, attempt: input.attempt, kind: input.kind,
+        ...(input.crossing ? input.mode === 'plain' ? { crossing: input.crossing } : { occurredAtMs: input.crossing.period.to } : {}),
       });
       const headers = await workerHeaders({ method: 'POST', path, body });
       await axios.post(`${readBaseUrl()}${path}`, body, { headers, signal: input.signal, timeout: 0 });

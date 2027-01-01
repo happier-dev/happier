@@ -50,6 +50,7 @@ import {
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { registerExternalActionRoutes } from "../actions/registerExternalActionRoutes";
 import { automationRoutes } from "./automationRoutes";
+import { createSharedChartCheckConsentFixture } from "@/app/automations/sharedChartCheckConsent.testkit";
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from "@happier-dev/protocol";
 import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
@@ -79,6 +80,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-current-automation-transport-",
             initAuth: true,
+            initEncrypt: true,
             env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1" },
         });
     }, 120_000);
@@ -1619,8 +1621,33 @@ describe("Automation current transport and retained 0.2 data", () => {
         expect((await db.automation.findUniqueOrThrow({ where: { id: automation.id } })).templateCiphertext)
             .toBe(AUTOMATION_TEMPLATE_V02_PLAIN);
     });
-    it("refuses shared Chart Check notices outside the signed active Run attempt", async () => {
-        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+    it.each([
+        { reading: 'with a limit', limit: 5 },
+        { reading: 'without a limit', limit: null },
+    ])("relays the Chart crossing $reading only inside the signed active Run and for recipients who can open the Chart", async ({ limit }) => {
+        const fixture = await createSharedChartCheckConsentFixture('plain', { harness });
+        const { ownerId, automationId, triggerId, chartRef, viewerId } = fixture;
+        const revokedViewer = await fixture.createViewer();
+        const encryptedViewer = await fixture.createViewer('e2ee');
+        for (const recipient of [viewerId, revokedViewer, encryptedViewer]) {
+            await fixture.grant(recipient);
+            const asked = await fixture.consent(recipient, { kind: 'ask' });
+            if (asked.consent.kind !== 'viewer' || !asked.consent.myConsent) throw new Error('Expected an ask to accept');
+            await fixture.consent(ownerId, {
+                kind: 'answer', decision: 'accept', requestId: asked.consent.myConsent.requestId,
+            });
+        }
+        const askedViewer = await fixture.createViewer();
+        await fixture.grant(askedViewer);
+        const pending = await fixture.consent(askedViewer, { kind: 'ask' });
+        expect(pending.consent).toMatchObject({ kind: 'viewer', myConsent: { state: 'asked' } });
+        await fixture.revoke(revokedViewer);
+        const point = {
+            value: 12, periodStart: Date.parse('2026-12-30T10:00:00Z'), periodEnd: Date.parse('2026-12-30T11:00:00Z'),
+        };
+        const chart = { points: [{ value: 3, periodStart: point.periodStart - 3_600_000, periodEnd: point.periodStart }, point],
+            pointIndex: 1, ...(limit === null ? {} : { limit: { value: limit, side: 'above' as const } }) };
+        const crossing = { period: { from: point.periodStart, to: point.periodEnd }, value: point.value, limit, chart };
         const outsider = await db.account.create({ data: { encryptionMode: "plain" } });
         const install = async (accountId: string) => {
             const machineId = randomUUID();
@@ -1629,26 +1656,20 @@ describe("Automation current transport and retained 0.2 data", () => {
             await createTrustedMachineInstallation({ accountId, machineId, installationId, keyPair });
             return { machineId, installationId, keyPair };
         };
-        const machine = await install(owner.id);
+        const machine = await install(ownerId);
         const otherMachine = await install(outsider.id);
         const token = (accountId: string) => createAccountTokenForTests(accountId, {
             kind: "terminal", authority: "account_automation", signIn: "new",
         });
-        const ownerToken = await token(owner.id);
+        const ownerToken = await token(ownerId);
         const otherToken = await token(outsider.id);
-        const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: "Chart Check", enabled: true,
-            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
-            triggers: { create: { enabled: true, kind: "schedule", revision: 1, scheduleKind: "interval", everyMs: 60_000 } },
-        }, include: { triggers: true } });
-        const trigger = automation.triggers[0]!;
         const now = new Date();
         const scheduledFor = now.getTime();
         const run = await db.automationRun.create({ data: {
-            accountId: owner.id, automationId: automation.id,
-            ...encodeAutomationRunCause({ kind: "trigger", triggerKind: "schedule", triggerId: AutomationTriggerIdSchema.parse(trigger.id), triggerRevision: trigger.revision,
+            accountId: ownerId, linkedAccountId: ownerId, automationId,
+            ...encodeAutomationRunCause({ kind: "trigger", triggerKind: "schedule", triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision: 0,
                 occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
-                    triggerId: trigger.id, evidence: { v: 1, kind: "schedule", scheduledFor },
+                    triggerId, evidence: { v: 1, kind: "schedule", scheduledFor },
                 }) }),
             // The notice route proves claim custody without opening the workflow input.
             workflowAcceptedSnapshotEnvelope: "private",
@@ -1678,12 +1699,30 @@ describe("Automation current transport and retained 0.2 data", () => {
             const unrelatedTrigger = await notice();
             expect(unrelatedTrigger.statusCode, unrelatedTrigger.body).toBe(404);
             await db.automationRun.update({ where: { id: run.id }, data: {
-                admittedPresetPlacement: { kind: "none", chartCheckArtifactId: randomUUID() },
+                admittedPresetPlacement: { kind: "none", chartCheckArtifactId: chartRef.artifactId },
             } });
             const priorAttempt = await notice({ attempt: 1 });
             expect(priorAttempt.json()).toEqual({ error: "automation_run_not_found_or_not_claimed" });
-            const currentClaim = await notice();
+            const malformed = await notice({ extra: { crossing: { ...crossing, value: 3 } } });
+            expect(malformed.statusCode, malformed.body).toBe(400);
+            const foreignContent = await notice({ extra: { crossing: { ...crossing, report: 'private' } } });
+            expect(foreignContent.statusCode, foreignContent.body).toBe(400);
+            const currentClaim = await notice({ extra: { crossing } });
             expect(currentClaim.statusCode, currentClaim.body).toBe(200);
+            const source = { kind: 'host', topic: 'shared_chart_check', event: 'noticed',
+                chartRef: { artifactId: chartRef.artifactId }, occurredAtMs: point.periodEnd };
+            const plain = await fixture.readNumberNotices(viewerId);
+            expect(plain).toEqual([{ body: { v: 1, type: 'update', resolved: false, source, metricCurve: chart }, curve: chart }]);
+            const headers = await fixture.readNotices(viewerId);
+            const header = headers.find(({ source }) => source.kind === 'host' && source.topic === 'shared_chart_check');
+            expect(header).toMatchObject({ title: 'shared_chart_check', source });
+            expect(header).not.toHaveProperty('body');
+            expect(JSON.stringify(header)).not.toMatch(/your alert|you wanted to know|back to normal/i);
+            expect(await fixture.readNotices(askedViewer)).toEqual([]);
+            expect(await fixture.readNumberNotices(revokedViewer)).toEqual([]);
+            expect(await fixture.readNumberNotices(encryptedViewer)).toEqual([{
+                body: { v: 1, type: 'update', resolved: false, source }, curve: undefined,
+            }]);
             await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: now } });
             const expired = await notice();
             expect(expired.json()).toEqual({ error: "automation_run_not_found_or_not_claimed" });

@@ -22,6 +22,7 @@ import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
 import { SharedChartCheckOccurrenceKindV1Schema } from './sharedChartCheckConsentV1.js';
+import { WorkflowMetricCrossingV1Schema } from '../workflows/workflowMetricAnomalyV1.js';
 import { WorkflowRunMetricCheckSubjectV1Schema } from './automationSubjectV1.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
@@ -1444,6 +1445,8 @@ export function automationSharedChartCheckNoticeHttpPath(runId: string): string 
 export const AutomationV3WorkerSharedChartCheckNoticeRequestSchema = lazyZodSchema(() => z.strictObject({
   ...AutomationV3WorkerMachineAttemptSchema.shape,
   kind: SharedChartCheckOccurrenceKindV1Schema,
+  occurredAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  crossing: z.optional(WorkflowMetricCrossingV1Schema),
 }));
 
 const AutomationV3WorkerLeaseDurationMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));

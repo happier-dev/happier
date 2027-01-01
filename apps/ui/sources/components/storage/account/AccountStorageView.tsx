@@ -27,6 +27,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { ArtifactQuotaNotice } from '@/components/artifacts/ArtifactQuotaNotice';
 import { resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
+import { sharedCheckNoticeText } from '@/components/inbox/sharedCheckNoticeText';
 import { createArtifactActionsClient, createMountedArtifactActionExecute, useStorageInventoryRead, readArtifactActionFailure, type ArtifactActionFailure } from '@/components/artifacts/artifactActionsClient';
 import { presentArtifactActionFailure } from '@/components/artifacts/artifactActionFailure';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -1243,7 +1244,10 @@ function itemTitle(item: AccountStorageItem, includeCollectionQualifier = true):
 
 function artifactFallbackTitle(fallback: NonNullable<AccountStorageItem['artifactFallback']>): string {
   if (!fallback.readable) return t('artifacts.browser.storageView.items.nameNotReadable');
-  return fallback.title || t('artifacts.untitled');
+  // The Home's words on a shared chart's notice are the check owner's.
+  const source = fallback.notice?.source;
+  const shared = source?.kind === 'host' && source.topic === 'shared_chart_check' ? sharedCheckNoticeText({ sharedChartCheck: source }, null) : null;
+  return shared?.title ?? (fallback.title || t('artifacts.untitled'));
 }
 
 function itemKindLabel(item: AccountStorageItem): string {

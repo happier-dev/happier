@@ -112,6 +112,20 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
     }
   });
 
+  it('names what another person’s check told you without that person’s words', async () => {
+    const notice = createAccountNoticeArtifactFixture({ id: UNNAMED, header: { title: 'Your alert is above 5', page: undefined,
+      source: { kind: 'host', topic: 'shared_chart_check', event: 'noticed', occurredAtMs: 1, chartRef: { artifactId: 'chart-1' } } } });
+    const screen = await renderTable('all', notice);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
+      const row = textOf(screen.findHostByTestId(`storage:item:${UNNAMED}`)).split('|');
+      expect(row).toContain('sharedChecks.noticed');
+      expect(row).not.toContain('Your alert is above 5');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('opens a stored Account notice on its Inbox page', async () => {
     const notice = createAccountNoticeArtifactFixture({ id: UNNAMED, header: { page: undefined } });
     const screen = await renderTable('all', notice);

@@ -49,6 +49,16 @@ export function isToldPastLimit({ limit, pointIndex, points }: WorkflowMetricNot
     return !limit || (limit.side === 'above' ? told > limit.value : told < limit.value);
 }
 
+/** "12 on Wednesday 30 December at 10:00 · Above 5", for somebody who never set that limit; a number back within it stands alone. */
+export function sayToldReading(curve: WorkflowMetricNoticeCurveV1): readonly string[] {
+    const { value: told, periodStart, periodEnd } = curve.points[curve.pointIndex]!;
+    const value = formatCheckNumber(told);
+    const length = periodEnd - periodStart;
+    return [length >= 7 * DAY_MS ? t('viewChecks.pastWeek', { value, week: formatCheckPeriod(periodStart, true, 'since') })
+        : t('viewChecks.pastOn', { value, day: formatCheckPeriod(periodStart, length >= DAY_MS, 'day') }),
+    ...(curve.limit && isToldPastLimit(curve) ? [t('viewChecks.limitMark', { side: curve.limit.side, limit: formatCheckNumber(curve.limit.value) })] : [])];
+}
+
 type CurveProps = Readonly<{
     testID: string;
     name: string;

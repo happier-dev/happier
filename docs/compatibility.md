@@ -15425,6 +15425,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed signed Shared Chart Check notice request accepts the
+retained metric crossing from a plain Account, or its period end from an encrypted
+Account. Older requests can omit both. A daemon with this change needs a matching
+Home because earlier strict request readers reject the additional fields. The
+private recipient notice can carry the existing optional metric curve in its body.
+The stored title, notice text, source, and recipient authorization keep their existing contract.
+
 In unreleased 0.3, a completed tool-free turn can have a complete empty SCM comparison.
 The local turn evidence records its opening checkpoint commit. Missing turn evidence
 carries the optional inventory cause `turn_checkpoint_unavailable`. Use matching daemon

@@ -1389,7 +1389,7 @@ export function registerAutomationV3Routes(
         },
     }, async (request, reply) => {
         const { runId } = request.params;
-        const { attempt, machineId, kind } = request.body;
+        const { attempt, machineId, kind, occurredAtMs, crossing } = request.body;
         const publisher = await resolveWorkflowAutomationWorkerPublisher({
             dependencies: workerPublisherDependencies,
             accountId: request.userId, request, runId, machineId,
@@ -1405,17 +1405,19 @@ export function registerAutomationV3Routes(
                 workflowCustodyState: 'pending', NOT: { state: 'claimed' },
             },
             select: { id: true, automationId: true, triggerId: true, causeScheduledFor: true,
-                causeOccurredAt: true, admittedPresetPlacement: true },
+                causeOccurredAt: true, admittedPresetPlacement: true, account: { select: { encryptionMode: true } } },
         });
         const expectedChartArtifactId = readAdmittedChartCheckArtifactId(run?.admittedPresetPlacement);
-        const occurredAt = run?.causeScheduledFor ?? run?.causeOccurredAt;
-        if (!run?.automationId || !run.triggerId || !expectedChartArtifactId || !occurredAt) {
+        const readableCrossing = run?.account?.encryptionMode === 'plain' ? crossing : undefined;
+        const occurredAt = readableCrossing?.period.to ?? occurredAtMs ?? (run?.causeScheduledFor ?? run?.causeOccurredAt)?.getTime();
+        if (!run?.automationId || !run.triggerId || !expectedChartArtifactId || occurredAt === undefined) {
             return reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });
         }
         try {
             await tellSharedChartCheckRecipients({
                 automationId: run.automationId, triggerId: run.triggerId, occurrenceId: run.id,
-                occurredAtMs: occurredAt.getTime(), expectedChartArtifactId, kind,
+                occurredAtMs: occurredAt, expectedChartArtifactId, kind,
+                metricCurve: readableCrossing?.chart,
             });
             return { ok: true };
         } catch {

@@ -37,9 +37,12 @@ import { InvestigationStart } from '../investigation/InvestigationStart';
 const n = 'projects.deployments.monitoring.metric' as const;
 const ACCOUNT_CHECKS = { scope: 'account_all' } as const;
 
+/** A notice about a number: from a check of the person's own, or from somebody else's on a chart they both see. */
 export function readNumberNoticeSource(header: AccountNoticeArtifactHeaderV1 | undefined) {
   const source = header?.source;
-  return source?.kind === 'host' && source.topic === 'notify_me' && source.open?.kind === 'data_view' ? source : null;
+  if (source?.kind !== 'host') return null;
+  if (source.topic === 'shared_chart_check') return { ownCheck: null, viewId: source.chartRef.artifactId };
+  return source.topic === 'notify_me' && source.open?.kind === 'data_view' ? { ownCheck: source, viewId: source.open.artifactId } : null;
 }
 
 /** This Home's own check behind a notice, once it is read; without it the notice still draws, only its check can't be changed here. */
@@ -101,6 +104,8 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   actionRequestId: string | null;
   sentence: string;
   route: string;
+  /** Somebody else's check told it: only the chart is this person's to open. */
+  shared: boolean;
   /** An Agent already looks into it, or has: its head stands above the row, so nothing is left to ask here. */
   asked: boolean;
   /** The notice's row. Its title leads to the check; without one to show here it opens the View. */
@@ -122,7 +127,7 @@ export const InboxNumberNotice = React.memo(function InboxNumberNotice(props: Re
   const look = useOpenedMetricCheckLook(metric, toldAt ?? null, readNoticeRunId(props.actionRequestId),
     check?.lifetime ?? null, check?.presented === true && (!followsOnHome || props.opened));
   // Opening the check follows its configured investigation without asking for another one.
-  const askable = !look && !followsOnHome && !props.asked && isToldPastLimit(props.curve);
+  const askable = !props.shared && !look && !followsOnHome && !props.asked && isToldPastLimit(props.curve);
   const { binding } = useServerCredentialAccountScopeBinding(askable ? props.serverId : null);
   const [asking, setAsking] = React.useState<Pick<React.ComponentProps<typeof InvestigationStart>, 'lifetime' | 'sources'> | null>(null);
   const endAsking = React.useCallback(() => setAsking(null), []);

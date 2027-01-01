@@ -1767,7 +1767,7 @@ it('says whose check a shared chart has, lets the person ask to be told and stop
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.text().includes('Tells only Sam'));
     expect(app.find(SAMS)?.textContent).toContain('From Sam');
-    expect(app.find(`${SAMS}.words`)?.textContent).toBe('Only Sam can change it. You would hear that it happened, not the number.');
+    expect(app.find(`${SAMS}.words`)?.textContent).toBe('Only Sam can change it. You would get the number, its limit and the chart’s last values, even if you can’t read its source. If either account is encrypted, you only hear that it happened.');
     await app.press(`${SAMS}.ask`);
     await app.until(() => app.text().includes('You asked Sam. No answer yet.'));
     // Sam agreed meanwhile: the window reads it anew when it is opened again.

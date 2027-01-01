@@ -30,7 +30,10 @@ export async function writeAccountNotice(input: AccountNoticeInput): Promise<str
     return await inTx(tx => writeAccountNoticeInTx(tx, input), { transactionClass: 'artifact-create' });
 }
 
-export async function writeAccountNoticeInTx(tx: Tx, input: AccountNoticeInput): Promise<string | null> {
+export async function writeAccountNoticeInTx(
+    tx: Tx,
+    input: AccountNoticeInput & Pick<AccountNoticeWithPlainPresentation, 'plainMetricCurve'>,
+): Promise<string | null> {
     return (await publishAccountNoticeInTx(tx, input, input.artifactId ?? randomUUID()))?.id ?? null;
 }
 

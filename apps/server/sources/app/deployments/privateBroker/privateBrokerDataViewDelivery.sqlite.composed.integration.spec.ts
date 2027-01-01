@@ -1977,9 +1977,25 @@ it.each([
                 expect(await readSettledReading(analyticsTrigger, retried.id)).toHaveProperty('told', false);
                 const shared = (await inbox(installedAccount.id)).filter(notice => !sharedBefore.includes(notice.id));
                 expect(shared).toHaveLength(1);
-                expect(readNoticeBody((await openNotice(shared[0]!, 'plain', installedAccount.id)).body).source)
-                    .toMatchObject({ topic: 'shared_chart_check', event: 'noticed', occurredAtMs: fellAt,
-                        chartRef: { artifactId: armedAnalytics.viewArtifactId } });
+                const sourceReadsAtDelivery = analyticsReads;
+                const opened = await openNotice(shared[0]!, 'plain', installedAccount.id);
+                const sharedNotice = readNoticeBody(opened.body);
+                expect(sharedNotice).toMatchObject({
+                    source: { topic: 'shared_chart_check', event: 'noticed', occurredAtMs: fellAt,
+                        chartRef: { artifactId: armedAnalytics.viewArtifactId } },
+                    metricCurve: { limit: { value: limit, side: 'below' } },
+                });
+                expect(sharedNotice.source).toEqual({ kind: 'host', topic: 'shared_chart_check', event: 'noticed',
+                    occurredAtMs: fellAt, chartRef: { artifactId: armedAnalytics.viewArtifactId } });
+                expect(sharedNotice).not.toHaveProperty('body');
+                const sharedHeader = AccountNoticeArtifactHeaderV1Schema.parse(opened.header);
+                expect(sharedHeader).toMatchObject({ title: 'shared_chart_check', source: sharedNotice.source });
+                expect(sharedHeader).not.toHaveProperty('body');
+                const curve = sharedNotice.metricCurve!;
+                expect(curve.points[curve.pointIndex]).toEqual({
+                    value: observedValue, periodStart: fellAt - hourMs, periodEnd: fellAt,
+                });
+                expect(analyticsReads).toBe(sourceReadsAtDelivery);
                 await runDue(analyticsAutomation, fellAt + hourMs, 'succeeded');
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
                     ok: true, result: { decision: 'deliverRecovery', observation: { lastDeliveredAt: expect.any(Number) } },
@@ -2188,20 +2204,25 @@ it.each([
                         if (body.source.kind !== 'host' || (body.source.topic !== 'notify_me' && body.source.topic !== 'shared_chart_check')) continue;
                         expect(body.source).toMatchObject({ kind: 'host', topic: 'shared_chart_check' });
                         const header = AccountNoticeArtifactHeaderV1Schema.parse(opened.header);
-                        expect(header.source).toEqual(body.source);
+                        expect(header).toMatchObject({ title: 'shared_chart_check', source: body.source });
+                        expect(header).not.toHaveProperty('body');
                         for (const privateFact of [viewTitle, observedValue, limit, severeLimit, limit + 1]) {
                             expect(header.title).not.toContain(String(privateFact));
                             expect(header.excerpt ?? '').not.toContain(String(privateFact));
                         }
-                        sharedNotices.push(body);
+                        const { metricCurve, ...noticeBody } = body;
+                        sharedNotices.push({ ...noticeBody, markedPoint: metricCurve?.points[metricCurve.pointIndex] });
                     }
-                    const notice = (event: 'noticed' | 'recovered', occurredAtMs: number) => ({
+                    const notice = (event: 'noticed' | 'recovered', occurredAtMs: number, value: number) => ({
                         v: 1, type: 'update', resolved: false,
                         source: { kind: 'host', topic: 'shared_chart_check', event,
                             chartRef: { artifactId: armedAnalytics.viewArtifactId }, occurredAtMs },
+                        markedPoint: { value, periodStart: occurredAtMs - hourMs, periodEnd: occurredAtMs },
                     });
                     expect(sharedNotices).toHaveLength(2);
-                    expect(sharedNotices).toEqual(expect.arrayContaining([notice('noticed', fellAt), notice('recovered', recoveredAt)]));
+                    expect(sharedNotices).toEqual(expect.arrayContaining([
+                        notice('noticed', fellAt, observedValue), notice('recovered', recoveredAt, limit + 1),
+                    ]));
                 }
                 const lapseInvestigation = encryptionMode === 'plain' ? await linkInvestigation({
                     automationId: analyticsAutomation, triggerId: analyticsTrigger,
