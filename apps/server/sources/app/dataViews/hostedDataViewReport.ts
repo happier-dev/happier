@@ -49,14 +49,14 @@ function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown,
         const result = funnelRead.hostedResult.safeParse(projection);
         if (!request.success || !result.success || !request.data.bucketMs) return null;
         return displayChart('Conversion from start', 'line', projectNativeAnalyticsBucketChart(result.data.conversionBuckets ?? [],
-            bucket => bucket.conversionFromStart, scheduledFor, request.data.bucketMs).rows);
+            bucket => bucket.conversionFromStart, { ...request.data, bucketMs: request.data.bucketMs, observedAtMs: scheduledFor }).rows);
     }
     if (operation === 'overview' && isAnalyticsViewVisitMeasureV1(measure)) {
         const request = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.safeParse(input);
         const result = TelemetryAnalyticsVisitMetricsV1Schema.safeParse(projection);
         if (!request.success || !result.success) return null;
         return displayChart(measure === 'visits' ? 'Visits' : 'Bounce rate', 'line',
-            projectNativeAnalyticsVisitChart(result.data, measure, scheduledFor, request.data.bucketMs).rows);
+            projectNativeAnalyticsVisitChart(result.data, measure, { ...request.data, observedAtMs: scheduledFor }).rows);
     }
     if (measure !== 'events' && measure !== 'uniqueActors') return null;
     const label = measure === 'events' ? 'Events' : 'Unique actors';
@@ -65,7 +65,7 @@ function nativeChart(definition: HostedAnalyticsViewSource, projection: unknown,
         const result = trend.result.safeParse(projection);
         if (!request.success || !result.success) return null;
         return displayChart(label, 'line', projectNativeAnalyticsBucketChart(result.data.buckets,
-            bucket => bucket[measure], scheduledFor, request.data.bucketMs).rows);
+            bucket => bucket[measure], { ...request.data, observedAtMs: scheduledFor }, measure === 'events').rows);
     }
     if (operation === 'breakdown') {
         const result = breakdown.result.safeParse(projection);

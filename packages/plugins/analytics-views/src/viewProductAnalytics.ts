@@ -66,22 +66,24 @@ export async function readProductAnalyticsChart(
     if (isPluginActionApprovalRequestCreated(output)) return output;
     const hostedResult = placement.kind === 'collector' ? undefined : (output as { result: unknown }).result;
     const display = { title: view.title, source, observedAtMs: invokedAtMs, measure };
+    const window = { since: query.input.since, until: query.input.until, observedAtMs: invokedAtMs };
     switch (query.operation) {
         case 'funnel': {
             const result = placement.kind === 'collector' ? output as FunnelResult : schemas.funnelRead.hostedResult.parse(hostedResult);
             return { ...display, chart: projectNativeAnalyticsBucketChart(result.conversionBuckets ?? [],
-                bucket => bucket.conversionFromStart, invokedAtMs, (query.input.bucketMs ?? query.input.comparisonBucketMs)!) };
+                bucket => bucket.conversionFromStart, { ...window, bucketMs: (query.input.bucketMs ?? query.input.comparisonBucketMs)! }) };
         }
         case 'overview': {
             if (!isAnalyticsViewVisitMeasureV1(measure)) break;
             const result = placement.kind === 'collector' ? output as OverviewResult : schemas.overview.result.parse(hostedResult);
             if (!result.visitMetrics) throw new PluginError({ code: 'analytics_view_invalid_source_result' });
-            return { ...display, chart: projectNativeAnalyticsVisitChart(result.visitMetrics.current, measure, invokedAtMs, query.input.bucketMs) };
+            return { ...display, chart: projectNativeAnalyticsVisitChart(result.visitMetrics.current, measure, { ...window, bucketMs: query.input.bucketMs }) };
         }
         case 'trend': {
             if (measure !== 'events' && measure !== 'uniqueActors') break;
             const result = placement.kind === 'collector' ? output as TrendResult : schemas.trend.result.parse(hostedResult);
-            return { ...display, chart: projectNativeAnalyticsBucketChart(result.buckets, bucket => bucket[measure], invokedAtMs, query.input.bucketMs) };
+            return { ...display, chart: projectNativeAnalyticsBucketChart(result.buckets, bucket => bucket[measure],
+                { ...window, bucketMs: query.input.bucketMs }, measure === 'events') };
         }
         case 'breakdown': {
             if (measure !== 'events' && measure !== 'uniqueActors') break;

@@ -194,16 +194,25 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
     return { rows };
 }
 
+/** A chart's rows share one size-limited widget document: this many take half of it, so filling never cuts the newest numbers. */
+export const MAX_FILLED_CHART_PERIODS = 1_024;
+
+type NativeChartWindow = Readonly<{ since: number; until: number; observedAtMs: number; bucketMs: number }>;
+
 export function projectNativeAnalyticsBucketChart<T extends { at: number }>(
-    buckets: readonly T[], readValue: (bucket: T) => number | null, observedAtMs: number, bucketMs: number,
+    buckets: readonly T[], readValue: (bucket: T) => number | null, { since, until, observedAtMs, bucketMs }: NativeChartWindow,
+    fillEmpty = false,
 ) {
-    const rows = buckets.flatMap(bucket => {
-        const value = readValue(bucket);
-        if (value === null) return [];
-        const partial = bucket.at + bucketMs > observedAtMs;
-        const period = new Date(bucket.at).toISOString();
-        return [{ key: period, value, partial }];
-    });
+    const values = new Map<number, number | null>();
+    // As in a check's series: a count read omits its empty buckets, so a line without them would hide every quiet period.
+    const start = metricPeriodAlignment(bucketMs).floor(since);
+    const end = Math.min(until, observedAtMs);
+    if (fillEmpty && buckets.length > 0 && (end - start) / bucketMs <= MAX_FILLED_CHART_PERIODS) {
+        for (let at = start; at < end; at += bucketMs) values.set(at, 0);
+    }
+    for (const bucket of buckets) values.set(bucket.at, readValue(bucket));
+    const rows = [...values].sort(([left], [right]) => left - right).flatMap(([at, value]) => value === null ? []
+        : [{ key: new Date(at).toISOString(), value, partial: at + bucketMs > observedAtMs }]);
     return { style: 'line' as const, rows, hasMore: false };
 }
 
@@ -214,8 +223,8 @@ function readVisitBucketValue(bucket: VisitBucket, measure: AnalyticsViewVisitMe
     return measure === 'visits' ? bucket.visits : readTelemetryVisitBounceRateV1(bucket);
 }
 
-export function projectNativeAnalyticsVisitChart(result: VisitResult, measure: AnalyticsViewVisitMeasureV1, observedAtMs: number, bucketMs: number) {
-    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure), observedAtMs, bucketMs);
+export function projectNativeAnalyticsVisitChart(result: VisitResult, measure: AnalyticsViewVisitMeasureV1, window: NativeChartWindow) {
+    return projectNativeAnalyticsBucketChart(result.buckets, bucket => readVisitBucketValue(bucket, measure), window, measure === 'visits');
 }
 
 type NativeBreakdownResult = ProtocolSchemaOutput<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result>;

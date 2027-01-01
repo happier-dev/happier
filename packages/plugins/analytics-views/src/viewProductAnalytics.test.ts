@@ -1,8 +1,10 @@
+import { MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 } from '@happier-dev/plugin-sdk/ui';
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeAnalyticsViewArtifact, openAnalyticsViewArtifact } from './viewArtifact.js';
 import { isDatabaseQueryAnalyticsViewV1, resolveAnalyticsViewDefinitionV1 } from './viewContract.js';
 import { readProductAnalyticsChart } from './viewProductAnalytics.js';
+import { MAX_FILLED_CHART_PERIODS } from './viewSeries.js';
 
 const savedAt = Date.UTC(2026, 11, 31, 1, 26);
 const openedAt = Date.UTC(2026, 11, 31, 10);
@@ -75,4 +77,33 @@ describe.each([false, true])('Product Analytics chart (collector=%s)', collector
         expect(reopened).toMatchObject({ source: { query: { input: next } } });
         expect(saved.source.query.input).toMatchObject(period);
     });
+});
+
+it('draws the hours without events as zero, as a number check counts them', async () => {
+    const hour = (at: number) => Date.UTC(2026, 11, 31, at);
+    const at = (day: number) => new Date(hour(day)).toISOString();
+    const read = async (measure: 'events' | 'uniqueActors', buckets: readonly object[], size = bucketMs) => {
+        const view = resolveAnalyticsViewDefinitionV1({
+            title: 'Visits', presentation: { kind: 'chart', measure },
+            source: { kind: 'product-analytics', query: { operation: 'trend', input: { ...input, since: hour(6) + 60_000, until: openedAt + 60_000, event: '$pageview', bucketMs: size } } },
+        });
+        if (isDatabaseQueryAnalyticsViewV1(view)) throw new Error('Expected Product Analytics');
+        const execute = vi.fn().mockResolvedValue({ ok: true, result: { totalEvents: 5, uniqueActors: 2, buckets } });
+        const result = await readProductAnalyticsChart(view,
+            { signal: new AbortController().signal, invokedAtMs: openedAt + 60_000, chosenMachine: undefined, services: { actions: { execute } } });
+        return 'chart' in result ? result.chart.rows : [];
+    };
+    const buckets = [{ at: hour(7), events: 3, uniqueActors: 2 }, { at: hour(10), events: 2, uniqueActors: null }];
+
+    expect(await read('events', buckets)).toEqual([
+        { key: at(6), value: 0, partial: false }, { key: at(7), value: 3, partial: false }, { key: at(8), value: 0, partial: false },
+        { key: at(9), value: 0, partial: false }, { key: at(10), value: 2, partial: true },
+    ]);
+    // A hidden number of people is unknown, not zero, and a View without any event keeps its empty state.
+    expect(await read('uniqueActors', buckets)).toEqual([{ key: at(7), value: 2, partial: false }]);
+    expect(await read('events', [])).toEqual([]);
+    // Seconds over four hours would fill the widget and cut its newest numbers, so that chart keeps only what was counted.
+    expect(await read('events', buckets, 1_000)).toHaveLength(2);
+    const valuesPerRow = 1 + Object.keys({ key: '', value: 0, partial: false }).length;
+    expect(MAX_FILLED_CHART_PERIODS * valuesPerRow).toBeLessThanOrEqual(MAX_PLUGIN_DECLARATIVE_DOCUMENT_PLAIN_VALUES_V1 / 2);
 });
