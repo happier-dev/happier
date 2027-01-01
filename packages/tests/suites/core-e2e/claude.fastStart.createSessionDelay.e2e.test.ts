@@ -362,7 +362,7 @@ ${diagnostics.internal ?? diagnostics.stderr ?? ''}`);
         const transcript: string[] = [];
         let afterSeq: number | null = 0;
         while (afterSeq !== null) {
-          const page = await fetchEncryptedTranscriptMessagesPage({
+          const page: Awaited<ReturnType<typeof fetchEncryptedTranscriptMessagesPage>> = await fetchEncryptedTranscriptMessagesPage({
             token: auth.token, sessionId: id, afterSeq, limit: MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE,
           });
           transcript.push(...page.messages.map(row =>
