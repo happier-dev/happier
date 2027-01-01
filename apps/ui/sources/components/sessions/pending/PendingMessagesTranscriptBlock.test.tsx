@@ -4123,6 +4123,31 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('transcript-composer-attachment:failed:prices')).not.toBeNull();
     });
 
+    it('shows an attached Task under the words while a message waits and after it failed, unless it stands in the words', async () => {
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const rawRecord = { meta: { happierStructuredInputV1: { v: 1, composerAttachments: [{
+            v: 1, instanceId: 'crates', attachment: { pluginId: 'happier.triage', localId: 'entry' },
+            key: 'crates', value: {}, presentation: { typeLabel: 'Task', label: 'Stack the empty crates', description: 'Happier tasks' },
+        }] } } };
+        const screen = await renderScreen(<AppPaneProvider><AppSessionTranscriptSourceProvider sessionId="s1"><PendingMessagesTranscriptBlock sessionId="s1" serverId="home-a"
+            pendingMessages={[
+                createPendingMessageFixture({ id: 'waits', localId: 'waits', text: 'What is this Task about?', rawRecord }),
+                createPendingMessageFixture({ id: 'placed', localId: 'placed', text: `Do ${formatInlineReferenceTokenV1({
+                    ref: 'attachment:crates', label: 'Stack the empty crates' })} now`, rawRecord }),
+            ]}
+            discardedMessages={[createDiscardedPendingMessageFixture({ id: 'failed', localId: 'failed', text: 'What is this Task about?', rawRecord,
+                discardedReason: 'resume_failed' })]} /></AppSessionTranscriptSourceProvider></AppPaneProvider>);
+
+        for (const id of ['waits', 'failed']) {
+            const chip = screen.findByTestId(`transcript-composer-attachment:${id}:crates`);
+            expect(chip?.props.accessibilityLabel).toBe('Task — Stack the empty crates — Happier tasks');
+        }
+        expect(screen.findByTestId('transcript-composer-attachment:placed:crates')).toBeNull();
+    });
+
     it('shows discarded action icons without hover on web', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {

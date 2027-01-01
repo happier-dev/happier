@@ -21,6 +21,7 @@ import { ReturnedAnswerQuote } from '@/components/sessions/transcript/returnedAn
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { PendingMessageMedia, pendingMessageHasMedia } from './PendingMessageMedia';
+import { TranscriptComposerAttachmentDisplayContext } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -326,6 +327,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     workspacePath?: string | null;
 }>) {
     const canOpenFiles = props.canOpenFiles === true;
+    const renderPostedAttachment = React.useContext(TranscriptComposerAttachmentDisplayContext);
+    const hasMedia = React.useCallback((message: PendingMessage | DiscardedPendingMessage) => pendingMessageHasMedia(message, renderPostedAttachment,
+        { sessionId: props.sessionId, serverId: props.serverId, canOpenFiles }), [canOpenFiles, props.serverId, props.sessionId, renderPostedAttachment]);
     const canPreviewMedia = props.canPreviewMedia === true;
     // One exact-Home authorship owner, shared with the committed transcript rows,
     // so a queued utterance and the committed message it becomes cannot disagree
@@ -1295,7 +1299,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 accessibilityLabel={groupedFollowInputs || workerUpdate ? undefined : followInput ? t('session.pendingMessages.title') : text || t('session.pendingMessages.title')}
                                 style={({ pressed }) => ([
                                     !isHostFollowInput && !fillsRow ? styles.userMessageBubbleBody : null,
-                                    isCollapsible || !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
+                                    isCollapsible || !followInput && !isHostFollowInput && hasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                     { opacity: pressed ? motionTokens.press.opacitySubtle : 1 },
                                 ])}
                             >
@@ -1336,7 +1340,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     testID={`pendingMessages.viewMore:${message.id}`}
                                     style={({ pressed }) => ([
                                         styles.userMessageBubbleToggle,
-                                        !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleToggleAboveFiles : null,
+                                        !followInput && !isHostFollowInput && hasMedia(message) ? styles.userMessageBubbleToggleAboveFiles : null,
                                         { opacity: pressed ? motionTokens.press.opacitySubtle : 1 },
                                     ])}
                                 >
@@ -1401,6 +1405,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         ownerAccountId,
         canManageQueue,
         canOpenFiles,
+        hasMedia,
         canPreviewMedia,
         props.workspacePath,
         canSteerNow,
@@ -1608,7 +1613,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             accessibilityLabel={workerUpdate ? undefined : followInput ? outcomeLabel : [text, outcomeLabel].filter(Boolean).join(' ')}
                             style={({ pressed }) => ([
                                 !isHostFollowInput && !fillsRow ? styles.userMessageBubbleBody : null,
-                                !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
+                                !followInput && !isHostFollowInput && hasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                 { opacity: pressed ? motionTokens.press.opacity : 1 },
                             ])}
                         >
@@ -1715,6 +1720,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         ownerAccountId,
         canManageQueue,
         canOpenFiles,
+        hasMedia,
         canPreviewMedia,
         props.workspacePath,
         collapsedLines,
