@@ -15,6 +15,7 @@ import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetail
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
 import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
 import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { MachineAgentIsolationSetResultV1Schema } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -283,6 +284,7 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const isolationStatus = isolation?.success && isolation.data.kind === 'failed' ? isolation.data.status : undefined;
     // A Project that could not be opened says what the Open dialog says for the same refusal.
     const refusedOpen = snapshot.actionId === 'projects.open' ? OpenProjectRefusalV1Schema.safeParse(unwrapResult(snapshot)) : null;
+    const copyDestinationOccupied = snapshot.actionId === 'projects.open' && isProjectCopyDestinationOccupied(failure);
     const openRefusal = refusedOpen?.success ? projectOpenRefusalPresentation(refusedOpen.data.code, null,
         refusedOpen.data.remediation, null, refusedOpen.data.failureCause, null, undefined, refusedOpen.data.message) : null;
     const refusedStart = snapshot.actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(snapshot.result) : null;
@@ -290,6 +292,7 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     return {
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
+            : copyDestinationOccupied ? t('projects.open.copyDestinationOccupied')
             : openRefusal ? [openRefusal.title, openRefusal.description].filter(Boolean).join('\n')
             : repairRefusal ?? describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
         technicalLines: own?.original

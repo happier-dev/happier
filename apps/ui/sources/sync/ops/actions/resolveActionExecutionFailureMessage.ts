@@ -1,3 +1,4 @@
+import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
 import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { DatabaseAccessRefusalV1Schema, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
@@ -902,7 +903,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'preset_limit_reached') return t('machinePresets.limitWaits');
     if (code === 'pool_no_available_machine') return t('machinePresets.poolNoMachine');
     if (code === 'approval_required') return options?.notAppliedMessage ?? t('notifications.activity.permissionFallbackBody');
-    if (code === 'approval_stale') return t('approvals.staleFailure');
+    if (code === 'approval_stale') return t(isProjectCopyDestinationOccupied(record.details)
+        ? 'projects.open.copyDestinationOccupied' : 'approvals.staleFailure');
     if (code === 'present_user_required') return t('settingsActions.reasons.presentUserRequired');
     const teamAuthentication = resolveTeamAuthenticationRefusalCopy(code);
     if (teamAuthentication) return teamAuthentication;

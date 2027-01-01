@@ -19,6 +19,7 @@ import { formatWorkflowProblemMessage } from '@/components/workflows/presentatio
 import { readSessionReplyTimeoutFailureDetailsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { isProjectCopyDestinationOccupied } from '@/components/projects/activation/projectCopyDestinationOccupied';
 import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
 import { readersWithoutKeyLabel } from '@/components/discussions/discussionFailureLabel';
 import { EditionReadersWithoutKeyError, TaskReturnEditionShareError } from '@/sync/ops/discussions/taskReturnEditionShareError';
@@ -68,6 +69,9 @@ export function presentApprovalFailure(
         const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;
         const staleCauseCode = typeof staleCause === 'object' && staleCause !== null && 'errorCode' in staleCause ? staleCause.errorCode : null;
         if (isAccessChangedCode(staleCauseCode)) return { reason: t('approvals.accessChanged'), code: staleCauseCode };
+        if (typeof error === 'object' && error !== null && 'details' in error && isProjectCopyDestinationOccupied(error.details)) {
+            return { reason: t('projects.open.copyDestinationOccupied'), code: null };
+        }
         // The stale fact the executor named: the asking Session stopped or changed reads as that, not a moved target.
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
