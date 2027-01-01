@@ -18,6 +18,7 @@ import { ManagedInventoryDeleteOutputV1Schema, type ManagedInventoryDeleteInputV
 
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
+import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 
@@ -113,7 +114,11 @@ export async function deleteUnrecordedComputer(
   { scope, broker, signal, ...providerInventory }: Scoped & ManagedInventoryDeleteInputV1['providerInventory']
     & Pick<HomeComputeProviderV1, 'broker'>,
 ): Promise<HomeGovernanceValueMutationOutcome<Readonly<{ kind: 'provider-inventory-deleted' }>>> {
-  const input = { homeId: resolvePortableServerIdentityForRoutingId(scope.serverId), intent: 'delete', reviewedDependencies: true, providerInventory } as const;
+  const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);
+  if (!homeId) {
+    return { kind: 'failed', failure: homeDomainFailureFromActionFailure({ errorCode: 'server_unreachable' }) };
+  }
+  const input = { homeId, intent: 'delete', reviewedDependencies: true, providerInventory } as const;
   const brokerJob = broker ? await prepareComputeInventoryDelete(scope, broker, input) : undefined;
   if (brokerJob && 'kind' in brokerJob) return brokerJob;
   return mutate({

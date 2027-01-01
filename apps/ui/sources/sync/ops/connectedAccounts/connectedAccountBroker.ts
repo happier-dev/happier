@@ -20,7 +20,7 @@ import {
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import {
     TeamCredentialBrokerPermissionPreparationV1Schema, TeamCredentialBrokerPermissionReadV1Schema,
-    TeamCredentialBrokerShareValueInputV1Schema, TeamCredentialBrokerShareValueResultV1Schema,
+    type TeamCredentialBrokerShareValueInputV1, TeamCredentialBrokerShareValueResultV1Schema,
     TeamCredentialDirectMaterialPreparationResponseV1Schema, TeamCredentialDirectMaterialUpsertResponseV1Schema,
     computeTeamCredentialSourceMemberKeyV1, teamCredentialDirectMaterialPathV1,
     type TeamCredentialDirectMaterialUpsertRequestV1,
@@ -364,7 +364,8 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         }
     }
 
-    async function press(entry: BrokerConnectedAccountCredentialV1,
+    type PressEntry = Parameters<typeof prepareInstalledBrokerPress>[1]['entries'][number];
+    async function press(entry: PressEntry,
         input: Pick<Parameters<typeof prepareInstalledBrokerPress>[1], 'actionId' | 'input' | 'sessionId'>
             & Readonly<{ sealResult: true; operationId: string } | { sealResult?: undefined; operationId?: string }>) {
         const { sealResult, ...request } = input;
@@ -386,9 +387,13 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         }
     }
 
-    async function shareValue(input: Share & { giveValue: NonNullable<Share['giveValue']> }, version: string | null,
+    type ValueRecipient = Omit<TeamCredentialBrokerShareValueInputV1['recipients'][number], 'permissionRef' | 'valueOnly'>
+        & { permissionRef?: BrokerPermissionRefV1; valueOnly?: true };
+    async function shareValue(input: Omit<Share, 'source' | 'giveValue'> & Readonly<{
+        source: Extract<Share['source'], { kind: 'connected_account' }>; giveValue: NonNullable<Share['giveValue']>;
+    }>, version: string | null,
         permissions: ReadonlyMap<string, BrokerPermissionRefV1>, selectedAccounts: ReadonlySet<string> | null, waiting: Set<string>,
-        getSigning: () => Promise<{ signer: Awaited<ReturnType<typeof authority>>; selected: BrokerConnectedAccountCredentialV1 }>) {
+        getSigning: () => Promise<{ signer: Awaited<ReturnType<typeof authority>>; selected: PressEntry }>) {
         const path = teamCredentialDirectMaterialPathV1(input);
         const accountRef = input.source.target.account;
         const sourceMember = { kind: 'connected_account' as const, service: accountRef.service, connectedAccountId: accountRef.accountId };
@@ -404,7 +409,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                 return connectedAccountBrokerFailure('source_replaced_or_missing');
             }
             const byAccount = new Map(page.recipients.map(recipient => [recipient.recipientAccountId, recipient]));
-            const recipients = page.recipients.flatMap(recipient => {
+            const recipients = page.recipients.flatMap((recipient): ValueRecipient[] => {
                 if (selectedAccounts && !selectedAccounts.has(recipient.recipientAccountId)) return [];
                 if (recipient.storedTupleCurrent) {
                     waiting.delete(recipient.recipientAccountId);
@@ -418,13 +423,13 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             });
             if (recipients.length) {
                 const { selected } = await getSigning();
-                const request = TeamCredentialBrokerShareValueInputV1Schema.parse({
-                    teamId: input.teamId, resourceId: input.resourceId, resourceRevision: page.resourceRevision,
-                    sourceMember, sourceVersion, recipients,
-                });
                 const answer = await press(selected, {
                     actionId: TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1,
-                    input: request, operationId: randomUUID(), sealResult: true,
+                    input: {
+                        teamId: input.teamId, resourceId: input.resourceId, resourceRevision: page.resourceRevision,
+                        sourceMember, sourceVersion, recipients,
+                    },
+                    operationId: randomUUID(), sealResult: true,
                 });
                 const reply = TeamCredentialBrokerShareValueResultV1Schema.safeParse(answer);
                 if (!reply.success) return connectedAccountBrokerFailure('outcome_unknown');
@@ -602,7 +607,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
         }
         if (source.kind !== 'connected_account') return connectedAccountBrokerFailure('broker_operation_unavailable');
         if (includeAll || waiting.size) {
-            await shareValue({ ...input, giveValue: input.giveValue }, pageSourceVersion, valuePermissions,
+            await shareValue({ ...input, source, giveValue: input.giveValue }, pageSourceVersion, valuePermissions,
                 includeAll ? null : new Set(chosen), waiting, () => signing ??= prepareSigning());
         }
         if (waiting.size) return connectedAccountBrokerFailure('recipient_binding_changed');
