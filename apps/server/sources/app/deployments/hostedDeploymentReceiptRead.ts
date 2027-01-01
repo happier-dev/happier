@@ -99,7 +99,7 @@ export async function observeHostedDeploymentReceipt(accountId: string, authenti
             return { ok: false as const, error: 'outcome_unknown', errorCode: 'outcome_unknown' };
         }
         const credential = await readHostedReceiptCredentialInTx(tx, accountId, input.environmentId, requestId, selected.pin);
-        return credential.ok ? { ...admitted, secret: credential.secret } : credential;
+        return credential.ok ? { ...admitted, job: undefined, secret: credential.secret } : credential;
     });
     if (!admitted.ok) return admitted;
     const { row, receipt, providerDeploymentId } = admitted;
