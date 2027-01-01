@@ -664,7 +664,7 @@ export function artifactsRoutes(app: Fastify) {
                     status: artifactAccessHttpFailureStatus(census.error), retryable: true });
                 continue;
             }
-            if ('projection' in response) {
+            if (response.projection === 'headers') {
                 response.items.push({ artifactId, ok: true, artifact: projectArtifactListItem(read.artifact) });
                 continue;
             }
