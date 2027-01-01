@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
+import { getDbProviderFromEnv } from '@/config/databaseProvider';
 import { inTx, type Tx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
@@ -31,7 +32,7 @@ import { createDeploymentEnvironmentInTx, setDeploymentEnvironmentBindingsInTx, 
 import { readDeploymentPreparationAuthorizationInTx } from './deploymentPreparationAuthorization';
 import { listDeploymentEnvironmentsInTx } from './deploymentReadService';
 import { createDeploymentInTx, settleDeploymentsOnControllerOffline, transitionDeploymentInTx } from './deploymentService';
-import { linkDeploymentTargetInTx, projectDeploymentTargetHeader } from './deploymentTargetLinkService';
+import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { readLatestDeploymentTeardownsInTx } from './deploymentTeardownProof';
 
 const serverId = `srv_${'4'.repeat(32)}`;
@@ -65,17 +66,12 @@ function createQueryObserver() {
     const countAction = (model: string, action: string) => requests.filter(r => r.model === model && r.action === action).length;
     const countRaw = (match?: RegExp | string) => requests.filter(r => (r.action === 'queryRaw' || r.action === '$queryRaw' || r.action === '$queryRawUnsafe')
         && (!match || (typeof match === 'string' ? JSON.stringify(r.args).includes(match) : match.test(JSON.stringify(r.args))))).length;
-    return { requests, stop, reset, countReads, countRowReads, countAction, countRaw };
+    // Exact Source admission reads rows through Prisma on SQLite and captures policy facts in SQL on PostgreSQL.
+    const countSourceReads = () => countRowReads('ProjectSource') + countRaw('capture_sources');
+    return { requests, stop, reset, countReads, countRowReads, countAction, countRaw, countSourceReads };
 }
 
-async function withQueryCounter<T>(run: (tx: Tx, helpers: {
-    requests: PrismaReq[];
-    reset: () => void;
-    countReads: (model: string) => number;
-    countRowReads: (model: string) => number;
-    countAction: (model: string, action: string) => number;
-    countRaw: (match?: RegExp | string) => number;
-}) => Promise<T>) {
+async function withQueryCounter<T>(run: (tx: Tx, helpers: ReturnType<typeof createQueryObserver>) => Promise<T>) {
     const obs = createQueryObserver();
     try {
         return await inTx(async tx => run(tx, obs));
@@ -337,7 +333,6 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
         });
 
         const links = [linkFreshWithSkipped, linkWithEarlierNonSkipped, linkNoDeployments];
-        const knownLinks = links.map(projectDeploymentTargetHeader);
 
         // Verify readLatestDeploymentTeardownsInTx exposes hasEarlierNonSkipped accurately
         const teardowns = await inTx(tx => readLatestDeploymentTeardownsInTx(tx, env.id, links.map(l => l.id)));
@@ -347,7 +342,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
 
         // Verify readCompleteTeardownTargetLinkIdsInTx issues 0 Deployment.findFirst queries
         await withQueryCounter(async (tx, { countReads, countRaw }) => {
-            const completeIds = await readCompleteTeardownTargetLinkIdsInTx(tx, env.id, links, null, knownLinks);
+            const completeIds = await readCompleteTeardownTargetLinkIdsInTx(tx, env.id, links, null, links);
             expect(completeIds).toEqual([linkFreshWithSkipped.id, linkNoDeployments.id]);
             expect(countReads('Deployment')).toBe(0);
             expect(countRaw('attempt_count')).toBe(1);
@@ -1124,8 +1119,21 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
     });
 });
 
+function countSourceAudienceReads(requests: readonly PrismaReq[], teamId: string): number {
+    return requests.filter(request => {
+        if (request.model !== 'TeamMembership' || request.action !== 'findMany') return false;
+        const args = request.args as {
+            where?: { teamId?: { in?: readonly string[] } };
+            select?: { accountId?: boolean; teamId?: boolean; role?: boolean };
+        };
+        // The Source census reads roles for all effective members of the requested Teams.
+        return args.where?.teamId?.in?.includes(teamId)
+            && args.select?.accountId && args.select.teamId && args.select.role;
+    }).length;
+}
+
 describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
-    it('[S1]: transitionDeploymentInTx and prepareDeploymentDomainContentInTx resolve source audience once per tx', async () => {
+    it('[S1]: transition and domain preparation reuse the Deployment Source audience across content updates and publication', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Wave7 S1 Team' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
@@ -1196,7 +1204,10 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             },
         });
 
-        // 1a: transitionDeploymentInTx (settle with contentUpdate) -> 1 TeamMembership.findMany (not 2)
+        const sqlite = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite';
+
+        // Both paths retain one Deployment census. The Artifact pipeline reads
+        // the audience once per changed Artifact on SQLite and three times on PostgreSQL.
         const transitionBody = {
             serverId,
             environmentId: env.id,
@@ -1233,16 +1244,10 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
         await withQueryCounter(async (tx, { requests }) => {
             const res = await transitionDeploymentInTx(tx, owner.id, { ...transitionBody, proof: transitionProof });
             expect(res.ok).toBe(true);
-            // Resolve source team audience once in transitionDeploymentInTx and pass knownSourceAccountIds
-            // into updateDeploymentStoredContentInTx + publishDeploymentChangesInTx: 1 source audience
-            // + 3 of the receipt's readers in the artifact layer (admission, locked update, who loses access).
-            const sourceAudienceReads = requests.filter(
-                r => r.model === 'TeamMembership' && r.action === 'findMany' && JSON.stringify(r.args).includes(team.id),
-            ).length;
-            expect(sourceAudienceReads).toBe(4);
+            expect.soft(countSourceAudienceReads(requests, team.id)).toBe(sqlite ? 2 : 4);
         });
 
-        // 1b: prepareDeploymentDomainContentInTx (with contentUpdate + environmentContentUpdate) -> 1 source audience read
+        // Domain preparation changes both the Domain and Environment Artifacts.
         const domainOpId = randomUUID();
         const domainRequestId = randomUUID();
         const domainDigest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000';
@@ -1302,13 +1307,7 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 },
             }, domainBinding);
             expect(prepared.ok).toBe(true);
-            // Resolve source team audience once in prepareDeploymentDomainContentInTx and reuse across
-            // domain update + environment update + publish: 1 source audience + 3 of each receipt's readers
-            // in the artifact layer (admission, locked update, who loses access), for two receipts.
-            const sourceAudienceReads = requests.filter(
-                r => r.model === 'TeamMembership' && r.action === 'findMany' && JSON.stringify(r.args).includes(team.id),
-            ).length;
-            expect(sourceAudienceReads).toBe(7);
+            expect(countSourceAudienceReads(requests, team.id)).toBe(sqlite ? 3 : 7);
         });
     });
 
@@ -1398,7 +1397,6 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             },
         });
 
-        // A Source is read with everything that decides access to it, in one statement.
         // 2a: createDeploymentEnvironmentInTx with same-source copyFrom -> 1 Source read (not 2)
         const copyRequestKey = randomUUID();
         const copyInput = {
@@ -1414,21 +1412,21 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             contentBodyVersion: 1,
             copyFrom: { environmentId: templateEnv.id, expectedRevision: templateEnv.revision },
         };
-        await withQueryCounter(async (tx, { countRaw }) => {
+        await withQueryCounter(async (tx, { countSourceReads }) => {
             const created = await createDeploymentEnvironmentInTx(tx, owner.id, copyInput);
             expect(created.ok).toBe(true);
-            expect(countRaw('capture_sources')).toBe(1);
+            expect(countSourceReads()).toBe(1);
         });
 
         // 2b: replay of same-source copyFrom -> 1 Source read (not 3)
-        await withQueryCounter(async (tx, { countRaw }) => {
+        await withQueryCounter(async (tx, { countSourceReads }) => {
             const replayed = await createDeploymentEnvironmentInTx(tx, owner.id, copyInput);
             expect(replayed).toMatchObject({ ok: true, replayed: true });
-            expect(countRaw('capture_sources')).toBe(1);
+            expect(countSourceReads()).toBe(1);
         });
 
         // 2c: createDeploymentEnvironmentInTx with preview relation -> 1 Source read (not 2)
-        await withQueryCounter(async (tx, { countRaw }) => {
+        await withQueryCounter(async (tx, { countSourceReads }) => {
             const created = await createDeploymentEnvironmentInTx(tx, owner.id, {
                 serverId,
                 requestKey: randomUUID(),
@@ -1448,11 +1446,11 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 },
             });
             expect(created.ok).toBe(true);
-            expect(countRaw('capture_sources')).toBe(1);
+            expect(countSourceReads()).toBe(1);
         });
 
         // 2d: cross-source copyFrom falls through to full resolution and denies unauthorized source
-        await withQueryCounter(async (tx, { countRaw }) => {
+        await withQueryCounter(async (tx, { countSourceReads }) => {
             const denied = await createDeploymentEnvironmentInTx(tx, owner.id, {
                 serverId,
                 requestKey: randomUUID(),
@@ -1466,8 +1464,27 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 contentBodyVersion: 1,
                 copyFrom: { environmentId: outsiderEnv.id, expectedRevision: outsiderEnv.revision },
             });
-            expect(denied.ok).toBe(false);
-            expect(countRaw('capture_sources')).toBe(2);
+            expect(denied).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+            expect(countSourceReads()).toBe(2);
+        });
+
+        // A stranger with their own controller and content cannot create on the private Source.
+        const outsiderCandidate = await createPlainArtifact(outsider.id, 'deployment-environment.v1', makeEnvContent('Outsider Candidate'));
+        await withQueryCounter(async (tx, { countSourceReads }) => {
+            const denied = await createDeploymentEnvironmentInTx(tx, outsider.id, {
+                serverId,
+                requestKey: randomUUID(),
+                projectSourceId: source.source.id,
+                protection: 'nonProduction',
+                purpose: 'standard',
+                deployerMode: 'managers',
+                controllerMachineId: outsiderMachine.id,
+                contentArtifactId: outsiderCandidate.id,
+                contentHeaderVersion: 1,
+                contentBodyVersion: 1,
+            });
+            expect(denied).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+            expect(countSourceReads()).toBe(1);
         });
 
         // 2e: readDeploymentPreparationAuthorizationInTx (create) with same-source copyFrom + preview -> 1 Source read (not 3)
@@ -1483,7 +1500,7 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             requestEnvelopeDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
             target: { kind: 'machine', machineId: controller.id },
         };
-        await withQueryCounter(async (tx, { countRaw }) => {
+        await withQueryCounter(async (tx, { countSourceReads }) => {
             const authz = await readDeploymentPreparationAuthorizationInTx(tx, createBinding, {
                 operation: 'create',
                 mode: 'apply',
@@ -1501,11 +1518,11 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 },
             });
             expect(authz).toEqual({ ok: true });
-            expect(countRaw('capture_sources')).toBe(1);
+            expect(countSourceReads()).toBe(1);
         });
 
         // 2f: readDeploymentPreparationAuthorizationInTx (create) with unauthorized cross-source copyFrom denies and reads both sources
-        await withQueryCounter(async (tx, { countRaw }) => {
+        await withQueryCounter(async (tx, { countSourceReads }) => {
             const authz = await readDeploymentPreparationAuthorizationInTx(tx, createBinding, {
                 operation: 'create',
                 mode: 'apply',
@@ -1517,7 +1534,7 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 copyFrom: { environmentId: outsiderEnv.id, expectedRevision: outsiderEnv.revision },
             });
             expect(authz).toEqual({ ok: false, code: 'credential_scope_denied' });
-            expect(countRaw('capture_sources')).toBe(2);
+            expect(countSourceReads()).toBe(2);
         });
     });
 });
