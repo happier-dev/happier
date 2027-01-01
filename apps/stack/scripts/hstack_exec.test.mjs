@@ -1784,8 +1784,8 @@ test('a worker with little disk left keeps only the newest of what runs translat
   const state = join(worker, '.happier-stack/run'), kept = join(state, 'cache/kept');
   assert.equal(run('--target=w', '--', 'true').status, 0);
   mkdirSync(join(state, 'cache'), { recursive: true });
-  writeFileSync(kept, ''); truncateSync(kept, 5e9);
-  for (const [free, stays] of [[50, true], [30, false]]) {
+  writeFileSync(kept, ''); truncateSync(kept, 11e9);
+  for (const [free, stays] of [[50, true], [37, true], [34, false]]) {
     writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh\necho head; echo disk 0 0 ${free}000000 0% /\n`, { mode: 0o755 });
     rmSync(join(state, 'trimmed-cache'), { force: true });
     const { status, stderr } = run('--target=w', '--', 'sh', '-c', 'sleep 1'); assert.equal(status, 0, stderr);
