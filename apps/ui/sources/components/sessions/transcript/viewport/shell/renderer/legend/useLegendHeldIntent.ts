@@ -142,6 +142,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         webDomObservation,
     } = params;
 
+    const canHoldEnd = !targetWindowHasMoreNewer;
     const heldScrollIntentRef = React.useRef<LegendHeldScrollIntent | null>(
         initialPlacementAtEnd ? { kind: 'end' } : null,
     );
@@ -316,9 +317,10 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     }, [finishEntryPlacement, startEntryPlacement]);
 
     const hasHeldEndPositioningOwnership = React.useCallback((): boolean => {
-        return explicitJumpTakeoverOperationRef.current === null
+        // Withhold Legend's maintenance in the commit that opens a newer gap.
+        return canHoldEnd && explicitJumpTakeoverOperationRef.current === null
             && heldScrollIntentRef.current?.kind === 'end';
-    }, []);
+    }, [canHoldEnd]);
 
     // A live keyed (anchor/index) hold is the surviving pre-commit truth for the viewport; it
     // outlives Legend MVCP replay, estimate corrections, and this adapter's own residual
@@ -365,6 +367,13 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         legendListRef,
         setHeldScrollIntent,
     ]);
+    React.useLayoutEffect(() => {
+        if (canHoldEnd) return;
+        // A hold from a warm tail would otherwise resume as the last page closes the gap.
+        suppressAutoEndLatchRef.current = true;
+        if (heldScrollIntentRef.current?.kind === 'end') releaseHeldScrollIntent('superseded');
+    }, [canHoldEnd, releaseHeldScrollIntent, suppressAutoEndLatchRef]);
+
     const cancelLegendScroll = React.useCallback(() => {
         legendListRef.current?.cancelScroll();
     }, [legendListRef]);
@@ -952,7 +961,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         options?: Readonly<{ deferFirstVerification?: boolean }>,
     ) => {
         const heldIntent = heldScrollIntentRef.current;
-        if (!heldIntent) return;
+        if (!heldIntent || (heldIntent.kind === 'end' && !canHoldEnd)) return;
         // An empty web frame has no live end to acknowledge. Its data commit
         // re-drives the same held intent when the page arrives.
         if (isWebFrame && heldIntent.kind === 'end' && dataLength === 0) return;
@@ -1271,7 +1280,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         }
 
         resumeHeldIntentSettle(options?.deferFirstVerification === true);
-    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, dataKey, dataLength, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
+    }, [autoFollowWhenPinned, canHoldEnd, cancelScheduledHeldIntentSettle, dataKey, dataLength, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
 
     const observeInitialPresentationSettlement = React.useCallback((
         request: TranscriptInitialPresentationSettlementRequest,
@@ -1311,7 +1320,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     // hold-plus-settle transaction as explicit commands. A flag-only path would leave Legend
     // maintenance without bounded confirmation after a late row/footer geometry change.
     const latchHeldEndIntent = React.useCallback((): boolean => {
-        if (!autoFollowWhenPinned || targetWindowHasMoreNewer) return false;
+        if (!autoFollowWhenPinned || !canHoldEnd) return false;
         suppressAutoEndLatchRef.current = false;
         setHeldScrollIntent({ kind: 'end' });
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
@@ -1320,7 +1329,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         cancelScheduledHeldIntentSettle();
         requestHeldIntentSettle();
         return true;
-    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent, suppressAutoEndLatchRef, targetWindowHasMoreNewer]);
+    }, [autoFollowWhenPinned, canHoldEnd, cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent, suppressAutoEndLatchRef]);
 
     const hasLiveWebHold = React.useCallback((target: TranscriptRendererWebHoldTarget): boolean => {
         const held = heldScrollIntentRef.current;

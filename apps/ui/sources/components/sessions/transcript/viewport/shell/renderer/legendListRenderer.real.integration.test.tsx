@@ -548,6 +548,56 @@ describe('Legend installed web-package cleanup', () => {
         expect(distanceFromLiveTail(findInstalledScrollElement())).toBeLessThanOrEqual(1);
     });
 
+    it.each([true, false])('keeps the linked row in place as a fitting window grows (more pages: %s)', async (hasMoreAfterFirstPage) => {
+        useMeasuredLegendGeometry = true;
+        deliverBrowserScrollEventsAsynchronously();
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const conversation = resolveConversationTranscriptListShellFrame({ platformOS: 'web', shortContentAt: 'start' });
+        const frame = {
+            ...conversation,
+            rendererOptions: { ...conversation.rendererOptions, identity: { nativeID: 'installed-pinned-host' } },
+        };
+        const webDomObservation = createWebDomScrollObservation();
+        const keyExtractor = (item: Row) => item.id;
+        const render = async (data: readonly Row[], hasMoreNewer: boolean) => {
+            await act(async () => root.render(<Renderer
+                data={data}
+                dataKey="discussion-linked-window"
+                frame={frame}
+                getEstimatedItemSize={(item) => item.height}
+                keyExtractor={keyExtractor}
+                ref={listRef}
+                renderItem={renderRow}
+                targetWindowHasMoreNewer={hasMoreNewer}
+                webDomObservation={webDomObservation}
+            />));
+            await flushLegendWork();
+        };
+
+        // The warm tail is present before the linked comment's window arrives.
+        await render([{ id: 'warm-tail', height: viewportHeight }], false);
+        const scroller = findInstalledScrollElement();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        const linked = { id: 'linked-005', height: viewportHeight };
+        await render([linked], true);
+        expect(scroller.scrollHeight).toBe(scroller.clientHeight);
+        expect(scroller.scrollTop).toBe(0);
+        const firstPage = [linked, ...rows(12, 'first-newer-page')];
+        await render(firstPage, hasMoreAfterFirstPage);
+        expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight);
+        expect(scroller.scrollTop, 'the linked row stays at the same viewport offset').toBe(0);
+
+        if (hasMoreAfterFirstPage) {
+            await render([...firstPage, ...rows(12, 'last-newer-page')], false);
+            expect(scroller.scrollTop, 'the last page keeps the reader at the linked row').toBe(0);
+        }
+
+        await act(async () => { void listRef.current?.scrollToEnd?.({ animated: false }); });
+        await flushLegendWork();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+    });
+
     it.each([true, false])('opens and jumps to the end with automatic follow %s, then honors it on arrival', async (enabled) => {
         useMeasuredLegendGeometry = true;
         deliverBrowserScrollEventsAsynchronously();
