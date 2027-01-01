@@ -845,7 +845,8 @@ it('starts again from a finished Run: its setup as a Preset and its agents as a 
     const step = (id: string, text: string, rest: object = {}) => ({ kind: 'step' as const, id, document: { text, references: [], attachments: [] },
         input: [], result: { kind: 'text' as const }, ...rest });
     const definition = createWorkflowDefinitionFixture({
-        defaults: { agentTarget: started, permissionMode: 'safe-yolo', modelSelection: { v: 2, updatedAt: 12, ref: { source: 'account_provider_connection',
+        // Also a spelling the engine reads as one of its modes: the Preset must not become looser than the Run was.
+        defaults: { agentTarget: started, permissionMode: 'read_only', modelSelection: { v: 2, updatedAt: 12, ref: { source: 'account_provider_connection',
             agentTargetKey: startedKey, providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'private-model' } } },
         blocks: [step('read', 'Read /work/private/notes.md'), step('write', 'Write the notes'),
             step('review', 'Review /work/private/notes.md', { name: 'Reviewer', execution: { agentTarget: reviewer, permissionMode: 'read-only' } })],
@@ -871,7 +872,7 @@ it('starts again from a finished Run: its setup as a Preset and its agents as a 
     const preset = await open('workflow-run-use-again-preset', <NewProfileRoute />);
     await vi.waitFor(() => expect(preset.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull());
     const setup = preset.findByType(LaunchProfileEditForm).props.profile;
-    expect(setup).toMatchObject({ name: '', preferredAgentTargetKey: startedKey, defaultPermissionModeByTargetKey: { [startedKey]: 'safe-yolo' } });
+    expect(setup).toMatchObject({ name: '', preferredAgentTargetKey: startedKey, defaultPermissionModeByTargetKey: { [startedKey]: 'read-only' } });
     expect(preset.getTextContent()).toContain(t('crews.staysBehindPlacement'));
     expect(preset.getTextContent()).toContain(t('newSession.wizardSection.model'));
     expect(preset.findByTestId('settings.profiles.detail.fromRun')).not.toBeNull();

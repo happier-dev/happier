@@ -1,3 +1,4 @@
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import type { CrewArtifactV1, CrewRowV1 } from '@happier-dev/protocol/sessions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -61,7 +62,7 @@ export function projectRunPresetSetup(content: RunContent, { serverId, accountId
                     ...(allowedTools ? { allowedTools } : {}), ...(unlistedTools ? { unlistedTools } : {}) } : undefined,
                 { acpSessionModeId: selection.acpSessionModeId, sessionConfigOptionOverrides: readOptions(selection, now) }, now),
                 placement: project?.machineId ? { fixed: { serverId, machineId: project.machineId }, directoryIntent: { kind: 'path', path: project.directory } } : undefined,
-                permissionMode: permissionMode ?? undefined,
+                permissionMode: parsePermissionIntentAlias(permissionMode) ?? undefined,
                 // A trigger's or an outside start's approval rules belong to that start.
                 approvalProfileId: approvalProfileSource === 'workflow' || approvalProfileSource === 'step' ? selection.approvalProfileId : undefined,
                 newWorktree: selection.workspace?.kind === 'new_worktree',
