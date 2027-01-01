@@ -1733,6 +1733,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       values: {
         accessToken: 'access-rotated',
         refreshToken: 'refresh-1',
+        providerAccountId: 'provider-user',
       },
     });
     await expect(receipt.basis.prepareCredentialReplacement({

@@ -792,8 +792,14 @@ it('keeps a reopened guest\'s private home for Provider switches and lent select
       connectedServicesBindingsRaw: {},
       connectedServiceSelections: [],
       connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT_ENV_KEY]: privateHome },
-      boundProfiles: [],
-      activeBindings: [],
+      boundProfiles: [{ serviceId: 'happier.agent.claude/anthropic', profileId: 'lent' }],
+      activeBindings: [{
+        serviceId: 'happier.agent.claude/anthropic',
+        profileId: 'lent',
+        groupId: null,
+        groupGeneration: null,
+        credentialRevision: null,
+      }],
     });
     expect(target?.agentLaunchMaterials).toBeUndefined();
     expect(target?.connectedServiceSelectionsEnv).not.toHaveProperty('ANTHROPIC_API_KEY');

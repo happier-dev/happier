@@ -2222,6 +2222,11 @@ describe('production daemon detached Workflow admission', () => {
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
         content: sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null,
           record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }) }] } };
+      if (stoppedGuest && path === '/v4/connect/qualified/group') {
+        expect(requestOptions?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+        // This guest fixture names a pool with no saved account on the Home.
+        return { status: 404, data: { error: 'connect_group_not_found' } };
+      }
       return await readInstalledHome(url, requestOptions);
     });
     const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
