@@ -689,7 +689,7 @@ import { admitDaemonConnectedServices } from '../spawn/prepareDaemonConnectedSer
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
 import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
-import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
 import {
