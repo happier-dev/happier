@@ -362,6 +362,7 @@ const githubIssueAssigned: PluginUiOpenAutomationEventRequestV1 = {
 };
 const pullRequestLifecycle: PluginUiOpenAutomationEventRequestV1 = {
   eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' }, setupInput: {},
+  initialFilter: { v: 1, all: [{ field: '/pullRequest/action', op: 'eq', value: 'opened' }] },
 };
 const sentryIssueTransition: PluginUiOpenAutomationEventRequestV1 = {
   eventRef: { pluginId: 'happier.sentry', localId: 'issue-transition' }, setupInput: {},

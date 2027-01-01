@@ -673,6 +673,11 @@ describe('built-in workflow catalog', () => {
       const resolved = WorkflowStartersResolveResultV1Schema.parse(materializeWorkflowStarterExample(example));
       expect(resolved).toMatchObject({ status: 'ready', example: { eventSeed: { eventRef: { pluginId, localId }, setupInput: {} } } });
       expect(resolved).not.toHaveProperty('example.trigger');
+      if (key === 'review-opened-pull-request') {
+        expect(resolved).toHaveProperty('example.eventSeed.initialFilter', {
+          v: 1, all: [{ field: '/pullRequest/action', op: 'eq', value: 'opened' }],
+        });
+      }
     }
   });
 

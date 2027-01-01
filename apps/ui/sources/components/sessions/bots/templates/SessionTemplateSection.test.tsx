@@ -389,6 +389,27 @@ describe('Template Info slot', () => {
         } finally { account.dispose(); await home.dispose(); }
     });
 
+    it('opens the bundled PR reviewer with its pull request action filter', async () => {
+        const home = await createPlainArtifactHomeFixture('https://template-pr-reviewer.test', { currentAccount: true });
+        const account = await captureLazyActionAccountContext(home.home.id);
+        try {
+            const reviewer = listBundledBotTemplates().find(entry => entry.identity.name === 'PR reviewer')!;
+            const workflows = (reviewer.content.pausedWorkflows ?? []).filter(workflow => workflow.kind === 'sourceBound');
+            const subject = { kind: 'session' as const, serverId: home.home.id, sessionId: 'reviewer' };
+            const screen = await renderScreen(<BotTemplateSourceWorkflowNeeds subject={subject} workflows={workflows}
+                accountLifetime={account.accountLifetime} pullRequestLinks={undefined} />);
+            await screen.pressByTestIdAsync('bot-template-session-automation:pr-reviewer');
+            const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
+            if (typeof entry !== 'object' || entry === null || !('params' in entry)) throw new Error('Expected the editor draft route');
+            const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+            const seed = readWorkflowDefinitionDraftSeed(String(entry.params?.definitionDraftSeedId), account.accountLifetime.scope);
+            expect(seed?.incompleteTriggers?.pending[0]?.eventSeed?.initialFilter).toEqual({
+                v: 1, all: [{ field: '/pullRequest/action', op: 'in', values: ['opened', 'reopened'] }],
+            });
+            await screen.unmount();
+        } finally { account.dispose(); await home.dispose(); }
+    });
+
     it.each([
         { version: '1.0.0', policy: 'allowed', offered: false, reads: 1 },
         { version: '1.1.0', policy: 'allowed', offered: false, reads: 1 },

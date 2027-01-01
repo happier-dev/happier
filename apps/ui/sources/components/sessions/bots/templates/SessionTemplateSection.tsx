@@ -87,7 +87,12 @@ export function useBotTemplateSourceWorkflowSetup({ subject, workflows, pullRequ
                 lifetimeSession: { sessionId: subject.sessionId }, startContext: { session: { subject, pullRequestLinks: links } },
                 ...(complete ? { trigger: complete } : {}),
             }, accountLifetime, complete ? undefined : {
-                incompleteTriggers: { pending: [{ clientId: createWorkflowTriggerClientId(), when, enabled: false }], edits: {} },
+                incompleteTriggers: { pending: [{
+                    clientId: createWorkflowTriggerClientId(), when, enabled: false,
+                    ...(trigger.kind === 'pluginEvent' && trigger.filter ? {
+                        eventSeed: { eventRef: trigger.eventRef, setupInput: {}, initialFilter: trigger.filter },
+                    } : {}),
+                }], edits: {} },
             });
             if (route) router.push(route);
         } : undefined;

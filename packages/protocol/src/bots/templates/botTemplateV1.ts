@@ -25,6 +25,7 @@ import { AutomationScheduleTriggerInputSchema,
 import { AutomationPullRequestTriggerSchema } from '../../automations/pullRequestTrigger.js';
 import { AutomationQualifiedPluginContributionRefV1Schema } from '../../automations/automationEventDeclarationV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { AutomationEventFilterV1Schema } from '../../automations/automationEventFilterV1.js';
 import { AutomationSessionLifecyclePolicySchema } from '../../automations/automationSessionLifecycle.js';
 
 import {
@@ -61,7 +62,11 @@ export const BotTemplateSourceWorkflowV1Schema = lazyZodSchema(() => z.strictObj
     name: text(),
     trigger: z.union([
       z.strictObject({ kind: AutomationPullRequestTriggerSchema.shape.kind }),
-      z.strictObject({ kind: z.literal('pluginEvent'), eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema) }),
+      z.strictObject({
+        kind: z.literal('pluginEvent'),
+        eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+        filter: z.optional(AutomationEventFilterV1Schema),
+      }),
     ]),
   }),
 }));
