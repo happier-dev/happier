@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Server, InMemoryTransport, ProtocolError } from "@modelcontextprotocol/server";
 import { Client } from "@modelcontextprotocol/client";
 import { projectPluginEventAdmissionSourceStatusV1 } from '@happier-dev/plugin-sdk/events';
-import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
+import { AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -14,6 +14,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import {
   AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
   AutomationEventActionHttpPathsV1,
+  AutomationEventAdmitDefinitionSelectorV1Schema,
   AutomationEventAdmitHttpRequestV1Schema,
   AutomationEventAdmitHttpResultV1Schema,
   AutomationEventSourceStatusReportV1Schema,
@@ -2278,7 +2279,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it.each(['stream', 'poll'] as const)('keeps the capacity refusal until the %s retry settles', async (mode) => {
+  it.each(['stream', 'poll', 'fresh stream', 'fresh stream with another refusal'] as const)('keeps the capacity refusal until the %s retry settles', async (path) => {
+    const freshStream = path === 'fresh stream' || path === 'fresh stream with another refusal';
+    const mode = path === 'poll' ? 'poll' : 'stream';
     const sourceConfig = { serverId: 'pager-mcp', eventName: 'alert.fired' };
     const descriptor = { name: sourceConfig.eventName, delivery: [mode === 'stream' ? 'push' : 'poll'] } satisfies McpEventDefinitionV1;
     const subscriptionId = 'trig-capacity-replay';
@@ -2287,9 +2290,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     });
     const definition = {
       automationId: 'automation-alert',
-      triggerId: subscriptionId,
+      triggerId: AutomationTriggerIdSchema.parse(subscriptionId),
       triggerRevision: 1,
-      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      sourceSelectorId: AutomationEventAdmitDefinitionSelectorV1Schema.shape.sourceSelectorId.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
       eventRef: entry!.event.identity,
       sourceContractVersion: 1,
       sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig),
@@ -2309,6 +2312,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       eventId: 'capacity-replay', name: sourceConfig.eventName, cursor: 'cur-after',
       timestamp: '2026-12-09T07:10:00.000Z', data: { ok: true },
     };
+    const priorEvent = { ...event, eventId: 'earlier-settled-event', cursor: 'cur-before' };
+    const retryStarted = Promise.withResolvers<void>();
+    let priorAdmissions = 0;
     const attempts: Array<{ cursor: string | null | undefined; requestId: string | number }> = [];
     const pollCursors: Array<string | null | undefined> = [];
     const pair = await createStubSep3415McpPair({
@@ -2322,7 +2328,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     });
     const transport = createMcpClientSep3415Transport(pair.client);
     const checkpointStore = createInMemoryCheckpointStore();
-    await checkpointStore.saveCursor(subscriptionId, 'cur-before');
+    if (!freshStream) await checkpointStore.saveCursor(subscriptionId, 'cur-before');
     const statuses: Sep3415ObserverStatusEvent[] = [];
     let capacityBlocked = true;
     let pollAdmissions = 0;
@@ -2339,7 +2345,12 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           if (pollAdmissions === 2) await secondRefusal.promise;
           if (pollAdmissions === 3) await settledAdmission.promise;
         }
-        if (capacityBlocked && eventId === 'capacity-replay') {
+        if (eventId === priorEvent.eventId) priorAdmissions += 1;
+        if (!freshStream && mode === 'stream' && !capacityBlocked && eventId === event.eventId) {
+          retryStarted.resolve();
+          await settledAdmission.promise;
+        }
+        if ((capacityBlocked && eventId === event.eventId) || eventId === 'still-unsettled') {
           const refusal = { kind: 'blocked', reason: 'capacity', checkpointSafe: false } as const;
           return {
             kind: 'unsettled', reason: 'temporarily_unavailable',
@@ -2394,6 +2405,46 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       }
 
       await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      if (freshStream) {
+        const { requestId } = attempts[0]!;
+        const _meta = { 'io.modelcontextprotocol/subscriptionId': String(requestId) };
+        expect(attempts[0]!.cursor).toBeNull();
+        await pair.server.notification({ method: 'notifications/events/active', params: { _meta } });
+        await pair.emitEventNotification(event, { relatedRequestId: requestId });
+        await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' }));
+
+        await pair.emitEventNotification({ ...event, eventId: 'unrelated', cursor: null }, { relatedRequestId: requestId });
+        await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
+          code: 'capacityBlocked', admissionStatus: { admittedDelta: 1 },
+        }));
+        expect(checkpointStore.saveCalls).toEqual([]);
+
+        const anotherRefusal = path === 'fresh stream with another refusal';
+        if (anotherRefusal) {
+          await pair.emitEventNotification({ ...event, eventId: 'still-unsettled' }, { relatedRequestId: requestId });
+          await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({
+            code: 'capacityBlocked', admissionStatus: { admittedDelta: 0 },
+          }));
+        }
+
+        const beforeRetry = statuses.length;
+        capacityBlocked = false;
+        await pair.emitEventNotification(event, { relatedRequestId: requestId });
+        await vi.waitFor(() => expect(statuses.length).toBeGreaterThan(beforeRetry));
+        expect.soft(statuses.at(-1)).toMatchObject({
+          state: anotherRefusal ? 'backingOff' : 'observing', admissionStatus: { admittedDelta: 1 },
+        });
+        expect.soft(checkpointStore.saveCalls.map(({ cursor }) => cursor)).toEqual(anotherRefusal ? [] : [event.cursor]);
+        await pair.server.notification({
+          method: 'notifications/events/heartbeat', params: { cursor: 'cur-watermark', _meta },
+        });
+        await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta } });
+        await vi.waitFor(() => expect(attempts).toHaveLength(2));
+        expect(attempts[1]!.cursor).toBe(anotherRefusal ? null : 'cur-watermark');
+        return;
+      }
+      await pair.emitEventNotification(priorEvent, { relatedRequestId: attempts[0]!.requestId });
+      await vi.waitFor(() => expect(priorAdmissions).toBe(1));
       await pair.emitEventNotification(
         { ...event, data: { huge: 'z'.repeat(1024) } },
         { relatedRequestId: attempts[0]!.requestId },
@@ -2414,13 +2465,19 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       const _meta = { 'io.modelcontextprotocol/subscriptionId': String(replayRequestId) };
       await pair.server.notification({ method: 'notifications/events/active', params: { cursor: 'cur-before', _meta } });
       await pair.server.notification({ method: 'notifications/events/heartbeat', params: { cursor: 'cur-before', _meta } });
+      await pair.emitEventNotification(priorEvent, { relatedRequestId: replayRequestId });
       capacityBlocked = false;
       await pair.emitEventNotification(event, { relatedRequestId: replayRequestId });
+      await retryStarted.promise;
+      expect.soft(statuses.at(-1)).toMatchObject({ state: 'backingOff', code: 'capacityBlocked' });
+      expect(priorAdmissions).toBe(1);
+      expect(checkpointStore.cursors.get(subscriptionId)).toBe('cur-before');
+      settledAdmission.resolve();
       await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe(event.cursor));
 
       const refusalIndex = statuses.findIndex(({ code }) => code === 'capacityBlocked');
-      const admittedIndex = statuses.findIndex(({ state, admissionStatus }) => (
-        state === 'observing' && admissionStatus?.admittedDelta === 1
+      const admittedIndex = statuses.findIndex(({ state, admissionStatus }, index) => (
+        index > refusalIndex && state === 'observing' && admissionStatus?.admittedDelta === 1
       ));
       expect(refusalIndex).toBeGreaterThanOrEqual(0);
       expect(admittedIndex).toBeGreaterThan(refusalIndex);

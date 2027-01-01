@@ -1143,7 +1143,7 @@ export function createSep3415EventObserverManager(
             }, timeoutMs);
           };
 
-          let streamCursorHalt: UnsettledEventDisposition | undefined;
+          let streamCursorHalt: (UnsettledEventDisposition & { retryEventId?: string }) | undefined;
           let pendingStreamWork: Promise<void> | null = null;
           const enqueueStreamWork = (work: () => Promise<void>): Promise<void> => {
             const run = pendingStreamWork === null
@@ -1225,17 +1225,30 @@ export function createSep3415EventObserverManager(
                   return enqueueStreamWork(async () => {
                     const gapReport = observing();
                     if (gapReport) await gapReport;
-                    const recovering = pendingStreamWarning !== undefined && !streamCursorHalt;
+                    const retriesHalt = streamCursorHalt?.retryEventId === event.eventId && !hasUndeliveredHistoryGap();
+                    const cursorHalt = retriesHalt ? undefined : streamCursorHalt;
+                    const recovering = pendingStreamWarning !== undefined && !cursorHalt;
+                    const cursorBefore = lastCursor;
                     const disposition = await processInboundEvent(event, {
-                      cursorHalt: streamCursorHalt,
+                      cursorHalt,
                       deferSettledStatus: recovering,
                     });
                     if (disposition.kind === 'checkpointSafe') {
-                      if (recovering) await clearStreamWarning(disposition.settledStatus);
+                      if (retriesHalt) streamCursorHalt = undefined;
+                      if (recovering && (disposition.newlyHandled || lastCursor !== cursorBefore)) {
+                        await clearStreamWarning(disposition.settledStatus);
+                      }
                       resetBackoff();
                       return;
                     }
-                    streamCursorHalt ??= disposition;
+                    if (!streamCursorHalt) {
+                      streamCursorHalt = disposition.reason === 'temporarily_unavailable'
+                        ? { ...disposition, retryEventId: event.eventId }
+                        : disposition;
+                    } else if (streamCursorHalt.retryEventId !== event.eventId) {
+                      // One matching replay cannot release a halt with another unsettled event.
+                      streamCursorHalt.retryEventId = undefined;
+                    }
                     pendingStreamWarning = streamCursorHalt;
                     if (disposition.reason === 'temporarily_unavailable' && lastCursor !== null) {
                       // Reopening from the saved cursor makes the peer replay from the last safe position.
