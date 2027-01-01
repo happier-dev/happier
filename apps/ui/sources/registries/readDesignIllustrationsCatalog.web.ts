@@ -1,1 +1,0 @@
-export { readDesignIllustrationsCatalogText } from './readDesignIllustrationsAsset';

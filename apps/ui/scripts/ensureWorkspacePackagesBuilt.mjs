@@ -16,6 +16,7 @@ import { fileDigestMetadataIdentity } from '../../stack/scripts/utils/fs/cached_
 import { verifyUiPatchedDependencies } from '../tools/postinstall/verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs';
 import { prepareSourceUiAssets, publishSourceUiAssets, readSourceUiAssetsRecord,
   resolveSourceUiAssetsRecordPath } from './prepareSourceUiAssets.mjs';
+import { SOURCE_UI_ASSET_OUTPUT_PATHS } from './sourceUiAssetPaths.mjs';
 export { verifyUiPatchedDependencies } from '../tools/postinstall/verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs';
 export { retainBundledPluginUiArtifactsInventory } from './generateBundledPluginUiArtifacts.mjs';
 import {
@@ -154,7 +155,7 @@ function readRequestedPluginUiInventoryPath(uiPackageDir, env) {
   return inventoryPath;
 }
 
-export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true } = {}) {
+export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true, prepareBrowserBundles = false } = {}) {
   const requestedInventory = readRequestedPluginUiInventoryPath(uiPackageDir, env);
   const repoRoot = resolve(uiPackageDir, '../..');
   // The compiler import itself reads installed modules, before its subprocess
@@ -165,11 +166,11 @@ export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env
   const outputPath = requestedInventory || resolve(parent, 'inventory.js');
   const artifactStoreDir = resolve(parent, 'artifacts');
   return await withPluginUiPublication(artifactStoreDir, signal, () => prepareUiSourcePluginInventoryInStore({
-    repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins,
+    repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, prepareBrowserBundles,
   }));
 }
 
-async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins }) {
+async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins, prepareBrowserBundles = false }) {
   const { prepareSourcePluginUiInventory } = await import('../../stack/scripts/build/build_source_web_ui.mjs');
   // The artifact owner already knows excluded compiler scratch and its age,
   // process custody and inventory references. Reuse it before allocating again.
@@ -188,7 +189,7 @@ async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, art
     signal?.throwIfAborted();
     const buildMode = resolveWorkspaceBuildMode({ env, buildMode: env[WORKSPACE_BUILD_MODE_ENV] ?? 'source-dev' });
     await prepareSourcePluginUiInventory({ repoDir: repoRoot, outputDir, inventoryPath: candidatePath,
-      retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, env, signal,
+      retainedInventoryPath: outputPath, artifactStoreDir, deferSourceAssetsPublication: true, preparePlugins, prepareBrowserBundles, env, signal,
       devStartup: true, retainLastGreenWorkers: buildMode !== 'strict' });
     if (metroServer) await waitForMetroPluginUiInventory({ metroServer, metroConfig,
       inventoryPath: candidatePath, artifactStoreDir, sourceAssetsRecordPath, signal });
@@ -255,7 +256,11 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
     groups.push(await readSourcePluginUiBuildInputs({ repoDir: repoRoot,
       pluginDirectory, inventory: true, packages, includeDirectories: true, packageInputs }));
     logger.info?.(`[source-ui] phase=plugin-ui-inputs elapsedMs=${Date.now() - startedAt} plugins=${pluginDirectory.length}`);
-    const sourceInputs = readSourceUiAssetsRecord(resolveSourceUiAssetsRecordPath(inventoryPath))?.inputPaths ?? [];
+    const sourceInputs = [
+      ...(readSourceUiAssetsRecord(resolveSourceUiAssetsRecordPath(inventoryPath))?.inputPaths ?? []),
+      'apps/ui/scripts/sourceUiAssetPaths.mjs',
+      'apps/ui/scripts/prepareSourceUiAssets.mjs',
+    ];
     const pluginPaths = new Set([...groups.flat(), 'apps/cli/package.json', 'apps/ui/package.json'].map(path => resolve(repoRoot, path)));
     const paths = new Set([...pluginPaths, ...sourceInputs, ...sourceInputs.map(path => dirname(path))].map(path => resolve(repoRoot, path)));
     return { paths, pluginPaths };
@@ -375,8 +380,14 @@ export function resolveUiWorkspaceStartupOutputs({
   const inventoryPath = readRequestedPluginUiInventoryPath(uiPackageDir, env) || resolveBundledPluginUiArtifactsOutputPath(repoRoot);
   const recordPath = resolveSourceUiAssetsRecordPath(inventoryPath);
   const prepared = readSourceUiAssetsRecord(recordPath);
-  return [...(resolveBundledPluginUiArtifactsInputPaths(inventoryPath) ?? []), recordPath,
-    ...(prepared?.outputPaths ?? []), ...(prepared?.assetPaths ?? [])];
+  const requiredSourceAssets = [
+    SOURCE_UI_ASSET_OUTPUT_PATHS.locales,
+    SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb,
+    SOURCE_UI_ASSET_OUTPUT_PATHS.shiki,
+    SOURCE_UI_ASSET_OUTPUT_PATHS.designIllustrations,
+  ].map(path => resolve(uiPackageDir, path));
+  return [...new Set([...(resolveBundledPluginUiArtifactsInputPaths(inventoryPath) ?? []), recordPath,
+    ...requiredSourceAssets, ...(prepared?.outputPaths ?? []), ...(prepared?.assetPaths ?? [])])];
 }
 
 function readRebuiltBundledPluginWorkspaceNames(result) {

@@ -11,7 +11,7 @@ const uiRoot = fileURLToPath(new URL('..', import.meta.url));
 const repoRoot = resolve(uiRoot, '../..');
 const sourceIllustrationsPath = join(repoRoot, 'packages/plugins/design/src/registry/illustrations.json');
 
-test('appRegistrySources ships design illustrations as a packaged .json.bundle asset without inlining illustrations.json into JS on ios and web', async () => {
+test('appRegistrySources ships design illustrations as a packaged .json.bundle asset on ios and resolves cleanly on web', async () => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-illustrations-metro-'));
     let server;
     try {
@@ -21,7 +21,7 @@ test('appRegistrySources ships design illustrations as a packaged .json.bundle a
         const expected = JSON.stringify(JSON.parse(await readFile(sourceIllustrationsPath, 'utf8')));
         assert.equal(await readFile(assetPaths[0], 'utf8'), expected);
 
-        // Metro resolves platform extensions (.native.ts / .web.ts) on imports, not literal entryFile paths.
+        // Metro resolves platform extensions (.native.ts) on imports, not literal entryFile paths.
         const probeEntry = join(scratch, 'entry.ts');
         const loaderRelative = relative(scratch, join(uiRoot, 'sources/registries/readDesignIllustrationsCatalog')).replaceAll('\\', '/');
         await writeFile(probeEntry, `export { readDesignIllustrationsCatalogText } from ${JSON.stringify(loaderRelative)};\n`);
@@ -53,15 +53,21 @@ test('appRegistrySources ships design illustrations as a packaged .json.bundle a
             const paths = [...graph.dependencies.keys()].map(p => p.replaceAll('\\', '/'));
             const jsonModules = paths.filter(p => p.endsWith('/illustrations.json'));
             const bundleAssets = paths.filter(p => p.includes('/illustrations/') && p.endsWith('.json.bundle'));
+            const generatedImports = paths.filter(p => p.endsWith('/designIllustrationsAsset.generated.js'));
             console.log(JSON.stringify({
                 platform,
                 modules: paths.length,
                 bytes: Buffer.byteLength(result.code),
                 jsonModules: jsonModules.length,
                 bundleAssets: bundleAssets.length,
+                generatedImports: generatedImports.length,
             }));
-            assert.equal(jsonModules.length, 0, `${platform} must not inline illustrations.json into JS`);
-            assert.equal(bundleAssets.length, 1, `${platform} must reference packaged illustrations .json.bundle asset`);
+            if (platform === 'ios') {
+                assert.equal(jsonModules.length, 0, 'ios must not inline illustrations.json into JS');
+                assert.equal(bundleAssets.length, 1, 'ios must reference packaged illustrations .json.bundle asset');
+            } else {
+                assert.equal(generatedImports.length, 0, 'web uses dynamic chunk import and must not require git-ignored designIllustrationsAsset.generated');
+            }
         }
     } finally {
         if (server) await server.end();

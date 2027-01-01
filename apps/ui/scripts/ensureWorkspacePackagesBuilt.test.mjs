@@ -211,9 +211,26 @@ test('workspace startup admits Metro inputs independently of workspace dist publ
     const outputPath = resolveBundledPluginUiArtifactsOutputPath(root);
     await mkdir(join(outputPath, '..'), { recursive: true });
     await writeFile(outputPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = [];\n');
-    // Source asset admission is independent of workspace dist publication too.
+    // Source asset admission is independent of workspace dist publication too,
+    // while still requiring every current core source UI asset output even if
+    // source-assets.json predates a newly added asset.
     await writeFile(join(outputPath, '../source-assets.json'), JSON.stringify({ inputPaths: [], outputPaths: [], assetPaths: [] }));
+    assert.equal(await lastGreen(), false, 'a stale source-assets.json missing current required outputs is not last-green');
+    const { SOURCE_UI_ASSET_OUTPUT_PATHS } = await import('./sourceUiAssetPaths.mjs');
+    for (const rel of [
+      SOURCE_UI_ASSET_OUTPUT_PATHS.locales,
+      SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb,
+      SOURCE_UI_ASSET_OUTPUT_PATHS.shiki,
+      SOURCE_UI_ASSET_OUTPUT_PATHS.designIllustrations,
+    ]) {
+      const target = join(uiPackageDir, rel);
+      await mkdir(join(target, '..'), { recursive: true });
+      await writeFile(target, 'export {};\n');
+    }
     assert.equal(await lastGreen(), true);
+    await rm(join(uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.designIllustrations));
+    assert.equal(await lastGreen(), false, 'missing designIllustrationsAsset.generated.js invalidates last-green');
+    await writeFile(join(uiPackageDir, SOURCE_UI_ASSET_OUTPUT_PATHS.designIllustrations), 'export {};\n');
     await rm(join(sdkDir, 'dist', 'index.js'));
     assert.equal(await lastGreen(), true);
   } finally {

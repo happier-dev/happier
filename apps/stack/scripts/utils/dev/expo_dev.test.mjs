@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { buildExpoDevEnv, buildExpoStartArgs, resolveExpoDevHost } from './expo_dev.mjs';
+import {
+  buildExpoDevEnv,
+  buildExpoStartArgs,
+  createDirectExpoSourceAssetsReload,
+  resolveExpoDevHost,
+} from './expo_dev.mjs';
+import { startDevReloadCoordinator } from './devReloadCoordinator.mjs';
 
 test('resolveExpoDevHost defaults to lan and normalizes values', () => {
   assert.equal(resolveExpoDevHost({ env: {} }), 'lan');
@@ -97,4 +106,62 @@ test('buildExpoStartArgs throws on invalid requests', () => {
       }),
     /neither web nor dev-client requested/i
   );
+});
+
+test('createDirectExpoSourceAssetsReload refreshes source UI assets on explicit reloadNow when outputs are missing or scripts change', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-expo-source-reload-'));
+  try {
+    const uiDir = join(root, 'apps', 'ui');
+    const stackBaseDir = join(root, 'stack-state');
+    await mkdir(join(uiDir, 'scripts'), { recursive: true });
+    await mkdir(join(uiDir, 'sources', 'text', 'translations'), { recursive: true });
+    await writeFile(join(uiDir, 'scripts', 'sourceUiAssetPaths.mjs'), 'export const VERSION = 1;\n');
+    await writeFile(join(uiDir, 'sources', 'text', 'translations', 'en.ts'), 'export const en = {};\n');
+
+    let usableLastGreen = false;
+    const calls = [];
+    const reload = createDirectExpoSourceAssetsReload({
+      uiDir,
+      repoDir: root,
+      stackBaseDir,
+      env: {},
+      hasUsableLastGreen: async () => usableLastGreen,
+      prepareSourceAssets: async ({ uiPackageDir, inventoryPath }) => {
+        calls.push({ uiPackageDir, inventoryPath });
+        // Writing generated locale outputs must not self-trigger a second build.
+        await writeFile(join(uiDir, 'sources', 'text', 'localeAssets.generated.js'), `export const gen = ${calls.length};\n`);
+        usableLastGreen = true;
+      },
+    });
+
+    const coordinator = startDevReloadCoordinator({
+      enabled: true,
+      observeChanges: false,
+      descriptors: [reload.descriptor],
+      executors: [reload.executor],
+      logger: { log() {}, warn() {}, error() {} },
+    });
+    try {
+      // Missing startup output triggers explicit reloadNow preparation exactly once.
+      assert.deepEqual(await coordinator.reloadNow(), []);
+      assert.equal(calls.length, 1);
+
+      // With outputs present and no script edits, reloadNow is a no-op.
+      assert.deepEqual(await coordinator.reloadNow(), []);
+      assert.equal(calls.length, 1);
+
+      // Editing a UI asset generator script triggers source asset preparation once on reloadNow.
+      await writeFile(join(uiDir, 'scripts', 'sourceUiAssetPaths.mjs'), 'export const VERSION = 2;\n');
+      assert.deepEqual(await coordinator.reloadNow(), []);
+      assert.equal(calls.length, 2);
+
+      // Follow-up reloadNow with no further edits remains a no-op.
+      assert.deepEqual(await coordinator.reloadNow(), []);
+      assert.equal(calls.length, 2);
+    } finally {
+      await coordinator.close();
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -68,6 +68,7 @@ import { isDevServerRequested, resolveDevServerConnection } from './utils/dev/re
 import { observeRuntimePortOwnedByStackDevProxy, selectLocalServerPortCandidateForStack } from './utils/server/resolve_stack_server_port.mjs';
 import { createListenerOwnershipCommandScope } from './utils/server/listener_ownership.mjs';
 import {
+  createDirectExpoSourceAssetsReload,
   ensureDevExpoServer,
   inspectExpoMetroConfigState,
   resolveExpoDevHost,
@@ -1225,6 +1226,19 @@ async function main() {
         : null,
     });
     reloadExecutors.push(serverReloadExecutor);
+  }
+  if (startExpo && isDirectSourceRuntimeMode(baseEnv) && !watchEnabled) {
+    const expoSourceAssetsReload = createDirectExpoSourceAssetsReload({
+      uiDir,
+      repoDir,
+      stackBaseDir: autostart.baseDir,
+      env: baseEnv,
+      signal: startupAbort.signal,
+    });
+    if (expoSourceAssetsReload.descriptor.paths.length > 0) {
+      reloadDescriptors.push(expoSourceAssetsReload.descriptor);
+      reloadExecutors.push(expoSourceAssetsReload.executor);
+    }
   }
   let servingSelection;
   let committedFollower;
