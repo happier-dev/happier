@@ -1,6 +1,7 @@
 import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
 import 'fake-indexeddb/auto';
 import type { WorkflowDocumentV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
+import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -5476,7 +5477,7 @@ describe('editor workflow composer', () => {
         } finally { await first.unmount().catch(() => undefined); }
     });
 
-    async function seedBuildFarmPool() {
+    async function seedBuildFarmPool(preset?: ManagedMachinePresetV1) {
         appliedHome.serverUrl = 'https://workflow.example';
         appliedHome.serverId = (await addComposerHome('Workflow Home', appliedHome.serverUrl)).id;
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
@@ -5490,8 +5491,16 @@ describe('editor workflow composer', () => {
         home.answer(serverId, '/v1/features/authenticated', { body: features });
         home.answer(serverId, '/v3/automations', { body: { automations: [], nextCursor: null } });
         const { createMachinePoolViewFixture, createMachinePoolPrivateViewFixture } = await import('@/dev/testkit/fixtures/machinePoolFixtures');
-        const pool = createMachinePoolViewFixture({ name: 'Build farm', memberMachineIds: ['machine-1'] });
+        const view = createMachinePoolViewFixture({ name: 'Build farm', memberMachineIds: ['machine-1'] });
+        const pool = preset ? { ...view, access: { canManage: true, canResolve: true, canViewMembers: true },
+            pool: { ...view.pool, members: [...view.pool.members, { presetId: preset.id, priorityTier: 1, enabled: true,
+                sessionsPerMachine: 1, maximumMachines: 3, machines: [] }] } } : view;
         const poolId = pool.pool.id;
+        if (preset) {
+            home.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [preset] } });
+            home.answer(serverId, '/v1/machines/managed/cloud-computers', { body: { sizes: ['small'],
+                sources: [{ includedMillicredits: 30_000, availableMillicredits: 24_000 }] } });
+        }
         home.answer(serverId, '/v1/machines/pools/list', { body: { pools: [createMachinePoolPrivateViewFixture(pool)] } });
         home.answer(serverId, 'POST /v1/machines/pools/resolve', { body: { kind: 'resolved', poolId, machineId: 'machine-1', priorityTier: 0 } });
         home.answer(serverId, '/v1/machines/managed/actions/get', { status: 404, body: { code: 'managed_not_found' } });
@@ -5632,7 +5641,9 @@ describe('editor workflow composer', () => {
     });
 
     it('runs on a Machine Pool chosen in the Run composer, without moving the Workflow itself', async () => {
-        const { serverId, poolId } = await seedBuildFarmPool();
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { serverId, poolId } = await seedBuildFarmPool(createPlainManagedMachinePresetFixture({ id: 'cloud', homeId: 'srv_composer-workflow-example',
+            revision: 1, name: 'Cloud', owner: { kind: 'account', accountId: 'account-a' }, funding: { kind: 'home', size: 'small' } }));
         const definitionId = '8fab3a81-5e64-4000-8000-000000000004';
         await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'wait', id: 'review',
             document: { text: 'Saved contents', references: [], attachments: [] } }] }), 'Pool draft');
@@ -5656,6 +5667,9 @@ describe('editor workflow composer', () => {
         expect(home.requestsFor('/v1/machines/pools/resolve')).toHaveLength(0);
         expect(screen.getTextContent()).toContain('Build farm');
         expect(screen.getTextContent()).toContain('newSession.folder.noFolder');
+        // Its steps may get computers the Pool doesn't have yet: the sheet says so before the press.
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-computer-cost')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('cloudComputers.stepsMayGetNew');
         // The Workflow, its schedules and its triggers stay where they were.
         expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget).toEqual(place);
         await screen.pressByTestIdAsync('workflow-run-inputs-run');

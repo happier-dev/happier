@@ -148,7 +148,7 @@ import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@hap
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { isWorkflowTriggerProject, readWorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
-import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
+import { readWorkflowRunPoolPlacement, readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowStartComputerOffline } from './WorkflowStartComputerOffline';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
@@ -1105,6 +1105,8 @@ export function WorkflowRunComposer(
   const pools = useMachinePoolProjections(poolScopes)[0];
   // Where every Run makes its own computer, this sheet is the one place that says what that costs before the press.
   const freshComputer = retained === null ? readWorkflowRunPresetPlacement(copyTarget) : null;
+  // On a Pool, its steps may get new computers: the same place says what those can cost.
+  const costPlacement = freshComputer ?? (retained === null ? readWorkflowRunPoolPlacement(copyTarget) : null);
   const settling = visibility.status === 'loading' || startPlace.presetLoading || (!acceptedRepeat && roleDraft.status === 'loading')
     || (pools !== undefined && !pools.ready && pools.featureStatus !== 'error' && pools.status !== 'error');
   const nothingToChoose = !disabled && retained === null && props.startProblem == null
@@ -1739,7 +1741,7 @@ export function WorkflowRunComposer(
             {/* A host's own composer already says it for its draft; after a refused press the refusal says it. */}
             {runsOnMachineId && !composerHosted && !props.pending && !props.startProblem ? <WorkflowStartComputerOffline use="run" testID={`${prefix}-computer-offline`}
               serverId={startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? ''} machineId={runsOnMachineId} /> : null}
-            {freshComputer && !props.pending ? <WorkflowRunComputerLine testID={`${prefix}-computer-cost`} placement={freshComputer} /> : null}
+            {costPlacement && !props.pending ? <WorkflowRunComputerLine testID={`${prefix}-computer-cost`} placement={costPlacement} /> : null}
             {copySource ? <WorkflowStartComputerOffline use="copy" testID={`${prefix}-copy-source-offline`}
               serverId={copySource.serverId} machineId={copySource.machineId} /> : null}
             {notice ? (

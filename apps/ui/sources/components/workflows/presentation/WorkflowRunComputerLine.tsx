@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isMachinePoolPresetMemberV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/configurationPresentation';
 
@@ -8,16 +9,17 @@ import { describeManagedPresetFacts } from '@/components/settings/machines/manag
 import type { WorkflowRunEndEffect } from '@/components/settings/machines/managed/managedRetentionPresentation';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { useCloudComputerOffer } from '@/components/settings/machines/managed/useCloudComputerOffer';
-import { useMachinePreset, useMachinePresetConfiguration } from '@/components/settings/machines/managed/useMachinePresets';
+import { useMachinePreset, useMachinePresetConfiguration, useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import { useManagedProvisionerOptionsInput } from '@/components/settings/machines/managed/useManagedProvisionerOptionsInput';
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useManagedProvisioners } from '@/components/settings/machines/managed/useManagedProvisioners';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import type { WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
-import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import type { WorkflowPoolProject, WorkflowPresetPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
+import { useMachinePoolView } from '@/sync/engine/machines/useMachinePoolProjections';
+import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
-import { describeScheduledRunComputerLimit, describeWorkflowRunComputer } from './workflowRunComputer';
+import { describeScheduledRunComputerLimit, describeWorkflowPoolNewComputers, describeWorkflowRunComputer } from './workflowRunComputer';
 
 /** Reading a price asks for nothing: a preset that needs an approval to be read keeps its line without one. */
 const NO_APPROVAL = () => {};
@@ -25,9 +27,31 @@ const NO_APPROVAL = () => {};
 /**
  * Said before the press and where a trigger is saved: every Run placed on this preset makes its own computer, what that
  * costs and who pays. Nothing for a preset whose computers are chosen in the ordinary way. `scheduled` Runs alone have
- * their longest stay and most hours settled by the save.
+ * their longest stay and most hours settled by the save. On a Pool it is about the new computers of its steps.
  */
-export function WorkflowRunComputerLine(props: Readonly<{ testID: string; placement: WorkflowPresetPlacement; scheduled?: boolean }>): React.ReactElement | null {
+export function WorkflowRunComputerLine(props: Readonly<{ testID: string; placement: WorkflowPresetPlacement | WorkflowPoolProject['sessionPlacement']; scheduled?: boolean }>): React.ReactElement | null {
+  const { placement } = props;
+  if (placement.kind === 'preset') return <PresetLine {...props} placement={placement} />;
+  // A scheduled Run on a Pool only ever takes computers that are already there.
+  return props.scheduled ? null : <PoolLine testID={props.testID} placement={placement} />;
+}
+
+/** On a Pool, what the steps may start besides it: how many new computers, who pays and at most how much. */
+function PoolLine(props: Readonly<{ testID: string; placement: WorkflowPoolProject['sessionPlacement'] }>) {
+  const serverId = resolveServerProfileScopeIdForIdentifier(props.placement.homeId);
+  const view = useMachinePoolView(serverId, props.placement.poolId);
+  const presetIds = view?.pool.members.filter(isMachinePoolPresetMemberV1).map(member => member.presetId) ?? [];
+  const hasPresets = presetIds.length > 0;
+  const serverIds = React.useMemo(() => hasPresets ? [serverId] : [], [hasPresets, serverId]);
+  const presets = useMachinePresets(serverIds, NO_APPROVAL, { presetIds }).presetsByServerId[serverId];
+  const { binding } = useServerCredentialAccountScopeBinding(serverId);
+  const offer = useCloudComputerOffer(binding, { enabled: hasPresets });
+  const text = binding && presets ? describeWorkflowPoolNewComputers({ view,
+    presets: presets.filter(isOpenedManagedMachinePresetV1), accountId: binding.accountId, offer }) : null;
+  return text === null ? null : <ComputerLine testID={props.testID} text={text} />;
+}
+
+function PresetLine(props: Readonly<{ testID: string; placement: WorkflowPresetPlacement; scheduled?: boolean }>): React.ReactElement | null {
   const serverId = resolveServerProfileScopeIdForIdentifier(props.placement.homeId);
   const { state: { value: preset } } = useMachinePreset(serverId, props.placement.presetId);
   const effect = preset?.workflowRunEndEffect;
