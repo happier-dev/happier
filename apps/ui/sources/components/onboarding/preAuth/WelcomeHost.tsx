@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Animated, Platform, StyleSheet, View } from 'react-native';
+import { NavigationRouteContext } from 'expo-router/build/react-navigation/native/index';
 
 import { useAuth } from '@/auth/context/AuthContext';
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
@@ -43,6 +44,8 @@ type Welcome = Readonly<{
     authReturn: React.ContextType<typeof WizardAuthReturnRouteContext>;
     personalHomeRequest: React.ContextType<typeof PersonalHomeBootstrapRequestContext>;
     bridge: RouteContextBridge;
+    /** The route that asked for the Home step (`openAddHome`). Its page starts there, whatever a Welcome underneath shows. */
+    homeStepRoute: string | undefined;
 }>;
 
 const listeners = new Set<() => void>();
@@ -68,11 +71,14 @@ export function WelcomeRoute({ shown = true, recovery, onRecoveryBack, returnedF
     const authReturn = React.useContext(WizardAuthReturnRouteContext);
     const personalHomeRequest = React.useContext(PersonalHomeBootstrapRequestContext);
     const bridge = useRouteContextBridge();
+    const route = React.useContext(NavigationRouteContext);
+    const params: Readonly<{ step?: unknown }> | undefined = route?.params;
+    const homeStepRoute = params?.step === 'home' ? route?.key : undefined;
     const mine = React.useRef<Welcome | null>(null);
     React.useLayoutEffect(() => {
-        mine.current = { shown, recovery, onRecoveryBack, returnedFromPasswordRecovery, authReturn, personalHomeRequest, bridge };
+        mine.current = { shown, recovery, onRecoveryBack, returnedFromPasswordRecovery, authReturn, personalHomeRequest, bridge, homeStepRoute };
         publish(mine.current);
-    }, [authReturn, bridge, onRecoveryBack, personalHomeRequest, recovery, returnedFromPasswordRecovery, shown]);
+    }, [authReturn, bridge, homeStepRoute, onRecoveryBack, personalHomeRequest, recovery, returnedFromPasswordRecovery, shown]);
     React.useLayoutEffect(() => () => { if (welcome === mine.current) publish(null); }, []);
     return null;
 }
@@ -134,7 +140,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                                     <WelcomeArrivalFadeContext.Provider value>
                                         <HorizontalSafeAreaRoot>
                                             <React.Suspense fallback={null}>
-                                                <LazyPreAuthOnboardingWizardEntry presented={!inert} recovery={page.recovery} onRecoveryBack={page.onRecoveryBack}
+                                                <LazyPreAuthOnboardingWizardEntry key={page.homeStepRoute} presented={!inert} recovery={page.recovery} onRecoveryBack={page.onRecoveryBack}
                                                     returnedFromPasswordRecovery={page.returnedFromPasswordRecovery} />
                                             </React.Suspense>
                                         </HorizontalSafeAreaRoot>

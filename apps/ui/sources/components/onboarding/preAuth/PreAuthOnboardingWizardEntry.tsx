@@ -39,7 +39,8 @@ import {
     openAccountSecurityForHome,
 } from '@/components/settings/account/openAccountSecurityForHome';
 import { readWebServerEntry } from '@/sync/domains/server/serverProfiles';
-import { consumeWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
+import { consumeWebServerUrlOverrideFromLocation, readWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { beginHomeArrival, cancelHomeArrival, failHomeArrival, whenHomeArrivalEnds } from '@/components/hub/homeArrival';
 
 export type PreAuthOnboardingWizardEntryProps = Readonly<{
@@ -76,9 +77,15 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
 }>) {
     const auth = useAuth();
     const router = useRouter();
-    const { step } = useLocalSearchParams<{ step?: string | string[] }>();
+    const { step, server } = useLocalSearchParams<{ step?: string | string[]; server?: string | string[] }>();
     const homeStepRequested = (Array.isArray(step) ? step[0] : step) === 'home';
-    const suppliedHomeAddress = React.useMemo(() => readWebServerEntry(), []);
+    const suppliedHomeAddress = React.useMemo(() => {
+        // A page opened inside the App mounts before the web address names its Home, and a phone has no web address.
+        const named = homeStepRequested ? canonicalizeServerUrl((Array.isArray(server) ? server[0] : server) ?? '') : null;
+        return named && readWebServerUrlOverrideFromLocation()?.serverUrl !== named
+            ? { serverUrl: named, isAdmitted: false }
+            : readWebServerEntry();
+    }, []);
     const clearSuppliedHomeAddress = React.useCallback(() => {
         if (suppliedHomeAddress) consumeWebServerUrlOverrideFromLocation({ serverUrl: suppliedHomeAddress.serverUrl, retainSelection: true });
     }, [suppliedHomeAddress]);
