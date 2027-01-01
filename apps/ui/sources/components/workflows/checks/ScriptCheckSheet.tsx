@@ -11,7 +11,7 @@ import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
-import { formatCheckNumber } from './checkFormat';
+import { formatCheckNumber, sayWithComputer } from './checkFormat';
 import { readMonitoringMetricCheckPage } from './monitoringMetricChecks';
 import { readScriptCheck, scriptCheckDraft, scriptCheckSource, type ScriptCheckSource } from './scriptCheck';
 import type { CheckPreviewRead } from './useCheckPreview';
@@ -63,8 +63,8 @@ export function ScriptCheckSheet(props: ScriptCheckSheetProps & CustomModalInjec
             existing={existing ? { automationId: existing.set.automationId, triggerId: existing.check.triggerId, accountLifetime: lifetime } : undefined} />
         <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
             <Item testID="view-check.script" title={t(`${n}.scriptFrom`, { script: source.name })} showChevron={false}
-                subtitle={once ? t(`${n}.scriptRead`, { when: formatRelativeTime(once.at, openedAt), value: `${formatCheckNumber(once.reading.value)} ${unit}`, computer })
-                    : t(`${n}.scriptRuns`, { computer })} />
+                subtitle={sayWithComputer(computer, name => once ? t(`${n}.scriptRead`, { when: formatRelativeTime(once.at, openedAt), value: `${formatCheckNumber(once.reading.value)} ${unit}`, computer: name })
+                    : t(`${n}.scriptRuns`, { computer: name }))} />
         </ItemGroup>
     </>;
 }

@@ -7,12 +7,12 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WORKFLOW_METRIC_CROSSING_INPUT_SOURCES_V1, type WorkflowDefinitionV1, type WorkflowInputDefinition, type WorkflowMetricCrossingInputsV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { isManagedWorkspaceRefV2, WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HappierBodyEdgeContext, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { normalizeActionsSettings } from '@/components/settings/actions/normalizeActionsSettings';
 import { readProjectScriptName } from '@/components/projects/projectSetup/projectScriptPresentation';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -254,8 +254,10 @@ export function CheckRunOwnFields(props: Readonly<{
     computer: string;
     lifetime: ServerAccountScopeLifetime | null;
     pending: boolean;
+    /** Beside the message the column is too narrow for a label and its field on one line. */
+    beneath: boolean;
 }>) {
-    const { choice, computer, lifetime } = props;
+    const { choice, computer, lifetime, beneath } = props;
     const { own, options, automations, prompts, script, chosen, status, fields, gone } = choice;
     const styles = stylesheet;
     // One group for each kind of thing that can run.
@@ -270,26 +272,26 @@ export function CheckRunOwnFields(props: Readonly<{
     const written = fields.filter(({ definition }) => !isCrossed(definition.name) && isWorkflowPersonInput(definition));
     return <View style={styles.part}>
         <WorkflowAccountLifetimeProvider value={lifetime}><ItemGroup header="none" testID="view-check.own">
-            <BesideSelect testID="view-check.own.workflow" title={t('viewChecks.ownWhich')} items={items} selectedId={chosen}
+            <BesideSelect testID="view-check.own.workflow" beneath={beneath} title={t('viewChecks.ownWhich')} items={items} selectedId={chosen}
                 placeholder={t('common.choose')} {...(chosen === null || items.some(({ id }) => id === chosen) ? {} : { selectedLabel: choice.name ?? t(gone ? 'common.unavailable' : 'viewChecks.ownThing') })}
                 invalid={gone !== null && !script} onSelect={choice.choose} />
-            {script ? <BesideField title={t('sessionsList.library.project')}>
+            {script ? <BesideField beneath={beneath} title={t('sessionsList.library.project')}>
                 <WorkflowCheckoutField testID="view-check.own.project" label={t('sessionsList.library.project')} value={script.workspace ?? ''} machineId={props.machineId ?? undefined}
                     onChange={next => { const workspace = WorkspaceAddressV1Schema.safeParse(next); if (workspace.success) choice.setProject(workspace.data); }} />
             </BesideField> : null}
-            {script?.workspace ? <BesideField title={t('tools.script.title')}>
+            {script?.workspace ? <BesideField beneath={beneath} title={t('tools.script.title')}>
                 <WorkflowProjectScriptField listedOnly testID="view-check.own.script" label={t('tools.script.title')} value={script.name ? { kind: 'named', name: script.name } : ''}
                     checkout={{ kind: 'literal', value: script.workspace }} scripts={choice.scripts}
                     onChange={({ selection }) => choice.setScript(readProjectScriptName(selection) ?? '')} />
             </BesideField> : null}
         </ItemGroup></WorkflowAccountLifetimeProvider>
-        {gone ? <SurfaceStateCard testID="view-check.own.gone" kind="error" size="line" title={gone} {...(own ? { action: { label: t('common.retry'), onPress: choice.retry } } : {})} />
-            : choice.waiting ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}
+        <HappierBodyEdgeContext.Provider value>{gone ? <SurfaceStateCard testID="view-check.own.gone" kind="error" size="line" title={gone} {...(own ? { action: { label: t('common.retry'), onPress: choice.retry } } : {})} />
+            : choice.waiting ? <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> : null}</HappierBodyEdgeContext.Provider>
         {own && status === 'ready' ? <>
             <Text testID="view-check.own.fields" variant="meta" style={styles.quiet}>{t(mapped.length + written.length > 0 ? 'viewChecks.ownFields' : 'viewChecks.ownNoFields')}</Text>
             {mapped.length === 0 ? null : <ItemGroup header="none">{mapped.map(({ definition }) => {
                 const { name } = definition;
-                return <BesideSelect key={name} testID={`view-check.own.from.${name}`} title={resolveWorkflowInputTitle(definition)} selectedId={own.crossingInputs[name] ?? FIXED}
+                return <BesideSelect key={name} beneath={beneath} testID={`view-check.own.from.${name}`} title={resolveWorkflowInputTitle(definition)} selectedId={own.crossingInputs[name] ?? FIXED}
                     items={[...sourcesFor(definition).map(source => ({ id: source, title: t(SOURCE_WORDS[source]) })),
                         { id: FIXED, title: isWorkflowPersonInput(definition) ? t('viewChecks.fixedValue') : t('workflows.page.blocks.notSet') }]}
                     onSelect={id => choice.setSource(name, SOURCES.find(source => source === id) ?? null)} />;
@@ -300,7 +302,7 @@ export function CheckRunOwnFields(props: Readonly<{
                     serverId={lifetime?.scope.serverId ?? null} prefix="view-check.own.input" />
             </WorkflowAccountLifetimeProvider></React.Suspense>}
         </> : null}
-        {prompts.status === 'failed' ? <SurfaceStateCard testID="view-check.own.prompts" kind="error" size="line" title={t('viewChecks.promptsFailed')} action={{ label: t('common.retry'), onPress: prompts.retry }} /> : null}
+        {prompts.status === 'failed' ? <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID="view-check.own.prompts" kind="error" size="line" title={t('viewChecks.promptsFailed')} action={{ label: t('common.retry'), onPress: prompts.retry }} /></HappierBodyEdgeContext.Provider> : null}
         {(script?.name || choice.prompt) && !gone ? <Text testID="view-check.own.handed" variant="meta" style={styles.quiet}>{script ? t('viewChecks.scriptGets', { names: Object.keys(choice.handedOver).join(', '), variable: 'HAPPIER_SCRIPT_INPUT' }) : t('viewChecks.promptGets')}</Text> : null}
         {script?.name && !gone ? <CheckScriptAsks lifetime={lifetime} /> : null}
         <CheckStartsWhenOn testID="view-check.own.computer" computer={computer} />
@@ -317,13 +319,13 @@ function CheckScriptAsks({ lifetime }: Readonly<{ lifetime: ServerAccountScopeLi
     return <Text testID="view-check.own.asks" variant="meta" style={stylesheet.quiet}>{t('viewChecks.scriptAsks')}</Text>;
 }
 
-/** What comes under the message: the Workflow that runs, and that its result stands there. */
-export function CheckOwnReturns({ name, apart }: Readonly<{ name: string; apart: boolean }>) {
+/** What comes under the message: what runs, and that its result stands there. */
+export function CheckOwnReturns({ name, icon, apart }: Readonly<{ name: string; icon: IconName; apart: boolean }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     return <View testID="view-check.own.returns" style={styles.returns}>
         <View style={styles.returnsHead}>
-            <Icon name="tree-structure" size={14} color={theme.colors.text.primary} />
+            <Icon name={icon} size={14} color={theme.colors.text.primary} />
             <Text variant="meta" emphasis="semiBold" style={styles.words}>{name}</Text>
         </View>
         {/* A notice the Home writes for an encrypted Account can't name its check; what came back stands with the check. */}

@@ -1082,16 +1082,16 @@ const REPEATS_BESIDE_WIDTH = 436;
 /** The fields that stand beside their labels share one width; a longer value widens its own. */
 const BESIDE_FIELD_STYLE = { minWidth: 174, maxWidth: '100%' } as const;
 
-/** A field beside its label on every screen, a phone too. */
-export function BesideField(props: Readonly<{ testID?: string; title: string; children: React.ReactNode }>) {
-    return <Item testID={props.testID} title={props.title} showChevron={false} accessoryLayout="inline" accessoryMaxWidth="row"
-        rightElement={<View style={BESIDE_FIELD_STYLE}>{props.children}</View>} />;
+/** A field beside its label on every screen, a phone too; `beneath` it in a column too narrow for both. */
+export function BesideField(props: Readonly<{ testID?: string; title: string; beneath?: boolean; children: React.ReactNode }>) {
+    return <Item testID={props.testID} title={props.title} showChevron={false} accessoryLayout={props.beneath ? 'stacked' : 'inline'} accessoryMaxWidth="row"
+        {...(props.beneath ? { showDivider: false } : {})} rightElement={<View style={props.beneath ? null : BESIDE_FIELD_STYLE}>{props.children}</View>} />;
 }
 
 /** A short choice in such a field. */
-export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect' | 'onOpenChange' | 'keepsOpen' | 'emptyLabel' | 'invalid' | 'placeholder' | 'selectedLabel'> & { title: string }>) {
-    const { title, ...field } = props;
-    return <BesideField title={title}><ValueFieldSelect fill {...field} label={title} /></BesideField>;
+export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect' | 'onOpenChange' | 'keepsOpen' | 'emptyLabel' | 'invalid' | 'placeholder' | 'selectedLabel'> & { title: string; beneath?: boolean }>) {
+    const { title, beneath, ...field } = props;
+    return <BesideField title={title} beneath={beneath}><ValueFieldSelect fill {...field} label={title} /></BesideField>;
 }
 
 /** Repeat · Day · At, or the expression a schedule was written with when it is not a simple one. */

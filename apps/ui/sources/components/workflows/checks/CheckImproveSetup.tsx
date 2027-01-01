@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { capitalizeExperimentWords } from '@/components/experiments/experimentCopy';
 import type { ExperimentAnswerSource, ExperimentVisitorsAway } from '@/components/experiments/experimentStartDraft';
@@ -44,7 +45,7 @@ export function CheckImproveSetup(props: Readonly<{
     const draft = React.useMemo(() => saved ? readExperimentStart(saved.inputs)?.draft ?? null : null, [saved]);
     const visitors = draft?.answerFrom === 'visitors' ? draft.visitors : undefined;
     const far: Far = visitors ? 'visitors' : 'versions';
-    const stays = draft?.mustStay.join(', ');
+    const stays = draft ? joinHappierFacts(...draft.mustStay) : null;
     return <>
         <Text variant="meta" style={styles.quiet}>{t(props.apart ? 'viewChecks.improveOrderApart' : 'viewChecks.improveOrder')}</Text>
         <ItemGroup header="none" testID="view-check.improve">
@@ -68,7 +69,6 @@ export function CheckImproveSetup(props: Readonly<{
             <Item testID="view-check.improve.experiment" mode="info" title={draft?.objective || t('viewChecks.experiment')} subtitle={t('viewChecks.experimentLine')} showDivider={false}
                 rightElement={<RoundButton testID="view-check.improve.set-up" size="small" display="secondary" title={t(saved ? 'viewChecks.change' : 'viewChecks.setUp')} loading={props.busy} onPress={() => onSetUp()} />} />
         </ItemGroup>
-        <Text testID="view-check.improve.far-line" variant="meta" style={styles.quiet}>{t(FAR_WORDS[far].line)}</Text>
         {props.asked && !saved ? <Text testID="view-check.improve.asked" variant="meta" accessibilityLiveRegion="polite" style={styles.quiet}>{t('viewChecks.askedAgent')}</Text> : null}
         <CheckStartsWhenOn testID="view-check.improve.computer" computer={props.computer} />
     </>;

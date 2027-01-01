@@ -8,7 +8,7 @@ import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/trig
 import { formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { CheckNothingToPick } from '@/components/workflows/checks/CheckNumberPickSheet';
 import { CheckEventGroup } from '@/components/workflows/checks/CheckEventRows';
 import { buildEventCheckWrite, readEventCheck, type EventWhen } from '@/components/workflows/checks/eventCheck';
 import { EventCheckForm } from '@/components/workflows/checks/EventCheckSheet';
@@ -77,9 +77,9 @@ function Window({ scene, ...modal }: Readonly<{ scene: string }> & CustomModalIn
     const read = React.useMemo(historyRead, []);
     React.useEffect(() => { if (picks) setChrome?.({ kind: 'card', header: 'question', screenKey: 'pick', title: t(`${n}.pickTitle`) }); }, [picks, setChrome]);
     if (picks) return <View style={{ paddingHorizontal: gutter, paddingBottom: gutter, gap: 12 }}>
-        {scene === 'event-none' ? <SurfaceStateCard kind="empty" size="line" title={t(`${n}.pickEmpty`)} /> : <>
+        {scene === 'event-none' ? <CheckNothingToPick query="" /> : <>
             <CompactSearchField value={scene === 'event-no-match' ? 'glaze' : ''} onChangeText={() => {}} placeholder={t(`${n}.pickSearch`)} />
-            {scene === 'event-no-match' ? <SurfaceStateCard kind="empty" size="line" title={t('common.noMatches')} /> : <CheckEventGroup events={LISTED} onPick={() => {}} />}
+            {scene === 'event-no-match' ? <CheckNothingToPick query="glaze" /> : <CheckEventGroup events={LISTED} onPick={() => {}} />}
         </>}
     </View>;
     const why = scene === 'event-watcher-off' ? t('workflows.triggers.activity.history.mcpWatcherOffline', { machine: 'Studio Mac' })

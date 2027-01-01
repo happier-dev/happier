@@ -305,8 +305,9 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                 footer: <ModalCardFooterActions note={null}><RoundButton testID="view-check.done" title={t('common.close')} onPress={onClose} /></ModalCardFooterActions> });
             return;
         }
-        // Reading the numbers isn't something the person must fix, and a second limit says at its field what is wrong.
-        const line = status ?? (read.kind === 'loading' || (built && !built.ready && (built.missing === 'second_limit' || built.missing === 'too_often')) ? null : locked ? t('viewChecks.homeNeedsApp') : missing);
+        // Reading the numbers isn't something the person must fix, and a second limit or a thing of one's own that is gone says at its field what is wrong.
+        const line = status ?? (read.kind === 'loading' || (built && !built.ready && (built.missing === 'second_limit' || built.missing === 'too_often')) ? null : locked ? t('viewChecks.homeNeedsApp')
+            : missing === ownChoice.gone ? null : missing);
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', subtitle: null,
             title: <CheckSentence testID="view-check" name={name} side={side} limit={limit} row={row} onSideChange={onSideChange} onLimitChange={onLimitChange} />,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose }} phoneCancel status={line} statusTestID="view-check.status"
@@ -321,7 +322,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                 <RoundButton testID="view-check.submit" title={t(asks ? 'viewChecks.approveSave' : record ? 'common.save' : 'viewChecks.start')} disabled={held || locked || pending !== null}
                     accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, held, missing, locked, asks, side, limit, row, onSideChange, onLimitChange, record, stop, where,
+    }, [setChrome, stopped, name, status, pending, undo, onClose, read.kind, built, held, missing, ownChoice.gone, locked, asks, side, limit, row, onSideChange, onLimitChange, record, stop, where,
         submit, styles, theme]);
 
     if (stopped) return null;
@@ -352,8 +353,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                             {limit === null ? null : <CheckMessagePreview title={notice.title} text={notice.message && renderCheckMessage(notice.message, example ? formatCheckNumber(example.value) : '…')}
                                 label={told.length > 0 && example ? t('viewChecks.asOn', { date: formatCheckPeriod(example.period.from, daily, 'since') }) : t('viewChecks.asExample')}
                                 curve={!bare && read.kind === 'ready' && example ? <CheckMessageCurve testID="view-check.message.curve" name={name} preview={read.preview} limit={limit} at={example.period.from} /> : null}
-                                after={runsOwn && ownChoice.chosen ? <CheckOwnReturns name={ownChoice.name ?? t('viewChecks.ownThing')} apart={bare} /> : null} />}
-                            <View style={styles.fields}>{runsOwn ? <CheckRunOwnFields choice={ownChoice} machineId={machineId} computer={machineName} lifetime={lifetime} pending={pending !== null} /> : <FieldCardRowsContext.Provider value>
+                                after={runsOwn && ownChoice.chosen ? <CheckOwnReturns name={ownChoice.name ?? t('viewChecks.ownThing')} icon={ownChoice.script ? 'terminal' : ownChoice.prompt ? 'chat-circle' : 'tree-structure'} apart={bare} /> : null} />}
+                            <View style={styles.fields}>{runsOwn ? <CheckRunOwnFields choice={ownChoice} beneath={!phone} machineId={machineId} computer={machineName} lifetime={lifetime} pending={pending !== null} /> : <FieldCardRowsContext.Provider value>
                                 {home ? null : <><FieldValueItem testID="view-check.title" fieldTestID="view-check.title.field" title={t('viewChecks.messageTitle')} accessoryLayout="stacked"
                                     value={own.title ?? ''} committedValue={own.title ?? ''} allowEmpty placeholder={texts.title}
                                     onDraftChange={title => setOwn(current => ({ ...current, title: title || null }))}
@@ -367,14 +368,13 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                                     options={channelOptions}
                                     failure={sendsFurther && channels.result?.kind === 'failed'
                                         ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
-                                {homeSecret}
                                 {!record && !home && read.homeCanLook && machineId !== null && further.length > 0 ? <CheckComputerSends computer={machineName} /> : null}
                                 <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
                             </FieldCardRowsContext.Provider>}</View>
                         </View>}
                     {runsOwn && ownChoice.prompt && source && 'viewRef' in source && machineId !== null
                         ? <CheckAgentCard key={`${home}:${ownChoice.prompt.promptArtifactId}`} home={home} source={source} value={value} stepId={CHECK_LOOK_STEP_ID} machineId={machineId} lifetime={lifetime} onChange={ownChoice.setAgent} /> : null}
-                    {edit.canLookInto && edit.then !== 'tell' && homeSecret ? <FieldCardRowsContext.Provider value>{homeSecret}</FieldCardRowsContext.Provider> : null}
+                    {homeSecret ? <FieldCardRowsContext.Provider value>{homeSecret}</FieldCardRowsContext.Provider> : null}
                     {record && lifetime ? <TextLinkButton testID="view-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={() => {
                         onClose();
                         router.push(resolveTriggerEditorHref({ automationId: record.set.automationId, serverId: lifetime.scope.serverId,

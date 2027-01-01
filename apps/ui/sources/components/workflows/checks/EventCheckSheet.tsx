@@ -83,6 +83,9 @@ function useSavedSource(check: NonNullable<EventCheckSheetProps['existing']>['ch
     return seed;
 }
 
+/** The event begins a line of its own, so the words before it never break in the middle. */
+const eventSentence = (title: string) => t(`${n}.eventSentence`, { name: `\n${keepWhole(title)}` }).replace(/\s+\n/u, '\n');
+
 const readWatcher = ({ value, watcherMachineId }: EventWhen): string | null => value === null ? watcherMachineId ?? null
     : 'watcherMaterializationRef' in value.observationTransport ? value.observationTransport.watcherMaterializationRef.machineId : null;
 
@@ -161,7 +164,7 @@ export function EventCheckForm(props: EventCheckSheetProps & CustomModalInjected
 
     React.useEffect(() => {
         const line = failure ?? missing;
-        const sentence = <Text style={checkSentenceStyle}>{t(`${n}.eventSentence`, { name: keepWhole(event.title) })}</Text>;
+        const sentence = <Text style={checkSentenceStyle}>{eventSentence(event.title)}</Text>;
         // The setup brings its own Cancel and Done.
         if (settingUp) setChrome?.({ kind: 'card', header: 'question', screenKey: 'setup', subtitle: null, title: sentence });
         else setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', subtitle: null, title: sentence,
@@ -210,7 +213,7 @@ export function EventCheckForm(props: EventCheckSheetProps & CustomModalInjected
                     <Text variant="heading" accessibilityRole="header" aria-level={2}>{t('viewChecks.settings')}</Text>
                     <ItemGroup header="none">
                         {source}
-                        <CheckOnLine enabled={enabled} onEnabledChange={setEnabled} />
+                        {existing ? <CheckOnLine enabled={enabled} onEnabledChange={setEnabled} /> : null}
                     </ItemGroup>
                 </View>
             </>}

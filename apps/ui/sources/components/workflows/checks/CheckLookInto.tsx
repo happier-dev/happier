@@ -23,6 +23,7 @@ import { Text } from '@/components/ui/text/Text';
 import { WorkflowAccountLifetimeProvider } from '@/components/workflows/workflowAccountScope';
 import { t } from '@/text';
 
+import { sayWithComputer } from './checkFormat';
 import { checkImproveRecipe, type HomeCheckImprove } from './homeCheckLook';
 import { experimentRolesFor, useWorkflowRunRoleSelections, workflowUsedRoleIds, WorkflowRunRoles } from '../run/WorkflowRunRoles';
 import type { HomeCheckImproveSetup } from './viewCheck';
@@ -173,7 +174,7 @@ export function CheckStartsWhenOn({ testID, computer }: Readonly<{ testID: strin
     const styles = stylesheet;
     return <View style={styles.line}>
         <Icon name="desktop" size={14} color={theme.colors.text.secondary} />
-        <Text testID={testID} variant="meta" style={[styles.quiet, styles.words]}>{t('viewChecks.startsWhenOn', { computer })}</Text>
+        <Text testID={testID} variant="meta" style={[styles.quiet, styles.words]}>{sayWithComputer(computer, name => t('viewChecks.startsWhenOn', { computer: name }))}</Text>
     </View>;
 }
 

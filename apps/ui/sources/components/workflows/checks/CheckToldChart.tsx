@@ -22,6 +22,8 @@ const DOT_PX = 12;
 const VALUE_CHARACTER_PX = 9;
 const VALUE_HEIGHT_PX = 20;
 const VALUE_GAP_PX = 6;
+/** Clear of its dot still: a low number stands this close rather than on the line above it. */
+const VALUE_LEAST_GAP_PX = 2;
 const LINE_PX = 2.25;
 const HOLLOW_PX = 14;
 const LATEST_PX = 10;
@@ -177,12 +179,13 @@ function ToldOverlay(props: Readonly<{ testID: string; plot: Plot; curve: Workfl
             const width = VALUE_CHARACTER_PX * word.length;
             const at = yAt(value);
             const room = VALUE_GAP_PX + VALUE_HEIGHT_PX;
-            const below = under ? at + room <= yAt(min) : at - room < yAt(max);
+            const lowest = yAt(min) - VALUE_HEIGHT_PX;
+            const below = under ? at + VALUE_LEAST_GAP_PX <= lowest : at - room < yAt(max);
             return <React.Fragment key={index}>
                 {index === pointIndex ? <View testID={`${props.testID}.told`} style={[styles.dot, { left: x - DOT_PX / 2, top: at - DOT_PX / 2,
                     backgroundColor: past ? ink : theme.colors.text.primary }]} /> : null}
                 <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={[styles.value, {
-                    width, left: Math.min(Math.max(0, x - width / 2), plot.width - width), top: below ? at + VALUE_GAP_PX : at - room }]}>{word}</Text>
+                    width, left: Math.min(Math.max(0, x - width / 2), plot.width - width), top: below ? under ? Math.min(at + VALUE_GAP_PX, lowest) : at + VALUE_GAP_PX : at - room }]}>{word}</Text>
             </React.Fragment>;
         })}
     </View>;

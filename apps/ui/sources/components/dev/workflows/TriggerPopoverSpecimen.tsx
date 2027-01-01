@@ -8,6 +8,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
 import { ScheduleLimitPause } from '@/components/workflows/triggers/ScheduleLimitPause';
 import { ScheduleSpendingLimit, type ScheduleLimit } from '@/components/workflows/triggers/ScheduleSpendingLimit';
+import { formatNextScheduledRun } from '@/components/workflows/triggers/formatTriggerSummary';
 import { TriggerPopover } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { TriggerTurnOffPendingCard } from '@/components/workflows/triggers/TriggerTurnOffPendingCard';
@@ -248,7 +249,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
           {...(saved === null
             ? {}
             : {
-                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : props.scene === 'limit-paused' ? undefined : props.scene === 'monthly' || props.scene.startsWith('limit') ? 'Next: in 5 days' : 'Next: tonight at 02:00' }),
+                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? formatNextScheduledRun(Date.now() + 22 * 60_000) : props.scene === 'limit-paused' ? undefined : props.scene === 'monthly' || props.scene.startsWith('limit') ? formatNextScheduledRun(Date.now() + 5 * 24 * 60 * 60_000) : 'Next: tonight at 02:00' }),
                 onHistory: noop,
                 onToggleEnabled: { enabled: true, onPress: noop },
                 onDelete: noopAsync,

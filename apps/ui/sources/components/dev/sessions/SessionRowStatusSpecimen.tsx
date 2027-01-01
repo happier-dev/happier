@@ -28,11 +28,11 @@ import { Item } from '@/components/ui/lists/Item';
 import { WaitingScheduleRow } from '@/components/workflows/library/WorkflowsWaitingDates';
 import type { WaitingDate } from '@/components/workflows/run/useWaitingDates';
 import { BotWaitingDateRow, MovedDateRow } from '@/components/workflows/run/WaitingDateRow';
+import { WaitingDateProblem } from '@/components/workflows/run/WaitingOccurrenceChoices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { t } from '@/text';
 import { ALWAYS_ACTIVE } from '@/utils/react/activeGatedExternalStore';
 
@@ -147,7 +147,7 @@ const RUNS = [
 // and given back by a computer without the Project.
 const scheduledDate = (id: string, title: string, daysAgo: number, overrides: Parameters<typeof createWorkflowRunSummaryFixture>[0]) => {
     const at = NOW - daysAgo * DAY;
-    return workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id, state: 'queued', machineId: 'row-status-shop',
+    return workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id, state: 'queued', machineId: 'row-status-shop', moveScopeEligible: true,
         createdAt: new Date(at).toISOString(), updatedAt: new Date(at).toISOString(), finishedAt: null,
         origin: { kind: 'automation', automationId: 'row-status-schedule', cause: AutomationRunCauseSchema.parse({ kind: 'trigger',
             triggerId: 'row-status-trigger', triggerRevision: 1, triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: at,
@@ -159,7 +159,7 @@ const DATES = [
     scheduledDate('row-status-date-bot', 'Weekly stock check of a Bot', 2, { automationScopeSessionId: 'row-status-bot' }),
     scheduledDate('row-status-date-moved', 'Weekly stock check', 3, { state: 'running', machineId: 'row-status-studio' }),
     scheduledDate('row-status-date-asleep', 'Morning price list', 0, { machineId: 'row-status-cloud' }),
-    scheduledDate('row-status-date-skipped', 'Weekly stock check', 9, { state: 'cancelled', finishedAt: new Date(NOW - 8 * DAY).toISOString() }),
+    scheduledDate('row-status-date-skipped', 'Weekly stock check', 9, { state: 'cancelled', wasTaken: false, finishedAt: new Date(NOW - 8 * DAY).toISOString() }),
     scheduledDate('row-status-date-project', 'Release notes', 1, { machineId: 'row-status-studio', state: 'failed',
         errorCode: WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, finishedAt: new Date(NOW - DAY).toISOString(),
         availability: { cancel: false } }),
@@ -244,7 +244,7 @@ function WaitingDatePlaces() {
         </ItemGroup></ListPresentationProvider></View>
         <View style={styles.popover}><ItemGroup>
             <Item title="Automations" icon={<Icon name="calendar" />} detail="1 on" onPress={() => {}} />
-            <BotWaitingDateRow summary={BOT_DATE.summary!} waiting={{ ...DATE_WORDS, movable: false }} serverId={RUN_LIFETIME.scope.serverId}
+            <BotWaitingDateRow summary={BOT_DATE.summary!} waiting={{ ...DATE_WORDS, movable: true }} serverId={RUN_LIFETIME.scope.serverId}
                 accountLifetime={RUN_LIFETIME} href="/dev" onPress={() => {}} />
         </ItemGroup></View>
         <ItemGroup><HomeWaitingDateRow date={HOME_DATE} serverId={RUN_LIFETIME.scope.serverId} onOpen={() => {}} /></ItemGroup>
@@ -252,8 +252,8 @@ function WaitingDatePlaces() {
             <DateDestinations testID="waiting-date-menu-cloud" offers={DATE_CLOUD_OFFERS} />
             <DateDestinations testID="waiting-date-menu-own" offers={[]} />
             <View style={styles.menu} testID="waiting-date-refused">
-                <SurfaceFreshnessLine presentation="inline" reason={t('workflows.triggers.composerSentence.needsCloudRuns')} />
-                <SurfaceFreshnessLine presentation="inline" reason={t('workflows.waiting.refused.cloud')} />
+                <WaitingDateProblem reason={t('workflows.triggers.composerSentence.needsCloudRuns')} />
+                <WaitingDateProblem reason={t('workflows.waiting.refused.cloud')} />
             </View>
         </View>
     </View>;

@@ -24,7 +24,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { OnlyYou } from './OnlyYou';
 import { RepeatDeck, type RepeatResultCard } from './RepeatDeck';
 import { RepeatResultOptions, type RepeatResultFact } from './RepeatResultOptions';
-import { describeDays, describeRepeatEdition, readRepeatWord } from './repeatDates';
+import { describeDays, describeRepeatEdition, readRepeatWord, unbrokenDate } from './repeatDates';
 import type { RepeatResultSource } from './repeatResultSources';
 import { useNotifyMeChannelOptions, useTriggerThenOptions, useTriggerWorkflowDefinition } from '@/components/workflows/triggers/useTriggerThenOptions';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -117,7 +117,7 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
     };
     const place = form.project ?? props.chatProject;
 
-    const title = on ? next ? t('repeatResult.nextComes', { date: next.fullDate }) : t(`repeatResult.isOn.${word}`)
+    const title = on ? next ? t('repeatResult.nextComes', { date: unbrokenDate(next.fullDate) }) : t(`repeatResult.isOn.${word}`)
         : step === 'change' ? t(`repeatResult.every.${word}`) : t(`repeatResult.ask.${word}`);
     const subtitle = on ? next ? next.about ? t('repeatResult.nextBodyAbout', { time: next.time, month: next.about }) : t('repeatResult.nextBody', { time: next.time }) : null
         : step === 'change' ? t('repeatResult.changeBody') : made ? t('repeatResult.exampleBody') : t('repeatResult.waiting');

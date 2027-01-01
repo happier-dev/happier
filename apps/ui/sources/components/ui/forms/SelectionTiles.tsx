@@ -1,6 +1,7 @@
 import React from 'react';
 import { Platform, type TextStyle } from 'react-native';
 import {
+    HAPPIER_BALANCED_TEXT_WRAP,
     HappierSelectionTiles,
     resolveHappierSelectionTileText,
     type HappierSelectionTileTextRole,
@@ -196,6 +197,8 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
             // Tile text wraps at word boundaries and is never auto-hyphenated ("ac-count"); RNW's break-word
             // still splits a single word only when it is wider than the whole text column.
             Platform.OS === 'web' && (role === 'visualLabel' || role === 'visualSublabel') ? WEB_VISUAL_TEXT_WRAPPING : null,
+            // A title on two lines splits evenly instead of leaving one short word alone.
+            role === 'cardTitle' ? HAPPIER_BALANCED_TEXT_WRAP : null,
             centered ? CENTERED_TEXT : null,
             centered && role === 'cardTitle' ? styles.cardTitleUnderPicture : null,
         ]} numberOfLines={numberOfLines} {...(ellipsizeMode ? { ellipsizeMode } : null)}>{text}</Text>

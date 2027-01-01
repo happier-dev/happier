@@ -15,6 +15,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
 const NOOP = () => {};
 
@@ -108,19 +111,24 @@ const HISTORY_WINDOW: WorkflowRunWindow = {
     loadMore: async () => undefined,
 };
 
+const LIMIT_LIFETIME: ServerAccountScopeLifetime = {
+    scope: { serverId: 'specimen', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose: NOOP }),
+};
+const LIMIT_TRIGGER = { kind: 'schedule' } as const;
+
 /** A daily schedule whose monthly limit held back its newest time. */
 const LIMIT_HISTORY_WINDOW: WorkflowRunWindow = {
     ...HISTORY_WINDOW,
-    serverId: 'specimen',
+    accountLifetime: LIMIT_LIFETIME,
+    serverId: LIMIT_LIFETIME.scope.serverId,
     triggerDispositions: [],
     rows: (['skipped', 'succeeded', 'succeeded'] as const).map((state, day) => {
         const updatedAt = Date.now() - day * 24 * 60 * 60_000 - 5 * 60_000;
         const at = new Date(updatedAt).toISOString();
-        const summary = createWorkflowRunSummaryFixture({
+        return workflowRunRowFromSummary(createWorkflowRunSummaryFixture({
             id: `limit-${day}`, state, createdAt: at, updatedAt: at, finishedAt: at,
             ...(state === 'skipped' ? { errorCode: WORK_SPENDING_LIMIT_REACHED_V1 } : {}),
-        });
-        return { id: summary.id, revision: summary.revision, updatedAt, summary, metadata: null, automation: null };
+        }), { kind: 'available', value: { title: 'Daily report' } });
     }),
 };
 
@@ -182,6 +190,17 @@ const WORKTREES = [
     },
 ] as const;
 
+/** Its rows read their Runs from the store, as History does. */
+function LimitHistory() {
+    const [ready, setReady] = React.useState(false);
+    React.useEffect(() => {
+        storage.getState().upsertWorkflowRuns(LIMIT_HISTORY_WINDOW.rows, LIMIT_LIFETIME.scope);
+        setReady(true);
+    }, []);
+    return ready ? <WorkflowTriggerRunHistoryContent automationId="auto-invoices" triggerId="trig-invoices" triggerName="Daily report"
+        trigger={LIMIT_TRIGGER} accountLifetime={LIMIT_LIFETIME} read={LIMIT_HISTORY_WINDOW} /> : null;
+}
+
 export function BrowserWorkflowsSpecimen() {
     const params = useLocalSearchParams<{ scene?: string; open?: string }>();
     const scene = typeof params.scene === 'string' ? params.scene : 'all';
@@ -242,12 +261,7 @@ export function BrowserWorkflowsSpecimen() {
                 <View style={styles.section} testID="dev-scene-history-limit">
                     <Text style={styles.heading}>Scene 2 · A time its monthly limit held back</Text>
                     <View style={styles.surface}>
-                        <WorkflowTriggerRunHistoryContent
-                            automationId="auto-invoices"
-                            triggerId="trig-invoices"
-                            triggerName="Daily report"
-                            read={LIMIT_HISTORY_WINDOW}
-                        />
+                        <LimitHistory />
                     </View>
                 </View>
             ) : null}

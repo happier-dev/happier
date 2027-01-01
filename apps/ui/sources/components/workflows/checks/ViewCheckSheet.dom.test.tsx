@@ -685,18 +685,19 @@ it('tells about an event of a connected service or an MCP server, and opens that
         value: { kind: 'pluginEvent' as const, enabled: true, eventRef: mail, sourceInstanceId: 'orders', sourceContractVersion: 1, sourceConfig: { folder: 'Orders' }, displayLabel: 'Orders inbox',
             filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: watcher } } } } }); });
     await app.until(() => app.find('view-check.source')?.textContent?.includes('Orders inbox'));
-    await act(async () => app.find('view-check.on.switch')!.click());
+    // "Start checking" starts it; only a saved one can pause.
+    expect(app.find('view-check.on')).toBeNull();
     await app.press('view-check.submit');
     await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
-    expect(automations.creates[0]!.triggers).toMatchObject([{ trigger: { kind: 'pluginEvent', eventRef: mail, enabled: false } }]);
+    expect(automations.creates[0]!.triggers).toMatchObject([{ trigger: { kind: 'pluginEvent', eventRef: mail, enabled: true } }]);
 
     const automationId = [...automations.rows.keys()][0]!;
     orders.answerSet(automationId);
     const readRow = async () => projectMonitoringMetricChecks(await listWorkflowTriggerSets({ automationId }, { accountLifetime: lifetime }))[0]!;
-    expect(await readRow()).toMatchObject({ sourceKind: 'list', name: 'A message arrives', state: { kind: 'stopped' } });
+    expect(await readRow()).toMatchObject({ sourceKind: 'list', name: 'A message arrives', state: { kind: 'unavailable' } });
     await act(async () => openMonitoringMetricCheck(await readRow(), lifetime));
-    await app.until(() => app.find('view-check.stop') && app.find('view-check.on')?.textContent?.includes('Paused'));
-    expect(app.text()).toContain('Tell me when this happens: A');
+    await app.until(() => app.find('view-check.stop') && app.find('view-check.on')?.textContent?.includes('Checking'));
+    expect(app.text()).toMatch(/Tell me when this happens:\s*A/u);
     // Only its private setup names the source.
     await app.until(() => app.find('view-check.source')?.textContent?.includes('From Orders inbox'));
     await act(async () => app.find('view-check.on.switch')!.click());
@@ -704,6 +705,8 @@ it('tells about an event of a connected service or an MCP server, and opens that
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
     expect(JSON.stringify(automations.reconciles[0])).toContain('You have mail');
+    expect(await readRow()).toMatchObject({ state: { kind: 'stopped' } });
+    await resumeMonitoringMetricCheck(await readRow(), lifetime);
     expect(await readRow()).toMatchObject({ state: { kind: 'unavailable' } });
     // Its private source couldn't be brought back, so the list's Stop keeps it.
     expect(await stopMonitoringMetricCheck(await readRow(), lifetime)).toMatchObject({ kind: 'stopped' });
@@ -733,7 +736,7 @@ it('tells about an event of a connected service or an MCP server, and opens that
 it.each(['event-pick', 'event-no-match', 'event-none', 'event', 'event-saved', 'event-paused', 'event-watcher-off', 'event-gone'])('draws the %s window', async scene => {
     await restoreOrders([]);
     const app = await openApp(<ViewCheckSpecimen scene={scene} name="" />);
-    await app.until(() => ({ 'event-pick': app.find('check-number.events'), 'event-no-match': app.text().includes('No matches') || app.text().includes('match'), 'event-none': app.text().includes('no saved numbers') })[scene]
+    await app.until(() => ({ 'event-pick': app.find('check-number.events'), 'event-no-match': /Nothing here is called \u201c.+\u201d\./u.test(app.text()), 'event-none': app.text().includes('no saved numbers') })[scene]
         ?? app.find('view-check.source'));
     if (scene === 'event-paused') expect(app.find('view-check.on')?.textContent).toContain('Paused');
     if (scene === 'event-watcher-off') expect(app.text()).toContain('Studio Mac');
@@ -857,6 +860,9 @@ it('runs a Workflow of the person\'s own at a crossing with what goes into its f
     await deleteWorkflowDefinition({ definitionId, confirmed: true, accountLifetime: lifetime });
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.own.gone'));
+    // It is said once, where something else can be chosen; the check can still be stopped.
+    expect(app.text().match(/isn\u2019t there any more/gu)).toHaveLength(1);
+    expect(app.find('view-check.stop')).not.toBeNull();
     expect(app.find('view-check.submit')?.getAttribute('aria-disabled')).toBe('true');
     await app.press('view-check.then:tell');
     await app.until(() => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true');
@@ -954,7 +960,7 @@ it('runs a script of a Project at a crossing, shows it again, takes another one,
 
     names = ['orders:report'];
     await open();
-    await app.until(() => said() === 'This script isn\u2019t in the Project any more.');
+    await app.until(() => app.find('view-check.own.gone')?.textContent?.includes('This script isn\u2019t in the Project any more.'));
     expect(blocked()).toBe(true);
 });
 
@@ -1106,7 +1112,7 @@ it.each([
     expect(app.find('view-check.then:improve')?.getAttribute('aria-checked')).toBe('true');
     const row = (id: string) => app.find(`view-check.improve.${id}`)?.textContent ?? null;
     expect(row('enough')).toMatch(visitors ? /12 of 100/u : /60 orders/u);
-    expect(row('stays')).toContain('Page speed, What it says about price');
+    expect(row('stays')).toContain('Page speed ·\u00a0What it says about price');
     expect(row('experiment')).toMatch(/Orders.*Change/u);
     expect(row('who')).toBe(visitors ? 'Who sees them50 of 100 visitors' : null);
     if (visitors) expect(row('long')).toMatch(/^For how long.*week$/iu);

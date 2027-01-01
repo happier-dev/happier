@@ -54,6 +54,11 @@ export function describeRepeatEdition(at: number, timeZone: string, monthly: boo
     };
 }
 
+/** "4月6日月曜日" has no spaces to break at, so a line could end inside 月曜日. Joined, it goes to the next line whole. */
+export function unbrokenDate(date: string): string {
+    return date.replace(/[\p{Script=Han}\d](?=\p{Script=Han})|\p{Script=Han}(?=\d)/gu, '$&\u2060');
+}
+
 export function monthName(startDate: string, withYear = false): string {
     return part(Date.parse(startDate), 'UTC', { month: 'long', ...(withYear ? { year: 'numeric' } : {}) });
 }

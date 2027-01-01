@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { useSavedDataViews, type HostedDataViewSelection, type SavedReading, type SavedReadingPlace } from '@/components/workflows/triggers/useSavedDataViews';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
@@ -72,7 +73,7 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             {views?.length === 0 && !nextCursor && !wanted && others === 0 ? (
-                <SurfaceStateCard testID={`${TEST_ID}.empty`} kind="empty" size="line" title={t(`${n}.pickEmpty`)} />
+                <CheckNothingToPick query="" />
             ) : (
                 <>
                     <CompactSearchField testID={`${TEST_ID}.search`} value={query} onChangeText={setQuery} placeholder={t(`${n}.pickSearch`)} />
@@ -84,12 +85,12 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                             ))}
                         </CheckSourceGroup>
                     ) : views !== null && !loading && !failed && others === 0 ? (
-                        <SurfaceStateCard testID={`${TEST_ID}.no-match`} kind="empty" size="line" title={t('common.noMatches')} />
+                        <CheckNothingToPick query={query.trim()} />
                     ) : null}
                 </>
             )}
-            {failed ? <SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
-                action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} />
+            {failed ? <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
+                action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} /></HappierBodyEdgeContext.Provider>
                 : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
             {onPickEvent ? <CheckEventRows lifetime={lifetime} wanted={wanted} onCount={setEvents}
                 onPick={event => { onClose(); onPickEvent(event); }} /> : null}
@@ -99,6 +100,12 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
                 onPick={discussion => { onClose(); onPickDiscussion(discussion); }} /> : null}
         </View>
     );
+}
+
+/** Nothing is called what somebody looked for, or nothing was saved yet; it stands on the search field's edge. */
+export function CheckNothingToPick({ query }: Readonly<{ query: string }>) {
+    return <HappierBodyEdgeContext.Provider value><SurfaceStateCard testID={`${TEST_ID}.${query ? 'no-match' : 'empty'}`} kind="empty" size="line"
+        title={query ? t(`${n}.pickNone`, { query }) : t(`${n}.pickEmpty`)} /></HappierBodyEdgeContext.Provider>;
 }
 
 /** Two numbers can have the same name, so a number says where it is counted. */

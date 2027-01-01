@@ -18,7 +18,7 @@ import { buildTriggerDefinition } from '@/components/workflows/triggers/sessionT
 import { BesideSelect, ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
 import { t } from '@/text';
 
-import { formatCheckNumber, readTypedLimit } from './checkFormat';
+import { formatCheckNumber, readTypedLimit, sayWithComputer } from './checkFormat';
 import { isSecondLimitFurther, type CheckCare, type CheckSchedule, type CheckSide, type CheckUnit } from './viewCheck';
 
 type CheckSettingsProps = Readonly<{
@@ -66,10 +66,10 @@ export function CheckSettings(props: CheckSettingsProps) {
 export function checkLooksText(when: CheckSchedule, home: boolean, computer: string | null): string | null {
     const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
     const schedule = trigger?.kind === 'schedule' ? trigger.schedule : null;
-    return joinHappierFacts(schedule ? [
+    return sayWithComputer(computer ?? '', name => joinHappierFacts(schedule ? [
         // A time stays in one piece: "9:00 AM UTC" never breaks inside.
         formatTriggerSummary({ kind: 'schedule', schedule }).replace(/(\d) /gu, '$1\u00a0'), ...(home && when.everyMs === undefined ? [when.timezone] : [])].join('\u00a0') : null,
-        home ? t('viewChecks.homeLooks').replaceAll(' ', '\u00a0') : computer ? t('viewChecks.computerLooks', { computer }) : null);
+        home ? t('viewChecks.homeLooks').replaceAll(' ', '\u00a0') : name ? t('viewChecks.computerLooks', { computer: name }) : null));
 }
 
 type LineProps = Partial<Pick<React.ComponentProps<typeof SettingLine>, 'testID' | 'open' | 'onOpenChange' | 'showDivider' | 'flush'>>;

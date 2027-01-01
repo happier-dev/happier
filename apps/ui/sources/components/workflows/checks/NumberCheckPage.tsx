@@ -306,7 +306,7 @@ export function NumberCheckDetail(props: Readonly<{
         </View></ItemGroup> : seeking ? looks.failed ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.crossing-failed" kind="error" size="line" title={t('viewChecks.notRead')}
             action={{ label: t('common.retry'), onPress: () => void looks.read(NUMBER_CHECK_LOOKS) }} /></View></ItemGroup>
             : <ItemGroup surface="none" testID="number-check.crossing-loading">{/* As high as the message with its chart, or the short one without. */}<SkeletonRows rows={facts.sealed ? 1 : 5} /></ItemGroup> : null}
-        {crossingLook ? <PageNotice testID="number-check.crossing-look" tone="neutral" iconName="eye"
+        {crossingLook ? <PageNotice testID="number-check.crossing-look" tone="neutral" iconName={crossingLook.own ? 'play' : 'eye'}
             title={crossingLook.words} description={crossingLook.own?.returned ?? undefined} action={{ testID: 'number-check.look',
                 label: metricCheckLookAction(crossingLook),
                 onPress: () => props.onOpenLook(crossingLook.route) }} /> : null}

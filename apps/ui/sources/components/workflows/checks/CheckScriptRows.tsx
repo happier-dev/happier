@@ -13,7 +13,7 @@ import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
-import { formatCheckNumber } from './checkFormat';
+import { formatCheckNumber, sayWithComputer } from './checkFormat';
 import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 import type { ScriptCheckSource } from './scriptCheck';
 import type { ScriptCheckReading } from './ScriptCheckSheet';
@@ -95,7 +95,7 @@ function ScriptRow({ script, binding, chosen, onChoose, onPick }: ScriptRowProps
 /** One script: where it runs, and what it last reported. */
 export function CheckScriptItem({ name, project, computer, last, below, onPress }: Readonly<{ name: string; project: string; computer: string;
     last: Readonly<{ value: number; unit: string; at: number }> | null; below?: React.ReactNode; onPress: () => void }>) {
-    const place = t(`${n}.pickScriptOn`, { project, computer });
+    const place = sayWithComputer(computer, name => t(`${n}.pickScriptOn`, { project, computer: name }));
     return <CheckSourceRow testID={`check-number.script.${name}`} title={name} icon="terminal"
         subtitle={last ? `${place}. ${t(`${n}.pickScriptRead`, { when: formatRelativeTime(last.at, Date.now()) })}` : place}
         value={last ? `${formatCheckNumber(last.value)} ${last.unit}` : undefined} below={below} onPress={onPress} />;

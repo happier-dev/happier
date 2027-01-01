@@ -1390,7 +1390,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 <View style={[styles.cardLeadingPreview, centered.centered ? styles.cardLeadingPreviewBare : null, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
                   {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View>
               ) : null}
-              <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
+              <View style={[styles.headerRow, sheet || compact && !glyphAbove && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
                 {hasPreview ? <View style={[styles.cardPreview, previewSize]} {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View> : null}
                 <View style={[styles.titleRow, sheet ? styles.titleRowCentered : null, compact ? styles.titleRowCompact : null, glyphAbove ? styles.titleRowGlyphAbove : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, glyphAbove ? styles.iconSlotAbove : compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
@@ -1777,7 +1777,8 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       paddingBottom: 6,
       justifyContent: 'center',
     },
-    tileGlyphAbove: { paddingTop: HAPPIER_SPACE_STEPS.s12, paddingBottom: HAPPIER_SPACE_STEPS.s12 },
+    // The glyphs of one row stand at one height, however many lines each title takes.
+    tileGlyphAbove: { paddingTop: HAPPIER_SPACE_STEPS.s12, paddingBottom: HAPPIER_SPACE_STEPS.s12, justifyContent: 'flex-start' },
     // Answers that share one phone row give their words the room.
     wordsTile: { paddingHorizontal: 10 },
     // A short value and, inside the same height, the word that qualifies it ("Suggested").

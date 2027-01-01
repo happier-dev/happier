@@ -12,7 +12,7 @@ import { MachineSelector } from '@/components/sessions/new/components/MachineSel
 import type { ManagedMachineSelectionOffer } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { resolveWaitingOccurrenceProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useHeldWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSetsById';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -100,8 +100,13 @@ export function useWaitingOccurrenceChoices(props: WaitingOccurrenceChoicesProps
             {summary.availability.cancel ? <RoundButton testID={`${testID}:skip`} size="small" display={props.movable ? 'ghost' : 'inverted'} title={t('workflows.waiting.skipThisOne')}
                 textStyle={props.movable ? undefined : styles.alone} loading={busy === 'skip'} disabled={busy !== null} onPress={skip} /> : null}
         </View>,
-        problem: problem ? <SurfaceFreshnessLine testID={`${testID}:problem`} presentation="inline" reason={problem} /> : null,
+        problem: problem ? <WaitingDateProblem testID={`${testID}:problem`} reason={problem} /> : null,
     };
+}
+
+/** Why a choice didn't work, under the date's own row: a whole sentence, on as many lines as it takes. */
+export function WaitingDateProblem(props: Readonly<{ testID?: string; reason: string }>) {
+    return <SurfaceFreshnessOnSheetProvider><SurfaceFreshnessLine testID={props.testID} glyph="info" reason={props.reason} /></SurfaceFreshnessOnSheetProvider>;
 }
 
 /** The same ways on beneath a row of its own words: a date its computer gave back because the Project isn't there. */
