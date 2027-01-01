@@ -12543,7 +12543,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.unconfirmed'
     | 'plugins.triage.tasks.write.versionConflict'
     | 'plugins.triage.text.aNewTaskIsAddedOnThis'
+    | 'plugins.triage.text.aTaskYouOwnHasAResult'
     | 'plugins.triage.text.aTaskYouOwnIsReadyTo'
+    | 'plugins.triage.text.aTaskYouOwnIsTaken'
+    | 'plugins.triage.text.aTaskYouOwnWasCompleted'
+    | 'plugins.triage.text.aTaskYouOwnWasReopened'
     | 'plugins.triage.text.account'
     | 'plugins.triage.text.addChangeRemoveReorderOrRestoreActions'
     | 'plugins.triage.text.addSelectedOccurrenceToMessage'
@@ -12630,10 +12634,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.text.targetState'
     | 'plugins.triage.text.task'
     | 'plugins.triage.text.taskBecomesReady'
+    | 'plugins.triage.text.taskChangesRequested'
+    | 'plugins.triage.text.taskCompleted'
     | 'plugins.triage.text.taskCreated'
     | 'plugins.triage.text.taskHomeAndAccount'
     | 'plugins.triage.text.taskLabelsChanged'
     | 'plugins.triage.text.taskOwner'
+    | 'plugins.triage.text.taskReturned'
+    | 'plugins.triage.text.taskStarted'
     | 'plugins.triage.text.taskVersion'
     | 'plugins.triage.text.tasks'
     | 'plugins.triage.text.thisAddsATaskToThisHappier'
@@ -25357,7 +25365,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.unconfirmed",
   "plugins.triage.tasks.write.versionConflict",
   "plugins.triage.text.aNewTaskIsAddedOnThis",
+  "plugins.triage.text.aTaskYouOwnHasAResult",
   "plugins.triage.text.aTaskYouOwnIsReadyTo",
+  "plugins.triage.text.aTaskYouOwnIsTaken",
+  "plugins.triage.text.aTaskYouOwnWasCompleted",
+  "plugins.triage.text.aTaskYouOwnWasReopened",
   "plugins.triage.text.account",
   "plugins.triage.text.addChangeRemoveReorderOrRestoreActions",
   "plugins.triage.text.addSelectedOccurrenceToMessage",
@@ -25444,10 +25456,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.text.targetState",
   "plugins.triage.text.task",
   "plugins.triage.text.taskBecomesReady",
+  "plugins.triage.text.taskChangesRequested",
+  "plugins.triage.text.taskCompleted",
   "plugins.triage.text.taskCreated",
   "plugins.triage.text.taskHomeAndAccount",
   "plugins.triage.text.taskLabelsChanged",
   "plugins.triage.text.taskOwner",
+  "plugins.triage.text.taskReturned",
+  "plugins.triage.text.taskStarted",
   "plugins.triage.text.taskVersion",
   "plugins.triage.text.tasks",
   "plugins.triage.text.thisAddsATaskToThisHappier",
