@@ -450,8 +450,8 @@ export async function previewHomeBillingBulkInTx(tx: Tx, input: Readonly<{
     });
     for (const { id, amount, selection } of batches) {
         if (!selection || typeof selection !== "object" || Array.isArray(selection)
-            || !isDeepStrictEqual(selection.filter, input.filter)) continue;
-        const { note } = selection;
+            || !("filter" in selection) || !isDeepStrictEqual(selection.filter, input.filter)) continue;
+        const note = "note" in selection ? selection.note : undefined;
         if (note !== undefined && typeof note !== "string") continue;
         return { status: "ok", result: {
             matchCount: matches.count,
