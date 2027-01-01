@@ -26,6 +26,7 @@ import { getLiveSystemTasksRunnerAdapter } from '../../../../../apps/cli/src/cap
 import { projectManagedMachineBootstrapPrompt } from '../../../../../apps/cli/src/machines/managed/enrollment';
 import { limaAcquisitionResource, LIMA_PLUGIN_ID, LIMA_PROVISIONER_ID } from '../../../../plugins/machine-lima/src/machine/provider';
 import { DEVCONTAINER_PLUGIN_ID, DEVCONTAINER_PROVISIONER_ID } from '../../../../plugins/devcontainer/src/machine/provider';
+import { createEnvKeyScope } from '../../../../../apps/cli/src/testkit/env/envScope';
 import { nativeOutputTarget } from './nativeOutputFixture';
 
 const target = nativeOutputTarget;
@@ -45,17 +46,11 @@ export function createLocalManagedOutputCredentialAuthority() {
   }) });
 }
 
-/** Real controller reconciliation and contributed Lima SDK Actions. The external
- * Home transport supplies retained admission facts; executable discovery and Lima
- * process observations are confined to this fixture's own directory. */
-export async function createManagedControllerOutputFixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'machines-output-managed-'));
+async function stageLimaOutputTools(directory: string, resource: ReturnType<typeof limaAcquisitionResource>,
+    service: 'Running' | 'Stopped') {
   const tools = join(directory, 'tools');
   await mkdir(tools);
-  const launch = { store: join(directory, 'lima'), image: 'https://example.test/ubuntu.img',
-    arch: 'x86_64' as const, vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] };
-  const resource = limaAcquisitionResource(launch, 'output-managed-inspect');
-  const nativeRow = { name: resource.instance, dir: join(resource.store, resource.instance), status: 'Stopped',
+  const nativeRow = { name: resource.instance, dir: join(resource.store, resource.instance), status: service,
     vmType: resource.vmType, arch: resource.arch, cpus: resource.cpus, memory: resource.memoryBytes, disk: resource.diskBytes,
     config: { images: [{ location: resource.image, arch: resource.arch }], mounts: [],
       ssh: { forwardAgent: false }, containerd: { user: false, system: false } } };
@@ -64,9 +59,38 @@ const args=process.argv.slice(2);
 if(args[0]==='--version')process.stdout.write('limactl version 2.2.1');
 else if(args[0]==='info')process.stdout.write(JSON.stringify({hostOS:'linux',hostArch:'x86_64',vmTypes:['qemu']}));
 else if(args[0]==='list')process.stdout.write(JSON.stringify(${JSON.stringify(nativeRow)})+'\\n');
+else if(args[0]==='shell' && ${JSON.stringify(service)}==='Running' && args.includes(${JSON.stringify(resource.instance)})){
+  process.stdout.write('Output contract\\n');
+}
 else process.exit(23);
 `, { mode: 0o700 });
   await writeFile(join(tools, 'qemu-system-x86_64'), `#!${process.execPath}\nprocess.stdout.write('QEMU emulator version 9.2.0');\n`, { mode: 0o700 });
+  return tools;
+}
+
+export async function withManagedExecOutputTools<T>(store: string, managedId: string, execute: () => Promise<T>) {
+  const directory = await mkdtemp(join(tmpdir(), 'machines-output-guest-'));
+  const env = createEnvKeyScope(['PATH', 'NODE_OPTIONS']);
+  try {
+    const resource = limaAcquisitionResource({ store, image: 'https://example.test/ubuntu.img',
+      arch: 'x86_64', vmType: 'qemu', cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] }, managedId);
+    env.patch({ PATH: await stageLimaOutputTools(directory, resource, 'Running'), NODE_OPTIONS: '' });
+    return await execute();
+  } finally {
+    env.restore();
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Real controller reconciliation and contributed Lima SDK Actions. The external
+ * Home transport supplies retained admission facts; executable discovery and Lima
+ * process observations are confined to this fixture's own directory. */
+export async function createManagedControllerOutputFixture() {
+  const directory = await mkdtemp(join(tmpdir(), 'machines-output-managed-'));
+  const launch = { store: join(directory, 'lima'), image: 'https://example.test/ubuntu.img',
+    arch: 'x86_64' as const, vmType: 'qemu' as const, cpus: 2, memoryGiB: 4, diskGiB: 20, mounts: [] };
+  const resource = limaAcquisitionResource(launch, 'output-managed-inspect');
+  const tools = await stageLimaOutputTools(directory, resource, 'Stopped');
   const base = { homeId: target.serverId, custodianAccountId: target.custodianAccountId,
     controller, launch: { provider: lima, schemaVersion: 1, name: 'Contract guest', choices: launch },
     creationState: 'active', allocation: 'bound', desired: 'start', desiredWhen: 'now', intentRevision: 1,

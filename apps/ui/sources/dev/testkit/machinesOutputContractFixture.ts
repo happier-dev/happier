@@ -27,10 +27,11 @@ export function createUiMachineOutputFixture(serverId: string) {
     manual.bridge.subscribe.mockImplementation(async (taskId, listeners) => {
         const unlisten = await subscribe(taskId, listeners);
         const spec = nativeTasks.get(taskId);
-        if (!held.has(taskId) && (spec?.kind.startsWith('daemon.service.') || spec?.kind === 'cli.update.v1')) {
+        if (!held.has(taskId) && (spec?.kind.startsWith('daemon.service.') || spec?.kind === 'cli.update.v1' || spec?.kind === 'cli.pathExposure.ensure.v1')) {
             queueMicrotask(() => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true,
                 data: spec.kind === 'daemon.service.status.v1' ? localStatus
-                    : spec.kind === 'daemon.service.relay.disconnect.v1' ? { outcome: 'no_service' } : {} }));
+                    : spec.kind === 'daemon.service.relay.disconnect.v1' ? { outcome: 'no_service' }
+                    : spec.kind === 'cli.pathExposure.ensure.v1' ? { changed: true, shellReloadHint: null, failure: null } : {} }));
         }
         return unlisten;
     });
@@ -60,6 +61,7 @@ export function createUiMachineOutputFixture(serverId: string) {
         ['machines.local.service.stop', () => ({ serverId })],
         ['machines.local.service.restart', () => ({ serverId })],
         ['machines.local.service.autostart.set', () => ({ serverId, autostart: 'on-demand' })],
+        ['machines.local.service.pathExposure.set', () => ({ serverId, enabled: true })],
         ['machines.local.service.update', () => ({ serverId })],
         ['machines.local.service.disconnect', () => ({ serverId })],
         ['machines.local.service.cancel', async () => {

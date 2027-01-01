@@ -188,6 +188,11 @@ export async function createMachineClientEnrollmentOutputFixture(options: Machin
             if (!requirePublicHome()) throw new Error('Pairing output requires the actual Home-published connection descriptor');
             return { serverId: options.serverId };
         }],
+        ['machines.pairing.cancel', () => {
+            const pairing = pairings.values().next().value;
+            if (!pairing) throw new Error('Cancel requires the pairing created by the Home');
+            return { serverId: options.serverId, pairId: pairing.invite.pairId };
+        }],
     ]);
     if (options.prepareManagedBootstrapResponse) {
         cases.set('machines.managed.bootstrap.respond', options.prepareManagedBootstrapResponse);
