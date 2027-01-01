@@ -525,7 +525,8 @@ async function showMore() {
   try { await loadMore(kind, source); failed.delete(key); } catch { failed.add(key); }
   moreBusy = false;
   if (data !== DATA) { refreshRows(); return; }
-  if (state.kind !== kind || state.source !== source || state.q.trim()) return;
+  if (state.q.trim()) return;
+  if (state.kind !== kind || state.source !== source) { refreshRows(); return; }
   render();
   if (hadFocus) (rowsInView()[before] || view.querySelector('[data-more]'))?.focus({ preventScroll: true });
 }
