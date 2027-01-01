@@ -236,7 +236,7 @@ it.each(['Follow notice', 'worker report', 'Inbox answerer', 'transcript answere
                 },
             }, { seq: 1 });
             const message = raw ? reducer(createReducer(), [raw]).messages[0] : undefined;
-            const followInput = message?.kind === 'user-text' ? readHostFollowInput(message) : null;
+            const followInput = message?.kind === 'user-text' ? readHostFollowInput(message, undefined, undefined) : null;
             if (!followInput) throw new Error('Expected stored Follow notice');
             byline = <TranscriptFollowSourceNotice followInput={followInput} sessionId="receiver" serverId={home.serverId}
                 messageId="follow-notice" createdAt={1} />;
