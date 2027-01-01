@@ -75,10 +75,9 @@ it.each([
             }
             return originalGet(url, config);
         });
-        const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-        const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const savedSecretOperationContext = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true }));
         let context: ActionExecutorContext = {};
         if (custody === 'requester') {
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-preview', binding: {
@@ -93,10 +92,10 @@ it.each([
             context = { externalActionExecutionAuthorization: requester.authorization };
         }
         const hostCredentials = custody === 'host' ? credentials : { token: `header.${Buffer.from(JSON.stringify({ sub: 'daemon-custodian' })).toString('base64url')}.signature`, encryption: null };
-        const hostOperation = custody === 'host' ? savedSecretOperationContext : createInvocationSavedSecretOperationContextV1({
+        const hostOperation = custody === 'host' ? savedSecretOperationContext : fixture.inHome(() => createInvocationSavedSecretOperationContextV1({
             credentials: hostCredentials, serverHttpBaseUrl: fixture.origin, snapshot: { source: 'network', settings: accountSettingsParse({}),
-                settingsVersion: 1, loadedAtMs: 1, scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(hostCredentials)), settingsSecretsReadKeys: [] },
-            isCurrent: async () => true });
+                settingsVersion: 1, loadedAtMs: 1, scopeKey: resolveAccountSettingsScopeKey(hostCredentials), settingsSecretsReadKeys: [] },
+            isCurrent: async () => true }));
         const originalRequest = axios.request.bind(axios);
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (request.url?.endsWith('/v1/account/saved-secrets/resources') && request.method?.toUpperCase() === 'POST')

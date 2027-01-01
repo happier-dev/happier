@@ -99,10 +99,9 @@ it.each(['pullRequest', 'bindings'] as const)('retains the repository owner and 
         const nativeRegistry = createDeploymentGitRegistry({ resolveScmHostingProviderRegistry: async () => forge.hosting },
             createLocalGitForgeTransport({ url: 'https://github.com/example/app.git', remotePath: remote }));
         const sources = createCliProjectSourceActionDeps({ serverHttpBaseUrl: fixture.origin, admitAccount: async () => null, resolveRequestHeaders: async () => ({}) });
-        const scopeKey = fixture.inHome(() => resolveAccountSettingsScopeKey(credentials));
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true }));
         const writes: unknown[] = [];
         const bindingStorage = createCliDeploymentActionDeps({ serverHttpBaseUrl: fixture.origin,
             admitAccount: async () => null, resolveRequestHeaders: async () => ({}),
