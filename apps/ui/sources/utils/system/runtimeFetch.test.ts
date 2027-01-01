@@ -1,6 +1,6 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 
 import { answerDesktopHttpFetch, createDesktopHostInternals, desktopHttpFrame } from '@/dev/testkit/harness/desktopHttpHost';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -884,6 +884,73 @@ describe('runtimeFetch', () => {
 
         const { runtimeFetch } = await import('./runtimeFetch');
         expect(await (await runtimeFetch('https://api.example.test/v1/features')).text()).toBe('ok');
+    });
+
+    describe('a native request that gets no answer', () => {
+        // Expo's own fetch runs; only its native module, which rejects with these texts, is a stand-in.
+        async function failNatively(platformOS: 'android' | 'ios', nativeMessage: string, controller?: AbortController): Promise<unknown> {
+            vi.doMock('react-native', async () => (
+                await import('@/dev/testkit/mocks/reactNative')
+            ).createReactNativeNativeMock({ platformOS }));
+            vi.doMock('expo/fetch', () => import('expo/src/winter/fetch/index'));
+            const { installOptionalNativeModuleForTests: install } = await import('@/dev/expoModulesCoreStub');
+            const uninstall = install('ExpoFetchModule', {
+                NativeResponse: EventEmitter,
+                NativeRequest: class {
+                    async start() {
+                        controller?.abort();
+                        throw Object.assign(new Error(nativeMessage), { code: 'ERR_UNEXPECTED' });
+                    }
+                    cancel() {}
+                },
+            });
+            try {
+                const { runtimeFetch } = await import('./runtimeFetch');
+                return await runtimeFetch('https://home.example.test/v1/read', { signal: controller?.signal }).catch((error: unknown) => error);
+            } finally { uninstall(); }
+        }
+
+        it.each([
+            ['android', 'java.net.UnknownHostException: Unable to resolve host "home.example.test": No address associated with hostname'],
+            ['android', 'java.net.ConnectException: Failed to connect to home.example.test/192.0.2.1:443'],
+            ['android', 'java.net.SocketException: Software caused connection abort'],
+            ['android', 'java.net.SocketTimeoutException: timeout'],
+            ['android', 'java.io.IOException: unexpected end of stream on https://home.example.test/...'],
+            ['android', 'okhttp3.internal.http2.ConnectionShutdownException'],
+            ['android', 'javax.net.ssl.SSLException: Read error: ssl=0x7b: I/O error during system call, Software caused connection abort'],
+            ['ios', 'The Internet connection appears to be offline.'],
+            ['ios', 'The network connection was lost.'],
+            ['ios', 'Could not connect to the server.'],
+            ['ios', 'A server with the specified hostname could not be found.'],
+            ['ios', 'The request timed out.'],
+        ] as const)('reads %s "%s" as an unreachable Home', async (platformOS, nativeMessage) => {
+            const error = await failNatively(platformOS, nativeMessage);
+            expect(error).toBeInstanceOf(TypeError);
+            expect(error).toMatchObject({ cause: { message: `fetch failed: ${nativeMessage}` } });
+            const { readServerUnreachableFetchCode } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
+            expect(readServerUnreachableFetchCode(error)).toBe('server_unreachable');
+        });
+
+        it.each([
+            ['android', 'javax.net.ssl.SSLHandshakeException: java.security.cert.CertPathValidatorException: Trust anchor for certification path not found.'],
+            ['android', 'javax.net.ssl.SSLPeerUnverifiedException: Hostname home.example.test not verified'],
+            ['android', 'java.net.UnknownServiceException: CLEARTEXT communication to home.example.test not permitted by network security policy'],
+            ['android', "Redirect is not allowed when redirect mode is 'error'"],
+            ['android', 'Fetch request has been canceled'],
+            ['android', 'The project said: java.net.SocketException'],
+            ['ios', 'The certificate for this server is invalid. You might be connecting to a server that is pretending to be “home.example.test”.'],
+            ['ios', 'An SSL error has occurred and a secure connection to the server cannot be made.'],
+        ] as const)('leaves %s "%s" as it is', async (platformOS, nativeMessage) => {
+            const error = await failNatively(platformOS, nativeMessage);
+            expect(error).toMatchObject({ message: `fetch failed: ${nativeMessage}` });
+            const { readServerUnreachableFetchCode } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
+            expect(readServerUnreachableFetchCode(error)).toBeNull();
+        });
+
+        it('keeps a cancel a cancel, also when the connection goes at the same moment', async () => {
+            expect(await failNatively('android', 'java.net.SocketException: Socket closed', new AbortController()))
+                .toMatchObject({ name: 'AbortError' });
+        });
     });
 
     it('defaults credentials to same-origin when omitted', async () => {

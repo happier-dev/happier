@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { IDBFactory } from 'fake-indexeddb';
 import type { Socket } from 'socket.io-client';
+import { Platform } from 'react-native';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
 import { transitionSessionArchiveStateInTx } from '../../../server/sources/app/session/archive/transitionSessionArchiveStateInTx';
@@ -21,6 +22,7 @@ import { inTx } from '../../../server/sources/storage/inTx';
 import { db } from '../../../server/sources/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '../../../server/sources/testkit/lightSqliteHarness';
 import { createPendingMessageComposerDocumentOwner, withdrawPendingMessageToComposerWithActionApproval } from '@/components/sessions/composer/pendingMessageComposerDocumentOwner';
+import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { SubmitSessionUserMessageOptions } from '@/sync/domains/session/input/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
@@ -41,6 +43,21 @@ import {
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { loadPendingOutboxForSession, removePendingOutboxMessage, savePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
+
+// Phones send through Expo's fetch. Its JS is real here; only the native module beneath it is a stand-in.
+const nativeFetchFailure = vi.hoisted(() => ({ message: '' }));
+vi.mock('expo/fetch', async () => {
+    const { installOptionalNativeModuleForTests } = await import('@/dev/expoModulesCoreStub');
+    const { EventEmitter } = await import('node:events');
+    installOptionalNativeModuleForTests('ExpoFetchModule', {
+        NativeResponse: EventEmitter,
+        NativeRequest: class {
+            async start() { throw new Error(nativeFetchFailure.message); }
+            cancel() {}
+        },
+    });
+    return await import('expo/src/winter/fetch/index');
+});
 
 const originalHomeIdentity = 'srv_01234567890123456789012345678901';
 let database: LightSqliteHarness;
@@ -269,7 +286,10 @@ async function openHome(options: HomeFixtureOptions = {}) {
         },
     });
     onTestFinished(homes.dispose);
-    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const { pushRuntimeFetchOverlay, resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    resetRuntimeFetch();
+    let appFetch!: RuntimeFetch;
+    pushRuntimeFetchOverlay(next => { appFetch = next; return next; })();
     setRuntimeFetch((input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.origin === homes.homes.original!.serverUrl) {
@@ -280,6 +300,7 @@ async function openHome(options: HomeFixtureOptions = {}) {
             }
             if (originalHomeAway) {
                 awayRequests.push({ path: url.pathname, method });
+                if (Platform.OS === 'android' || Platform.OS === 'ios') return appFetch(input, init);
                 return Promise.reject(new TypeError(homeFetchFailure));
             }
         }
@@ -358,8 +379,15 @@ async function openHome(options: HomeFixtureOptions = {}) {
         watchSocketReconnect: (listener: () => void) => apiSocket.onReconnected(listener),
         captureActiveServerAccountScopeLifetime,
         awayRequests,
-        cutLinkAt(path: string, errorMessage: string) {
+        cutLinkAt(path: string, errorMessage: string, phone?: 'android' | 'ios') {
             homeFetchFailure = errorMessage;
+            if (phone) {
+                nativeFetchFailure.message = errorMessage;
+                const platform = Platform as { OS: string };
+                const previous = platform.OS;
+                platform.OS = phone;
+                onTestFinished(() => { platform.OS = previous; });
+            }
             cutLinkOnPath = path;
         },
         async sendFromComposer(text: string, onOutboundHandoff?: SubmitSessionUserMessageOptions['onOutboundHandoff'],
@@ -583,16 +611,18 @@ it.each([
     { targetRead: 'Machine', path: '/v1/machines/read-batch', transportError: 'Network request failed' },
     { targetRead: 'Session', path: '/v2/sessions/read-batch', transportError: 'Network request failed' },
     { targetRead: 'Session', path: '/v2/sessions/read-batch', transportError: 'Failed to fetch' },
-])(
+    { targetRead: 'Session', path: '/v2/sessions/read-batch', phone: 'android', transportError: 'java.net.SocketException: Software caused connection abort' },
+    { targetRead: 'Session', path: '/v2/sessions/read-batch', phone: 'ios', transportError: 'The network connection was lost.' },
+] as const)(
     'keeps a direct Send when the $targetRead read loses Home after the press ($transportError)',
-    async ({ targetRead, path, transportError }) => {
+    async ({ targetRead, path, transportError, ...device }) => {
         const home = await openHome({
             encryption: 'with_session_key', machineActive: true, directSendMachine: true, omitMachineInventory: targetRead === 'Session',
         });
         if (targetRead === 'Machine') expect(home.machineIsReachable()).toBe(true);
         const { isHomeKnownUnreachable } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext');
         expect(isHomeKnownUnreachable(home.scope.serverId)).toBe(false);
-        home.cutLinkAt(path, transportError);
+        home.cutLinkAt(path, transportError, 'phone' in device ? device.phone : undefined);
         const text = 'typed before flight mode';
         const handoff = vi.fn();
 
