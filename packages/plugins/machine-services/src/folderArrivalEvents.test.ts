@@ -902,6 +902,101 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
+    it.each(['grows', 'keeps its size'] as const)('announces a file that %s while its notifications are late only once it is complete', async change => {
+        const directoryPath = await makeTempWatchDir();
+        const path = join(directoryPath, 'invoice.pdf');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath, 1_000);
+        const reported = Promise.withResolvers<void>();
+        const late: Array<() => void> = [];
+        // The real watcher: its first notification arrives, every later one is held back.
+        const watchWithLateNotifications = ((directory: string, callback: (event: string, filename: string | null) => void) =>
+            watch(directory, (event, filename) => {
+                if (late.length > 0) { late.push(() => callback(event, filename)); return; }
+                late.push(() => {});
+                callback(event, filename);
+                reported.resolve();
+            })) as unknown as typeof watch;
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, watchWithLateNotifications);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        // Ends the running interval and lets the real file reads behind it finish.
+        const endInterval = async () => { await vi.advanceTimersByTimeAsync(1_000); await delay(50); };
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            writeFileSync(path, 'part 1');
+            await reported.promise;
+            await delay(50);
+            for (const text of ['part 2', 'part 3']) {
+                if (change === 'grows') await appendFile(path, text);
+                else await writeFile(path, text);
+                await endInterval();
+                expect(wake).not.toHaveBeenCalled();
+                expect((await adapter.observe(args)).observations).toEqual([]);
+            }
+            // A trigger added while the file settles did not see it arrive.
+            const added = { ...definition, triggerId: 'folder-trig-2' };
+            await adapter.retire!({ context, definitions: [definition, added] });
+
+            await endInterval();
+            expect(wake).toHaveBeenCalledTimes(1);
+            const arrival = await adapter.observe(args);
+            expect(arrival.observations).toMatchObject([{ payload: {
+                relativePath: 'invoice.pdf', sizeBytes: change === 'grows' ? 18 : 6,
+            } }]);
+            expect([definition, added].map(member => arrival.observations[0]!.selectDefinition!(member))).toEqual([true, false]);
+            await adapter.save({ ...args, checkpoint: arrival.checkpoint! });
+            expect(vi.getTimerCount()).toBe(0);
+
+            for (const deliver of late) deliver();
+            await endInterval();
+            expect((await adapter.observe(args)).observations).toEqual([]);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            sub.dispose();
+            vi.useRealTimers();
+        }
+    });
+
+    it('stops waiting for a file that is still being written when the watch ends', async () => {
+        const directoryPath = await makeTempWatchDir();
+        const path = join(directoryPath, 'invoice.pdf');
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(directoryPath, 1_000);
+        const watcher = Object.assign(new EventEmitter(), { close() {} });
+        const adapter = createFolderArrivalEventSourceAdapter(Date.now, ((_path: string, callback: (event: string, filename: string) => void) => {
+            watcher.on('change', callback);
+            return watcher;
+        }) as unknown as typeof watch);
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const sub = adapter.subscribeWake!(wake);
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const baseline = await adapter.observe(args);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+            await writeFile(path, 'part 1');
+            watcher.emit('change', 'rename', 'invoice.pdf');
+            await delay(50);
+            await appendFile(path, 'part 2');
+            await vi.advanceTimersByTimeAsync(1_000);
+            await delay(50);
+            expect(vi.getTimerCount()).toBe(1);
+
+            sub.dispose();
+            expect(vi.getTimerCount()).toBe(0);
+            await delay(50);
+            expect(wake).not.toHaveBeenCalled();
+        } finally {
+            sub.dispose();
+            vi.useRealTimers();
+        }
+    });
+
     it('surfaces visible observation_gap on daemon reconnect after offline period and re-baselines cleanly', async () => {
         const dir = await makeTempWatchDir();
         const { context } = createMemoryStorageContext();

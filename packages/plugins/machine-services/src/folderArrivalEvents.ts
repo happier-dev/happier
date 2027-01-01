@@ -313,7 +313,7 @@ function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
  * Guarantees:
  * - Zero idle polling (`nextEligibleAt: null`; wakes strictly on native `fs.watch` events).
  * - Explicit initial baseline (pre-existing files emit 0 events).
- * - Write-settle check (emits 1 event only after writes settle for `settleMs`).
+ * - Write-settle check (emits 1 event only after the file's size and time stayed the same for `settleMs`).
  * - Visible `observation_gap` on daemon reconnect after an offline period.
  */
 export function createFolderArrivalEventSourceAdapter(
@@ -321,7 +321,10 @@ export function createFolderArrivalEventSourceAdapter(
     watchDirectory: typeof watch = watch,
 ): FolderArrivalAdapter {
     type PendingFile = {
-        timer: ReturnType<typeof setTimeout>;
+        timer?: ReturnType<typeof setTimeout>;
+        /** The file as it was after the last notification; it has to be the same once the settle interval is over. */
+        sample?: Promise<BigIntStats | null>;
+        sampling?: boolean;
         writeOrder: number;
         renamed: boolean;
         recipients: FolderRecipients;
@@ -371,12 +374,24 @@ export function createFolderArrivalEventSourceAdapter(
         if (hadPending) invalidatePending(state);
     }
 
-    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string, renamed: boolean): void {
-        const existing = state.settleTimers.get(filename);
-        if (existing) clearTimeout(existing.timer);
-        const previouslySettled = state.settledQueue.get(filename);
-        state.settledQueue.delete(filename);
+    /** One read at a time: a write reported meanwhile makes it read once more, however many there were. */
+    function sampleFile(state: LiveWatchState, filename: string, pending: PendingFile): void {
+        if (pending.sampling) return;
+        pending.sampling = true;
+        pending.sample = (async () => {
+            for (;;) {
+                const sampledWrite = pending.writeOrder;
+                const info = await readFolderFileInfo(state.directoryPath, filename).catch(() => null);
+                if (pending.writeOrder === sampledWrite || state.settleTimers.get(filename) !== pending) {
+                    pending.sampling = false;
+                    return info;
+                }
+            }
+        })();
+    }
 
+    function startSettleTimer(sourceInstanceId: string, state: LiveWatchState, filename: string, pendingFile: PendingFile): void {
+        clearTimeout(pendingFile.timer);
         const timer = setTimeout(() => {
             void (async () => {
                 const currentPending = () => {
@@ -384,6 +399,7 @@ export function createFolderArrivalEventSourceAdapter(
                     return liveWatchers.get(state.basis) === state && pending?.timer === timer ? pending : undefined;
                 };
                 try {
+                    const sampled = await currentPending()?.sample;
                     if (!currentPending()) return;
                     const settled = await readFolderFileInfo(state.directoryPath, filename).then(
                         info => ({ kind: 'entry' as const, info }),
@@ -391,6 +407,13 @@ export function createFolderArrivalEventSourceAdapter(
                     );
                     const pending = currentPending();
                     if (!pending) return;
+                    if (settled.kind === 'entry' && settled.info
+                        && (settled.info.size !== sampled?.size || settled.info.mtimeNs !== sampled?.mtimeNs)) {
+                        // Still being written, although no notification said so: the same arrival waits another interval.
+                        pending.sample = Promise.resolve(settled.info);
+                        startSettleTimer(sourceInstanceId, state, filename, pending);
+                        return;
+                    }
                     state.settleTimers.delete(filename);
                     if (settled.kind === 'gap') {
                         state.settledQueue.delete(filename);
@@ -425,16 +448,26 @@ export function createFolderArrivalEventSourceAdapter(
         // Node timers can be unref'd; the browser build types setTimeout as a number.
         const handle: unknown = timer;
         if (typeof handle === 'object' && handle !== null && 'unref' in handle && typeof handle.unref === 'function') handle.unref();
+        pendingFile.timer = timer;
+    }
+
+    function scheduleSettleCheck(sourceInstanceId: string, state: LiveWatchState, filename: string, renamed: boolean): void {
+        const existing = state.settleTimers.get(filename);
+        const previouslySettled = state.settledQueue.get(filename);
+        state.settledQueue.delete(filename);
+
+        const pending: PendingFile = existing ?? {
+            writeOrder: 0, renamed, recipients: state.recipients,
+            ...(previouslySettled?.file ? { previouslySettled } : {}),
+        };
+        pending.writeOrder = ++writeOrder;
+        state.settleTimers.set(filename, pending);
+        startSettleTimer(sourceInstanceId, state, filename, pending);
+        sampleFile(state, filename, pending);
         if (!existing) {
-            state.settleTimers.set(filename, {
-                timer, writeOrder: ++writeOrder, renamed, recipients: state.recipients,
-                ...(previouslySettled?.file ? { previouslySettled } : {}),
-            });
             invalidatePending(state);
             return;
         }
-        existing.timer = timer;
-        existing.writeOrder = ++writeOrder;
         if (renamed) {
             // A rename can replace a pending file. Retain the audience of that notice;
             // the settle-time identity check keeps the original audience for a queued file's edits.
