@@ -239,6 +239,8 @@ const catchUpHistoryScenarios = ([
     observed: [[-1, 40], [0, 25], [1, 40]] },
   { name: 'catch up after first breach', priorLook: 'first-breach',
     observed: [[-1, 25], [0, 40], [1, 25]] },
+  { name: 'tells on a fresh breach and skips its unconfirmed investigation', priorLook: 'fresh-breach',
+    observed: [[-1, 70], [0, 70]] },
   { name: 'two bad days across unreadable history', priorLook: 'unreadable-streak',
     observed: [[-1, 25], [0, 25]] },
 ] as const).map(scenario => ({ ...scenario, kind: 'investigation', checks: [] }) as const);
@@ -397,7 +399,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const ordered = scenario.kind !== 'legacy';
   const granularity = scenario.kind === 'hourly' ? 'hour' : 'day';
   const unit = granularity === 'hour' ? 3_600_000 : 86_400_000;
-  const policy = 'priorLook' in scenario || scenario === investigationWithUnreadableHistoryScenario
+  const policy = 'priorLook' in scenario && scenario.priorLook === 'fresh-breach'
+    ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 55, consecutiveReadings: 1 }
+    : 'priorLook' in scenario || scenario === investigationWithUnreadableHistoryScenario
     ? { kind: 'threshold' as const, direction: 'below' as const, threshold: 35,
       consecutiveReadings: 'priorLook' in scenario && scenario.priorLook === 'unreadable-streak' ? 2 : 1 }
     : scenario.kind === 'hourly'
@@ -487,7 +491,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     const preparedRecipe = bindReviewedExperimentCommandsV1(IMPROVE_THROUGH_EXPERIMENTS_WORKFLOW_V1, {
       objective: 'Reduce latency', conditions: [{ kind: 'measure', id: 'speed', name: 'Latency', measure: 'p95', unit: 'ms',
         subject: 'price', comparator: 'lt', target: '1', precision: 2, mustStay: false, proof: 'self' }], measurement: command,
-      mode: 'keep_trying', afterRound: 'ask_me', maxTries: 3, maxElapsedMs: 60_000,
+      mode: 'keep_trying', boldness: 'careful', afterRound: 'ask_me', maxTries: 3, maxElapsedMs: 60_000,
     });
     let candidates = 0;
     const measurements: number[] = [];
@@ -963,10 +967,54 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       const history = mode === 'e2ee' && credentials.encryption ? createHistory(credentials.encryption.secret) : null;
       if ('priorLook' in scenario) {
         if (!history) throw new Error('Expected encrypted Run history');
+        const writesBeforeFirstReading = home.noticeWrites();
         await look('first-reading', 0);
         await history.retainRoot('first-reading', 'available');
-        expect((await home.readInbox()).items).toHaveLength(0);
         expect(starts).toHaveLength(0);
+        if (scenario.priorLook === 'first-breach') {
+          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 25, limits: [35] });
+          const firstNotices = (await home.readInbox()).items;
+          expect(firstNotices).toHaveLength(1);
+          const firstNoticeId = firstNotices[0]!.id;
+          expect(home.noticeWrites()).toBe(writesBeforeFirstReading + 1);
+
+          await history.lookThroughHistory('good-reading', 1);
+          expect(checkReading).toMatchObject({ outcome: 'good', value: 40 });
+          expect(starts).toHaveLength(0);
+          const noticesAfterGoodReading = (await home.readInbox()).items;
+          const writesAfterGoodReading = home.noticeWrites();
+          await history.retainRoot('good-reading', 'available');
+
+          await history.lookThroughHistory('second-breach', 2);
+          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 25, limits: [35],
+            period: { from: jump + unit, to: jump + 2 * unit } });
+          const secondNotices = (await home.readInbox()).items;
+          expect(secondNotices).toHaveLength(noticesAfterGoodReading.length + 1);
+          expect(secondNotices.map(item => item.id)).toContain(firstNoticeId);
+          expect(home.noticeWrites()).toBe(writesAfterGoodReading + 1);
+          expect(starts.map(start => start.runId)).toEqual(['second-breach']);
+
+          await history.retainRoot('second-breach', 'available');
+          await history.lookThroughHistory('repeat-second-breach', 2);
+          expect(home.noticeWrites()).toBe(writesAfterGoodReading + 1);
+          expect(starts.map(start => start.runId)).toEqual(['second-breach']);
+          return;
+        }
+        if (scenario.priorLook === 'fresh-breach') {
+          const notices = (await home.readInbox()).items;
+          expect(notices).toHaveLength(1);
+          const noticeId = notices[0]!.id;
+          expect(checkReading).toMatchObject({ outcome: 'crossed', value: 70, limits: [55] });
+          expect(home.noticeWrites()).toBe(writesBeforeFirstReading + 1);
+          await history.lookThroughHistory('repeat-first-reading', 0);
+          await history.retainRoot('repeat-first-reading', 'available');
+          await history.lookThroughHistory('still-beyond-limit', 1);
+          expect((await home.readInbox()).items.map(item => item.id)).toEqual([noticeId]);
+          expect(home.noticeWrites()).toBe(writesBeforeFirstReading + 1);
+          expect(starts).toHaveLength(0);
+          return;
+        }
+        expect((await home.readInbox()).items).toHaveLength(0);
         if (scenario.priorLook === 'unreadable-streak') {
           await history.lookThroughHistory('repeat-first-day', 0);
           expect((await home.readInbox()).items).toHaveLength(0);
@@ -1005,7 +1053,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           }));
           expect(starts).toHaveLength(missedBreach ? 0 : 1);
         }
-        expect(checkReading).toMatchObject({ outcome: scenario.priorLook === 'first-breach' ? 'crossed' : 'good' });
+        expect(checkReading).toMatchObject({ outcome: 'good' });
         await history.retainRoot('next-reading', 'available');
         const writesAfterRead = home.noticeWrites();
         await history.lookThroughHistory('repeat-next-reading', 2);
@@ -1071,10 +1119,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         expect(starts).toHaveLength(1);
         await history.retainRoot('crossing-refused', 'available');
         if (scenario === owedInvestigationScenario) {
-          // A newer Run has no prior comparison. Retain its sealed root without a readable key.
+          // Lose the key to a newer good look while the earlier notice is still owed.
           const alertReaction = () => alertConditionStates?.notice?.reaction;
           alertConditionStates = undefined;
-          await look('unreadable-look-before-retry', 2);
+          await look('unreadable-look-before-retry', 4);
           await history.retainRoot('unreadable-look-before-retry', 'lost');
 
           // This catch-up includes a normal reading and another breach after the gap.

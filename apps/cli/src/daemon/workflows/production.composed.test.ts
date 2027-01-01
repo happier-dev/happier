@@ -2754,7 +2754,10 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     };
     const epoch = Date.UTC(2026, 11, 1);
     if (checkNow) {
-      await runAt(6, 10, false);
+      const firstLook = await runAt(6, 10, false, 'view-a', 0, false, true);
+      expect(openRoot(firstLook.storage)).toMatchObject({ kind: 'available', content: { checkReading: {
+        outcome: 'good', period: { from: epoch + 6 * day, to: epoch + 7 * day }, value: 10, told: false,
+      } } });
       const { storage, observations } = await runAt(7, 60, false, 'view-a', 0, false, true);
       expect(observations).toBe(0);
       expect(send).not.toHaveBeenCalled();
@@ -2762,6 +2765,7 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
         at: expect.any(Number), period: { from: epoch + 7 * day, to: epoch + 8 * day }, value: 60, limits: [50],
       } } });
       await runAt(7, 60, false);
+      await runAt(7, 60, false, 'view-a', 1);
       await runAt(8, 60, false);
       expect(send.mock.calls.map(([delivery]) => delivery.title)).toEqual(['Metric changed']);
       return;

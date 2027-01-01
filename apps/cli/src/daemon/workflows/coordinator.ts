@@ -3872,8 +3872,8 @@ async function executeBlockBody(
             };
           }
         }
-        // An investigation's first reading establishes a baseline without confirming a crossing.
-        const deliversCrossing = decision.kind === 'deliver' && (!investigation || prior !== null);
+        // A fresh breach can notify before there is enough comparable history to investigate.
+        const deliversCrossing = decision.kind === 'deliver';
         matched = deliversCrossing || decision.kind === 'deliverRecovery';
         const availability = folded ? folded.availability : cause.triggerKind === 'schedule' ? observeWorkflowMetricAvailability({
           series, condition, prior, measured: decision.kind === 'skip' ? undefined : decision.state,
@@ -3919,7 +3919,7 @@ async function executeBlockBody(
           }
         }
         if (!deliveredAlert) {
-          if (deliversCrossing && decision.kind === 'deliver') {
+          if (deliversCrossing) {
             deliveredAlert = { observationKey, state: availability?.state ?? decision.state };
           } else if (decision.kind === 'deliverRecovery') {
             if (!noticeCopy) throw new WorkflowInputResolutionError('invalid_condition');
