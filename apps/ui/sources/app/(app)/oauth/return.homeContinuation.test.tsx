@@ -481,6 +481,44 @@ it.each(['current', 'another'] as const)('starts the selected %s Account Team fl
     }
 });
 
+it.each(['signed out', 'signed in'] as const)('lets a member into the Team while the selected Home is %s', async selected => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const presetUrl = 'https://preset-home.example.test';
+    const preset = await adoptHomeProfile({
+        descriptor: { serverUrl: presetUrl, canonicalServerUrl: presetUrl, displayName: 'Preset', homeServerIdentityId: 'srv_preset_home' },
+        source: 'manual', preserveUserLabel: true,
+    });
+    await setActiveServerId(preset.id, { scope: 'device' });
+    const credentials = { token: fixture.token };
+    await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials);
+    createdCredentialTarget = { serverUrl: home.serverUrl, serverId: home.id };
+    boundary.params.teamId = 'team-1';
+    boundary.params.target = fixture.home.homeServerIdentityId;
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === presetUrl) return Response.json({ error: 'not_found' }, { status: 404 });
+        if (path === '/v1/auth/ping') return Response.json({ ok: true });
+        if (path === '/v1/auth/entry') return Response.json({
+            v: 1, state: 'already_member', scope: { kind: 'team' }, autoRedirect: null,
+            home: { serverId: fixture.home.homeServerIdentityId, displayName: 'Home B', storageMode: 'plain', hosting: null },
+            account: { name: null, firstName: 'Ada', lastName: null, username: null, avatarUrl: null },
+            team: { teamId: 'team-1', name: 'Team One', logo: null }, actions: [{ kind: 'continue' }],
+        } satisfies AuthEntryProjectionV1);
+        return fixture.request(endpoint, path, init);
+    });
+    const homeWhenOpened: string[] = [];
+    vi.mocked(router.replace).mockImplementation(() => { homeWhenOpened.push(getActiveServerId()); });
+    onTestFinished(() => { vi.mocked(router.replace).mockReset(); });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={selected === 'signed in'
+        ? { token: createAccountTokenForTests('preset-account') } : null}><TeamSignInRoute /></AuthProvider>);
+
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/teams/team-1/sessions?serverId=${fixture.home.homeServerIdentityId}`));
+    // A person signed in elsewhere keeps the Home they selected.
+    expect(homeWhenOpened).toEqual([selected === 'signed out' ? fixture.home.homeServerIdentityId : 'srv_preset_home']);
+});
+
 it('keeps the exact Team return when handing authentication to the Home-selected Account Service', async () => {
     const { fixture } = await mountTeamEntry();
     await pressEntryCard('team-auth-entry-account-service');

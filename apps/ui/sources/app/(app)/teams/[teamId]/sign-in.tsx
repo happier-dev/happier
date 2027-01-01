@@ -13,6 +13,8 @@ import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthentica
 import { TeamAuthenticationStep } from '@/components/teams/entry/TeamAuthenticationStep';
 import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthAction';
 import { resolveTeamSignInDestination, teamSignInReturnPath, useTeamSignInHome, type TeamSignInHome } from '@/components/teams/entry/teamSignInHome';
+import { getCurrentAuth } from '@/auth/context/currentAuth';
+import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
 import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
 import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -125,6 +127,13 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
     const goBackHome = React.useCallback(() => {
         safeRouterBack({ router, navigation, fallbackHref: '/' });
     }, [navigation, router]);
+    // Selecting a Home can replace the workspace this page opens into, so the arrival uses the router of that moment.
+    const routerRef = React.useRef(router);
+    React.useLayoutEffect(() => { routerRef.current = router; }, [router]);
+    const arrival = useExactHomeDestination({
+        refreshAuth: async () => { await getCurrentAuth()?.refreshFromActiveServer(); },
+    });
+    const [arrived, setArrived] = React.useState(false);
     // One owner for which Home this link addresses: it acquires a descriptor
     // carrier in place through the same Homes acquisition flow the join screen
     // consumes, and re-resolves when somebody adopts the Home from the recovery
@@ -337,6 +346,27 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
         );
     }
 
+    // The sign-in is done; only reaching its Home is left. A Home that can't be reached keeps its retry here.
+    if (arrived || arrival.state.kind !== 'idle') {
+        return (
+            <TeamSignInStateShell stepId="arriving-home" onBack={goBackHome}>
+                {arrival.state.kind !== 'blocked' ? (
+                    <SurfaceStateCard testID="team-sign-in-arriving-home" kind="loading" title={t('common.loading')} accessibilitySemantics="status" />
+                ) : (
+                    <SurfaceStateCard replacesContent
+                        testID="team-sign-in-arriving-home"
+                        kind="unavailable"
+                        title={t('teams.join.offlineTitle')}
+                        reason={t('settingsAccount.nativePassword.serverUnavailable')}
+                        action={{ label: t('common.retry'), onPress: arrival.state.retry }}
+                        secondaryAction={{ label: t('common.back'), onPress: goBackHome }}
+                        accessibilitySemantics="alert"
+                    />
+                )}
+            </TeamSignInStateShell>
+        );
+    }
+
     const returnTo = teamSignInReturnPath({
         teamId,
         carrier,
@@ -402,10 +432,20 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
                 methodInPlaceRef.current = true;
                 return renderMethodFlow(chosen, goBackHome);
             }}
-            onContinue={() => router.replace(admitInternalRouteHref(destination ?? teamSessionsPath({
-                serverId: heldScope.serverId,
-                teamId,
-            })))}
+            onContinue={() => {
+                const open = () => routerRef.current.replaceAdmitted(admitInternalRouteHref(destination ?? teamSessionsPath({
+                    serverId: heldScope.serverId,
+                    teamId,
+                })));
+                // While the selected Home is signed out, every private page gives way to that Home's welcome page, where
+                // a newcomer would start at the wrong Home. So this Home is selected first.
+                if (getCurrentAuth()?.isAuthenticated) open();
+                else void arrival.continueToHome(heldScope.serverId, () => {
+                    // The page stays on its arrival until the Team replaces it; the entry would continue a second time.
+                    setArrived(true);
+                    open();
+                });
+            }}
             onRecoverIdentity={() => recoverIdentity(true)}
             onSelectAction={selectMethod}
         />
