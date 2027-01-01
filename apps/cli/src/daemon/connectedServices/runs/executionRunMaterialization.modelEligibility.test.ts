@@ -1983,7 +1983,11 @@ describe('composed finite Run model recovery', () => {
             },
             { surface: 'rpc', authority: 'present_user', requesterWorkAttributionV1: requesterAttribution },
           ),
-        ).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+        ).toMatchObject({
+          ok: false,
+          errorCode: 'session_input_target_update_required',
+          error: expect.stringContaining('resume: true'),
+        });
         expect(materializations).toHaveLength(before);
         expect(scenario.credentialReads).toHaveLength(credentialReads);
         expect(processes).toHaveLength(1);
