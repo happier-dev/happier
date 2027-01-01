@@ -38,6 +38,7 @@ describe('the Timeline of a Session’s work', () => {
             { sessionId: 'helper', starterSessionId: 'lead', startedAt: 5, endedAt: null, turns, models: [] },
         ] }] });
         const onOpenItem = vi.fn();
+        const stands = projection.sessions[0]!.status.word;
         const timeline = (turns: Turn[]) => <SessionWorkTimelineContent serverId="home" onRetry={() => {}} live size="phone" projection={projection}
             lead={{ key: 'session:lead', title: 'Gift cards', agentId: 'claude', startedAtMs: 0 }} onOpenItem={onOpenItem} history={history(turns)} />;
         const screen = await renderScreen(timeline([
@@ -48,6 +49,9 @@ describe('the Timeline of a Session’s work', () => {
         expect(said('halt:session:helper:limit')).toContain('sessionWork.timeline.atLimit');
         expect(said('resumed:session:helper:stopped')).toContain('sessionWork.timeline.wentOn');
         expect(said('halt:session:helper:stopped')).toContain('sessionWork.timeline.wasStopped');
+        // A row that opens something is one button, so how the helper stands is read out with its name.
+        expect(stands).toBeTruthy();
+        expect(screen.findByTestId('session-work-timeline-row:now:session:helper')?.props.accessibilityLabel).toBe(`Checkout, ${stands}`);
         await pressTestInstanceAsync(screen.findByTestId('session-work-timeline-row:event:halt:session:helper:stopped')!);
         expect(onOpenItem).toHaveBeenCalledWith(projection.sessions[0]);
 

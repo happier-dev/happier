@@ -43,6 +43,8 @@ export type HappierWorkTimelineWords = Readonly<{
   strong?: boolean;
   danger?: boolean;
   trailing?: ReactNode;
+  /** What `trailing` says, in words: a row that opens something is read out as one sentence. */
+  trailingWord?: string | null;
   /** A row that opens in place: whether it is open, and what then stands under it. */
   expanded?: boolean;
   below?: ReactNode;
@@ -262,6 +264,7 @@ function HappierWorkTimelineViewInner<TOpen>(props: HappierWorkTimelineViewProps
           item.kind === 'now' ? null : item.atMs === null ? props.unknownTimeLabel : time,
           words.title.map(part => typeof part === 'string' ? part : part.name).join(''),
           words.detail,
+          words.trailingWord,
         ].filter(Boolean).join(', ');
         const nowActor = item.kind === 'now' ? item.line?.members[0] ?? timeline.lead : null;
         const dim = highlightKey !== null && !touches(item, trackByKey);

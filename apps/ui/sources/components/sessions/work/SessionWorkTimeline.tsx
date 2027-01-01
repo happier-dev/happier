@@ -105,6 +105,9 @@ function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['
     }
 }
 
+/** The word how one stands is said in, whether it is written or only read out. */
+const readEndWord = (item: WorkItem) => presentWorkItem(item).unread ? describeWorkStatusBucket('finished') : item.status.word;
+
 /** How one ended, in the state's own word; still at work is the turning mark alone, so the sentence keeps the line.
  *  That nobody has read it yet is a dot beside it, not its ending. */
 function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: ReturnType<typeof useWorkTheme> }>) {
@@ -119,7 +122,7 @@ function WorkTimelineEnd({ item, theme }: Readonly<{ item: WorkItem; theme: Retu
     return (
         <View style={styles.end}>
             {unread ? <WorkStatusRowMark status={item.status} testIDSuffix={`session-work-timeline:${item.key}`} /> : null}
-            <HappierWorkStatusWord tone={item.status.tone} theme={theme}>{unread ? describeWorkStatusBucket('finished') : item.status.word}</HappierWorkStatusWord>
+            <HappierWorkStatusWord tone={item.status.tone} theme={theme}>{readEndWord(item)}</HappierWorkStatusWord>
         </View>
     );
 }
@@ -295,6 +298,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
                     title: item.line === null ? [{ name: nameOf(lead.key) }] : readNames(joinList(nameMembers(members))),
                     detail: work ? joinHappierFacts(...work.facts) || null : null,
                     trailing: work ? <WorkTimelineEnd item={work} theme={theme} /> : null,
+                    trailingWord: work ? readEndWord(work) : null,
                 };
             }
             case 'event': {
