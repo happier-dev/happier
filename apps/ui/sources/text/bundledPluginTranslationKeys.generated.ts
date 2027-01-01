@@ -12141,6 +12141,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.firstRun.trackers.title'
     | 'plugins.triage.tasks.firstRun.trustLive'
     | 'plugins.triage.tasks.fromDiscussion'
+    | 'plugins.triage.tasks.give.base.choose'
+    | 'plugins.triage.tasks.give.base.none'
+    | 'plugins.triage.tasks.give.base.noneUnnamed'
+    | 'plugins.triage.tasks.give.base.notHere'
+    | 'plugins.triage.tasks.give.base.useProject'
     | 'plugins.triage.tasks.give.given'
     | 'plugins.triage.tasks.give.handedOver'
     | 'plugins.triage.tasks.give.openUnused'
@@ -12168,6 +12173,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.hold.allow'
     | 'plugins.triage.tasks.hold.allowNotice'
     | 'plugins.triage.tasks.hold.allowNoticeFailed'
+    | 'plugins.triage.tasks.hold.limitReached'
     | 'plugins.triage.tasks.hold.notifyLead'
     | 'plugins.triage.tasks.hold.pause'
     | 'plugins.triage.tasks.hold.reason'
@@ -24949,6 +24955,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.firstRun.trackers.title",
   "plugins.triage.tasks.firstRun.trustLive",
   "plugins.triage.tasks.fromDiscussion",
+  "plugins.triage.tasks.give.base.choose",
+  "plugins.triage.tasks.give.base.none",
+  "plugins.triage.tasks.give.base.noneUnnamed",
+  "plugins.triage.tasks.give.base.notHere",
+  "plugins.triage.tasks.give.base.useProject",
   "plugins.triage.tasks.give.given",
   "plugins.triage.tasks.give.handedOver",
   "plugins.triage.tasks.give.openUnused",
@@ -24976,6 +24987,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.hold.allow",
   "plugins.triage.tasks.hold.allowNotice",
   "plugins.triage.tasks.hold.allowNoticeFailed",
+  "plugins.triage.tasks.hold.limitReached",
   "plugins.triage.tasks.hold.notifyLead",
   "plugins.triage.tasks.hold.pause",
   "plugins.triage.tasks.hold.reason",
