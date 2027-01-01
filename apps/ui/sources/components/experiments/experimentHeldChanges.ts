@@ -24,7 +24,7 @@ const heldChanges = createStore<Readonly<Record<string, Held>>>(() => ({}));
 /** The latest question after a try: whether it still waits, and why the change that came with its answer wasn't taken. */
 export function readExperimentAsked(experiment: ExperimentRun | null) {
     const attempts = experiment?.attempts ?? [];
-    const at = attempts.findLastIndex((attempt) => attempt.question !== undefined);
+    const at = attempts.map((attempt) => attempt.question !== undefined).lastIndexOf(true);
     const question = attempts[at]?.question;
     if (question === undefined) return null;
     return {
