@@ -5694,6 +5694,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.selection": "Selected place",
   "plugins.documentPreviews.officePage.slideNamed": "Slide {number}, {name}",
   "plugins.documentPreviews.officePage.textIsNew": "The text is new",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, the logo",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, the picture",
   "plugins.documentPreviews.officePage.undo": "Undo",
   "plugins.documentPreviews.officePage.undoAll": "Undo all",

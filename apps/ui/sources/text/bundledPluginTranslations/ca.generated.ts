@@ -5694,6 +5694,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.selection": "Lloc seleccionat",
   "plugins.documentPreviews.officePage.slideNamed": "Diapositiva {number}, {name}",
   "plugins.documentPreviews.officePage.textIsNew": "El text és nou",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, el logotip",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, la imatge",
   "plugins.documentPreviews.officePage.undo": "Desfés",
   "plugins.documentPreviews.officePage.undoAll": "Desfés-ho tot",
