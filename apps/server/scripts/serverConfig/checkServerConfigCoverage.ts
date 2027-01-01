@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as cliCommonServerRuntime from '@happier-dev/cli-common/firstPartyRuntime/server';
+import { IROH_RELAY_URLS_ENV_KEY } from '@happier-dev/iroh-native/node';
 import * as protocol from '@happier-dev/protocol';
 
 import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
@@ -16,7 +17,7 @@ import { checkServerConfigCoverage, formatServerConfigCoverageReport, listServer
 const sources = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'sources');
 const report = checkServerConfigCoverage({
     registry: SERVER_CONFIG_REGISTRY,
-    indirection: { featureEnvKeys: FEATURE_ENV_KEYS, constants: { ...protocol, ...cliCommonServerRuntime } as Readonly<Record<string, unknown>> },
+    indirection: { featureEnvKeys: FEATURE_ENV_KEYS, constants: { ...protocol, ...cliCommonServerRuntime, IROH_RELAY_URLS_ENV_KEY } as Readonly<Record<string, unknown>> },
     files: listServerSourceFiles(sources),
 });
 const text = formatServerConfigCoverageReport(report);

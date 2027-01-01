@@ -2,6 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import * as cliCommonServerRuntime from '@happier-dev/cli-common/firstPartyRuntime/server';
+import { IROH_RELAY_URLS_ENV_KEY } from '@happier-dev/iroh-native/node';
 import * as protocol from '@happier-dev/protocol';
 import { composeServerConfigRegistry, defineServerConfigRegistry } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
@@ -12,7 +13,7 @@ import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { checkServerConfigCoverage, formatServerConfigCoverageReport, listServerSourceFiles } from './serverConfigCoverage';
 
 const SERVER_SOURCES = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'sources');
-const INDIRECTION = { featureEnvKeys: FEATURE_ENV_KEYS, constants: { ...protocol, ...cliCommonServerRuntime } as Readonly<Record<string, unknown>> };
+const INDIRECTION = { featureEnvKeys: FEATURE_ENV_KEYS, constants: { ...protocol, ...cliCommonServerRuntime, IROH_RELAY_URLS_ENV_KEY } as Readonly<Record<string, unknown>> };
 
 const FIXTURE_REGISTRY = composeServerConfigRegistry(
     defineServerConfigRegistry({
