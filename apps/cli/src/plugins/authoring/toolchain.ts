@@ -31,8 +31,8 @@ import {
   readBundledWorkspacePackageNames,
   resolveWorkspaceBundlesFromPackageJson,
   resolveWorkspaceSourceDir,
-  restoreAuthorDeclarations,
 } from '@happier-dev/cli-common/workspaces';
+import { restoreAuthorDeclarations } from '@happier-dev/cli-common/workspaces/authorDeclarationArchive';
 import {
   assertResolvedRuntimeDependencyMatchesDeclaration,
   collectBundledPrepublicationAuthorPackageNames,

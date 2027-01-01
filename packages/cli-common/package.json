@@ -486,6 +486,12 @@
       "import": "./dist/workspaces/index.js",
       "default": "./dist/workspaces/index.js"
     },
+    "./workspaces/authorDeclarationArchive": {
+      "happier-source": "./src/workspaces/authorDeclarationArchive.ts",
+      "types": "./dist/workspaces/authorDeclarationArchive.d.ts",
+      "import": "./dist/workspaces/authorDeclarationArchive.js",
+      "default": "./dist/workspaces/authorDeclarationArchive.js"
+    },
     "./workspaces/literalCommandFiles": {
       "happier-source": "./src/workspaces/literalCommandFiles.ts",
       "types": "./dist/workspaces/literalCommandFiles.d.ts",

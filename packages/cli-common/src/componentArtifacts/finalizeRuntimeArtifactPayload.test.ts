@@ -9,7 +9,8 @@ import { extractArchivePayloadToDirectory, inspectTarArchiveEntries } from '@hap
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { materializePrepublicationWorkspacePackageRoots, restoreAuthorDeclarations } from '../workspaces/index.js';
+import { restoreAuthorDeclarations } from '../workspaces/authorDeclarationArchive.js';
+import { materializePrepublicationWorkspacePackageRoots } from '../workspaces/index.js';
 import { resolveProcessCustodyTargetExecutable } from '../process/processCustodySupportExecutable.js';
 import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
 import { finalizeRuntimeArtifactPayload, projectRuntimePackageContents } from './finalizeRuntimeArtifactPayload.js';

@@ -23,7 +23,8 @@ import { projectDuplicateRuntimePackages } from './projectDuplicateRuntimePackag
 import { readDependencyPackages, selectAuthorDeclarations, selectUnreadDependencyFiles } from './selectUnreadDependencyFiles.js';
 import { PROCESS_CUSTODY_TARGET_ARCHES, resolveProcessCustodyRuntimeExecutableName, resolveProcessCustodyTargetExecutableRelativePath } from './stageProcessCustodyRuntime.js';
 import type { BinaryTarget } from './targets.js';
-import { archiveAuthorDeclarations, PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
+import { archiveAuthorDeclarations } from '../workspaces/authorDeclarationArchive.js';
+import { PUBLIC_SDK_GENERATED_GOVERNANCE_RECORDS } from '../workspaces/index.js';
 import { resolveInstalledRuntimePackage } from '../../workspaceRuntimeDependencies.mjs';
 import { BUNDLED_PLUGIN_MANIFEST_RELATIVE_PATH, readBundledPluginPackageResourceRelativePaths } from '../../bundledPluginResources.mjs';
 
