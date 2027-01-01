@@ -1,12 +1,13 @@
 import * as React from 'react';
 import { createHash } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountDirectoryLinkReadResponseV1Schema, buildAccountDirectoryLinkHttpPathV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { CommunityIndexPublishInputV1Schema, freezeRegistryWorkflowV1, parseHappierCatalogV1, readInlineHappierCatalogItemV1, type RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import {
   serveActionHomes,
@@ -59,6 +60,9 @@ const pack: RegistryAssetPackPayloadV1 = {
 };
 
 let served: Awaited<ReturnType<typeof serveActionHomes>> | null = null;
+beforeEach(() => {
+  stubBrowserEventWindowForTests('https://app.happier.test');
+});
 afterEach(async () => {
   Modal.hideAll();
   pickGalleryImages.mockReset();
