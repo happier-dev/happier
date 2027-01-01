@@ -10,7 +10,7 @@ import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsp
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
-import { isDesignScope, readDesignScopedSelectors, scopeDesignSelector } from './designScopedSelectors.js';
+import { flattenDesignNestedStyleRules, isDesignScope, readDesignScopedSelectors, scopeDesignSelector } from './designScopedSelectors.js';
 import { collectDesignLayerSubtree, designLayerLocks, type DesignFrameV1 } from './designWorkV1.js';
 
 function designDom(tree: DesignLayerTreeV1, layerIdAttribute?: string) {
@@ -400,6 +400,7 @@ export function retainDesignLockedStylesheet(frame: DesignFrameV1): string {
         [{ type: SelectorType.Pseudo, name: 'not', data: rendererIdentity }, attribute(designRepoMarkup.layerIdAttribute, id)],
     ]) };
     const stylesheet = postcss.parse(frame.stylesheet);
+    flattenDesignNestedStyleRules(stylesheet);
     const prefix = stringify([[guard]]);
     const retain = (container: postcss.Container) => {
         let pending: postcss.Rule | undefined;

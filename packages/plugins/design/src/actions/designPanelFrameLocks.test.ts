@@ -170,12 +170,13 @@ it.each(['direct', 'proposal'] as const)('keeps CSS on the originally protected 
 
 const mediaQuery = '@media (min-width: 600px)';
 const containerQuery = '@container (min-width: 300px)';
-const cssConditions = ['', mediaQuery, containerQuery, `nested ${mediaQuery}`, `nested ${containerQuery}`] as const;
+const cssConditions = ['', mediaQuery, containerQuery, `nested ${mediaQuery}`, `nested ${containerQuery}`, 'selector'] as const;
 function conditionalCss(condition: typeof cssConditions[number], rules: string) {
     if (condition.startsWith('nested ')) {
         const open = rules.indexOf('{');
         return `${rules.slice(0, open + 1)} ${condition.slice(7)} { ${rules.slice(open + 1, -1)} } }`;
     }
+    if (condition === 'selector') return `.wrap { & ${rules} }`;
     return condition ? `${condition} { ${rules} }` : rules;
 }
 
@@ -189,6 +190,12 @@ it.each(cssConditions)('refuses to promote an older winner that rolls back locke
     if (card.kind !== 'element') throw new Error('Expected the card element');
     card.attributes.class = 'brand';
     card.attributes['data-design-lock'] = 'full';
+    if (condition === 'selector') {
+        originalFrame.layerTree.nodes.wrap = {
+            kind: 'element', namespace: 'html', tag: 'main', children: ['card'], attributes: { class: 'wrap' }, styles: {},
+        };
+        originalFrame.layerTree.roots = ['wrap'];
+    }
     originalFrame.stylesheet = conditionalCss(condition, '.brand { padding: 41px; color: red }');
     home.rows.set(ref.artifactId, original);
     const editLock = (lock: 'full' | null) => home.invoke(DESIGN_ACTION_IDS.edit, {
@@ -216,10 +223,12 @@ it.each(cssConditions)('refuses to promote an older winner that rolls back locke
     };
     expect(selected).toMatchObject({ best: { ref, revision }, saveRevision: headRevision });
     const { layerIdAttribute: id, repoFrameAttribute, repoTextPrefix } = designRepoMarkup;
+    const cardHtml = `<section ${id}="card" class="brand" data-design-lock="full" style="font-size:20px"><!--${repoTextPrefix}"copy"-->Original copy</section>`;
+    const draftContent = condition === 'selector' ? `<main ${id}="wrap" class="wrap">${cardHtml}</main>` : cardHtml;
     const { draft } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
         source, best: selected.best,
         draft: { title: 'Reviewed', hypothesis: 'Add help beside the header.',
-            html: `<div ${repoFrameAttribute}=""><section ${id}="card" class="brand" data-design-lock="full" style="font-size:20px"><!--${repoTextPrefix}"copy"-->Original copy</section><footer>New help</footer></div>` },
+            html: `<div ${repoFrameAttribute}="">${draftContent}<footer>New help</footer></div>` },
     }) as { draft: typeof original };
     const saving = home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
         source, bestRef: selected.best.ref, bestRevision: selected.best.revision, saveRevision: selected.saveRevision,
@@ -237,7 +246,7 @@ it.each(cssConditions)('refuses to promote an older winner that rolls back locke
     }) as typeof selected;
     const currentFrame = best.scene.frames[frameId]!;
     expect.soft(currentFrame.stylesheet).toContain('77px');
-    expect.soft(inlineDesignCascade(currentFrame).get('card')?.padding).toBe(condition ? undefined : '77px');
+    expect.soft(inlineDesignCascade(currentFrame).get('card')?.padding).toBe(condition && condition !== 'selector' ? undefined : '77px');
     expect(currentRevision).toEqual(headRevision);
 });
 
@@ -248,6 +257,8 @@ it.each([
     ['stylesheet edit', containerQuery],
     ['replacement', `nested ${mediaQuery}`],
     ['stylesheet edit', `nested ${containerQuery}`],
+    ['replacement', 'selector'],
+    ['stylesheet edit', 'selector'],
 ] as const)('protects locked authored CSS during a %s (%s)', async (route, condition) => {
     const home = await createDesignMixFixture();
     onTestFinished(home.dispose);
@@ -257,6 +268,13 @@ it.each([
     const card = frame.layerTree.nodes.card!;
     if (card.kind !== 'element') throw new Error('Expected the card element');
     card.attributes = { class: 'brand', 'data-design-lock': 'content' };
+    if (condition === 'selector') {
+        frame.layerTree.nodes.wrap = {
+            kind: 'element', namespace: 'html', tag: 'main', children: ['card'], attributes: { class: 'wrap' }, styles: {},
+        };
+        frame.layerTree.roots = ['wrap'];
+        original.frames[frameId]!.layerTree.roots = frame.layerTree.roots;
+    }
     frame.layerTree.roots.push('footer');
     frame.layerTree.nodes.footer = { kind: 'element', namespace: 'html', tag: 'footer', children: [], attributes: {}, styles: {} };
     original.frames[frameId]!.stylesheet = conditionalCss(condition, '.brand { padding: 77px; color: var(--sc-brand) }') + ' footer { color: red }';
@@ -282,7 +300,7 @@ it.each([
     const current = home.rows.get(ref.artifactId)!;
     expect(current.themeModes[0]!.tokens).toEqual(tokens);
     const styles = inlineDesignCascade(current.frames[frameId]!);
-    if (condition) expect(styles.get('card')).toEqual({ 'font-size': '20px' });
+    if (condition && condition !== 'selector') expect(styles.get('card')).toEqual({ 'font-size': '20px' });
     else expect(styles.get('card')).toMatchObject({ padding: '77px', color: 'var(--sc-brand)' });
     expect(styles.get('footer')).toMatchObject({ color: 'blue' });
 
