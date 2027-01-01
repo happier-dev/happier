@@ -102,6 +102,10 @@ type Invocation = Readonly<{
     signal: AbortSignal;
 }>;
 
+type PreparedHostedInvocation = ((params: Invocation) => Promise<unknown>) & Readonly<{
+    releaseUnsentSignedPress?: true;
+}>;
+
 type StandingReadInvocation = Pick<Invocation, 'credentials' | 'openScopedCredential' | 'readRetainedResult' | 'http' | 'signal'>;
 
 export type BrokerHostedOperation = Readonly<{
@@ -118,7 +122,7 @@ export type BrokerHostedOperation = Readonly<{
     resumeUnsettled?: true;
     isDefinitelyUnsent?: (code: string) => boolean;
     authenticationModeIds: Readonly<Record<string, readonly string[]>>;
-    prepare: (input: unknown) => ((params: Invocation) => Promise<unknown>) | undefined;
+    prepare: (input: unknown) => PreparedHostedInvocation | undefined;
     prepareStandingRead?: (input: unknown) => ((params: StandingReadInvocation) => Promise<unknown>) | undefined;
     repositoryWebhook?: import('@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1').HostedRepositoryWebhookDeclarationV1;
     personSetupOnly?: true;
@@ -959,7 +963,7 @@ export function registerPrivateBrokerJobRoutes(
             if (registration && (scheduled || delegated || apiKey || installedSealedInput || loadMedia || operation.effect !== 'write'
                 || payload.press.request.entries.length !== 1 || payload.press.request.schedulePermission
                 || payload.press.request.requester.sessionId !== null)) return reply.code(403).send(brokerUnavailable());
-            let manualScheduleResourceId: string | undefined;
+            let manualSchedule: Awaited<ReturnType<typeof admitPrivateBrokerSchedulePress>>;
             let authority;
             if (scheduled) {
                 if (operation.effect === 'read' && !operation.supportsRepeatingSchedule) return reply.code(403).send(brokerUnavailable());
@@ -988,13 +992,13 @@ export function registerPrivateBrokerJobRoutes(
                 }
                 if (job.schedulePermission) {
                     if (person) return reply.code(403).send(brokerUnavailable());
-                    manualScheduleResourceId = await admitPrivateBrokerSchedulePress(store, job);
-                    if (!manualScheduleResourceId) return reply.code(403).send(brokerUnavailable());
+                    manualSchedule = await admitPrivateBrokerSchedulePress(store, job);
+                    if (!manualSchedule) return reply.code(403).send(brokerUnavailable());
                 }
                 authority = {
                     ...admitted, operationId: job.operationId, requester: job.requester, permissionResourceId: admittedPermission?.permissionResourceId,
                     press: admitted.signingPublicKey ? { homeId: job.homeId, signingPublicKey: admitted.signingPublicKey } : undefined,
-                    manualOperationIds: [],
+                    manualOperationIds: manualSchedule?.manualOperationIds ?? [],
                 };
             }
             const { entries, digests, operationId, digest, requester, permissionResourceId, manualOperationIds } = authority;
@@ -1013,7 +1017,7 @@ export function registerPrivateBrokerJobRoutes(
             // An admitted schedule is owned by the Broker through settlement.
             const operationSignal = permissionResourceId ? closing.signal : createRequestAbortSignal(reply);
             let invocationStarted = false;
-            const progress = createPrivateBrokerJobProgress(store, operationId, manualScheduleResourceId);
+            const progress = createPrivateBrokerJobProgress(store, operationId, manualSchedule?.resourceId);
             const answerKey = person?.answerKey ?? installedAnswerKey;
             const readRetainedResult = async (previousOperationId: string) => {
                 if (answerKey || delegatedCredential || previousOperationId === operationId) return undefined;
@@ -1087,20 +1091,19 @@ export function registerPrivateBrokerJobRoutes(
                 return reply.code(409).send(refusal.success ? refusal.data : brokerUncertain());
             }
             const resumeUnsettled = !registration && !delegatedCredential && !scheduled && operation.resumeUnsettled;
+            const canReleaseUnsent = permissionResourceId || (!manualSchedule && run.releaseUnsentSignedPress);
             const execute = () => runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], JobSuccess>({
                 store, operationId, digest, success: BrokerJobSuccessV1Schema, signal: operationSignal,
                 consume: () => store.consumeJobEntries(digests, operationId, digest, { permissionResourceId, exactEntry: registration }),
                 readOutcome: progress.readOutcome, preInvocationFailure: brokerUnavailable, run: invoke,
                 ...(resumeUnsettled ? { resumeUnsettled: () => entries } : {}),
-                ...(permissionResourceId ? {
-                    settle: result => {
-                        if (!result.ok && (!invocationStarted
-                            || (result.errorCode && operation.isDefinitelyUnsent?.(result.errorCode)))) {
-                            return progress.releaseUnsent(digest);
-                        }
-                        return progress.settle(result);
-                    },
-                } : { settle: progress.settle }),
+                settle: result => {
+                    if (!result.ok && ((permissionResourceId && !invocationStarted)
+                        || (canReleaseUnsent && result.errorCode && operation.isDefinitelyUnsent?.(result.errorCode)))) {
+                        return progress.releaseUnsent(digest);
+                    }
+                    return progress.settle(result);
+                },
             });
             if (!permissionResourceId && !resumeUnsettled) {
                 const result = await execute();

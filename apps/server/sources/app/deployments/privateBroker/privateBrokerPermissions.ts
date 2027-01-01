@@ -107,7 +107,7 @@ function scheduledOperationId(
 }
 
 /** A signed early press can point only to its own enrolled occurrence and entries. */
-export async function admitPrivateBrokerSchedulePress(store: Store, press: BrokerPressV1): Promise<string | undefined> {
+export async function admitPrivateBrokerSchedulePress(store: Store, press: BrokerPressV1) {
     const ref = press.schedulePermission;
     if (!ref) return undefined;
     const row = await readPermission(store, ref.permissionId);
@@ -116,7 +116,9 @@ export async function admitPrivateBrokerSchedulePress(store: Store, press: Broke
     if (isBrokerEventPermissionV1(permission) || !('endsAt' in permission) || permission.subject.schedule.kind !== 'once' || permission.actions[0]?.actionId !== press.actionId
         || permission.subject.requester.sessionId !== press.requester.sessionId
         || !press.entries.every(entry => permission.entries.some(pin => pin.entryDigest === entry.entryDigest))) return undefined;
-    return permissionResourceId(ref.permissionId);
+    const manualOperationIds = await readScheduledManualOperationIds(store, row).catch(() => undefined);
+    if (!manualOperationIds) return undefined;
+    return { resourceId: permissionResourceId(ref.permissionId), manualOperationIds };
 }
 
 /** Admit the separate empty-entry data-view look against its named Analytics permission. */

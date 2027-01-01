@@ -66,15 +66,22 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
             }
         }
     }
-    const earlyReceipts: { entryDigest: string; reviewedPartsDigest: string; status: PriorEffect }[] = [];
     const unmatchedPins = new Set<string>();
+    if (input.targets.some(({ entryDigest }) => !priorByDigest.has(entryDigest))) {
+        for (const priorPin of priorByDigest.keys()) {
+            if (!byDigest.has(priorPin)) unmatchedPins.add(priorPin);
+        }
+    }
+    const earlyReceipts: { entryDigest: string; reviewedPartsDigest: string; status: PriorEffect }[] = [];
     for (const result of manualResults ?? []) {
-        const receipts = asObject(result).targets;
+        const { operationId: priorOperationId, targets: receipts } = asObject(result);
         if (!Array.isArray(receipts)) continue;
         for (const receipt of receipts) {
             const parsed = retainedTarget.safeParse(receipt);
             if (!parsed.success) continue;
             const { entryDigest, reviewedPartsDigest, outcome: { status } } = parsed.data;
+            // An explicit continuation can advance the partial receipt named in the press.
+            if (status === 'partial' && input.continuationOperationId && priorOperationId === input.continuationOperationId) continue;
             if (status === 'published' || status === 'partial' || status === 'outcome_unknown') {
                 earlyReceipts.push({ entryDigest, reviewedPartsDigest, status });
                 if (!byDigest.has(entryDigest)) unmatchedPins.add(entryDigest);
@@ -82,6 +89,10 @@ export async function publishBrokerScheduledGroup({ credentials, input, http, si
         }
     }
     const matches = unmatchedPins.size ? await matchRetainedEntryPins?.([...unmatchedPins]) : undefined;
+    for (const [priorPin, currentPin] of matches ?? []) {
+        const prior = priorByDigest.get(priorPin);
+        if (prior && !priorByDigest.has(currentPin)) priorByDigest.set(currentPin, prior);
+    }
     const earlyEffects = new Map<string, { reviewedPartsDigest: string; status: PriorEffect }>();
     for (const { entryDigest, reviewedPartsDigest, status } of earlyReceipts) {
         earlyEffects.set(matches?.get(entryDigest) ?? entryDigest, { reviewedPartsDigest, status });

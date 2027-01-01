@@ -1403,6 +1403,29 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         providerStatus = undefined;
                         rejectContinuationPart = false;
                         const earlyHistory = selected ? await store.readScheduledSocialPost(postIds[1]!) : null;
+                        if (pressMode === 'history-lost-then-moved') {
+                            expect(earlyHistory?.value.outcome).toBeNull();
+                            const retryPress = await prepareInstalledBrokerPress(authority, {
+                                actionId, brokerId, entries: pressTargets.map(target => entries.get(target.entryDigest)!),
+                                proofLifetimeMs, input: { targets: pressTargets }, schedulePermission: signed.ref,
+                            });
+                            if (!retryPress) throw new Error('Expected the App to sign the same scheduled post again');
+                            expect(retryPress.press.request.operationId).not.toBe(press.press.request.operationId);
+                            const retried = await homeApi.inject({
+                                method: 'POST', url: url + '/run-now', headers,
+                                payload: { socialBrokerPress: retryPress.press, scheduledSocialPostId: postIds[1] },
+                            });
+                            expect(retried.statusCode, retried.body).toBe(200);
+                            expect(retried.json().run.id).not.toBe(runId);
+                            await vi.waitFor(async () => {
+                                const finished = await db.automationRun.findUniqueOrThrow({ where: { id: retried.json().run.id } });
+                                expect(finished.finishedAt, finished.errorCode ?? finished.state).not.toBeNull();
+                            }, { timeout: 10_000 });
+                            expect(sends.slice(beforeSend)).toEqual([
+                                expect.objectContaining({ text: targets[1]!.parts[0]!.text }),
+                            ]);
+                            expect(await store.readScheduledSocialPost(postIds[1]!)).toEqual(earlyHistory);
+                        }
                         if (reconnectBeforeMove) {
                             const target = targets[1]!;
                             const reconnected = await connect(target.destination.accountId, target.entryDigest);
@@ -1566,6 +1589,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             queries?.mockRestore();
                         }
                         if (lostHistory) {
+                            expect((await store.readScheduledSocialPost(postIds[1]!))?.value.account).toEqual(targets[1]!.destination);
                             expect.soft(sends.slice(beforeSend), pressMode).toEqual(
                                 [targets[1]!, targets[0]!].map(target => expect.objectContaining({ text: target.parts[0]!.text })));
                             expect((await store.readScheduledSocialPost(postIds[0]!))?.value.outcome).toMatchObject({ status: 'published' });

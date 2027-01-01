@@ -72,7 +72,13 @@ export const hostedBrokerContribution = {
         ...declaration,
         prepare(value: unknown) {
             const parsed = inputSchema.safeParse(value);
-            if (parsed.success) return (params: Omit<Parameters<typeof run>[0], 'input'>) => run({ ...params, input: parsed.data });
+            if (!parsed.success) return undefined;
+            const input = parsed.data;
+            const execute = (params: Omit<Parameters<typeof run>[0], 'input'>) => run({ ...params, input });
+            // A continuation reuses its operation ID across separately signed presses.
+            return 'targets' in input && input.continuationOperationId
+                ? Object.assign(execute, { releaseUnsentSignedPress: true as const })
+                : execute;
         },
     })),
     readCredentialLifecycle: readHostedSocialCredentialLifecycle,

@@ -12,7 +12,7 @@ import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/pl
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '@happier-dev/plugins-social/action-ids';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import {
-    BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
+    BROKER_ENTRIES_PATH_V1, BrokerEntrySubmissionV1Schema, BrokerJobV1Schema, HOME_BROKER_ENTRIES_PATH_V1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1, HOME_BROKER_WITHDRAW_ENTRY_PATH_V1, computeBrokerEntryDigestV1, readBrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -96,8 +96,13 @@ it.each(['plain', 'e2ee'] as const)('retains the confirmed History when a group 
 it.each([false, true])('reopens a partial publication and publishes only the remaining reply (lost reply: %s)', lostReply =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, loseContinuationReply: lostReply }));
 
-it('retries a rate-limited group member from History with no Computer', () =>
-    exerciseBrokerAccount('e2ee', { retryGroupMember: true }));
+it.each(['single', 'group'] as const)('settles a refused ordinary %s press across a later publish', ordinaryPublication =>
+    exerciseBrokerAccount('e2ee', { ordinaryPublication }));
+
+it.each(['refused', 'uncertain', 'same-profile', 'different-profile'] as const)(
+    'continues a group member from History with no Computer (%s)', retryGroupMember =>
+        exerciseBrokerAccount('e2ee', { retryGroupMember }),
+);
 
 it('reopens a partial publication and uploads the saved picture with the remaining reply', () =>
     exerciseBrokerAccount('e2ee', { continueImmediateThread: true, pictureReply: true }));
@@ -125,7 +130,8 @@ it('leaves a Broker value Share unconfirmed when the Home drops the answer', () 
 
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
     singleThread?: 'refused' | 'unknown';
-    retryGroupMember?: boolean;
+    retryGroupMember?: 'refused' | 'uncertain' | 'same-profile' | 'different-profile';
+    ordinaryPublication?: 'single' | 'group';
     directTransition?: 'same_key' | 'unsigned' | 'signed';
     takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; pictureReply?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean; typedValue?: boolean | 'drop_answer' | 'direct_only';
 }) {
@@ -181,6 +187,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
         const uploads: Buffer[] = [];
         const foreignDisplayName = 'Foreign Broker Name';
         let authorizingForeignEntry = false;
+        let vendorProfileId = 'vendor-user';
         broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: pin.brokerId,
             proofLifetimeMs: pin.proofLifetimeMs, key: { keyId, publicKey, privateKey },
             oauthCallbackUrl: pin.callbackUrl, oauthAppCallbackUrl: pin.appCallbackUrl, submissionTokens: [{ homeId, token: submitToken }],
@@ -207,7 +214,7 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                         : { access_token: 'expired-access', refresh_token: 'pending-refresh', expires_in: 0.000001 });
                 }
                 providerCalls.push(path);
-                if (path.endsWith('/users/me')) return Response.json({ data: { id: 'vendor-user', username: 'broker-user', name: authorizingForeignEntry ? foreignDisplayName : 'Broker User' } });
+                if (path.endsWith('/users/me')) return Response.json({ data: { id: vendorProfileId, username: 'broker-user', name: authorizingForeignEntry ? foreignDisplayName : 'Broker User' } });
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fresh-access');
                 const body = await new Response(init?.body).json();
                 if (picture && path === '/2/media/upload') {
@@ -215,9 +222,15 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     return Response.json({ data: { id: `media-${upload}` } }, { status: 201 });
                 }
                 expect(path).toBe('/2/tweets');
+                if (options?.ordinaryPublication) {
+                    const number = attemptedReplies.push(body);
+                    if (number === 1) return Response.json({ error: 'rate_limited' }, { status: 429 });
+                    return Response.json({ data: { id: `vendor-post-${number}` } }, { status: 201 });
+                }
                 if (options?.singleThread || options?.continueImmediateThread || options?.retryGroupMember) {
                     const number = attemptedReplies.push(body);
-                    if (number === 2) {
+                    if (number === 3 && options?.retryGroupMember === 'uncertain') throw new Error('Provider response lost');
+                    if (number === 2 || (number === 3 && options?.retryGroupMember === 'refused')) {
                         if (options?.singleThread === 'unknown') throw new Error('Provider response lost');
                         return Response.json({ error: 'rate_limited' }, { status: 429 });
                     }
@@ -294,6 +307,12 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             }
         }
         let dropNextPublicationReply = false;
+        const publicationPresses: {
+            operationId: string;
+            expiresAt: number;
+            response: { body: string; statusCode: number };
+            replay(): Promise<{ body: string; statusCode: number }>;
+        }[] = [];
         const requestHome: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (input, init) => {
             const url = new URL(String(input));
             const headers = new Headers(init?.headers);
@@ -355,6 +374,11 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 });
             }
             const response = await homeApi.inject(request);
+            if ((options?.ordinaryPublication || options?.retryGroupMember === 'refused')
+                && url.pathname === HOME_BROKER_JOBS_PATH_V1 && request.payload) {
+                const { press: { request: { operationId, expiresAt } } } = BrokerJobV1Schema.parse(JSON.parse(request.payload));
+                publicationPresses.push({ operationId, expiresAt, response, replay: () => homeApi.inject(request) });
+            }
             if (url.pathname === HOME_BROKER_JOBS_PATH_V1 && response.statusCode === 200 && dropNextPublicationReply) {
                 dropNextPublicationReply = false;
                 return new Response(null, { status: 503 });
@@ -1172,6 +1196,47 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 if (picture) expect(uploads).toEqual([picture, picture]);
                 return;
             }
+            if (options?.ordinaryPublication) {
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const context = {
+                    invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish, async execute() { throw new Error('No Computer is available'); } },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const parts = [{ text: 'Ready to publish' }];
+                const input = action.inputSchema.parse(options.ordinaryPublication === 'group'
+                    ? { targets: [{ account: ref, parts }] }
+                    : { parts });
+                if (options.ordinaryPublication === 'group') {
+                    await expect(action.run(input, context)).resolves.toMatchObject({
+                        targets: [{ account: ref, outcome: { status: 'failed' } }],
+                    });
+                } else {
+                    await expect(action.run(input, context)).rejects.toMatchObject({ code: 'rate_limited' });
+                }
+                const firstResponse = publicationPresses[0]?.response;
+                expect(firstResponse?.statusCode).toBe(409);
+                expect(JSON.parse(firstResponse!.body)).toMatchObject({ ok: false, errorCode: 'rate_limited' });
+                const published = { status: 'published', posts: [{ id: 'vendor-post-2' }] };
+                await expect(action.run(input, { ...context, invokedAtMs: context.invokedAtMs + 1 }))
+                    .resolves.toMatchObject(options.ordinaryPublication === 'group'
+                        ? { targets: [{ account: ref, outcome: published }] }
+                        : published);
+                const [refused, sent] = publicationPresses;
+                if (!refused || !sent) throw new Error('Expected both App-signed presses');
+                expect(refused.operationId).not.toBe(sent.operationId);
+                expect(refused.expiresAt).toBeGreaterThan(Date.now());
+                const replay = await refused.replay();
+                expect(attemptedReplies.map(({ text }) => text)).toEqual(['Ready to publish', 'Ready to publish']);
+                expect(replay.statusCode).toBe(409);
+                expect(JSON.parse(replay.body)).toMatchObject({ ok: false, errorCode: 'rate_limited' });
+                return;
+            }
             if (options?.retryGroupMember) {
                 const second = { ...ref, accountId: 'publisher-second' };
                 expect(await finish(await begin(null, null, second))).toEqual(second);
@@ -1201,15 +1266,74 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 const retry = action.inputSchema.parse({
                     account: second, scheduledPostId: failed!.rowId, startIndex: 0, parts: failed!.value.parts,
                 });
-                const later = { ...context, invokedAtMs: context.invokedAtMs + 1, services: {
-                    ...context.services,
-                    connectedAccounts: { getBinding: async () => ({ account: second, secretLocation: 'broker' as const }) },
-                } };
-                await expect(action.run(retry, later)).resolves.toMatchObject({ status: 'published', posts: [{ id: 'vendor-post-3' }] });
-                await expect(action.run(retry, { ...later, invokedAtMs: later.invokedAtMs + 1 })).rejects.toMatchObject({ code: 'already_settled' });
-                expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)?.value.outcome)
-                    .toMatchObject({ status: 'published' });
-                expect(attemptedReplies).toEqual([{ text: 'Post A' }, { text: 'Post B' }, { text: 'Post B' }]);
+                const { retryGroupMember } = options;
+                if (retryGroupMember === 'same-profile' || retryGroupMember === 'different-profile') {
+                    const previous = await owner.readCredential(second);
+                    const before = await owner.readBrokerCredential(second);
+                    if (!previous || !before) throw new Error('Expected the original credential');
+                    if (retryGroupMember === 'different-profile') vendorProfileId = 'different-vendor-user';
+                    expect(await finish(await begin(previous.credentialRevision, previous.configurationRevision, second))).toEqual(second);
+                    const after = await owner.readBrokerCredential(second);
+                    expect(after?.entryDigest).not.toBe(before.entryDigest);
+                    expect(after?.completion?.accountId).toBe(vendorProfileId);
+                }
+                const continueFromHistory = (attempt: number) => action.run(retry, {
+                    ...context, invokedAtMs: context.invokedAtMs + attempt, services: {
+                        ...context.services,
+                        actions: { ...context.services.actions,
+                            cloudSocialSchedule: socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, signal) },
+                        connectedAccounts: {
+                            ...context.services.connectedAccounts,
+                            getBinding: async purpose => ({
+                                purpose, account: second, service: second.service,
+                                target: { kind: 'account', displayName: 'Publisher B' }, secretLocation: 'broker',
+                            }),
+                        },
+                    },
+                });
+                if (retryGroupMember === 'different-profile') {
+                    await expect(continueFromHistory(1)).rejects.toMatchObject({ code: 'cloud_effect_outcome_unknown' });
+                    expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)).toEqual(failed);
+                    expect(attemptedReplies.map(({ text }) => text)).toEqual(['Post A', 'Post B']);
+                    return;
+                }
+                if (retryGroupMember === 'uncertain') {
+                    dropNextPublicationReply = true;
+                    await expect(continueFromHistory(1)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    expect(dropNextPublicationReply).toBe(false);
+                    expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)).toEqual(failed);
+                    await expect(continueFromHistory(2)).rejects.toMatchObject({ code: 'broker_operation_unavailable' });
+                    expect(attemptedReplies.map(({ text }) => text)).toEqual(['Post A', 'Post B', 'Post B']);
+                    return;
+                }
+                const repeated = retryGroupMember === 'refused';
+                if (repeated) {
+                    await expect(continueFromHistory(1)).rejects.toMatchObject({ code: 'rate_limited' });
+                    expect((await historyPage()).rows.find(item => item.rowId === failed!.rowId)).toEqual(failed);
+                }
+                const lastAttempt = repeated ? 2 : 1;
+                await expect(continueFromHistory(lastAttempt)).resolves.toMatchObject({
+                    status: 'published', posts: [{ id: repeated ? 'vendor-post-4' : 'vendor-post-3' }],
+                });
+                await expect(continueFromHistory(lastAttempt + 1)).rejects.toMatchObject({ code: 'already_settled' });
+                if (repeated) {
+                    const [, refused, sent] = publicationPresses;
+                    if (!refused || !sent) throw new Error('Expected both App-signed continuation presses');
+                    expect(refused.operationId).toBe(sent.operationId);
+                    expect(refused.expiresAt).toBeGreaterThan(Date.now());
+                    const replay = await refused.replay();
+                    expect(replay.statusCode).toBe(409);
+                    expect(JSON.parse(replay.body)).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
+                }
+                expect((await historyPage()).rows).toEqual([
+                    expect.objectContaining({ value: expect.objectContaining({ account: ref, outcome: expect.objectContaining({
+                        status: 'published', posts: [expect.objectContaining({ id: 'vendor-post-1' })],
+                    }) }) }),
+                    expect.objectContaining({ rowId: failed!.rowId, value: expect.objectContaining({ account: second,
+                        outcome: expect.objectContaining({ status: 'published' }) }) }),
+                ]);
+                expect(attemptedReplies.map(({ text }) => text)).toEqual(repeated
+                    ? ['Post A', 'Post B', 'Post B', 'Post B'] : ['Post A', 'Post B', 'Post B']);
                 return;
             }
             if (options?.interruptGroupReceipt) {
