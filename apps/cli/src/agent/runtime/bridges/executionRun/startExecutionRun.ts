@@ -2131,9 +2131,11 @@ async function startAdmittedExecutionRunInWorkspace(
             ioMode: args.params.ioMode,
             startedAtMs,
           } as const;
+          // Direct Provider tasks use the Run's admitted input identity even when the caller supplied none.
+          const localInputId = backgroundTaskDirect ? retainedInitialInputLocalId : args.params.localInputId;
           const initialInput = {
             message: profile.buildPrompt({ ...start, resultContract: undefined }),
-            ...(args.params.localInputId ? { localInputId: args.params.localInputId } : {}),
+            ...(localInputId ? { localInputId } : {}),
             ...(args.params.resultContract ? { resultContract: args.params.resultContract } : {}),
             ...(args.params.structuredInput ? { structuredInput: args.params.structuredInput } : {}),
             ...(args.params.causalPermissionAuthority

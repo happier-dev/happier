@@ -13,7 +13,7 @@ import { TerminalHostUnavailableSpawnErrorDetailSchema } from '../spawnSession.j
 import { SessionPendingPreparedFirstWaitingV1Schema } from '../pending/preparedFirstWaitingV1.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../messages/sessionInputAdmissionRejectionV1.js';
 import { SessionAccessErrorCodeV1Schema } from '../access/sessionAccessErrorCodeV1.js';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { describeTeamCredentialRefusal, SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema } from './sessionOrganizationPlacementV1.js';
 export { SessionOrganizationPlacementV1Schema, SessionSectionPlacementV1Schema, type SessionOrganizationPlacementV1 } from './sessionOrganizationPlacementV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -322,7 +322,8 @@ export function projectSessionSpawnNewRefusalFailureV1(
   return {
     ok: false,
     errorCode: refusal.code,
-    error: providerRefusal ? describeProviderRefusalV1(providerRefusal) : launchError?.message ?? refusal.code,
+    error: providerRefusal ? describeProviderRefusalV1(providerRefusal)
+      : launchError?.message ?? describeTeamCredentialRefusal(refusal.code, refusal) ?? refusal.code,
     details: refusal,
     ...(failureCause ? { failureCause } : {}),
     ...('effectAttempted' in refusal && refusal.effectAttempted !== undefined

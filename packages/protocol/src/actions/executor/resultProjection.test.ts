@@ -28,6 +28,13 @@ describe('Session spawn Action settlement', () => {
       : failureCause);
   });
 
+  it('explains why a withdrawn Team credential stopped Session creation', () => {
+    const refusal = { type: 'error', code: 'session_team_credential_binding_rejected', reason: 'access_removed', retryable: false } as const;
+    const settled = settleActionOutput('session.spawn_new', completeSpawnActionResult(refusal));
+    expect(settled).toMatchObject({ ok: false, errorCode: refusal.code, details: refusal,
+      error: 'You no longer have access to this shared model. Choose another model.' });
+  });
+
   it('carries a sibling native launch refusal and its phase through settlement', () => {
     const settled = settleActionOutput('session.spawn_new', completeSpawnActionResult({
       type: 'error', code: 'spawn_failed', retryable: false,

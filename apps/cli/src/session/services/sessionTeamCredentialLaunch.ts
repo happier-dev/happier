@@ -5,16 +5,18 @@ import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/c
 import { mergeSessionTeamCredentialBindingIntents, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolvePurposeTeamCredentialBindingIntents, type PurposeTeamResourceSelectionForSession } from './spawnConnectedServicesDefaults';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
+import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { connectedAccountPoolAppliesToModel, readModelOnlyConnectedAccountServiceIds, readNativeModelConnectedAccountServiceId } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
   type AgentSpawnPurposeContributions } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { MUSE_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { acceptsApiKeyServiceBrokerApplication, projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
 import {
   matchesTeamCredentialProviderApplicationV1,
   readDefaultBrokeredPoolModelIdV1,
+  readSoleAvailableTeamCredentialProviderModelIdV1,
   type TeamCredentialProviderApplicationQueryV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { SessionTeamCredentialLaunchUnavailableError, projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunchError';
@@ -62,34 +64,81 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     binding.slot.kind === 'connected_service_purpose'
     && binding.slot.purpose.purpose === 'meta-inference'
     && legacyMetaInferenceConsumers.has(buildQualifiedPluginContributionKey(binding.slot.purpose.consumer))) : undefined;
-  const options = legacyMetaBinding ? { ...requestedOptions, teamCredentialBindings:
+  const serviceOptions = legacyMetaBinding ? { ...requestedOptions, teamCredentialBindings:
     requestedOptions.teamCredentialBindings?.filter(binding => binding !== legacyMetaBinding) } : requestedOptions;
-  const connectedServices = options.connectedServices == null ? null
-    : ConnectedServiceBindingsV2IngressSchema.safeParse(options.connectedServices);
-  if (connectedServices && !connectedServices.success) throw new SessionTeamCredentialLaunchUnavailableError('invalid_request', 'connected_services');
+  const parsedServices = serviceOptions.connectedServices == null ? null
+    : ConnectedServiceBindingsV2IngressSchema.safeParse(serviceOptions.connectedServices);
+  if (parsedServices && !parsedServices.success) throw new SessionTeamCredentialLaunchUnavailableError('invalid_request', 'connected_services');
+  const declarations = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+    agentId: input.agentId, contributions: input.contributions,
+  });
+  const authorizedPurposes = declarations?.authorizedPurposes ?? [];
+  const declaredServiceIds = new Set(authorizedPurposes.flatMap(scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey)));
+  const authoredModelId = requestedOptions.modelSelection?.ref.modelId;
+  const nativeModelService = readNativeModelConnectedAccountServiceId({
+    modelId: authoredModelId, configuredServiceIds: declaredServiceIds, authorizedPurposes,
+  });
+  const allowsApiKeyModel = !nativeModelService;
+  const bindingsByServiceId = parsedServices?.data.bindingsByServiceId ?? {};
+  const authoredPurposes = authorizedPurposes.flatMap(scope => (
+    scope.serviceRefs.flatMap(service => {
+      const serviceId = buildQualifiedPluginContributionKey(service);
+      const selection = bindingsByServiceId[serviceId];
+      return selection?.source === 'team_resource' ? [{ scope, service, serviceId, selection }] : [];
+    })
+  ));
+  // A named native payer displaces brokered shares used only by another model service.
+  const authoredModel = requestedOptions.modelSelection;
+  const modelPool = nativeModelService && authoredModel && (authoredModel.v === 2
+    ? authoredModel.ref.source === 'native' : authoredModel.ref.providerConnectionId === null)
+    ? { serviceId: nativeModelService } : undefined;
+  const modelOnlyServices = readModelOnlyConnectedAccountServiceIds(authorizedPurposes);
+  const unusedPurposes = modelPool ? authoredPurposes.filter(({ serviceId, selection }) =>
+    selection.deliveryMode === 'brokered'
+    && !connectedAccountPoolAppliesToModel({ serviceId }, modelPool, modelOnlyServices)) : [];
+  const unusedServiceIds = new Set(unusedPurposes.map(({ serviceId }) => serviceId));
+  const selectedPurposes = authoredPurposes.filter(({ serviceId }) => !unusedServiceIds.has(serviceId));
+  const connectedServices = unusedServiceIds.size === 0 ? parsedServices?.data : { v: 2 as const,
+    bindingsByServiceId: Object.fromEntries(Object.entries(bindingsByServiceId).filter(([id]) => !unusedServiceIds.has(id))),
+  };
+  const relevantOptions = unusedServiceIds.size === 0 ? serviceOptions : { ...serviceOptions, connectedServices,
+    teamCredentialBindings: serviceOptions.teamCredentialBindings?.filter(binding => {
+      if (binding.resourceId === null || binding.slot.kind !== 'connected_service_purpose' || binding.deliveryMode !== 'brokered') return true;
+      const key = qualifiedPurposeKey(binding.slot.purpose);
+      const samePurpose = ({ scope, selection }: (typeof authoredPurposes)[number]) =>
+        selection.resourceId === binding.resourceId && qualifiedPurposeKey(scope.purpose) === key;
+      return !unusedPurposes.some(samePurpose) || selectedPurposes.some(samePurpose);
+    }),
+  };
+  // Managed Provider purposes need no Agent-native declaration. Match them
+  // through the installed worker's application and the entitled Team offer.
+  const registry = { providersByContributionKey: input.contributions.providersByContributionKey };
+  const relevanceApplications = selectedPurposes.length > 0 ? projectAgentProviderBrokerApplications({
+    registry,
+    agentTargetKey: input.agentTargetKey,
+    acceptedProtocols: [...new Set([...registry.providersByContributionKey.values()]
+      .flatMap(provider => provider.definition.endpointTemplates.map(endpoint => endpoint.protocol)))],
+  }) : [];
+  const apiKeySources = selectedPurposes.flatMap(candidate => {
+    if (candidate.selection.deliveryMode !== 'brokered') return [];
+    const applications = relevanceApplications.filter(application => acceptsApiKeyServiceBrokerApplication({
+      registry, application, service: candidate.service,
+    }));
+    return applications.length > 0 ? [{ ...candidate, applications }] : [];
+  });
+  // A bare model name can select a model from the chosen service. A named native source keeps its model.
+  const options = fresh && typedModel?.ref.source === 'native' && allowsApiKeyModel && apiKeySources.length > 0
+    ? { ...relevantOptions, teamCredentialBindings: relevantOptions.teamCredentialBindings?.filter(binding => binding.slot.kind !== 'provider_model') }
+    : relevantOptions;
   const explicitModelBinding = options.teamCredentialBindings?.find(binding => binding.slot.kind === 'provider_model');
   const explicitTeamModel = explicitModelBinding?.resourceId ? explicitModelBinding.providerModelSelection : undefined;
   const model = explicitTeamModel
     ? { agentTargetKey: explicitTeamModel.agentTargetKey, modelId: explicitTeamModel.modelId, providerConnectionId: null }
     : options.modelSelection ? { ...options.modelSelection.ref,
       providerConnectionId: readSessionModelSelectionProviderConnectionId(options.modelSelection) } : undefined;
-  const declarations = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
-    agentId: input.agentId, contributions: input.contributions,
-  });
-  const selectedPurposes = (declarations?.authorizedPurposes ?? []).flatMap(scope => (
-    scope.serviceRefs.flatMap(service => {
-      const selection = connectedServices?.data.bindingsByServiceId[buildQualifiedPluginContributionKey(service)];
-      return selection?.source === 'team_resource' ? [{ scope, selection }] : [];
-    })
-  ));
-  // Managed Provider purposes need no Agent-native declaration. Match them
-  // through the installed worker's application and the entitled Team offer.
-  const registry = { providersByContributionKey: input.contributions.providersByContributionKey };
-  const declaredServiceIds = new Set((declarations?.authorizedPurposes ?? [])
-    .flatMap(scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey)));
   const useImplicitModelSource = fresh && !explicitModelBinding && model?.providerConnectionId == null;
   const managedCandidates = useImplicitModelSource
-    ? Object.entries(connectedServices?.data.bindingsByServiceId ?? {}).flatMap(([key, selection]) => {
+    ? Object.entries(connectedServices?.bindingsByServiceId ?? {}).flatMap(([key, selection]) => {
       if (selection.source !== 'team_resource' || selection.deliveryMode !== 'brokered' || declaredServiceIds.has(key)) return [];
       const service = parseQualifiedPluginContributionKey(key);
       return service ? [{ service, selection }] : [];
@@ -152,13 +201,6 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     ...managedSources.map(({ selection }) => selection.resourceId),
     ...(explicitModelBinding?.resourceId ? [explicitModelBinding.resourceId] : []),
   ])];
-  const consumer = declarations?.purposes[0]?.consumer;
-  const relevanceApplications = consumer ? projectAgentProviderBrokerApplications({
-    registry,
-    agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: consumer }),
-    acceptedProtocols: [...new Set([...registry.providersByContributionKey.values()]
-      .flatMap(provider => provider.definition.endpointTemplates.map(endpoint => endpoint.protocol)))],
-  }) : [];
   // Direct purpose material follows the Agent's native credential preflight.
   // Broker application support does not turn a Direct selection into a model source.
   const modelSourceResources = new Set(selectedPurposes.flatMap(({ scope, selection }) => (
@@ -169,16 +211,26 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
       }) !== null)
     )) ? [selection.resourceId] : []
   )));
-  for (const { selection } of managedSources) modelSourceResources.add(selection.resourceId);
+  for (const { selection } of [...managedSources, ...(allowsApiKeyModel ? apiKeySources : [])]) modelSourceResources.add(selection.resourceId);
   const selectedModelResourceId = explicitModelBinding
     ? explicitModelBinding.resourceId !== null && (explicitModelBinding.deliveryMode === 'brokered' || explicitModelBinding.deliveryMode === 'direct')
       ? explicitModelBinding.resourceId : null
     : fresh && modelSourceResources.size === 1 ? modelSourceResources.values().next().value : undefined;
+  const selectedApiKeySources = explicitModelBinding ? []
+    : apiKeySources.filter(({ selection }) => allowsApiKeyModel && selection.resourceId === selectedModelResourceId);
+  const apiKeyModel = selectedApiKeySources.length > 0;
+  const modelApplicationsForApiKey = apiKeyModel ? catalogApplications.filter(application =>
+    selectedApiKeySources.some(source => source.applications.some(candidate =>
+      matchesTeamCredentialProviderApplicationV1(application, candidate)))) : catalogApplications;
+  if (apiKeyModel && modelApplicationsForApiKey.length === 0) {
+    throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
+  }
+  const requestedModelId = model?.modelId;
   const resources = await input.readCatalog({
     ...(exactResource.resourceId ? exactResource : { resourceIds }),
-    applications: catalogApplications,
-    ...(selectedModelResourceId && model && model.providerConnectionId == null
-      ? { brokerModel: { resourceId: selectedModelResourceId, modelId: model.modelId } } : {}),
+    applications: modelApplicationsForApiKey,
+    ...(selectedModelResourceId && requestedModelId && model?.providerConnectionId == null
+      ? { brokerModel: { resourceId: selectedModelResourceId, modelId: requestedModelId } } : {}),
   }).catch(error => {
     if (error instanceof SessionTeamCredentialBindingRejectedError) throw error;
     throw projectTeamCredentialLaunchFailure(error, 'resource_catalog', 'provider_catalog_unavailable');
@@ -207,7 +259,9 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   for (const { scope, selection } of selectedPurposes) {
     const resource = resources.find(candidate => candidate.id === selection.resourceId);
     if (!resource) {
-      if (selection.deliveryMode === 'direct') throw new SessionTeamCredentialBindingRejectedError('access_removed');
+      if (selection.deliveryMode === 'direct' || apiKeySources.some(source => source.selection.resourceId === selection.resourceId)) {
+        throw new SessionTeamCredentialBindingRejectedError('access_removed');
+      }
       throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
     }
     if (fresh) {
@@ -248,7 +302,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   if (!explicitModelBinding && modelSourceResources.size !== 1) throw new SessionTeamCredentialLaunchUnavailableError('invalid_request', 'model_source');
   const resourceId = explicitModelBinding?.resourceId ?? modelSourceResources.values().next().value;
   if (!resourceId) throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
-  if (!model && !input.resolveDefaultBrokeredPoolModel) {
+  if (!model && !apiKeyModel && !input.resolveDefaultBrokeredPoolModel) {
     throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
   }
   const resource = explicitModelResource ?? resources.find(candidate => candidate.id === resourceId);
@@ -264,7 +318,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     throw new SessionTeamCredentialLaunchUnavailableError('resource_changed', 'resource_selection');
   }
   const modelApplications = selectedManagedSources.length > 0
-    ? selectedManagedSources.flatMap(({ applications }) => applications) : catalogApplications;
+    ? selectedManagedSources.flatMap(({ applications }) => applications) : modelApplicationsForApiKey;
   const applicableRows = resource.providerModels.filter(candidate => (
     candidate.selection.resourceId === resourceId
     && candidate.selection.teamId === resource.teamId
@@ -272,13 +326,14 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     && candidate.selection.agentTargetKey === input.agentTargetKey
     && modelApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, candidate.application))
   ));
-  const modelId = model?.modelId ?? (explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'brokered'
-    ? readDefaultBrokeredPoolModelIdV1(applicableRows, input.resolveDefaultBrokeredPoolModel?.preferredModelId) : undefined);
+  const modelId = requestedModelId ?? (apiKeyModel ? readSoleAvailableTeamCredentialProviderModelIdV1(applicableRows, 'brokered')
+    : explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'brokered'
+      ? readDefaultBrokeredPoolModelIdV1(applicableRows, input.resolveDefaultBrokeredPoolModel?.preferredModelId) : undefined);
   const automatic = modelId === undefined ? null : selectSessionTeamCredentialProviderModel({
     resource, agentTargetKey: input.agentTargetKey, modelId, applications: modelApplications,
   });
   const deliveryMode = explicitModelBinding && explicitModelBinding.resourceId !== null
-    ? explicitModelBinding.deliveryMode : legacyModelSource ? 'brokered' : automatic?.selection.deliveryMode ?? 'brokered';
+    ? explicitModelBinding.deliveryMode : apiKeyModel || legacyModelSource ? 'brokered' : automatic?.selection.deliveryMode ?? 'brokered';
   if (fresh && explicitModelBinding && resource.deliveryPolicy && resource.allowedRoutes
     && automatic && automatic.selection.deliveryMode !== deliveryMode) {
     throw new SessionTeamCredentialLaunchUnavailableError('team_credential_provider_selection_not_current', 'model_source');
@@ -301,7 +356,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
       ?? (matchingRows.length > 0 ? 'team_credential_provider_selection_not_current' : 'provider_model_not_found'), 'model_catalog');
   }
   // Its sharing rules offer no route by themselves; a model picked from this shared account names one.
-  if (!explicitModelBinding && !automatic) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
+  if (!explicitModelBinding && !apiKeyModel && !automatic) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_model_selection_required', 'model_selection');
   if (explicitModelBinding) {
     teamCredentialBindings = teamCredentialBindings?.map(binding => binding.slot.kind === 'provider_model'
       ? { ...binding, teamId: row.selection.teamId, expectedResourceRevision: row.selection.expectedResourceRevision } : binding);

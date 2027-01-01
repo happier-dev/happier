@@ -101,6 +101,28 @@ export function resolveTeamCredentialPurposeProvider(input: Readonly<{
   return getProviderContribution(input.registry, key);
 }
 
+function readApiKeyBrokerPurpose(
+  provider: NonNullable<ReturnType<typeof getProviderContribution>>,
+  serviceKey: string,
+  application?: ProviderBrokerSourceApplicationBindingV1,
+) {
+  const family = projectOwnApiKeyAccountBrokerPurpose(provider);
+  if (!family || buildQualifiedPluginContributionKey(family.service) !== serviceKey) return null;
+  if (application && (!family.endpointTemplateIds?.includes(application.endpointTemplateId)
+    || !projectApplicationEndpoint({ ...application, endpointTemplates: provider.definition.endpointTemplates }))) return null;
+  return { consumer: provider.identity, purpose: family.purpose };
+}
+
+export function acceptsApiKeyServiceBrokerApplication(input: Readonly<{
+  registry: ProviderContributionRegistryView;
+  application: ProviderBrokerSourceApplicationBindingV1;
+  service: ResolvedProviderManagedRuntimeDeclarationV1['connectedAccounts'][number]['service'];
+}>): boolean {
+  const provider = getProviderContribution(input.registry,
+    buildQualifiedPluginContributionKey(input.application.implementationIdentity));
+  return !!provider && readApiKeyBrokerPurpose(provider, buildQualifiedPluginContributionKey(input.service), input.application) !== null;
+}
+
 /** Resolves the Provider purpose authorized by an exact Team account source. */
 export function resolveTeamCredentialAccountProvider(input: Readonly<{
   registry: ProviderContributionRegistryView;
@@ -121,11 +143,8 @@ export function resolveTeamCredentialAccountProvider(input: Readonly<{
   const providers = application ? (exactProvider ? [exactProvider] : []) : input.registry.providersByContributionKey.values();
   const matches = [];
   for (const provider of providers) {
-    const family = projectOwnApiKeyAccountBrokerPurpose(provider);
-    if (!family || buildQualifiedPluginContributionKey(family.service) !== serviceKey) continue;
-    if (application && (!family.endpointTemplateIds?.includes(application.endpointTemplateId)
-      || !projectApplicationEndpoint({ ...application, endpointTemplates: provider.definition.endpointTemplates }))) continue;
-    matches.push({ provider, purpose: { consumer: provider.identity, purpose: family.purpose } });
+    const purpose = readApiKeyBrokerPurpose(provider, serviceKey, application);
+    if (purpose) matches.push({ provider, purpose });
   }
   return matches.length === 1 ? matches[0]! : null;
 }

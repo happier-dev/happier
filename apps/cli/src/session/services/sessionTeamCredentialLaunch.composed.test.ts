@@ -87,6 +87,68 @@ const options = {
 const applications = resource.providerModels.map(entry => entry.application);
 
 describe('Session Team launch composition', () => {
+  it.each(['codex', 'pi', 'opencode'] as const)('uses the offered OpenAI model for a brokered service on %s', async agentId => {
+    const contributions = readCurrentContributionRegistry();
+    const agent = contributions.agentDefinitionsById.get(agentId);
+    if (!agent?.identity || !agent.definition.providerRequirements) throw new Error('Agent has no Provider requirements');
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity });
+    const service = { pluginId: 'happier.voice.openai', localId: 'openai' };
+    const application = projectAgentProviderBrokerApplications({ registry: contributions, agentTargetKey,
+      acceptedProtocols: agent.definition.providerRequirements.acceptsProtocols }).find(candidate =>
+      candidate.implementationIdentity.pluginId === 'happier.provider.openai' && candidate.protocol === 'openai-responses');
+    if (!application) throw new Error('Agent has no OpenAI broker application');
+    const modelId = 'gpt-6-luna';
+    const offer = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      ...resource, sourcePresentation: { kind: 'connected_service', service },
+      providerModels: [{ ...resource.providerModels[0], application, descriptor: { id: modelId, name: modelId },
+        selection: { ...resource.providerModels[0]!.selection, agentTargetKey, modelId } }],
+    });
+    const normalize = (offers: typeof offer[], requestedModel?: string, supportedApplications = [application],
+      registry: Parameters<typeof normalizeSessionTeamCredentialLaunch>[0]['contributions'] = contributions) =>
+      normalizeSessionTeamCredentialLaunch({
+        agentId, agentTargetKey, contributions: registry, applications: supportedApplications,
+        options: { directory: '/tmp/team-openai',
+          connectedServices: { v: 2, bindingsByServiceId: { 'happier.voice.openai/openai': selection } },
+          ...(requestedModel ? { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+            ref: { source: 'native', agentTargetKey, modelId: requestedModel } }) } : {}),
+        },
+        readCatalog: async () => offers,
+      });
+    await expect(normalize([offer])).resolves.toMatchObject({ teamModelRow: offer.providerModels[0] });
+    const first = offer.providerModels[0]!;
+    const secondModel = 'catalog/gpt-5.4-mini';
+    const second = { ...first, descriptor: { id: secondModel, name: secondModel },
+      selection: { ...first.selection, modelId: secondModel } };
+    const twoModels = [{ ...offer, providerModels: [first, second] }];
+    await expect(normalize(twoModels)).rejects.toMatchObject({ code: 'team_credential_model_selection_required' });
+    await expect(normalize(twoModels, secondModel))
+      .resolves.toMatchObject({ teamModelRow: second });
+    if (agentId === 'pi') {
+      const nativeModelId = 'openai-codex/gpt-5.3-codex';
+      const normalized = await normalize([], nativeModelId);
+      expect(normalized).toMatchObject({
+        teamModelRow: null, options: { modelSelection: { v: 2, ref: { source: 'native', modelId: nativeModelId } } },
+      });
+      expect(normalized.options.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
+      await expect(normalize([], 'openai/gpt-6-luna')).rejects.toMatchObject({ reason: 'access_removed' });
+      const richDefinition = agent.richDefinition;
+      const connectedAccounts = richDefinition?.definition.connectedAccounts;
+      if (!richDefinition || !connectedAccounts) throw new Error('Pi has no declared Connected Accounts');
+      const { definition } = richDefinition;
+      const agentDefinitionsById = new Map(contributions.agentDefinitionsById).set(agentId, { ...agent,
+        richDefinition: { ...richDefinition, definition: { ...definition,
+          connectedAccounts: [...connectedAccounts, { purpose: 'fixture-integration', service,
+            credentialKinds: ['token'], materializationKinds: ['environment'] }],
+        } },
+      });
+      await expect(normalize([], nativeModelId, [application], { ...contributions, agentDefinitionsById }))
+        .rejects.toMatchObject({ reason: 'access_removed' });
+    }
+    await expect(normalize([offer], 'not-offered')).rejects.toMatchObject({ code: 'provider_model_not_found' });
+    await expect(normalize([offer], undefined, [])).rejects.toMatchObject({ code: 'provider_incompatible_with_agent' });
+    await expect(normalize([])).rejects.toMatchObject({ reason: 'access_removed' });
+  });
+
   it.each([
     ['pi', 'service'],
     ['pi', 'qualified'],
@@ -132,7 +194,9 @@ describe('Session Team launch composition', () => {
     expect(admitted.teamModelRow).toEqual(control.teamModelRow);
     expect(admitted.options.modelSelection).toEqual(control.options.modelSelection);
     expect(admitted.options.teamCredentialBindings).toEqual(control.options.teamCredentialBindings);
-    await expect(normalize(requested, false)).rejects.toMatchObject({ code: 'resource_unavailable' });
+    await expect(normalize(requested, false)).rejects.toMatchObject({
+      code: 'session_team_credential_binding_rejected', reason: 'access_removed',
+    });
   });
 
   it('retains the stopped borrower’s withdrawal when the account share is absent from Home discovery', async () => {

@@ -5464,6 +5464,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           } : undefined;
           const defaults = await resolveDetachedRunManagedDefaults(params, {
             machineId: this.machineId, agentSandbox: agentSandboxContext, engineRegistry: resolution.engineRegistry,
+            usesBackgroundTaskRunner,
             sessionProjectKey: detached ? undefined : this.sessionInteractionHost?.session.getProjectKey?.(),
           }).catch((error: unknown) => {
             throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
@@ -5518,12 +5519,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   ? params.permissionMode : executionRunPermissionModeFromSessionModeV1(managedDefaults.permissionMode),
               } : {}),
               connectedServices: managedDefaults.connectedServices,
-              ...(usesBackgroundTaskRunner ? {} : {
+              ...(!usesBackgroundTaskRunner || managedDefaults.teamCredentialModel?.deliveryMode === 'brokered' ? {
                 teamCredentialModel: managedDefaults.teamCredentialModel,
                 modelSelection: managedDefaults.modelSelection
                   ?? (!detached && !managedDefaults.teamCredentialModel ? null : undefined),
                 modelId: managedDefaults.modelSelection?.modelId,
-              }),
+              } : {}),
             };
           } else if (defaults?.connectedServices !== undefined) {
             params = { ...params, connectedServices: defaults.connectedServices };

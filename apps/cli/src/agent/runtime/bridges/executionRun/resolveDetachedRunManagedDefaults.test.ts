@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -31,6 +31,14 @@ import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDe
 import { resolveExecutionRunConnectedServicesSelection } from './runtime/connectedServicesEnv';
 import { createExecutionRunRuntime } from './runtime/create';
 import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
+import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceReadInputV1Schema, teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readExecutionRunErrorMessage, readTeamCredentialRefusal } from './errors';
 
 it.each(['new', 'retained'] as const)('loads recovery for a detached %s launch without reselecting a retained runner', async (mode) => {
   const key = { kind: 'project-session-defaults' as const, serverId: 'fixture-home', projectKey: 'admitted-project' };
@@ -466,4 +474,126 @@ it('launches the locked organization model instead of the requester’s exact Te
   } finally {
     Object.defineProperty(configuration, 'organizationPolicy', descriptor);
   }
+});
+
+it('admits a detached Run from the requester’s shared API-key default', async () => {
+  const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.agent.pi', 'happier.provider.openai', 'happier.voice.openai'] } });
+  onTestFinished(() => runtime.dispose());
+  const serverId = 'requester-home';
+  const serverHttpBaseUrl = 'https://requester.example';
+  const machineId = 'requester-machine';
+  const credentials = bindRequesterSessionCredentialScope({
+    token: `header.${Buffer.from(JSON.stringify({ sub: 'run-requester' })).toString('base64url')}.signature`,
+    encryption: null,
+  }, { serverId, serverHttpBaseUrl, requesterSession: {
+    sessionId: 'requester-session',
+    attribution: { accountId: 'run-requester', serverId, machineId, installationId: 'requester-installation' },
+    machineAdmission: { custodianAccountId: 'run-requester', role: 'use' },
+  } });
+  const service = OPENAI_CONNECTED_ACCOUNT_SERVICE;
+  const selection = { source: 'team_resource', resourceId: 'fixture-share', deliveryMode: 'brokered' } as const;
+  const teamId = 'fixture-team';
+  const displayName = projectPrivateLabelForRecipientV1({
+    stored: sealPrivateLabelV1({ mode: 'plain', binding: teamCredentialDisplayNamePrivateLabelBindingV1(selection.resourceId), value: 'Shared OpenAI key' }),
+    recipientAccountId: 'run-requester',
+  });
+  const offeredModel = 'gpt-5.4';
+  const backend = (agentId: 'codex' | 'pi') => ({ kind: 'builtInAgent' as const, agentId });
+  const targetKey = (agentId: 'codex' | 'pi') => resolveBackendTargetKeyV2(backend(agentId));
+  let offerIds = [offeredModel];
+  let agentId: 'codex' | 'pi' = 'codex';
+  let withdrawn = false;
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe(serverHttpBaseUrl);
+    expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    if (url.pathname === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    if (url.pathname === '/v1/account/encryption/currentness') return { status: 200,
+      data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) };
+    if (url.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) {
+      const purposes = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({ agentId, contributions: runtime.registry.contributes })?.authorizedPurposes;
+      const apiKey = purposes?.find(candidate => candidate.serviceRefs.some(ref => buildQualifiedPluginContributionKey(ref) === buildQualifiedPluginContributionKey(service)));
+      if (!apiKey) throw new Error('Missing OpenAI API-key purpose');
+      return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes',
+        value: { v: 1, bindings: [], teamResourceSelections: [{ purpose: apiKey.purpose, teamId, selection }] },
+      } } } };
+    }
+    return { status: 404, data: { error: 'unsupported' } };
+  });
+  const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+    const url = new URL(String(config.url));
+    expect(url.origin).toBe(serverHttpBaseUrl);
+    if (url.pathname !== TEAM_CREDENTIAL_ACTION_PATHS_V1['teams.credentials.entitled.list'] && url.pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+      return { status: 404, data: { error: 'unsupported' } };
+    }
+    expect(config.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+    const body = url.pathname === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1
+      ? TeamCredentialResourceDiscoverInputV1Schema.parse(config.data)
+      : TeamCredentialResourceReadInputV1Schema.parse(config.data);
+    const resourcesFor = (application?: TeamCredentialProviderApplicationQueryV1) => {
+      const provider = application && 'implementationIdentity' in application
+        ? runtime.registry.contributes.providersByContributionKey.get(buildQualifiedPluginContributionKey(application.implementationIdentity))
+        : undefined;
+      const facts = provider?.definition;
+      const endpoint = facts?.endpointTemplates.find(candidate => application && 'endpointTemplateId' in application
+        && candidate.id === application.endpointTemplateId);
+      const providerModels = facts && endpoint ? offerIds.map(modelId => ({
+        application, descriptor: { id: modelId, name: modelId }, sourceRevision: 'fixture-source',
+        availability: 'available', selection: { kind: 'team_credential_provider_model', resourceId: selection.resourceId,
+          teamId, expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: targetKey(agentId), modelId },
+        sourceFacts: { endpoint: { id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities }, credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides },
+      })) : [];
+      return withdrawn ? [] : [{
+        id: selection.resourceId, teamId, displayName, resourceRevision: 7, readiness: { kind: 'available' },
+        recoveryAction: null, mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+        sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [selection],
+        sourcePresentation: { kind: 'connected_service', service }, providerModels,
+      }];
+    };
+    return { status: 200, data: { resources: resourcesFor(body.application), nextCursor: null,
+      ...('teamIds' in body ? {
+        failures: [],
+        ...(body.applications ? { applicationPages: body.applications.map(application => ({ resources: resourcesFor(application), nextCursor: null })) } : {}),
+      } : {}),
+    } };
+  });
+  onTestFinished(() => { get.mockRestore(); request.mockRestore(); });
+  const start = (overrides: Partial<ExecutionRunManagerStartParams> = {}) => resolveDetachedRunManagedDefaults({
+    sessionId: null, cwd: '/fixture', intent: 'agent', backendTarget: backend(agentId),
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    promptCredentials: credentials, ...overrides,
+  }, { machineId });
+  const exact = { teamCredentialModel: { kind: 'team_credential_provider_model', resourceId: selection.resourceId,
+    teamId, expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey: targetKey('codex'), modelId: offeredModel } };
+
+  await expect(start()).resolves.toMatchObject(exact);
+  await expect(start({ connectedServices: { v: 2, bindingsByServiceId: {
+    [buildQualifiedPluginContributionKey(service)]: selection,
+  } } })).resolves.toMatchObject(exact);
+  await expect(start({ modelId: 'default' })).resolves.toMatchObject(exact);
+  offerIds = [offeredModel, 'gpt-5.4-mini'];
+  await expect(start({ modelId: offeredModel }))
+    .resolves.toMatchObject(exact);
+  await expect(start()).rejects.toMatchObject({ code: 'team_credential_model_selection_required' });
+  await expect(start({ connectedServices: null, modelId: offeredModel })).resolves.toMatchObject({
+    modelSelection: { modelId: offeredModel }, teamCredentialModel: undefined,
+    connectedServices: { v: 2, bindingsByServiceId: {} },
+  });
+
+  agentId = 'pi';
+  const nativeModel = { agentTargetKey: targetKey(agentId), providerConnectionId: null, modelId: 'openai-codex/gpt-5.3-codex' } as const;
+  const nativeLaunch = { modelSelection: nativeModel, teamCredentialModel: undefined };
+  await expect(start({ modelSelection: nativeModel })).resolves.toMatchObject(nativeLaunch);
+  withdrawn = true;
+  const nativeWithUnusedShare = await start({ modelSelection: nativeModel, connectedServices: { v: 2, bindingsByServiceId: {
+    [buildQualifiedPluginContributionKey(service)]: selection,
+  } } });
+  expect(nativeWithUnusedShare).toMatchObject(nativeLaunch);
+  expect(nativeWithUnusedShare?.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
+
+  agentId = 'codex';
+  const refusal = await start().catch(error => error);
+  expect(readTeamCredentialRefusal(refusal)).toEqual({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+  expect(readExecutionRunErrorMessage(refusal)).toBe('You no longer have access to this shared model. Choose another model.');
 });

@@ -162,6 +162,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   readPluginAccountSettings?: ReadAgentPluginAccountSettings;
   requesterSettingsWithheld?: boolean;
   deferAgentAccountSettings?: boolean;
+  deferBrokeredPurposeDefaults?: boolean;
   preparedAgentAccountSettings?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['agentAccountSettingsByAgentTargetKey'];
   preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
   preparedSessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
@@ -342,13 +343,25 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const decisions = new Map(resolved.connectedServices.flatMap(decision => decision.value
     ? [[qualifiedPurposeKey(decision.value.purpose), decision] as const] : []));
   const teamDefaultsUnscoped = params.startContext !== undefined && isSignedSessionSpawnWithoutRequesterTeam(params.startContext);
+  const signedRequester = params.startContext?.externalActionExecutionAuthorization?.binding;
+  const onRequesterMachine = signedRequester && signedRequester.accountId === signedRequester.custodianAccountId;
   // Managed purposes cannot introduce an undeclared consumer or service.
+  const deferredPurposes: ManagedConnectedServiceDefaultV1[] = [];
   const selectedPurposes: ManagedConnectedServiceDefaultV1[] = [];
   for (let i = 0; i < indexedDeclarations.length; i += 1) {
     const decision = decisions.get(indexedDeclarations[i]!.purposeKey);
     if (!decision?.value) continue;
     if (teamDefaultsUnscoped && decision.value.teamResource) {
-      if (decision.lock) throw new ConnectedServicesDefaultUnavailableError('connected_services_team_default_requires_current_resource');
+      // The requester’s Machine opens its exact saved share during launch admission.
+      if (onRequesterMachine && decision.source === 'member') {
+        deferredPurposes.push(decision.value);
+      } else if (decision.source === 'member' || decision.lock) {
+        throw new ConnectedServicesDefaultUnavailableError('connected_services_team_default_requires_current_resource');
+      }
+      continue;
+    }
+    if (params.deferBrokeredPurposeDefaults && decision.value.teamResource?.selection.deliveryMode === 'brokered') {
+      deferredPurposes.push(decision.value);
       continue;
     }
     selectedPurposes.push(decision.value);
@@ -361,6 +374,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   const bindingsByServiceId: ConnectedServiceBindingsV2['bindingsByServiceId'] = {
     ...input.connectedServices?.bindingsByServiceId,
     ...(payload?.connectedServices ?? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(selectedPurposes))?.bindingsByServiceId,
+    ...projectAgentConnectedAccountPurposeDefaultsToSessionBindings(deferredPurposes)?.bindingsByServiceId,
   };
   for (let i = 0; i < indexedDeclarations.length; i += 1) {
     const { purposeKey, serviceKey } = indexedDeclarations[i]!;
@@ -436,7 +450,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     resolvedModelSelection: selectedModel,
     modelSelection: selectedModel ?? input.modelSelection,
     connectedServices: { v: 2 as const, bindingsByServiceId },
-    selectedPurposes,
+    selectedPurposes: [...selectedPurposes, ...deferredPurposes],
     ...(teamCredentialBindings ? { teamCredentialBindings } : {}),
     ...(payload ? { connectedServicesUpdatedAt: payload.connectedServicesUpdatedAt } : {}),
   };

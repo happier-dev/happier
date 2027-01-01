@@ -1,11 +1,13 @@
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { loadManagedSessionDefaultsContextV1, SCOPED_RUN_DEFAULTS_UNAVAILABLE } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { isNativeAutomaticModelSelectionInputV1 } from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ManagedAgentSandboxContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { readBackgroundRunAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -22,6 +24,7 @@ import { createSpawnConnectedServicesTeamResourceCatalogResolver,
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSessionTeamCredentialLaunch';
 import type { ExecutionRunManagerStartParams } from './executionRunTypes';
 import { createExecutionRunCodedError } from './errors';
 import { resolveScopedSessionCredentialRefusal } from '@/daemon/spawn/scopedSessionLaunch';
@@ -67,6 +70,7 @@ function readManagedSpawnSelections(params: ExecutionRunManagerStartParams) {
 export async function resolveDetachedRunManagedDefaults(params: ExecutionRunManagerStartParams, host: Readonly<{
   machineId: string | null;
   sessionProjectKey?: string | null;
+  usesBackgroundTaskRunner?: boolean;
   agentSandbox?: Pick<ManagedAgentSandboxContext, 'machineIsolation' | 'machineIsolationPolicy' | 'nativeSandboxAvailable'>;
   engineRegistry?: Pick<ResolvedCliEngineRegistry, 'contributions'>;
 }>) {
@@ -157,12 +161,14 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
     ? { projectRef: { serverId, projectKey: host.sessionProjectKey } } : undefined);
   const home = createAccountServerActionDeps({ credentials, token: credentials.token, serverId, serverHttpBaseUrl });
   const accountId = readAccountIdFromToken(credentials.token);
+  const admitsBrokeredPurpose = params.sessionId === null && !operationContext?.settingsWithheld;
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     const resolved = await resolveSessionSpawnManagedDefaults({
       ...spawnSelections, projectContext, executionTarget: { serverId, machineId },
       ...(connectedServices !== undefined ? { connectedServices } : {}),
     }, {
       agentId, deferAgentAccountSettings: true, requesterSettingsWithheld: operationContext?.settingsWithheld,
+      deferBrokeredPurposeDefaults: admitsBrokeredPurpose,
       ...(operationContext && !operationContext.settingsWithheld ? { readPluginAccountSettings: createAgentPluginAccountSettingsReader(
         createRequesterPluginSettingsSource({ bootstrap: { credentials, serverHttpBaseUrl, savedSecretOperationContext: operationContext },
           isCurrent: () => operationContext.isCurrent(params.signal), signal: params.signal }), params.signal) } : {}),
@@ -183,9 +189,28 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
         createSpawnConnectedServicesTeamResourceCatalogResolver({ homeDomainAction: home.homeDomainAction, serverId, accountId }) } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    const model = resolved.resolvedModelSelection
-      ? projectSessionModelRefToExecutionModelSelection(resolved.resolvedModelSelection.ref)
-      : undefined;
+    let modelSelection = host.usesBackgroundTaskRunner ? spawnSelections.modelSelection : resolved.resolvedModelSelection;
+    let admittedConnectedServices = resolved.connectedServices;
+    if (admitsBrokeredPurpose && Object.values(resolved.connectedServices.bindingsByServiceId).some(
+      binding => binding.source === 'team_resource' && binding.deliveryMode === 'brokered',
+    )) {
+      // Session admission turns the chosen service into a current, exact model for Run preparation and retention.
+      const modelForAdmission = modelSelection && (isSessionModelRefSourceBound(modelSelection.ref)
+        || !isNativeAutomaticModelSelectionInputV1(modelSelection.ref)) ? modelSelection : undefined;
+      const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+      const { options } = await prepareSessionTeamCredentialLaunch({
+        options: { directory: params.cwd ?? process.cwd(), connectedServices: resolved.connectedServices,
+          teamCredentialBindings: host.usesBackgroundTaskRunner
+            ? resolved.teamCredentialBindings?.filter(binding => binding.slot.kind !== 'provider_model')
+            : resolved.teamCredentialBindings,
+          modelSelection: modelForAdmission },
+        agentId, agentTargetKey: buildBackendTargetKeyV2(agentTarget), executionMachineId: machineId,
+        lease, homeDomainAction: home.homeDomainAction, privateLabelOpen: home.privateLabelOpen, signal: params.signal,
+      }).finally(() => lease.release());
+      modelSelection = options.modelSelection ?? modelSelection;
+      admittedConnectedServices = ConnectedServiceBindingsV2Schema.parse(options.connectedServices);
+    }
+    const model = modelSelection ? projectSessionModelRefToExecutionModelSelection(modelSelection.ref) : undefined;
     // The guest's own default can't be looked up here, so a start that names no sign-in for its Agent says so.
     if (operationContext?.settingsWithheld && host.engineRegistry
       && !(resolved.connectedServices && hasConnectedExecutionRunBinding(resolved.connectedServices))) {
@@ -202,7 +227,7 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
         .finally(() => lease.release());
       if (refusal) throw createExecutionRunCodedError(refusal.errorCode, refusal.errorMessage);
     }
-    return { ...resolved, childSelection: undefined, modelSelection: model?.modelSelection,
+    return { ...resolved, connectedServices: admittedConnectedServices, childSelection: undefined, modelSelection: model?.modelSelection,
       teamCredentialModel: model?.teamCredentialModel };
   });
 }

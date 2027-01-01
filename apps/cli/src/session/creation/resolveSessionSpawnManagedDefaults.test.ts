@@ -295,6 +295,35 @@ describe('Session spawn defaults at admission', () => {
     }
   });
 
+  it.each(['brokered', 'direct'] as const)('carries the requester’s saved %s service to their Machine on a signed spawn', async deliveryMode => {
+    const executionTarget = { serverId: 'home', machineId: 'machine' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-proof', binding: {
+      accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'e2ee', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'session.spawn_new', requestId: 'unscoped-spawn', target: { kind: 'machine', machineId: 'machine' },
+      requestEnvelopeDigest: 'a'.repeat(43),
+    } });
+    const apiKeyPurpose = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+      agentId: 'codex', contributions: readCurrentContributionRegistry(),
+    })?.authorizedPurposes.find(declaration => declaration.purpose.purpose === 'openai-api-key');
+    if (!apiKeyPurpose?.serviceRefs[0]) throw new Error('Expected the Codex OpenAI API-key purpose');
+    const shared = { source: 'team_resource', resourceId: 'resource' } as const;
+    const selection = deliveryMode === 'direct'
+      ? { ...shared, deliveryMode, disclosedMember: { service: apiKeyPurpose.serviceRefs[0], accountId: 'source' } }
+      : { ...shared, deliveryMode };
+    const value = ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [],
+      teamResourceSelections: [{ purpose: apiKeyPurpose.purpose, teamId: 'saved-team', selection }],
+    });
+    await expect(resolveSessionSpawnManagedDefaults({ executionTarget, agentTarget: target }, {
+      agentId: 'codex', accountSettings: {}, organizationPolicy: { status: 'absent' },
+      startContext: { surface: 'api', externalActionExecutionAuthorization: authorization },
+      capturedContext: buildManagedSessionDefaultsContext({}),
+      purposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes', value } },
+    })).resolves.toMatchObject({ connectedServices: { v: 2,
+      bindingsByServiceId: { [buildQualifiedPluginContributionKey(apiKeyPurpose.serviceRefs[0])]: selection },
+    } });
+  });
+
   it.each([false, true])('prepares a signed spawn without querying a Team credential default outside its admission (locked=%s)', async locked => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-proof', binding: {

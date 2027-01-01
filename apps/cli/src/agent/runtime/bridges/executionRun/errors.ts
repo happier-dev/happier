@@ -154,6 +154,10 @@ export function readExecutionRunErrorCode(error: unknown): string | null {
 
 /** Agent and provider errors can echo a registered secret; every Run error message is redacted here. */
 export function readExecutionRunErrorMessage(error: unknown, fallback = 'Execution failed'): string {
+  const teamRefusal = readTeamCredentialRefusal(error);
+  if (teamRefusal) {
+    return describeTeamCredentialRefusal(teamRefusal.code, teamRefusal) ?? fallback;
+  }
   if (error && typeof error === 'object' && 'message' in error
     && typeof error.message === 'string' && error.message.trim()) return redactTranscriptSecrets(error.message);
   return fallback;
@@ -241,10 +245,12 @@ function readExecutionRunFailureCause(
 
 export function readTeamCredentialRefusal(error: unknown) {
   if (!error || typeof error !== 'object') return undefined;
+  const code = readExecutionRunErrorCode(error);
+  if (code !== 'session_team_credential_binding_rejected') return undefined;
   // A refusal the daemon answered carries the reason in its closed cause.
-  const cause = readExecutionRunFailureCause(error);
+  const cause = 'reason' in error ? undefined : readExecutionRunFailureCause(error);
   const parsed = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
-    code: readExecutionRunErrorCode(error),
+    code,
     reason: 'reason' in error ? error.reason : cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined,
   });
   return parsed.success ? parsed.data : undefined;

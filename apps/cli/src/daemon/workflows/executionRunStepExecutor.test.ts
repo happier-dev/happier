@@ -2780,6 +2780,29 @@ describe('workflow detached Execution Run step executor', () => {
     expect(starts).toEqual([expect.objectContaining({ launchProfileId: 'chosen-profile', secretReferenceOverlay })]);
   });
 
+  it.each(['service', 'saved default'] as const)('refuses a shared key chosen by %s before starting a Workflow Run', async choice => {
+    const shared = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.claude/anthropic': { source: 'team_resource' as const, resourceId: 'shared-key', deliveryMode: 'brokered' as const },
+    } };
+    const credentials: StoredCredentials = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`, encryption: null,
+    };
+    Object.defineProperty(credentials, 'heldWorkflowRun', { value: { runId: 'workflow-1', birth: { signIns: {
+      defaultsByAgentTargetKey: choice === 'saved default' ? { [buildBackendTargetKeyV2(CLAUDE_TARGET)]: shared } : {},
+      pools: [], accounts: [],
+    } } } });
+    const start = vi.fn(async () => { throw new Error('Workflow started without its shared key'); });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({ workDepth: 0, buildActionContext,
+      actionExecutor: { execute: start },
+      startHost: { machineId: 'machine-1', installation: { installationId: 'installation-1', privateKey: tweetnacl.sign.keyPair().secretKey },
+        serverHttpBaseUrl: 'https://home.example', credentials },
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null });
+    const { connectedServices: _none, ...execution } = baseParams().execution;
+    await expect(execute(baseParams({ execution: { ...execution, ...(choice === 'service' ? { connectedServices: shared } : {}) } }) as never))
+      .resolves.toMatchObject({ kind: 'failed', code: 'connected_account_not_lendable' });
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('starts an encrypted guest\'s background Agent with the accounts the Run holds, and stops at one it does not', async () => {
     const starts: Record<string, unknown>[] = [];
     const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };

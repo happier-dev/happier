@@ -1173,3 +1173,28 @@ describe('Broker streaming generation', () => {
         });
     });
 });
+
+it('reports the admitted background task turn only while its provider request is active', async () => {
+    const started = createDeferred<void>();
+    const reply = createDeferred<string>();
+    const runtime = createBackgroundTaskRuntime('run', () => {
+        started.resolve();
+        return reply.promise;
+    });
+
+    expect(runtime.readActiveTurnAdmissionWitness?.() ?? null).toBeNull();
+    const delivery = runtime.deliverInput('run', { text: 'Write a title' }, {
+        localId: 'host-input', turnId: 'host-turn',
+    });
+    try {
+        await started.promise;
+        expect(runtime.readActiveTurnAdmissionWitness?.()).toMatchObject({
+            inputId: 'host-input', turnId: 'host-turn',
+        });
+    } finally {
+        reply.resolve('Title');
+        await delivery;
+        await runtime.dispose();
+    }
+    expect(runtime.readActiveTurnAdmissionWitness?.() ?? null).toBeNull();
+});
