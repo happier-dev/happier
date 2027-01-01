@@ -288,7 +288,9 @@ export async function readSessionTeamCredentialResourceCatalog(input: CatalogInp
       : await readSessionTeamCredentialApplicationPages({ ...input, teamIds });
 
   // The merged catalog retains visible offers even when no application exposes a usable model.
-  if (exactOffer && !input.resourceIds?.length && !resources.some(row => row.id === exactOffer)) {
+  const selectedOffer = (!input.resourceIds?.length ? exactOffer : undefined)
+    ?? (input.applications.length ? input.brokerModel?.resourceId : undefined);
+  if (selectedOffer && !resources.some(row => row.id === selectedOffer)) {
     throw new SessionTeamCredentialBindingRejectedError('access_removed');
   }
   return resources;
