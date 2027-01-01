@@ -1036,7 +1036,8 @@ async function resolveMachinePoolComputers(params: MachinePoolResolveRequest & R
         const pressureIds = wait.blockers.filter(blocker => blocker.reason === 'machine_busy').map(blocker => blocker.machineId);
         const canReachAny = async (presence: MachineDaemonPresenceInventory, machineIds: readonly string[]) => {
             if (machineIds.some(machineId => classifyMachineDaemonPresence(presence, machineId) === 'connected')) return true;
-            return pressPurpose !== undefined && machineIds.length > 0 && (await inReadSnapshot(tx =>
+            // Before committing, scoped placement can only use a connected computer.
+            return (!connectedOnly || wait.committed) && pressPurpose !== undefined && machineIds.length > 0 && (await inReadSnapshot(tx =>
                 params.workflowRunId ? readWorkflowWakeable(tx, machineIds)
                     : readWakeablePressMachineIdsInTx(tx, params.accountId, machineIds, pressPurpose))).size > 0;
         };

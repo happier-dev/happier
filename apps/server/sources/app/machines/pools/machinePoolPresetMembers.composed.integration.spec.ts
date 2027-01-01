@@ -434,6 +434,107 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         }
     }, 20_000);
 
+    it.each(['reconnect', 'cancel'] as const)('holds scoped automatic placement until %s', async event => {
+        const presetId = await savePreset();
+        const { poolId: presetPoolId } = await savePool([presetMember(presetId)]);
+        const first = await resolve(presetPoolId);
+        if (first.kind !== 'start_preset') throw new Error('Expected a new computer');
+        const managedId = (await start(presetPoolId, first.preset)).body.machine.id;
+        const stopped = await enroll(managedId, 'stopped');
+        await db.managedMachine.update({ where: { id: managedId }, data: {
+            desired: 'stop', bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'provider-key' },
+        } });
+        const { poolId } = await savePool([
+            { machineId: stopped.id, priorityTier: 0, enabled: true },
+            { machineId: ownMachineId, priorityTier: 1, enabled: true },
+        ]);
+        expect(await resolve(poolId, { purpose: 'workflow', startOrigin: 'automatic' }))
+            .toMatchObject({ kind: 'resolved', machineId: stopped.id });
+
+        const outsideScopeAuth = await enrollMachineForSocket(ownMachineId);
+        const insideScopeAuth = await enrollMachineForSocket(stopped.id);
+        const worker = await claimPoolWorkflow(poolId);
+        const home = createAuthenticatedTestApp();
+        const closeSockets = startSocket(home);
+        registerMachinePoolRoutes(home, { publisher, io: home.machineDaemonPresence });
+        const homeOrigin = await home.listen({ host: '127.0.0.1', port: 0 });
+        const socketFor = (auth: Awaited<ReturnType<typeof enrollMachineForSocket>>) => {
+            const socket = connectSocket(homeOrigin, {
+                path: '/v1/updates', transports: ['websocket'], forceNew: true, reconnection: false, autoConnect: false,
+                auth,
+            });
+            socket.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (_policy: MachinePoolPressureWatchV1, ack: (verdict: MachinePoolPressureReplyV1) => void) => {
+                ack('room');
+            });
+            return socket;
+        };
+        const join = async (socket: ReturnType<typeof socketFor>) => {
+            await new Promise<void>((ready, reject) => {
+                socket.once('connect', ready);
+                socket.once('connect_error', reject);
+                socket.connect();
+            });
+            await socket.timeout(7_500).emitWithAck('ping');
+        };
+        const outsideScope = socketFor(outsideScopeAuth);
+        const insideScope = socketFor(insideScopeAuth);
+        const headers = { ...workerProof, 'x-test-user-id': owner, 'content-type': 'application/json', connection: 'close' };
+        const scope = { ...worker, poolId, allowedMachineIds: [stopped.id] };
+        const signal = new AbortController();
+        const operations: Array<'select' | 'wait'> = [];
+        const send = async (operation: 'select' | 'wait', input: object, abort: AbortSignal) => {
+            operations.push(operation);
+            const response = await fetch(`${homeOrigin}${MACHINE_POOL_WORKFLOW_PLACEMENT_PATH_V1}`, {
+                method: 'POST', headers, body: JSON.stringify({ ...scope, operation, ...input }), signal: abort,
+            });
+            const result = await response.json();
+            expect(response.status, JSON.stringify(result)).toBe(200);
+            return result;
+        };
+        const placement = createWorkflowPoolPlacement({
+            select: async (requestKeys, abort) => (await send('select', { requestKeys }, abort)).results,
+            wait: async ({ blockers }, abort) => {
+                expect(await send('wait', { blockers }, abort)).toEqual({ kind: 'changed' });
+            },
+        });
+        try {
+            await join(outsideScope);
+            const firstChoice = await placement.select('one', signal.signal);
+            expect(firstChoice).toEqual({ kind: 'waiting_for_capacity', poolId,
+                blockers: [{ machineId: stopped.id, reason: 'machine_busy' }] });
+            if (firstChoice.kind !== 'waiting_for_capacity') throw new Error('Expected to wait for capacity');
+            const nextRound = placement.wait(firstChoice, signal.signal)
+                .then(() => placement.select('one', signal.signal));
+            void nextRound.catch(() => undefined);
+            try {
+                await Promise.race([
+                    nextRound,
+                    new Promise<void>(ready => setTimeout(ready, 250)),
+                ]);
+                expect(operations).toEqual(['select', 'wait']);
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { desired: true } }))
+                    .toEqual({ desired: 'stop' });
+                if (event === 'cancel') {
+                    signal.abort();
+                    await expect(nextRound).rejects.toBe(signal.signal.reason);
+                    expect(operations).toEqual(['select', 'wait']);
+                } else {
+                    await join(insideScope);
+                    await expect(nextRound).resolves.toMatchObject({ kind: 'resolved', machineId: stopped.id });
+                    expect(operations).toEqual(['select', 'wait', 'select']);
+                }
+            } finally {
+                signal.abort();
+                await nextRound.catch(() => undefined);
+            }
+        } finally {
+            outsideScope.disconnect();
+            insideScope.disconnect();
+            await closeSockets();
+            await home.close();
+        }
+    }, 20_000);
+
     it.each(['while waiting', 'before waiting'] as const)(
         'releases a committed Workflow wait when the same computer rejoins %s, without seeing it offline',
         async when => {
