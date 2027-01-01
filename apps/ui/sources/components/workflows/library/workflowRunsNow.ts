@@ -18,7 +18,7 @@ export type WorkflowRunsNowCounted =
   | Readonly<{ kind: 'loaded'; loadedCount: number }>;
 
 export type WorkflowRunsNow = Readonly<{
-  /** Runs waiting on the person, in the collection's order (the Runs "Needs you" hero). */
+  /** Runs waiting on the person that the list shows, in its order (the Runs "Needs you" hero). */
   needsYou: readonly WorkflowRunCollectionRow[];
   /** Machines with a working run (with any asks parked beside it), busiest first. */
   machines: readonly WorkflowRunsNowMachine[];
@@ -32,11 +32,12 @@ export type WorkflowRunsNow = Readonly<{
  * are claimed. A run waiting on the person released its Machine's automation slot (the daemon's parked-slot release),
  * so it is counted apart from working runs. `previous` is returned when nothing it shows
  * changed, so the strip and hero do not re-render for a settled row arriving. `paging.complete` is the collection's
- * own paging fact (no further page to load).
+ * own paging fact (no further page to load), `listed` its search and filters: the hero names what waits "in the list
+ * below", while a Machine's slots are held whatever the person looks at.
  */
 export function projectWorkflowRunsNow(
   rows: readonly WorkflowRunCollectionRow[],
-  paging: Readonly<{ complete: boolean }>,
+  paging: Readonly<{ complete: boolean; listed?: (row: WorkflowRunCollectionRow) => boolean }>,
   previous?: WorkflowRunsNow,
 ): WorkflowRunsNow {
   const needsYou: WorkflowRunCollectionRow[] = [];
@@ -47,7 +48,7 @@ export function projectWorkflowRunsNow(
     if (status === null) continue;
     const machineId = row.run.summary?.machineId;
     if (isWorkStatusNeedsYou(status)) {
-      needsYou.push(row);
+      if (paging.listed?.(row) ?? true) needsYou.push(row);
       if (machineId) {
         const slot = byMachine.get(machineId) ?? { working: 0, parked: 0 };
         slot.parked += 1;

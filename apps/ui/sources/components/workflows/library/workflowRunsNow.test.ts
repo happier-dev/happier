@@ -66,6 +66,17 @@ describe('projectWorkflowRunsNow', () => {
     expect(open).toEqual({ ...reopened, hasCurrentRequest: true });
   });
 
+  it('asks only for runs the list below shows, and still counts the whole fleet', () => {
+    const fixture = (id: string, asks: boolean) => row(createWorkflowRunSummaryFixture({ id, machineId: 'machine-a', attentionRequired: asks, invocationAttentionRequired: asks }));
+    const shown = fixture('shown', true);
+    const now = projectWorkflowRunsNow(
+      [shown, fixture('filtered-out', true), fixture('working', false)],
+      { complete: true, listed: ({ key }) => key === 'shown' },
+    );
+    expect(now.needsYou).toEqual([shown]);
+    expect(now.machines).toEqual([{ machineId: 'machine-a', working: 1, parked: 2 }]);
+  });
+
   it('leads with the runs that need the person and counts working runs per Machine, parked runs apart', () => {
     const asks = row(
       createWorkflowRunSummaryFixture({

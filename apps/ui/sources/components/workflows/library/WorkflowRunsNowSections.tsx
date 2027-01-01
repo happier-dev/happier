@@ -27,8 +27,8 @@ import {
 import { useWorkflowRunsBotPause } from './workflowRunsBotPause';
 
 /**
- * How many waiting runs the hero draws as cards. The table below keeps every run (its Group by, search and filters stay
- * whole), so the rest are one scroll away: the hero is the glance tier, not a second list.
+ * How many waiting runs the hero draws as cards. They follow the table's own search and filters, so the
+ * rest are one scroll away: the hero is the glance tier, not a second list.
  */
 const WORKFLOW_RUNS_NOW_HERO_CARDS = 3;
 
@@ -162,9 +162,9 @@ export function WorkflowRunsNowForCollection(props: Readonly<{ model: WorkflowRu
   const previous = React.useRef<WorkflowRunsNow | undefined>(undefined);
   const complete = model.runs.status === 'loaded' && !model.runs.hasMore;
   const now = React.useMemo(() => {
-    previous.current = projectWorkflowRunsNow(model.rows, { complete }, previous.current);
+    previous.current = projectWorkflowRunsNow(model.rows, { complete, listed: model.filter }, previous.current);
     return previous.current;
-  }, [complete, model.rows]);
+  }, [complete, model.filter, model.rows]);
   const serverId = model.runs.serverId ?? null;
   return <>
     <WorkflowRunsNowSections now={now} serverId={serverId} accountLifetime={model.runs.accountLifetime} />
