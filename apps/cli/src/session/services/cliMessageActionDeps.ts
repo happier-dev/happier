@@ -786,8 +786,10 @@ export function createCliMessageActionDeps(
             ...(accountPending ? { scope: 'user' as const } : {}),
             ...((serverId ?? params.serverId) ? { serverId: serverId ?? params.serverId } : {}),
             ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
-            // The API-token executor is the one projection with no Session socket; Home holds its wait.
-            ...(executionBinding && 'credentialId' in executionBinding && isOriginalSessionInputAccountActionCustody(executionBinding)
+            // Home holds the reply for executors that act through a signed request.
+            ...(executionBinding && ('credentialId' in executionBinding
+              ? isOriginalSessionInputAccountActionCustody(executionBinding)
+              : executionBinding.enrolledWorkflowRunStep)
               ? { observeThroughHomeReplyWait: true } : {}),
             observation: { kind: 'no_deadline' },
             ...(sendServerFeaturesSnapshot ? { serverFeaturesSnapshot: sendServerFeaturesSnapshot } : {}),

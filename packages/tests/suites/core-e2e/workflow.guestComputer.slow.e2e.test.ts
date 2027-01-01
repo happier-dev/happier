@@ -14,7 +14,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessRes
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SessionNeedsYouRaiseOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -1116,6 +1116,69 @@ async function guestSchedules(label: string, mode: Mode = 'encrypted', accessCla
   const keys = [namedAccount, defaultAccount, ownerAccount].map(({ key }) => key);
   return { guest, agent, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue };
 }
+
+it.each([
+  ...modes.map(mode => ({ mode, delivery: 'default' as const })),
+  { mode: 'plain', delivery: 'enqueue' } as const,
+])('finishes a guest Workflow that asks their running Session on a Restricted computer ($mode, $delivery)', async ({ mode, delivery }) => {
+  const { guest, machine, agent, act, namedAccount, askedFor, database } = await guestSchedules(`restricted-ask-${mode}-${delivery}`, mode, 'restricted');
+  database.close();
+
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const warmUp = `ready-${randomUUID()}`;
+    const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
+      await execute('session.spawn_new', {
+        executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+        agentTarget, permissionMode: 'default', approvalProfileId: null, connectedServices: namedAccount.choice,
+        terminal: { mode: 'plain' }, initialInput: { text: warmUp },
+      }));
+    if (!started.ok) throw new Error(`Session start refused: ${JSON.stringify(started)}`);
+    const session = SessionSpawnNewActionResultV1Schema.parse(started.result);
+    if (session.type !== 'success') throw new Error(`Session start: ${JSON.stringify(session)}`);
+    const { sessionId } = session;
+    expect(storedSession(sessionId).accountId).toBe(accountIdOf(guest));
+
+    const page = await openSession(sessionId);
+    onTestFinished(page.close);
+    const ready = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, text => text.includes(warmUp)));
+    await waitFor(() => page.text().includes(ready), { context: 'the guest Session receives its warm-up reply' });
+
+    const ask = `Please answer ${randomUUID()}`;
+    const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', {
+      runId: randomUUID(), metadata: { title: 'Ask a running Session' },
+      source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+        kind: 'action', id: 'ask', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: {
+          sessionId: { kind: 'literal', value: sessionId },
+          message: { kind: 'literal', value: ask },
+          reply: { kind: 'literal', value: 'wait' },
+          ...(delivery === 'enqueue' ? { requestedAction: { kind: 'literal', value: { v: 1, kind: delivery } } } : {}),
+        },
+      }] } },
+    }));
+    const settled = await execute('workflow.run.wait', {
+      runId: run.id, timeoutSeconds: 180, conditions: ['terminal', 'attention'],
+    });
+    const details = WorkflowInvocationListResultV1Schema.parse(await act(execute, 'workflow.run.invocations.list', {
+      runId: run.id, includeContent: true,
+    }));
+    const step = details.invocationDetails?.find(({ progress }) => progress.invocationPath.blockId === 'ask');
+    const received = await askedFor(ask);
+    expect(settled, JSON.stringify({
+      reason: step?.progress.reason,
+      agentReceivedInput: received.length > 0,
+      sessionShowsReply: received.some(({ prompt }) => page.text().includes(fakeClaudeEchoResponseText(prompt))),
+    })).toMatchObject({
+      ok: true, result: { observation: 'terminal', run: {
+        id: run.id, state: 'succeeded', ownerAccountId: accountIdOf(guest), machineId: machine.target.machineId,
+      } },
+    });
+    const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, text => text.includes(ask)));
+    expect(step?.index).toMatchObject({ lifecycle: 'completed' });
+    expect(JSON.stringify(step?.progress.result)).toContain(answer);
+    await waitFor(() => page.text().includes(answer), { context: 'the same guest Session shows the Workflow reply' });
+  });
+}, 600_000);
 
 it('applies the Team fixed quiet setting to both leaves of a Full encrypted kept schedule', async () => {
   const { owner } = people.encrypted;

@@ -5206,7 +5206,8 @@ export function resolveExternalActionServerRequestHeaders(input: Readonly<{
       privateKey,
     }),
     // The Home takes a step's signed start only together with the sign-in of the computer it made for that Run.
-    ...('authentication' in binding && binding.enrolledWorkflowRunStep ? { Authorization: `Bearer ${input.daemonToken}` } : {}) },
+    ...(binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && 'authentication' in binding && binding.enrolledWorkflowRunStep
+      ? { Authorization: `Bearer ${input.daemonToken}` } : {}) },
   };
 }
 

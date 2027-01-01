@@ -9917,7 +9917,7 @@ export async function verifyExternalActionMachineRpcExecution(
         && localStartInput.requestedAction.kind === 'send_now'
         && localStartInput.localId === buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: spawnCreationTag })
         ? { sessionId: localStartInput.sessionId, creationTag: spawnCreationTag } : null;
-    // A step's task, from the computer that runs its enrolled Run to the Session it started for that Run.
+    // The enrolled step sends from the computer running its Run. Spawn Tasks name the Session the step created.
     const stepInputPurpose = enrolledStep && localStartInput && !localStartInput.recovery
         && localStartInput.reply?.workflow?.purpose === 'invocation' && localStartInput.reply.workflow.runId === enrolledStep.runId
         && localStartInput.localId === deriveWorkflowSessionInputLocalIdV2(localStartInput.reply.workflow)
@@ -10101,7 +10101,8 @@ export async function verifyExternalActionMachineRpcExecution(
     }
     if (stepInputPurpose) {
         const session = await db.session.findUnique({ where: { id: stepInputPurpose.sessionId }, select: { accountId: true, tag: true } });
-        if (session?.accountId !== binding.accountId || session.tag !== deriveRestrictedSpawnSessionCreationTagV1(binding)
+        if (session?.accountId !== binding.accountId
+            || binding.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && session.tag !== deriveRestrictedSpawnSessionCreationTagV1(binding)
             || !binding.enrolledWorkflowRunStep?.pressed
                 && !await isWorkflowRunHeldByMachine({ accountId: binding.accountId, runId: stepInputPurpose.runId, machineId: binding.machineId })) {
             return refuse('resolved_target');
