@@ -43,7 +43,8 @@ export async function inspectLocalActV1(input: unknown, context: PluginInvocatio
       ? { kind: 'ready', executablePath: resolved.executablePath, version: new TextDecoder().decode(version!.stdout).trim() || 'act' }
       : { kind: 'unavailable', code: 'act_flags_unsupported' };
   } catch (error) {
-    tool = { kind: 'unavailable', code: error instanceof PluginError ? error.code : 'act_unavailable' };
+    const missing = error instanceof PluginError && error.data.diagnostics?.some(diagnostic => diagnostic.code === 'system_tool_missing');
+    tool = { kind: 'unavailable', code: missing ? 'system_tool_missing' : error instanceof PluginError ? error.code : 'act_unavailable' };
   }
   if (context.signal.aborted) throw new PluginError({ code: 'local_act_inspection_cancelled' });
   if (project.definition.document?.status === 'invalid') throw new PluginError({ code: 'invalid_manifest' });

@@ -101,6 +101,14 @@ describe('local act invocation', () => {
     expect(h.calls.some(call => call.id === 'projects.compute.exec')).toBe(false);
     expect(h.transport.requests).toHaveLength(0);
   });
+  it('says act is missing when the host finds no such program', async () => {
+    const h = boundary();
+    // The host's refusal for a program that isn't installed.
+    h.resolve.mockRejectedValueOnce(new PluginError({ code: 'plugin_exec_system_tool_unavailable', details: { toolId: 'act' },
+      diagnostics: [{ code: 'system_tool_missing', message: 'act was not found.', severity: 'error' }] }));
+    expect(await inspectLocalActV1({ workspace, workflowPath: selected.workflowPath }, h.context))
+      .toMatchObject({ tool: { kind: 'unavailable', code: 'system_tool_missing' } });
+  });
   it('delegates one primary command, preserves setup hold and never launches through Exec', async () => {
     const h = boundary();
     expect(await runLocalActV1(selected, h.context)).toMatchObject({ kind: 'pendingApproval', code: 'project_setup_consent_required' });
