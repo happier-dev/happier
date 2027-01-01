@@ -106,8 +106,8 @@ export type ProvidersActionInputById = {
         displayName?: string | undefined;
         connectionId: string;
         action: 'update';
-        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         deployment?: ActionDtoShape_8a38464082810d9b;
+        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
