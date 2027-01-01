@@ -60,7 +60,10 @@ const nativeModels = [{ value: 'default', label: 'Default' }, { value: 'native-m
 describe('CLI admitted spawn model catalog', () => {
   it('preserves exact Provider refs and native choices through the existing Action and Machine transport', async () => {
     const requests: Array<{ method: string; request: unknown }> = [];
-    const executor = host(async (method, input) => { requests.push({ method, request: input }); return projection; });
+    const executor = host(async (method, input) => {
+      requests.push({ method, request: input });
+      return { ...projection, serverAddedField: true };
+    });
     const result = await executor.execute('action.options.resolve', request, { surface: 'cli' });
     expect(result).toMatchObject({ ok: true, result: {
       actionId: 'session.spawn_new', fieldPath: 'modelSelection', options: nativeModels,
@@ -69,6 +72,7 @@ describe('CLI admitted spawn model catalog', () => {
     expect(requests).toEqual([{ method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
       request: { machineId: 'machine-1', agentTargetKey, mode: 'picker' } }]);
     if (!result.ok) throw new Error('Expected admitted model catalog');
+    expect(result.result).not.toHaveProperty('modelCatalog.providerProjection.serverAddedField');
     const outputSchema = getActionSpec('action.options.resolve').outputSchema;
     if (!outputSchema) throw new Error('Expected canonical options output schema');
     expect(outputSchema.safeParse(result.result).success).toBe(true);
@@ -82,7 +86,7 @@ describe('CLI admitted spawn model catalog', () => {
         if (failure === 'transport') throw new Error('Machine disconnected');
         if (failure === 'typed_provider_failure') return { status: 'error',
           error: createProviderErrorV1('provider_settings_invalid') };
-        return { ...projection, secret: 'must-not-cross' };
+        return { ...projection, groups: null };
       });
       await expect(executor.execute('action.options.resolve', request, { surface: 'cli' })).resolves.toMatchObject({
         ok: true, result: { options: nativeModels, modelCatalog: { nativeModels, providerProjection: null } },
