@@ -9,8 +9,11 @@ import {
 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { isTodoBlockerFinishedV1, readTodoClaimedSessionIdV1, readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { log } from '@/log';
 import { t } from '@/text';
+
+import type { SavedPlanStepAssignment } from './planStepAssignments';
 
 type BoundTaskVersion = Readonly<{ taskId: string; scope: InternalTaskScope; expectedVersion: number }>;
 type ExecuteTask = (action: 'tasks.internal.read' | 'tasks.internal.list' | 'tasks.internal.transition', input: unknown) => Promise<unknown>;
@@ -54,7 +57,23 @@ export function readOtherPlanStepClaim(todo: PlanStartTask, leadSessionId: strin
     return holder === leadSessionId ? undefined : holder;
 }
 
-export async function readPlanStartTasks(execute: ExecuteTask, taskIds: readonly string[], observeScope?: InternalTaskScope) {
+function readSavedPlanStepAssignment(todo: PlanStartTask, leadSessionId: string, scope: InternalTaskScope, responsible: string | undefined): SavedPlanStepAssignment | undefined {
+    const claimedBy = readTodoClaimedSessionIdV1(todo);
+    if (claimedBy) return claimedBy === leadSessionId ? undefined : { kind: 'session', sessionId: claimedBy };
+    if (todo.ask && todo.ask.answer === undefined) return { kind: 'asked', accountId: todo.ask.to };
+    if (todo.lastReturned && isPlanStepSettled(todo)) return { kind: 'returned', sessionId: todo.lastReturned.by.sessionId };
+    if (responsible) return { kind: 'person', accountId: responsible };
+    if (todo.assignee?.kind === 'session') {
+        return todo.assignee.sessionId === leadSessionId ? undefined : { kind: 'session', sessionId: todo.assignee.sessionId };
+    }
+    const linked = Object.values(todo.linkedSessions ?? {}).flatMap(({ session }) =>
+        session && session.accountId === scope.accountId && session.sessionId !== leadSessionId
+            && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? [session.sessionId] : []);
+    if (linked.length === 1 && linked[0]) return { kind: 'session', sessionId: linked[0] };
+    return undefined;
+}
+
+export async function readPlanStartTasks(execute: ExecuteTask, taskIds: readonly string[], observeScope?: InternalTaskScope, leadSessionId?: string) {
     const selection = taskIds.map(taskId => ({ taskId }));
     const admission = observeScope
         ? InternalTaskListOutputSchema.parse(await execute('tasks.internal.list', {
@@ -70,15 +89,18 @@ export async function readPlanStartTasks(execute: ExecuteTask, taskIds: readonly
         return todo;
     });
     const outside = new Set<string>();
-    const selfAssigned = new Set<string>();
+    const assignments = new Map<string, SavedPlanStepAssignment>();
     for (const todo of selected) {
         const responsible = readTodoResponsibleAccountIdV1(todo);
-        if (responsible === admission.scope.accountId) selfAssigned.add(todo.id);
+        if (leadSessionId) {
+            const assignment = readSavedPlanStepAssignment(todo, leadSessionId, admission.scope, responsible);
+            if (assignment) assignments.set(todo.id, assignment);
+        }
         if (responsible !== undefined || (todo.ask && todo.ask.to !== admission.scope.accountId && todo.ask.answer === undefined)) {
             outside.add(todo.id);
         }
     }
-    return { scope: admission.scope, selected, outside, selfAssigned };
+    return { scope: admission.scope, selected, outside, assignments };
 }
 
 type PlanSource = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan']['source'];

@@ -75,7 +75,7 @@ it('prepares only the agent step when Start includes a step given to a person', 
     });
     onTestFinished(() => { submit.mockRestore(); });
     await act(async () => {
-        const start = await card.getCurrent().prepareStart(undefined, undefined, giveReview);
+        const start = await card.getCurrent().prepareStart(undefined, undefined, giveReview, true);
         expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
         await sendPlanAdoption({
             sessionId: 'lead', plan: {
@@ -93,6 +93,7 @@ it('prepares only the agent step when Start includes a step given to a person', 
     expect(JSON.parse(text.slice('@happier/plan.adopt\n'.length))).toMatchObject({
         tasks: [{ id: 'build' }],
         taskIds: [{ planTaskId: 'build', taskId: build!.taskId }],
+        taskInstructions: expect.stringContaining('Do only the steps listed here.'),
     });
 });
 
@@ -118,7 +119,7 @@ it.each(['save and start', 'save then reopen'] as const)('leaves a step explicit
     if (mode === 'save then reopen') {
         await card.unmount();
         const reopened = await home.mount({ ...offer, visible: true });
-        await vi.waitFor(() => expect(reopened.getCurrent().selfAssignedStepIds).toEqual(new Set(['review'])));
+        await vi.waitFor(() => expect(reopened.getCurrent().savedAssignments?.get('review')).toEqual({ kind: 'person', accountId: 'owner' }));
         await act(async () => {
             const start = await reopened.getCurrent().prepareStart();
             expect(start?.forAgent?.tasks.map(({ planTaskId }) => planTaskId)).toEqual(['build']);
@@ -149,7 +150,8 @@ it('still excludes a Task given to another person when Start runs from a fresh c
     const home = await mountPlanSaveHome({ versioned: true });
     const writer = await home.mount({ ...home.offer, visible: false });
     await act(async () => { await writer.getCurrent().save(undefined, undefined, giveReview); });
-    const reopened = await home.mount({ ...home.offer, visible: false });
+    const reopened = await home.mount({ ...home.offer, visible: true });
+    await vi.waitFor(() => expect(reopened.getCurrent().savedAssignments?.get('review')).toEqual({ kind: 'asked', accountId: 'peer' }));
     await act(async () => {
         const start = await reopened.getCurrent().prepareStart();
         expect([...start?.included ?? []]).toEqual(['build']);
@@ -168,11 +170,7 @@ it.each([false, true])('excludes a saved gift on a fresh card in a Session the p
     const reopened = await home.mount({ ...home.offer, visible: false });
     await act(async () => {
         const start = reopened.getCurrent().prepareStart(undefined, undefined, undefined, native);
-        if (native) {
-            await expect(start).rejects.toMatchObject({ code: 'plan_native_partial_start_unavailable' });
-        } else {
-            expect(await start).toMatchObject({ forAgent: null, included: new Set(['build']) });
-        }
+        expect(await start).toMatchObject({ forAgent: null, included: new Set(['build']) });
     });
     const [build, review] = writer.getCurrent().saved!.tasks;
     expect(home.task(build!.taskId)).toMatchObject({ state: 'unstarted' });

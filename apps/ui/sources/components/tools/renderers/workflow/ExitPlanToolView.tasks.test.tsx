@@ -17,6 +17,7 @@ import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKv
 import { installSessionActionFixture, installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createSessionPendingHttpBoundary } from '@/dev/testkit/harness/sessionPendingHttpBoundary';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -237,7 +238,7 @@ function readPlainInputText(content: unknown): string {
         .parse(content).v.content.text;
 }
 
-async function renderPlan(options: { graph?: unknown; offer?: boolean; continuingOffer?: boolean; sharedOffer?: boolean; offerReply?: 'stale-without-status' | 'stale' | 'started-elsewhere' | 'lost' | 'lost-before-answer'; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; reportQueuedRunInput?: boolean; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
+async function renderPlan(options: { graph?: unknown; offer?: boolean; continuingOffer?: boolean; sharedOffer?: boolean; offerReply?: 'stale-without-status' | 'stale' | 'started-elsewhere' | 'lost' | 'lost-before-answer'; hostFacts?: Readonly<Record<string, unknown>>; receiveReferences?: boolean; runTasks?: PlanOutputTaskV1[]; stopped?: boolean; reportQueuedRunInput?: boolean; incomplete?: boolean; offered?: boolean; revisesPlanRequestId?: string; colleague?: boolean; reader?: boolean; publicLink?: boolean; prompt?: boolean; refused?: boolean; milestones?: readonly unknown[]; watchOut?: readonly string[] } = {}) {
     let offerStatus: 'continuing' | 'waiting' | 'started' | 'changed' | 'declined' = options.continuingOffer ? 'continuing' : 'waiting';
     let responseId: string | undefined;
     let lost = false;
@@ -377,7 +378,7 @@ async function renderPlan(options: { graph?: unknown; offer?: boolean; continuin
         if (shared.agentState !== null) throw new Error('Home exposed the private request ledger');
         agentState = shared.agentState;
     }
-    const session = createSessionFixture({ id: 'lead-session', serverId, active: true,
+    const session = createSessionFixture({ id: 'lead-session', serverId, active: !options.stopped,
         ...(options.colleague || options.sharedOffer ? { accessLevel: options.reader ? 'view' as const : 'edit' as const, canApprovePermissions: !options.reader && !options.sharedOffer } : {}) });
     const navigate = vi.fn();
     const source = createTestSessionTranscriptSource({
@@ -400,8 +401,11 @@ async function renderPlan(options: { graph?: unknown; offer?: boolean; continuin
         const access = projectAdmittedSessionAccess({ v: 1, level, sources: [],
             capabilities: projectLegacySessionAccessCapabilitiesV1({ level }) });
         const exact = installSessionActionFixture({ homes, storage, serverId, session: {
-            ...session, ...(options.offer ? { access } : {}), active: true,
-            metadata: acrossHomes ? { ...session.metadata!, machineId: 'planning-machine' } : session.metadata,
+            ...session, ...(options.offer ? { access } : {}),
+            metadata: acrossHomes ? {
+                ...session.metadata!, machineId: 'planning-machine',
+                ...(options.stopped ? { flavor: 'claude', claudeSessionId: 'claude-1' } : {}),
+            } : session.metadata,
             agentState: { requests: { 'native-plan-request': request } }, pendingVersion: 2,
         } });
         if (options.incomplete) {
@@ -415,11 +419,22 @@ async function renderPlan(options: { graph?: unknown; offer?: boolean; continuin
     if (acrossHomes) {
         await import('fake-indexeddb/auto');
         await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
-        storage.setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending', sessionInactiveResumePolicy: 'manual' } }));
-        const machine = createMachineFixture({ id: 'planning-machine', storageMode: 'plain', active: false,
-            managedInputRuntime: { state: 'starting', nativeReady: false, wakeState: null } });
+        storage.setState(state => ({ settings: {
+            ...state.settings, sessionMessageSendMode: 'server_pending',
+            sessionInactiveResumePolicy: options.stopped ? 'online_only' : 'manual',
+        } }));
+        const machine = createMachineFixture({
+            id: 'planning-machine', storageMode: 'plain',
+            ...(options.stopped
+                ? { active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }
+                : { active: false, managedInputRuntime: { state: 'starting', nativeReady: false, wakeState: null } }),
+        });
         const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
-        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        if (options.stopped) {
+            await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
+        } else {
+            storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        }
         homes.answer(serverId, '/v1/machines', { body: [machineRow] });
         homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
         const readPending = { select: () => {
@@ -856,6 +871,32 @@ it('repair 2 shows the Run Start already waiting in the Home queue after reopeni
     await waitForHomeGovernance(() => expect(collectHostText(reopened.tree)).toContain('session.planOutput.startQueued'));
     expect(reopened.findByTestId('plan-card-start')).toBeNull();
     expect(plan.deliveries()).toHaveLength(1);
+});
+
+it('asks Home to start a stopped Session on an online Machine for a partial Run plan', async () => {
+    const runTasks = [{ id: 'lead', title: 'Build the project' }, { id: 'outside', title: 'Check the paperwork' }];
+    const { screen, pending, deliveries } = await renderPlan({ runTasks, stopped: true });
+
+    await screen.pressByTestIdAsync('plan-step-agent:outside');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:person:owner')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent-option:person:owner');
+    await waitForHomeGovernance(() => {
+        expect(screen.getTextContent(screen.findByTestId('plan-step-agent:outside')!)).toContain('shareSheet.you');
+        expect(screen.findByTestId('plan-step-agent-option:person:owner')).toBeNull();
+    });
+
+    await screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(pending.enqueued.has('plan-start:planning-run:1'), JSON.stringify({
+        view: collectHostText(screen.tree),
+        requests: homes.requests.slice(-12).map(row => [row.method, row.path]),
+    })).toBe(true));
+    const [request] = deliveries();
+    expect(request?.input).toMatchObject({
+        localId: 'plan-start:planning-run:1', resumeWhenAvailable: true, requestedAction: { v: 1, kind: 'enqueue' },
+    });
+    const text = readPlainInputText(pending.enqueued.get('plan-start:planning-run:1')?.content);
+    expect(text).toContain(runTasks[0]!.title);
+    expect(text).not.toContain(runTasks[1]!.title);
 });
 
 it('keeps Run work waiting after each failed save and Takes the Task before delivering Start', async () => {
@@ -1388,6 +1429,77 @@ it.each([false, true])('hands off the saved references once after approval, incl
     expect(collectHostText(reopened.tree)).toContain('session.planOutput.startedByYou');
     expect(reopened.findByTestId('plan-card-start')).toBeNull();
     expect(deliveries()).toHaveLength(1);
+});
+
+it.each([
+    { scenario: 'Wait for turn', allOutside: false, steerAvailable: true },
+    { scenario: 'Wait for turn with a stale terminal permission veto', allOutside: false, steerAvailable: false },
+    { scenario: 'all steps picked for You', allOutside: true, steerAvailable: true },
+])('starts only the lead’s steps after native approval ($scenario)', async ({ allOutside, steerAvailable }) => {
+    const graph = [{ id: 'lead', title: 'Build the project' }, { id: 'outside', title: 'Check the paperwork' }];
+    const { screen, sessionId, respondToPermission, pending, deliveries, readTasks } =
+        await renderPlan({ graph, receiveReferences: true });
+    storage.setState(state => ({
+        settings: { ...state.settings, sessionBusySteerSendPolicy: 'server_pending' },
+    }));
+    const currentSession = storage.getState().sessions[sessionId]!;
+    storage.getState().applySessions([{
+        ...currentSession, thinking: true, thinkingAt: Date.now(),
+        agentState: {
+            ...currentSession.agentState,
+            capabilities: {
+                inFlightSteerSupported: true,
+                inFlightSteerAvailable: steerAvailable,
+                ...(steerAvailable ? {} : { inFlightSteerUnavailableReason: 'unsafe_window' as const }),
+            },
+        },
+    }]);
+    const outside = allOutside ? ['outside', 'lead'] : ['outside'];
+    for (const stepId of outside) {
+        await screen.pressByTestIdAsync(`plan-step-agent:${stepId}`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:person:owner')).toBeTruthy());
+        await screen.pressByTestIdAsync('plan-step-agent-option:person:owner');
+        await waitForHomeGovernance(() => {
+            const trigger = screen.findByTestId(`plan-step-agent:${stepId}`);
+            expect(trigger).not.toBeNull();
+            expect(screen.getTextContent(trigger!)).toContain('shareSheet.you');
+            expect(screen.findByTestId('plan-step-agent-option:person:owner')).toBeNull();
+        });
+    }
+    let approve!: () => void;
+    respondToPermission.mockImplementationOnce(() => new Promise<void>(resolve => { approve = resolve; }));
+    let pressing!: Promise<void>;
+    await act(async () => { pressing = screen.findByTestId('plan-card-start')!.props.onPress(); });
+    if (allOutside) {
+        await act(async () => { await pressing; });
+        expect(respondToPermission).not.toHaveBeenCalled();
+        expect(deliveries()).toHaveLength(0);
+    } else {
+        await waitForHomeGovernance(() => expect(respondToPermission).toHaveBeenCalledOnce());
+        expect(deliveries()).toHaveLength(0);
+        await act(async () => { approve(); await pressing; });
+        await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
+        const [row] = pending.enqueued.values();
+        expect(row?.requestedAction.kind).toBe('steer_if_active');
+        const text = readPlainInputText(row?.content);
+        const [command, body] = text.split('\n');
+        expect(command).toBe('@happier/plan.adopt');
+        const adoption = JSON.parse(body!);
+        expect(adoption.tasks.map((task: { id: string }) => task.id)).toEqual(['lead']);
+        expect(adoption.taskIds).toHaveLength(1);
+        const [reference] = adoption.taskIds;
+        expect(reference.planTaskId).toBe('lead');
+        expect(readTasks().find(task => task.id === reference.taskId)).toMatchObject({
+            title: graph[0]!.title,
+            attemptBinding: { sessionId },
+        });
+        expect(adoption.taskInstructions).toContain('Do only the steps listed here. Leave all other steps in the original plan alone.');
+        expect(text).not.toContain('Check the paperwork');
+    }
+    for (const stepId of outside) {
+        expect(readTasks().find(task => task.title === graph.find(step => step.id === stepId)?.title))
+            .toMatchObject({ owner: 'owner' });
+    }
 });
 
 it('waits for a retained native answer to be applied before handing off its Task links', async () => {

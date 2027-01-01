@@ -11,19 +11,16 @@ import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessio
 import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { isWritableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
-import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import type { SessionPresentationSnapshotResult } from '@/sync/ops/sessionPendingNavigationDetails';
 
-import type { PlanStepAssignmentResult } from './planStepAssignments';
+import type { PlanStepAssignmentResult, PlanStepFailure } from './planStepAssignments';
 import type { PlanStartTask } from './planTaskTakes';
 
 type Execute = (input: {
     action: { pluginId: string; localId: string };
     input: TriageStartEntrySessionAuthoredInputV1;
-}, machineId: string | null, signal: AbortSignal) => Promise<ActionExecuteResult>;
+}, signal: AbortSignal) => Promise<ActionExecuteResult>;
 
 function planBotStartKey(accountId: string, taskId: string, sessionId: string): string {
     return bytesToHex(sha256(utf8ToBytes(JSON.stringify(['plan-task-bot', accountId, taskId, sessionId]))));
@@ -33,8 +30,8 @@ export function isPlanBotSession(snapshot: SessionPresentationSnapshotResult | u
     return snapshot?.kind === 'available' && readSessionBotV1(snapshot.session.metadata?.bot)?.kind === 'bot';
 }
 
-function refusal(reason: string): PlanStepAssignmentResult {
-    return { kind: isActionOutcomeUnknownErrorCodeV1(reason) ? 'uncertain' : 'refused', reason, grantApplied: false };
+function refusal(reason: string, failure?: PlanStepFailure): PlanStepAssignmentResult {
+    return { kind: isActionOutcomeUnknownErrorCodeV1(reason) ? 'uncertain' : 'refused', reason, grantApplied: false, failure };
 }
 
 export async function startSavedPlanBotStep(
@@ -54,7 +51,6 @@ export async function startSavedPlanBotStep(
     try {
         if (bot?.kind !== 'available') return refusal(bot?.reason ?? 'session_unavailable');
         if (!isPlanBotSession(bot) || !isWritableSessionSelectionCandidate(bot.session)) return refusal('session_input_unauthorized');
-        const machineId = readSharedSessionMachineId(bot.session) ?? resolveSessionMachineId(readSessionOwnerMetadataView(bot.session));
         const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(todo.id, accountId) };
         const sourceInstanceId = INTERNAL_TASK_SOURCE_INSTANCE_ID_V1;
         const display = { locator: { v: 1 as const, displayPath: todo.title, routingToken: todo.id }, scopeLabel: 'Happier tasks', title: todo.title };
@@ -69,8 +65,11 @@ export async function startSavedPlanBotStep(
                     attachments: [{ entryRef, sourceInstanceId, display, title: todo.title }] },
                 finalOpen: 'suppressed',
             },
-        }, machineId, signal);
-        if (!reply.ok) return refusal(reply.errorCode);
+        }, signal);
+        if (!reply.ok) {
+            const { error, details, failureCause } = reply;
+            return refusal(reply.errorCode, { error, details, failureCause });
+        }
         const parsed = TriageStartEntrySessionActionResultV1Schema.safeParse(reply.result);
         if (!parsed.success) return { kind: 'uncertain', reason: 'task_write_unconfirmed', grantApplied: false };
         const result = parsed.data;

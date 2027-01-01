@@ -5,6 +5,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
+import type { PlanStepFailure } from './planStepAssignments';
 import type { PlanCardStep } from './planCardModel';
 
 /** The mark of everybody who isn't an Agent; those bring their own. */
@@ -19,7 +20,7 @@ export function readPlanStepAgent(step: PlanCardStep, leadMark?: React.ReactNode
     return { label, mark };
 }
 
-function refusalReason(person: boolean, name: string, reason: string): string {
+function refusalReason(name: string, reason: string, fallback: string, failure?: PlanStepFailure): string {
     switch (reason) {
         case 'task_version_conflict': return t('session.planOutput.saveConflict');
         case 'task_claimed': return t('session.planOutput.stepTaken');
@@ -29,7 +30,7 @@ function refusalReason(person: boolean, name: string, reason: string): string {
         case 'task_access_forbidden':
         case 'task_subject_not_found':
         case 'task_subject_ineligible': return presentTaskShareFailure(reason === 'task_share_required' ? 'task_subject_ineligible' : reason).message;
-        default: return resolveActionExecutionErrorMessage({ code: reason }, t(person ? 'session.planOutput.stepNotShared' : 'errors.operationFailed'));
+        default: return resolveActionExecutionErrorMessage({ code: reason, ...failure }, fallback);
     }
 }
 
@@ -38,22 +39,23 @@ export const isPlanStepOutstanding = (step: PlanCardStep) => step.assignment?.ki
 
 /** What became of a step that somebody else was given, in one line on its row. */
 export function readPlanStepAssignment({ who, assignment }: PlanCardStep): Readonly<{ words: string; failed: boolean; openTask?: boolean }> | null {
-    if (!assignment || (who?.kind !== 'person' && who?.kind !== 'bot')) return null;
+    if (!assignment || !who || !('name' in who)) return null;
     const { name } = who;
     const person = who.kind === 'person';
     switch (assignment.kind) {
         case 'given': return person && who.self ? null
-            : { failed: false, words: t(person ? 'session.planOutput.stepAsked' : 'session.planOutput.stepHasIt', { name }) };
+            : { failed: false, words: t(person && !assignment.held ? 'session.planOutput.stepAsked' : 'session.planOutput.stepHasIt', { name }) };
+        case 'returned': return { failed: false, words: `${t('sessionWork.cameBack.person.cameBack')} ${t('sessionWork.cameBack.person.from', { name })}` };
         // Nothing starts it later, so the row names the one way that does.
         case 'blocked': return { failed: false, openTask: true, words: assignment.reason === 'task_claimed' ? t('session.planOutput.stepTaken')
             : t(assignment.reason === 'blocker_not_terminal' ? 'session.planOutput.stepWaits' : 'session.planOutput.stepNotReady') };
         case 'refused':
         case 'uncertain': {
             if (person && who.self) return assignment.kind === 'refused'
-                ? { failed: true, words: refusalReason(false, name, assignment.reason) }
+                ? { failed: true, words: refusalReason(name, assignment.reason, t('errors.operationFailed')) }
                 : { failed: false, words: t('session.planOutput.saveUnsure') };
             const what = assignment.kind === 'refused'
-                ? `${t(person ? 'session.planOutput.stepNotAsked' : 'session.planOutput.stepNotBegun', { name })} ${refusalReason(person, name, assignment.grantReason ?? assignment.reason)}`
+                ? `${t(person ? 'session.planOutput.stepNotAsked' : 'session.planOutput.stepNotBegun', { name })} ${refusalReason(name, assignment.grantReason ?? assignment.reason, t(person ? 'session.planOutput.stepNotShared' : 'errors.operationFailed'), assignment.failure)}`
                 : t(person ? 'session.planOutput.stepAskUnsure' : 'session.planOutput.stepHasItUnsure', { name });
             return { failed: assignment.kind === 'refused', openTask: assignment.reason === 'task_not_ready', words: assignment.grantApplied ? `${what} ${t('session.planOutput.stepCanOpen', { name })}` : what };
         }

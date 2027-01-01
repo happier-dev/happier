@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { collectHostText, createDeferred, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { SessionReadBatchResponseV1Schema, SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
@@ -247,6 +248,61 @@ describe('PlanOutputMessageCard (selection)', () => {
     expect(screen.getTextContent()).toContain('Recommended backend');
     expect(screen.getTextContent()).toContain('OpenCode');
     expect(screen.getTextContent()).not.toContain('opencode');
+  });
+
+  it('finds a writable shared Bot on first open, then reuses the loaded Session list row', async () => {
+    await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
+    const serverUrl = 'https://plan-cold-bot.test';
+    const serverId = await homes.addHome({ name: 'Plan Home', serverUrl, accountId: 'owner', currentAccount: true });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createPlainSessionWithDisplayRecordFixture } = await import('@/dev/testkit/fixtures/sessionDisplayFixtures');
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!credentials) throw new Error('Home credentials unavailable');
+    await restoreConnectionToActiveServer(credentials);
+    installSessionActionFixture({ homes, storage, serverId, session: { id: 'lead' } });
+    const shared = createSessionFixture({ id: 'shop-bot', serverId, ownerAccountId: 'bot-owner', accessLevel: 'edit' });
+    const metadata = { ...shared.metadata!, name: 'Shop Bot', bot: { kind: 'bot' as const } };
+    const detail = createPlainSessionByIdResponseFixture({ ...shared, metadata });
+    const { displayProjectionV1 } = createPlainSessionWithDisplayRecordFixture({
+      id: shared.id, metadata, metadataVersion: shared.metadataVersion,
+    });
+    if (!displayProjectionV1) throw new Error('Expected the Bot display fixture');
+    const { owner: _owner, ...sharedDisplay } = displayProjectionV1;
+    const body = { session: { ...detail.session, ownerAccountId: shared.ownerAccountId, displayProjectionV1: sharedDisplay }, observationCursor: 1 };
+    SessionReadBatchResponseV1Schema.parse({ results: [{ sessionId: shared.id, detail: { status: 200, body } }] });
+    const batchPath = '/v2/sessions/read-batch';
+    homes.answer(serverId, `POST ${batchPath}`, { select: input => ({ body: {
+      results: SessionReadBatchRequestV1Schema.parse(input).sessionIds.map(sessionId => ({
+        sessionId, detail: sessionId === shared.id ? { status: 200, body } : { status: 404, body: { error: 'not_found' } },
+      })),
+    } }) });
+    homes.answer(serverId, 'GET /v2/sessions/shop-bot', { body });
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const row = buildSessionListRenderableFromSession({ ...shared, metadata: null });
+    await act(async () => { storage.getState().applyServerScopedSessionListRows(serverId, [row], { source: 'ordinary', mode: 'append' }); });
+    expect(storage.getState().sessionListRowsByServerId[serverId]?.[shared.id]).toMatchObject({
+      metadata: null, access: { role: 'recipient', capabilities: { submitAgentInput: true } },
+    });
+    const screen = await renderScreen(<PlanOutputMessageCard sessionId="lead" serverId={serverId} canSendMessages payload={{
+      runRef: { runId: 'run_1', callId: 'call_1', backendId: 'backend_x' },
+      summary: 'Plan with a shared Bot', sections: [], tasks: [{ id: 'build', title: 'Build' }],
+    }} />);
+    const reads = () => homes.requests.filter(request => request.path === '/v2/sessions/shop-bot'
+      || (request.path === batchPath && SessionReadBatchRequestV1Schema.safeParse(request.input).data?.sessionIds.includes(shared.id))).length;
+    expect(reads()).toBe(0);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent:build')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent:build');
+    await waitForHomeGovernance(() => expect(reads()).toBe(1));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:bot:shop-bot')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-step-agent-option:bot:shop-bot');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:bot:shop-bot')).toBeNull());
+    await screen.pressByTestIdAsync('plan-step-agent:build');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-step-agent-option:bot:shop-bot')).toBeTruthy());
+    expect(reads()).toBe(1);
   });
 
   it.each([

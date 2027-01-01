@@ -33,7 +33,7 @@ import { isPlanStepSettled, readOtherPlanStepClaim, readPlanStartTasks, takePlan
 import { isPlanBotSession, startSavedPlanBotStep } from './startSavedPlanBotStep';
 import { buildPlanChangeRoute, isPlanChangeSourceKind } from './planChangeRoute';
 import { projectPlanVersionPicture } from './planVersionPicture';
-import { giveSavedPlanStep, type PlanStepAssignmentResult, type PlanStepAssignments } from './planStepAssignments';
+import { giveSavedPlanStep, type PlanStepAssignmentResult, type PlanStepAssignments, type SavedPlanStepAssignment } from './planStepAssignments';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
 type ListedTasks = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
@@ -67,8 +67,8 @@ type ChoiceRequest = Readonly<{
 }>;
 type Presentation = Readonly<{
     stepAssignments?: ReadonlyMap<string, PlanStepAssignmentResult>;
+    savedAssignments?: ReadonlyMap<string, SavedPlanStepAssignment>;
     hasWorkToStart?: boolean;
-    selfAssignedStepIds?: ReadonlySet<string>;
     state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string; review?: string; useTasks?: PlanInput['useTasks']; taskChoice?: Choice }>;
 
 const UNSAVED: Presentation = { state: { kind: 'unsaved' } };
@@ -191,7 +191,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const [published, setPublished] = React.useState<{ offer: Offer; value: Presentation } | null>(null);
     const known = published?.offer === offer;
-    const { state, saved = null, openTaskId, taskChoice, stepAssignments, hasWorkToStart, selfAssignedStepIds } = known ? published.value : UNSAVED;
+    const { state, saved = null, openTaskId, taskChoice, stepAssignments, savedAssignments, hasWorkToStart } = known ? published.value : UNSAVED;
     const publish = React.useCallback((value: Presentation) => {
         offer.presented = value;
         setPublished({ offer, value });
@@ -272,13 +272,15 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
         const presented = presentReply(reply, 'lookup');
         if (!presented || reply?.status !== 'plan_applied' || !reply.tasks.length) return presented;
         try {
-            const { selected, outside, selfAssigned } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope);
-            return {
-                ...presented,
-                selfAssignedStepIds: new Set(reply.tasks.filter(({ taskId }) => selfAssigned.has(taskId)).map(({ planTaskId }) => planTaskId)),
-                ...(!answered && kind !== 'session_work' ? { hasWorkToStart: selected.some(todo =>
-                    !isPlanStepSettled(todo) && !outside.has(todo.id) && !readOtherPlanStepClaim(todo, sessionId)) } : {}),
-            };
+            const { selected, outside, assignments } = await readPlanStartTasks(executeValue, reply.tasks.map(({ taskId }) => taskId), reply.scope, sessionId);
+            const savedAssignments = new Map<string, SavedPlanStepAssignment>();
+            for (const { planTaskId, taskId } of reply.tasks) {
+                const assignment = assignments.get(taskId);
+                if (assignment) savedAssignments.set(planTaskId, assignment);
+            }
+            return { ...presented, savedAssignments,
+                hasWorkToStart: answered || kind === 'session_work' ? undefined : selected.some(todo =>
+                    !isPlanStepSettled(todo) && !outside.has(todo.id) && !readOtherPlanStepClaim(todo, sessionId)) };
         } catch {
             // An unreadable projection leaves the existing Start check available.
             return presented;
@@ -541,11 +543,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
                 const taskId = byPlanTaskId.get(planTaskId);
                 const todo = taskId === undefined ? undefined : byTaskId.get(taskId);
                 if (!todo) continue;
-                outcomes.set(planTaskId, await startSavedPlanBotStep((input, machineId, signal) =>
-                    executeCaptured(account, 'action.invoke', input, {
-                        confirmed: true, retainEffectResult: true, defaultSessionId: pick.id, signal,
-                        ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),
-                    }), account, todo, pick.id, sessions.get(pick.id), outside.has(todo.id), outcomes.get(planTaskId), signal));
+                outcomes.set(planTaskId, await startSavedPlanBotStep((input, signal) =>
+                    executeCaptured(account, 'action.invoke', input, { confirmed: true, retainEffectResult: true, signal }), account, todo, pick.id, sessions.get(pick.id), outside.has(todo.id), outcomes.get(planTaskId), signal));
             }
             if (account.isCurrent() && (!active.current || active.current === offer)) {
                 publish({ ...offer.presented, stepAssignments: outcomes });
@@ -593,7 +592,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const prepareStart = React.useCallback(async (
         pressedAccount?: ServerAccountScopeLifetime, pressedTasks?: Readonly<PlanInput['tasks']>,
-        assignments?: PlanStepAssignments, fullPlanOnly = false,
+        assignments?: PlanStepAssignments, nativeApproval = false,
     ) => {
         if (!binding || (offer.pending && offer.presented.state.kind === 'saved')) return null;
         const account = pressedAccount ?? readServerAccountScopeOwnerLifetime(binding);
@@ -609,7 +608,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             const excluded = new Set(savedTasks.flatMap(({ planTaskId, taskId }) =>
                 picks?.has(planTaskId) || outside.has(taskId) ? [planTaskId] : []));
             if (!excluded.size && !settled.size) return undefined;
-            if (fullPlanOnly && otherClaim) throw taskFailure('task_claimed');
+            if (nativeApproval && otherClaim) throw taskFailure('task_claimed');
             // A step waiting on work routed elsewhere cannot be started in this Session.
             for (let changed = true; changed;) {
                 changed = false;
@@ -621,8 +620,6 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             }
             const included = new Set(savedTasks.filter(({ planTaskId, taskId }) => !excluded.has(planTaskId) && !settled.has(taskId)).map(({ planTaskId }) => planTaskId));
             if (!included.size && otherClaim) throw taskFailure('task_claimed');
-            if (fullPlanOnly && included.size) throw taskFailure('plan_native_partial_start_unavailable');
-            if (fullPlanOnly && picks?.size) throw taskFailure('plan_native_partial_start_unavailable');
             return included;
         }
         const owned = admitsBegun ?? await resolveSessionOwnedByViewer(sessionId, account);
@@ -652,8 +649,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const openHref = openTaskId ? taskHref(openTaskId) : null;
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
-        hasWorkToStart,
-        state, saved, taskChoice, chooseTask, cancelTaskChoice, stepAssignments, selfAssignedStepIds, retryStepAssignment,
+        hasWorkToStart, savedAssignments,
+        state, saved, taskChoice, chooseTask, cancelTaskChoice, stepAssignments, retryStepAssignment,
         /** Somebody has answered whether this plan is saved. */
         known,
         account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,

@@ -4,6 +4,7 @@ import { parsePlanOutputV1, type PlanOutputV1 } from '@happier-dev/protocol/mess
 
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { SubmitSessionUserMessageOptions } from '@/sync/domains/session/input/types';
 import { sync } from '@/sync/sync';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
@@ -14,21 +15,23 @@ type PlanInput = Readonly<{
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime;
     localId?: string;
+    requestedAction?: SubmitSessionUserMessageOptions['requestedAction'];
 }>;
 
 export type PlanAdoption = PlanInput & Readonly<{
     plan: Pick<PlanOutputV1, 'summary'> & Partial<PlanOutputV1>;
-    included?: ReadonlySet<string>;
     saved: SavedTasks | null;
+    included?: ReadonlySet<string>;
     opening?: string;
     begunParts?: SessionPlanOfferV1['begunParts'];
     /** What the conversation shows for this message. */
     displayText: string;
 }>;
 
-export function sendPlanInput({ sessionId, serverId, accountLifetime, localId }: PlanInput, text: string, label: string) {
+export function sendPlanInput({ sessionId, serverId, accountLifetime, localId, requestedAction }: PlanInput, text: string, label: string) {
     return sync.submitMessage(sessionId, text, label, undefined, {
         callerSurface: 'plan_output_adopt',
+        ...(requestedAction ? { requestedAction } : {}),
         ...(localId ? { localId } : {}),
         ...(serverId ? { serverId } : {}),
         ...(accountLifetime ? { accountLifetime } : {}),
@@ -61,6 +64,12 @@ function planAdoptionMessage({ plan, saved, opening, begunParts, included, displ
         runRef: plan.runRef,
         generatedAtMs: plan.generatedAtMs,
     } : plan;
+    const taskInstructions = [
+        included ? 'Do only the steps listed here. Leave all other steps in the original plan alone.' : undefined,
+        saved?.tasks.length
+            ? 'Read the linked Tasks with tasks.internal.read. Use the returned scope and todo.version as expectedVersion for tasks.internal.transition. Take each ready Task (state started, claim.kind take) unless this Session already holds it. After each Task, read its current version and mark it completed (claim.kind result). Take newly ready Tasks in order.'
+            : undefined,
+    ].filter(Boolean).join(' ');
     const wire = {
         ...committedPlan,
         tasks,
@@ -70,9 +79,7 @@ function planAdoptionMessage({ plan, saved, opening, begunParts, included, displ
         begunParts,
         taskIds: saved?.tasks.map(({ planTaskId, taskId }) => ({ planTaskId, taskId })),
         jobTaskId: saved?.jobTaskId,
-        taskInstructions: saved?.tasks.length
-            ? 'Read the linked Tasks with tasks.internal.read. Use the returned scope and todo.version as expectedVersion for tasks.internal.transition. Take each ready Task (state started, claim.kind take) unless this Session already holds it. After each Task, read its current version and mark it completed (claim.kind result). Take newly ready Tasks in order.'
-            : undefined,
+        taskInstructions: taskInstructions || undefined,
     };
     const text = `${planAdoptionPrefix}${JSON.stringify(wire)}`;
     return opening ? `${opening}\n\n${text}` : text;

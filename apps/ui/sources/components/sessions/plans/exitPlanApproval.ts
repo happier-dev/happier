@@ -146,8 +146,13 @@ export function useExitPlanApproval(
             if (readActionErrorCodeV1(error) !== 'permission_request_not_found') throw error;
             return readRecord(readRecord(error).details).decision === 'approved' ? 'native_answer' : 'overtaken';
         }
-        if (prepared?.forAgent) {
-            taskLinks.deliver({ summary: plan ?? '', milestones, checks: [...checks], risks: [...watchOut] }, prepared.forAgent, prepared.account, outcome === 'waiting');
+        if (prepared && (prepared.forAgent || prepared.included)) {
+            taskLinks.deliver({
+                plan: { summary: plan ?? '', milestones, checks: [...checks], risks: [...watchOut],
+                    tasks: prepared.included ? [...(pressedTasks ?? tasks ?? NO_TASKS)] : undefined },
+                saved: prepared.forAgent,
+                included: prepared.included,
+            }, prepared.account, outcome === 'waiting');
         }
         return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
     });

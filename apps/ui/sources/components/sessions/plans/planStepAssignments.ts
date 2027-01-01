@@ -1,7 +1,7 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { giveTaskToPerson, type TaskPersonAssignment } from '@happier-dev/plugins-triage/task-person-assignment';
 import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -10,10 +10,17 @@ export type PlanStepAssignment =
     | Readonly<{ kind: 'bot'; id: string; name: string }>;
 export type PlanStepAssignments = ReadonlyMap<string, PlanStepAssignment>;
 
+export type SavedPlanStepAssignment =
+    | Readonly<{ kind: 'asked' | 'person'; accountId: string }>
+    | Readonly<{ kind: 'session' | 'returned'; sessionId: string }>;
+
+export type PlanStepFailure = Pick<ActionExecuteFailure, 'error' | 'details' | 'failureCause'>;
+
 export type PlanStepAssignmentResult =
-    | Readonly<{ kind: 'given' }>
+    | Readonly<{ kind: 'given'; held?: true }>
+    | Readonly<{ kind: 'returned' }>
     | Readonly<{ kind: 'blocked'; reason: string }>
-    | Readonly<{ kind: 'refused' | 'uncertain'; reason: string; grantApplied: boolean; grantReason?: string }>;
+    | Readonly<{ kind: 'refused' | 'uncertain'; reason: string; grantApplied: boolean; grantReason?: string; failure?: PlanStepFailure }>;
 
 type Execute = (action: 'tasks.internal.read' | 'tasks.internal.share' | 'tasks.internal.edit', input: unknown, signal: AbortSignal) => Promise<ActionExecuteResult>;
 

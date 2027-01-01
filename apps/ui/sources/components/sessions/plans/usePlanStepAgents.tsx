@@ -1,21 +1,31 @@
 import * as React from 'react';
 import { createStore, useStore, type StoreApi } from 'zustand';
+import { shallow } from 'zustand/shallow';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { formatBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { PlanOutputV1, PlanStepAgentV1 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
+import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
 import { useRoleEngineCatalog } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { resolveSessionAgentPickerOptionIcon } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
+import { isWritableSessionSelectionCandidate } from '@/components/sessions/selection/sessionSelectionCandidates';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { useOrderedBots, useOrderedBotNames } from '@/components/sessions/bots/botsSummary';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { readSessionListRowsForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
+import { useStorage } from '@/sync/domains/state/storageStore';
 import { useActiveServerAccountScope, useSessionSelector } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 
 import type { PlanCardStep, PlanStepAgentChoice, PlanStepAgentPicker } from './planCardModel';
@@ -46,17 +56,42 @@ function usePlanStepAgents(
     const navigate = usePlanPageNavigation();
     const byStep = new Map(tasks?.map(task => [stepIdOf(task.id), task]));
     const targets = new Map(entries.map(entry => [entry.backendTargetKey, entry]));
+    const savedAssignments = taskSave && !canCopyPlanTasks(taskSave.state) ? taskSave.savedAssignments : undefined;
+    const peopleIds: string[] = [];
+    const sessionIds = new Set<string>();
+    const sessionVisible = useSessionRecordingVisibility(!!savedAssignments?.size);
+    for (const saved of savedAssignments?.values() ?? []) {
+        if ('accountId' in saved) {
+            if (saved.accountId !== scope?.accountId) peopleIds.push(saved.accountId);
+        } else if (serverId && sessionVisible({ serverId, sessionId: saved.sessionId })) {
+            sessionIds.add(saved.sessionId);
+        }
+    }
+    const addresses = serverId ? [...sessionIds].map(sessionId => ({ serverId, sessionId })) : [];
+    const titles = useSessionDisplayTitles(addresses);
+    const titlesBySession = new Map(addresses.map(({ sessionId }, index) => [sessionId, titles[index]]));
+    const profiles = useHomeAccountProfiles(serverId, peopleIds, scope?.accountId);
     const decorate = (steps: readonly PlanCardStep[]): PlanCardStep[] => steps.map(step => {
         const task = byStep.get(step.id);
         if (!task) return step;
-        const picked = assignments.get(task.id) ?? (
-            scope && taskSave?.selfAssignedStepIds?.has(task.id) && !canCopyPlanTasks(taskSave.state)
-                ? { kind: 'person' as const, id: scope.accountId, name: t('shareSheet.you') }
-                : undefined
-        );
+        const picked = assignments.get(task.id);
+        const saved = savedAssignments?.get(task.id);
         const assignment = taskSave?.stepAssignments?.get(task.id);
-        const savedTaskId = assignment && taskSave?.saved?.tasks.find(({ planTaskId }) => planTaskId === task.id)?.taskId;
+        const savedTaskId = (assignment || saved) && taskSave?.saved?.tasks.find(({ planTaskId }) => planTaskId === task.id)?.taskId;
         const taskPage = savedTaskId === undefined ? null : taskSave?.taskHref(savedTaskId);
+        if (saved && assignment?.kind !== 'refused' && assignment?.kind !== 'uncertain') {
+            if ('accountId' in saved) {
+                const self = saved.accountId === scope?.accountId;
+                const profile = profiles.get(saved.accountId)?.profile;
+                const name = self ? t('shareSheet.you') : profile ? formatAccountDisplayName(profile)
+                    : picked?.id === saved.accountId ? picked.name : t('common.unknown');
+                return { ...step, who: { kind: 'person', id: saved.accountId, name, ...(self ? { self } : {}) },
+                    assignment: { kind: 'given', ...(saved.kind === 'person' ? { held: true } : {}) } };
+            }
+            const name = titlesBySession.get(saved.sessionId) ?? t('common.unknown');
+            return { ...step, who: { kind: 'agent', name, mark: null },
+                assignment: { kind: saved.kind === 'returned' ? 'returned' : 'given' } };
+        }
         if (picked) return {
             ...step,
             who: picked.kind === 'person' && picked.id === scope?.accountId ? { ...picked, self: true } : picked,
@@ -162,7 +197,21 @@ function StepAgentPicker({ taskId, title, planned, label, mark, picked, scope, s
     const pickedId = isAssignment(picked) ? `${picked.kind}:${picked.id}` : agentKey(picked);
     const { options, status, refresh } = usePlanMachineAgentOptions(scope, sessionId, pickedId, open);
     const appScope = useActiveServerAccountScope(undefined, open);
-    const bots = useOrderedBots(open && areServerAccountScopesEqual(appScope, scope), true);
+    const showBots = open && areServerAccountScopesEqual(appScope, scope);
+    const isSessionVisible = useSessionRecordingVisibility(showBots);
+    const listScope = React.useMemo(() => showBots
+        ? { sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(scope.serverId) }
+        : EMPTY_STORAGE_SCOPE, [showBots, scope.serverId]);
+    const coldShares = useStorage(state => {
+        if (!showBots) return [];
+        const rows = readSessionListRowsForServerId(state.sessionListRowsByServerId, scope.serverId);
+        return Object.values(rows ?? {}).flatMap(row => row.metadata === null && row.access?.role === 'recipient'
+            && isWritableSessionSelectionCandidate(row) && isSessionVisible({ serverId: scope.serverId, sessionId: row.id }) ? [row.id] : []);
+    }, listScope, shallow);
+    useSessionContentDemand(coldShares.map(sessionId => ({ serverId: scope.serverId, sessionId })), {
+        tag: 'plans.pickSharedBot', hydrate: 'unsettled', contentDemand: 'list-display',
+    });
+    const bots = useOrderedBots(showBots, true);
     const botNames = useOrderedBotNames(bots);
     const people = usePluginUiPeopleDirectory({ scope, enabled: open });
     // The plan goes to this chat's Agent, which decides who does a step nobody was named for.

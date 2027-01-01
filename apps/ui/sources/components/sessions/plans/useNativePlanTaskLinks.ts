@@ -103,9 +103,10 @@ export function useNativePlanTaskLinks(
         approved: completion === 'approved' || delivery?.status === 'sending' || delivery?.status === 'failed',
         retry: source.kind === 'app' && retry && delivery?.status === 'failed'
             ? { onSendAgain: retry, error: delivery.error } : undefined,
-        deliver: (plan: PlanAdoption['plan'], saved: NonNullable<PlanAdoption['saved']>, admittedAccount: ServerAccountScopeLifetime, waiting: boolean) => {
+        deliver: (start: Pick<PlanAdoption, 'plan' | 'saved' | 'included'>, admittedAccount: ServerAccountScopeLifetime, waiting: boolean) => {
             deliver(admittedAccount, () => sendConfirmedPlanAdoption({
-                plan, saved, displayText: t('session.planOutput.planTasksMessage'), localId, sessionId: request.sessionId, serverId: admittedAccount.scope.serverId, accountLifetime: admittedAccount,
+                ...start, displayText: t('session.planOutput.planTasksMessage'), localId, sessionId: request.sessionId, serverId: admittedAccount.scope.serverId, accountLifetime: admittedAccount,
+                ...(start.included ? { requestedAction: { v: 1, kind: 'steer_if_active' } } : {}),
             }), waiting ? request : undefined);
         },
     };

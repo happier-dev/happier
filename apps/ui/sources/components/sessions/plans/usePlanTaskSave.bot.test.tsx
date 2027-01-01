@@ -4,10 +4,15 @@ import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { publishCommittedAppShellPluginUiProjection, readCurrentAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
+
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 
@@ -25,6 +30,7 @@ const { registerCurrentUiContextActionPort } = await import('@/components/appShe
 const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
 const { storage } = await import('@/sync/domains/state/storage');
 const { mountPlanSaveHome } = await import('./planSaveHomeTestHelpers');
+beforeEach(() => rpc.reset());
 afterEach(async () => {
     rpc.state.interceptors.delete(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
     rpc.state.interceptors.delete(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ);
@@ -35,7 +41,7 @@ const botId = 'shop-bot';
 const startAction = { pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
 const giveBuild = new Map([['build', { kind: 'bot' as const, id: botId, name: 'Shop Bot' }]]);
 
-it.each(['ready', 'refused', 'two presses', 'mixed', 'read-only', 'Bot reply lost', 'all Bot work returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
+it.each(['ready', 'refused', 'two presses', 'mixed', 'shared writable', 'read-only', 'Bot reply lost', 'all Bot work returned'] as const)('starts saved Bot work through the existing Task Start (%s)', async scenario => {
     const { collections } = createTestkitCorpusCollections();
     const handler = registeredTriageActionHandler(startAction.localId);
     const fix = TRIAGE_DEFAULT_ACTIONS_V1.find(({ actionId }) => actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1)!;
@@ -45,6 +51,8 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'read-only', 'Bot reply los
     let loseBotReply = scenario === 'Bot reply lost';
     let refuse = scenario === 'refused';
     let leadOwned = true;
+    const shared = scenario === 'shared writable' || scenario === 'read-only';
+    const botMachine = shared ? 'bot-owner-workstation' : 'workstation';
     const services = {
         storage: { account: { collection: ({ id }: { id: string }) =>
             id === CORPUS_SESSION_LINKS_COLLECTION_ID ? collections.sessionLinks
@@ -104,12 +112,14 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'read-only', 'Bot reply los
     rpc.intercept(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, () => ({
         ok: true, inputSchema: declared.inputSchema, outputSchema: declared.outputSchema,
     }));
+    const projectedAction = PluginProjectedActionV2Schema.parse({
+        id: startAction.localId, pluginId: startAction.pluginId, title: 'Start', scopes: declared.scopes,
+        surfaces: declared.surfaces, execution: { target: 'daemon' }, dangerLevel: declared.dangerLevel,
+        confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen, occurrenceId: 'triage:current', available: true,
+    });
+    const actionKey = buildQualifiedPluginContributionKey(startAction);
     rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: {
-        v: 2, generation: 1, actionsById: { [buildQualifiedPluginContributionKey(startAction)]: PluginProjectedActionV2Schema.parse({
-            id: startAction.localId, pluginId: startAction.pluginId, title: 'Start', scopes: declared.scopes,
-            surfaces: declared.surfaces, execution: { target: 'daemon' }, dangerLevel: declared.dangerLevel,
-            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen, occurrenceId: 'triage:current', available: true,
-        }) },
+        v: 2, generation: 1, actionsById: { [actionKey]: projectedAction },
     } }));
     const home = await mountPlanSaveHome({ versioned: true,
         readSession: async () => Response.json(createPlainSessionByIdResponseFixture(
@@ -118,18 +128,34 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'read-only', 'Bot reply los
         async route(request) {
             if (request.path === `/v2/sessions/${botId}`) {
                 if (!leadOwned) return Response.json({}, { status: 404 });
-                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: botId,
-                    accessLevel: scenario === 'read-only' ? 'view' : undefined,
-                    metadata: { path: '/shop', host: 'workstation', homeDir: '/home/owner', machineId: 'workstation', bot: { kind: 'bot' } } })));
+                const response = createPlainSessionByIdResponseFixture(createSessionFixture({ id: botId,
+                    accessLevel: scenario === 'read-only' ? 'view' : shared ? 'edit' : undefined,
+                    metadata: { path: '/shop', host: botMachine, homeDir: '/home/bot-owner', machineId: botMachine, bot: { kind: 'bot' } } }));
+                return Response.json({ session: { ...response.session, ...(shared ? {
+                    ownerAccountId: 'bot-owner', computerMachineBinding: { homeId: home.offer.serverId, machineId: botMachine },
+                } : {}) } });
             }
             return await boundary.handle(request.url, { method: request.method, headers: request.headers,
                 body: request.body === undefined ? undefined : JSON.stringify(request.body) }) ?? undefined;
         },
     });
-    storage.getState().applyMachines([boundary.machineProjection], true, { sourceServerId: home.offer.serverId, sourceAccountId: 'owner' });
+    const ownMachine = createHydratedPlainMachineFixture({
+        id: 'workstation', accountId: 'owner', machine: boundary.machineProjection,
+    });
+    storage.getState().applyMachines([ownMachine], true, { sourceServerId: home.offer.serverId, sourceAccountId: 'owner' });
     storage.getState().markMachineListSettled(home.offer.serverId);
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => ({
+        ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [actionKey]: {
+            ...projectedAction, [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: {
+                machineId: 'workstation', serverId: home.offer.serverId, interactionEnabled: true, phase: 'current',
+                executionOrigin: { serverIdentityId: 'srv_plan_save', materializationRef: {
+                    pluginId: startAction.pluginId, machineId: 'workstation', materializationId: 'triage-current',
+                } },
+            },
+        } },
+    })));
     onTestFinished(registerCurrentUiContextActionPort((invocationSurface, hostAction) =>
-        createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: () => null, readNavigationBinding: () => null,
+        createCurrentUiContextVoiceToolPort({ invocationSurface, hostAction, readProjection: readCurrentAppShellPluginUiProjection, readNavigationBinding: () => null,
             reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} } })));
     const tasks = scenario === 'mixed' ? [{ id: 'build', title: 'Build' }, { id: 'lead-task', title: 'Lead Task' }]
         : [{ id: 'build', title: 'Build' }];
@@ -168,20 +194,24 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'read-only', 'Bot reply los
         return;
     }
     expect(boundaryErrors).toEqual([]);
-    expect(card.getCurrent().stepAssignments?.get('build')).toMatchObject({ kind: 'given' });
+    expect(card.getCurrent().stepAssignments?.get('build')).toEqual({ kind: 'given' });
     expect(sends).toHaveLength(1);
     expect(JSON.stringify(sends[0])).toContain('Use the configured Task instructions.');
     if (scenario === 'all Bot work returned') {
         const taskId = saved[0]!.taskId;
+        await card.unmount();
+        const started = await home.mount({ ...home.offer, visible: true, tasks });
+        await vi.waitFor(() => expect(started.getCurrent().savedAssignments?.get('build')).toEqual({ kind: 'session', sessionId: botId }));
+        await started.unmount();
         const taken = await home.taskStore.read(`todo.${taskId}`);
         const returned = await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
             input: { taskId, expectedVersion: taken.version, state: 'ready_for_review', claim: { kind: 'result', report: 'Done' } },
             claimant: { sessionId: botId }, scope: { serverId: home.offer.serverId, accountId: 'owner' },
             port: home.taskStore, requireCurrent() {}, createId: () => 'unused' });
         expect(returned).toMatchObject({ status: 'applied', todo: { lastReturned: { by: { sessionId: botId } } } });
-        await card.unmount();
         const reopened = await home.mount({ ...home.offer, visible: true, tasks });
         await vi.waitFor(() => expect(reopened.getCurrent().hasWorkToStart).toBe(false));
+        expect(reopened.getCurrent().savedAssignments?.get('build')).toEqual({ kind: 'returned', sessionId: botId });
         await act(async () => {
             expect(await reopened.getCurrent().prepareStart()).toBeNull();
             expect(await reopened.getCurrent().prepareStart(undefined, undefined, undefined, true)).toBeNull();
@@ -203,7 +233,7 @@ it.each(['ready', 'refused', 'two presses', 'mixed', 'read-only', 'Bot reply los
             const start = await editor.getCurrent().prepareStart();
             expect(start).toMatchObject({ forAgent: null, included: new Set(['lead-task']) });
             await expect(editor.getCurrent().prepareStart(undefined, undefined, undefined, true))
-                .rejects.toMatchObject({ code: 'plan_native_partial_start_unavailable' });
+                .resolves.toMatchObject({ forAgent: null, included: new Set(['lead-task']) });
         });
         expect(sends).toHaveLength(1);
     }
