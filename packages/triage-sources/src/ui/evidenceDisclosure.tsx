@@ -186,13 +186,17 @@ export async function findTriageIssueCommentV1(
   return 'unknown';
 }
 
+/** The detail stores the offer, so it is published once and reads the mounted source's newest inputs when used. */
 export function useTriageIssueCommentOffer(offer: TriageIssueCommentOfferV1 | null): void {
   const publish = useTriageEvidenceDisclosure().offerIssueComment;
+  const latest = React.useRef(offer);
+  React.useEffect(() => { latest.current = offer; }, [offer]);
+  const sourceName = offer?.sourceName;
   React.useEffect(() => {
-    if (publish === undefined || offer === null) return;
-    publish(offer);
+    if (publish === undefined || sourceName === undefined) return;
+    publish({ sourceName, prepare: body => latest.current?.prepare(body) ?? null });
     return () => publish(null);
-  }, [offer, publish]);
+  }, [sourceName, publish]);
 }
 
 export type TriageEvidenceDisclosureV1 = Readonly<{
