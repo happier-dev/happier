@@ -103,9 +103,12 @@ async function createPendingNativeRequest(
     getAuthenticatedAccountId: async () => 'native-owner',
   } });
   const handler = new ProviderEnforcedPermissionHandler(nativeSession, { logPrefix: '[native attention]' });
+  const questionInput = (wording: string) => ({
+    questions: [{ id: questionId, question: wording, required: true, selection: 'single', allowCustom: false,
+      options: [{ id: yesId, label: 'Yes' }, { id: noId, label: 'No' }] }],
+  });
   const toolInput = kind === 'user_action'
-    ? { questions: [{ id: questionId, question: 'Continue?', required: true, selection: 'single', allowCustom: false,
-      options: [{ id: yesId, label: 'Yes' }, { id: noId, label: 'No' }] }] }
+    ? questionInput('Continue?')
     : { file_path: '/repo/a.txt', old_string: 'before', new_string: 'after' };
   const nativeResult = question ? null : handler.handleToolCall('native-request', kind === 'user_action' ? 'AskUserQuestion' : 'Edit', toolInput,
     { turnId, requireExplicitApproval: true,
@@ -179,8 +182,8 @@ async function createPendingNativeRequest(
     serverIdentityId: homeId, ctx: mode === 'plain' ? null : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' } });
   return { session, handler, nativeResult, cause, cli, manager, question,
     replaceAnswerInTransit: (value: string) => { replacementAnswer = value; },
-    askAgain: async (requestId: string) => {
-      const result = handler.handleToolCall(requestId, 'AskUserQuestion', toolInput, { turnId, requireExplicitApproval: true });
+    askAgain: async (requestId: string, wording = 'Continue?') => {
+      const result = handler.handleToolCall(requestId, 'AskUserQuestion', questionInput(wording), { turnId, requireExplicitApproval: true });
       await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined());
       return result;
     },
@@ -951,6 +954,58 @@ describe('D3 native request producer → Workflow → registered permission owne
       await expect(second).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
     } finally { await native.close(); }
   });
+
+  it.each(['answered', 'replaced', 'unreadable'] as const)(
+    'prepares a triggering question approval after the first question was %s', async status => {
+      const native = await createPendingNativeRequest('user_action');
+      try {
+        const requestId = 'native-request';
+        const first = native.session.getAgentStateSnapshot()!.requests![requestId]!;
+        await native.humanAnswer({ id: requestId, turnId, approved: true, answers: { [questionId]: [noId] } });
+        await expect(native.nativeResult).resolves.toMatchObject({ answers: { [questionId]: [noId] } });
+
+        if (status === 'replaced') {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(first.createdAt + 1);
+          void native.askAgain(requestId, 'Continue with the replacement?').catch(() => {});
+          await vi.waitFor(() => expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toMatchObject({
+            createdAt: first.createdAt + 1, turnId,
+          }));
+          vi.useRealTimers();
+        }
+        if (status === 'unreadable') {
+          vi.mocked(axios.get).mockRejectedValue(new Error('Session status is unavailable'));
+        }
+        boundary.rpc.mockClear();
+        const executeStep = createClassifierTransport('error').executeStep;
+        const workflow = createCoordinator(native, executeStep, false, true);
+        const definition: WorkflowDefinitionV1 = { version: 1, defaults: { agentTarget }, blocks: [{
+          kind: 'action', id: 'answer', actionId: 'session.user_action.answer', input: {
+            requestId: { kind: 'literal', value: requestId },
+            answers: { kind: 'literal', value: [{ question: questionId, values: [yesId] }] },
+          },
+        }] };
+        const outcome = status === 'unreadable'
+          ? { state: 'failed', reason: 'approval_context_unavailable' }
+          : { state: 'skipped', reason: 'stale' };
+        const pending = native.session.getAgentStateSnapshot()?.requests?.[requestId];
+        await expect(workflow.run(definition)).resolves.toMatchObject(outcome);
+        expect(workflow.readApproval()).toBeNull();
+        if (status !== 'unreadable') {
+          const reopened = createCoordinator(native, executeStep, false, true, workflow.persistence);
+          await expect(reopened.run(definition)).resolves.toMatchObject(outcome);
+          expect(reopened.readApproval()).toBeNull();
+        }
+        expect(boundary.rpc).not.toHaveBeenCalledWith(expect.objectContaining({
+          method: `${sessionId}:session.user_action.answer`,
+        }));
+        expect(native.session.getAgentStateSnapshot()?.requests?.[requestId]).toEqual(pending);
+      } finally {
+        vi.useRealTimers();
+        await native.close();
+      }
+    },
+  );
 
   it.each([
     { ask: false, namedTurn: undefined, late: 'interrupted', outcome: { state: 'skipped', reason: 'stale' } },

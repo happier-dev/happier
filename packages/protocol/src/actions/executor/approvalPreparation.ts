@@ -846,9 +846,13 @@ export async function prepareApprovalRequest(params: Readonly<{
   const runResponse = params.actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
     ? ExecutionRunPermissionRespondInputSchema.safeParse(params.input) : undefined;
   const runAnswer = runResponse?.success && 'answers' in runResponse.data ? runResponse.data : undefined;
-  const nativeRequestCreatedAt = nativePermissionAnswer
-    ? readTriggeredSessionAttentionCreatedAt(params.input, params.context, 'permission') : undefined;
-  const pendingRequest: SessionStatusPendingRequestLookup | undefined = isQuestionAnswer && typeof answerInput.requestId === 'string'
+  const attentionRequestKind = isQuestionAnswer ? 'user_action'
+    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 ? 'permission'
+    : undefined;
+  const triggeredRequestCreatedAt = attentionRequestKind
+    ? readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind) : undefined;
+  const pendingRequest: SessionStatusPendingRequestLookup | undefined = triggeredRequestCreatedAt === undefined
+    && isQuestionAnswer && typeof answerInput.requestId === 'string'
     ? { requestId: answerInput.requestId,
         ...(inputRequestCreatedAt !== undefined
           ? { requestCreatedAt: inputRequestCreatedAt } : { readQuestionCreatedAt: true }),
@@ -857,7 +861,7 @@ export async function prepareApprovalRequest(params: Readonly<{
   let observedQuestionCreatedAt: number | undefined;
   let sessionPermissionRequest: Record<string, unknown> | null = null;
   let questions: ReturnType<typeof buildAgentRequestSemanticSummary>['questions'] = [];
-  if ((nativePermissionAnswer || questionAnswers || pendingRequest) && params.deps.sessionStatusGet) {
+  if ((nativePermissionAnswer || isQuestionAnswer) && params.deps.sessionStatusGet) {
     const sessionId = resolveSessionIdFromInput(params.input, params.context);
     if (sessionId) {
       try {
@@ -866,12 +870,12 @@ export async function prepareApprovalRequest(params: Readonly<{
           ...(pendingRequest ? { pendingRequest } : {}),
           context: params.context, ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }));
         if (status.success && status.data.ok !== false && status.data.session.id === sessionId) {
-          const candidates = (pendingRequest?.requestCreatedAt ?? nativeRequestCreatedAt) !== undefined
+          const candidates = (triggeredRequestCreatedAt ?? pendingRequest?.requestCreatedAt) !== undefined
             ? [status.data.triggeringPendingRequest] : status.data.pendingRequests;
-          const request = candidates?.find(request => request?.kind === (isQuestionAnswer ? 'user_action' : 'permission')
+          const request = candidates?.find(request => request && request.kind === attentionRequestKind
             && request.requestId === answerInput.requestId
             && (!isQuestionAnswer || answerInput.turnId === undefined || request.turnId === undefined || request.turnId === answerInput.turnId));
-          if (nativeRequestCreatedAt !== undefined && !request && Array.isArray(status.data.pendingRequests)) {
+          if (triggeredRequestCreatedAt !== undefined && !request && Array.isArray(status.data.pendingRequests)) {
             return { ok: false, errorCode: 'permission_request_not_found', error: 'permission_request_not_found', effectAttempted: false };
           }
           if (request && isQuestionAnswer) {
@@ -1187,17 +1191,10 @@ export async function prepareApprovalRequest(params: Readonly<{
     return { actionArgs: confirmedSetupInput, preview, confirmedSetupInput };
   }
 
-  const attentionRequestKind = isQuestionAnswer ? 'user_action'
-    : params.actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1 ? 'permission'
-    : undefined;
-  if (attentionRequestKind) {
-    // The approval outlives the trigger context. Replay answers the same occurrence.
-    const requestCreatedAt = inputRequestCreatedAt
-      ?? readTriggeredSessionAttentionCreatedAt(params.input, params.context, attentionRequestKind)
-      ?? observedQuestionCreatedAt;
-    if (requestCreatedAt !== undefined) {
-      return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
-    }
+  // The approval outlives the trigger context. Replay answers the same occurrence.
+  const requestCreatedAt = triggeredRequestCreatedAt ?? inputRequestCreatedAt ?? observedQuestionCreatedAt;
+  if (requestCreatedAt !== undefined) {
+    return { actionArgs: { ...readRecord(params.actionArgs), requestCreatedAt }, preview };
   }
 
   if (params.actionId !== 'teams.invitations.accept' || !params.deps.homeDomainAction) {
