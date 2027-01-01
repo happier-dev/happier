@@ -136,10 +136,12 @@ jobs:
         sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet /opt/hostedtoolcache/CodeQL
         df -h /
 
-    # GitHub shut this 16 GB machine down while the CLI compiled (run 52959771219), also with the limit above.
-    # The same step keeps the compiler job in tests.yml alive.
+    # The compiler takes about 21 GB here (measured in run 53128918922), also with the limit above. GitHub lost one
+    # machine without swap and one with 10 GB of it.
     - name: Add swap headroom for the native compiler peak
       uses: ./.github/actions/add-swap
+      with:
+        size: 20G
 
     - name: CLI smoke (pipeline)
       env:

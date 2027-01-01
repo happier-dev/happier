@@ -169,17 +169,21 @@ for (const [file, jobId] of [
 test('every build that comes close to the runner memory adds swap before it starts', () => {
   const read = (path) => parse(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8'));
   const action = read('.github/actions/add-swap/action.yml');
-  assert.match(action.runs.steps[0].run, /fallocate -l 10G/);
+  assert.equal(action.inputs.size.default, '10G');
+  assert.match(action.runs.steps[0].run, /fallocate -l "\$SWAP_SIZE"/);
+  assert.equal(action.runs.steps[0].env.SWAP_SIZE, '${{ inputs.size }}');
   assert.match(action.runs.steps[0].run, /swapon/);
-  for (const [workflow, job, build] of [
+  for (const [workflow, job, build, size] of [
     ['build-ui-mobile-local', 'build_android', 'EAS build (local runner) (pipeline)'],
     ['release-npm', 'release', 'npm pack (pipeline)'],
     ['build-tauri', 'prepare_web', 'Prepare desktop web export'],
-    ['cli-smoke-test', null, 'CLI smoke (pipeline)'],
+    // The compiler alone takes about 21 GB there.
+    ['cli-smoke-test', null, 'CLI smoke (pipeline)', '20G'],
   ]) {
     const { jobs } = read(`.github/workflows/${workflow}.yml`);
     const { steps } = job ? jobs[job] : Object.values(jobs).find(({ steps: all }) => all?.some(({ name }) => name === build));
     const swap = steps.findIndex(({ uses }) => uses?.endsWith('/.github/actions/add-swap'));
     assert.ok(swap >= 0 && swap < steps.findIndex(({ name }) => name === build), `${workflow} adds swap before its build`);
+    assert.equal(steps[swap].with?.size, size);
   }
 });
