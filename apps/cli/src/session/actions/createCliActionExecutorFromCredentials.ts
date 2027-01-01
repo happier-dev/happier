@@ -2804,7 +2804,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     const effectiveAccessClass = machineAccess.effectiveAccessClass;
                     if (effectiveAccessClass === 'restricted' && machineAccess.sessionStart === 'scoped') {
                       const refusal = readRestrictedWorkflowActionRefusalV1({
-                        request: { source: readRecord(admittedInput).source }, machineId: requesterTarget.machineId, machineRole: machineAccess.role,
+                        request: { source: readRecord(admittedInput)?.source }, machineId: requesterTarget.machineId, machineRole: machineAccess.role,
                       });
                       if (refusal) return refusal;
                     }
@@ -2853,7 +2853,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                             while (!result.ok && result.errorCode === 'action_interactive_review_required') {
                               const files = readReviewedWorkflowFilesV1(result);
                               if (!files) break;
-                              const preview = readRecord(readRecord(readRecord(result.details).review).preview);
+                              const preview = readRecord(readRecord(readRecord(result.details)?.review)?.preview);
                               const consent = await openWorkflowFileConsentOnDevice({ credentials, serverId,
                                 serverHttpBaseUrl: resolveActionServerApiUrl(), machineId: requesterTarget.machineId,
                                 ...(requestSignal ? { signal: requestSignal } : {}) }, workspaceRefId, files).catch(() => null);
