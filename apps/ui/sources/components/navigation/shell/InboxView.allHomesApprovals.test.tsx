@@ -104,6 +104,7 @@ it('shows and answers both Accounts’ approvals and refreshes only the changed 
     expect(listReads(peer)).toBe(0);
     const activeReadsBeforeOpen = listReads(active.serverId);
     await screen.update(<Page open />);
+    await act(async () => { await vi.dynamicImportSettled(); });
     await vi.waitFor(() => {
         for (const [id, home] of [[first.id, 'Provider settings'], [second.id, 'Second Home']]) {
             const row = screen.findByTestId(rowId(id));

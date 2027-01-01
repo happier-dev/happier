@@ -56,6 +56,7 @@ describe('InboxView windowing', () => {
         const approval = createInboxApprovalArtifactFixture({ id: 'quick-answer', serverId: homeId });
         seedAdmittedArtifactRows([approval], storage);
         const screen = await renderScreen(<InboxView />);
+        await act(async () => { await vi.dynamicImportSettled(); });
         await vi.waitFor(() => {
             expect(screen.findHostByTestId('inbox.approval.quick-answer.allow_once')).not.toBeNull();
             expect(screen.findHostByTestId('inbox.approval.quick-answer.deny')).not.toBeNull();
@@ -65,7 +66,7 @@ describe('InboxView windowing', () => {
     it('mounts only the approval rows near the viewport, not every waiting approval', async () => {
         const { InboxView } = await import('./InboxView');
         const screen = await renderScreen(<InboxView />);
-        await act(async () => {});
+        await act(async () => { await vi.dynamicImportSettled(); });
         const mountedApprovalRows = () => new Set(findAllHostTestInstances(screen.tree.root,
             node => typeof node.props.testID === 'string' && /^inbox\.approval\.approval-\d+$/.test(node.props.testID))
             .map(node => node.props.testID as string)).size;
