@@ -489,6 +489,29 @@ describe('Session Overview groups', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('names who reviewed each finished round without another read', async () => {
+        storage.getState().applySessions([session(leadId)]);
+        reviewRounds = {
+            letter: [{ state: 'completed', finishedAt: 1, reviewers: ['claude', 'codex', 'opencode'] }, { state: 'completed', finishedAt: 5, reviewers: ['codex', 'gemini', 'opencode'] }],
+            prices: [{ state: 'completed', finishedAt: 4, reviewers: ['claude', 'codex', 'opencode', 'gemini'] }],
+            labels: [{ state: 'partial', finishedAt: 3, reviewers: ['claude', null, 'codex', 'gemini'], failed: ['gemini'] }],
+            boxes: [{ state: 'completed', finishedAt: 2 }],
+        };
+        const screen = await renderScreen(<runtime.Wrapper><Groups demanded /></runtime.Wrapper>);
+        const line = (key: string) => screen.getTextContent(screen.findByTestId(`overview-came-back:review:${key}:fact`)!);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('overview-came-back:review:letter:1')).not.toBeNull());
+            expect(line('letter:1')).toContain('Claude, Codex, and OpenCode');
+            expect(line('letter:2')).toContain('Codex, Gemini, and OpenCode');
+            expect(line('prices:1')).toContain(`Claude, Codex, and ${t('capabilities.where.more', { count: 2 })}`);
+            expect(line('labels:1')).toMatch(/Claude and Codex(?!,)/);
+            expect(line('labels:1')).not.toContain('Gemini');
+            // A round that recorded ids alone names nobody.
+            expect(line('boxes:1')).not.toMatch(/Reviewer|one|two|three/);
+            expect(reviewReads).toHaveLength(3);
+        } finally { await screen.unmount(); }
+    });
+
     it('leads to All results from a finished Review alone', async () => {
         storage.getState().applySessions([session(leadId)]);
         reviewRounds = { letter: [{ state: 'completed', finishedAt: 3 }] };

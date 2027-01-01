@@ -25,8 +25,9 @@ export type OpenedReviewListRow = Omit<ReviewListResponseV1['items'][number], 'r
         comparison: NonNullable<ReturnType<typeof readReviewRoundRangeV1>>;
     }>[];
     comparisonSubjectKind?: ReviewArtifactV1['comparisonSubjectKind'];
-    /** How each round of the opened Review ended, and the Document edition it read. */
-    rounds?: readonly Pick<ReviewArtifactV1['rounds'][number], 'ordinal' | 'state' | 'finishedAt' | 'subject'>[];
+    /** How each round of the opened Review ended, the Document edition it read, and who reviewed it. */
+    rounds?: readonly Pick<ReviewArtifactV1['rounds'][number], 'ordinal' | 'state' | 'finishedAt' | 'subject' | 'runs' | 'reviewerIds'
+        | 'reviewerDisplayNames' | 'reviewerAgentIds' | 'reviewerEngineIds' | 'tryItReviewerIds' | 'reviewerOutcomes'>[];
 };
 export type OpenedReviewListPage = Omit<ReviewListResponseV1, 'items'> & {
     items: OpenedReviewListRow[];
@@ -90,7 +91,9 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
             ...(evidenceInput?.record?.rounds[0]?.comparisonCapture?.input.source.kind === 'pullRequest' ? { evidenceInput } : {}),
             ...(record
                 ? { openedTitle: record.title, comparisonSubjectKind: record.comparisonSubjectKind, requestedBy: record.requestedBy,
-                    rounds: record.rounds.map(({ ordinal, state, finishedAt, subject }) => ({ ordinal, state, finishedAt, subject })) }
+                    rounds: record.rounds.map(({ ordinal, state, finishedAt, subject, runs, reviewerIds, reviewerDisplayNames, reviewerAgentIds,
+                        reviewerEngineIds, tryItReviewerIds, reviewerOutcomes }) => ({ ordinal, state, finishedAt, subject, runs, reviewerIds,
+                        reviewerDisplayNames, reviewerAgentIds, reviewerEngineIds, tryItReviewerIds, reviewerOutcomes })) }
                 : {}),
             ...(currentRound ? { openedRound: {
                 reviewerIds: currentRound.reviewerIds, reviewerDisplayNames: currentRound.reviewerDisplayNames,

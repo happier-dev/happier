@@ -6,7 +6,19 @@ import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '
 
 export type ReviewRoundsFixture = readonly Readonly<{ state: 'running' | 'completed' | 'partial'; finishedAt: number | null; startedAt?: number; /** Its own people were asked, and the reader hasn't answered. */ asksYou?: true;
     /** Findings the reader still has to decide. */ toDecide?: number; changesRequested?: true;
-    /** The saved version of a document it read. */ subject?: Readonly<{ artifactId: string; bodyVersion: number }> }>[];
+    /** The saved version of a document it read. */ subject?: Readonly<{ artifactId: string; bodyVersion: number }>;
+    /** Who reviewed it, in order: the bundled Agent the round recorded, or null for one it recorded by its id alone. */ reviewers?: readonly (string | null)[];
+    /** Those of its reviewers that failed. */ failed?: readonly string[] }>[];
+
+function describeReviewersFixture({ reviewers, failed = [], state }: ReviewRoundsFixture[number]) {
+    if (!reviewers) return { reviewerIds: ['one', 'two', 'three'] };
+    const recorded = reviewers.map((agent, index) => ({ reviewerId: `reviewer-${index + 1}`, ...(agent ? { agentId: `happier.agent.${agent}/${agent}` } : {}) }));
+    return {
+        reviewerIds: recorded.map(({ reviewerId }) => reviewerId),
+        reviewerAgentIds: Object.fromEntries(recorded.flatMap(({ reviewerId, agentId }) => agentId ? [[reviewerId, agentId]] : [])),
+        ...(state === 'running' ? {} : { reviewerOutcomes: recorded.map((reviewer, index) => ({ ...reviewer, outcome: failed.includes(reviewers[index] ?? '') ? 'failed' as const : 'completed' as const })) }),
+    };
+}
 
 /** What a plain Home answers to `reviews.list` with round evidence: each Review with its stored rounds. */
 export function createReviewListResponseFixture(reviews: readonly Readonly<{
@@ -14,10 +26,11 @@ export function createReviewListResponseFixture(reviews: readonly Readonly<{
 }>[], ownerAccountId: string, cursor: string | null = null, addresses?: Exclude<ReviewListRequestV1['includeRoundEvidence'], true>): ReviewListResponseV1 {
     return ReviewListResponseV1Schema.parse({ cursor, items: reviews.map(({ reviewId, sourceSessionId, rounds, updatedAt = 2, canReadEvidence, cannotReadAddressedEvidence }) => {
         const roundOrdinal = rounds.length;
-        const { asksYou = false, toDecide = 0, subject: reviewed, changesRequested: _changesRequested, ...current } = rounds[roundOrdinal - 1]!;
+        const { asksYou = false, toDecide = 0, subject: reviewed, changesRequested: _changesRequested, reviewers: _reviewers, failed: _failed, ...current } = rounds[roundOrdinal - 1]!;
         const header = ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: `Look at ${reviewId}` });
-        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: rounds.map(({ state, finishedAt, startedAt = 1, subject }, index) => ({
-            ...(subject ? { subject: { kind: 'document', ...subject } } : {}), ordinal: index + 1, startedAt, state, finishedAt, reviewerIds: ['one', 'two', 'three'], runs: [],
+        const body = JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: rounds.map(({ state, finishedAt, startedAt = 1, subject, reviewers, failed }, index) => ({
+            ...(subject ? { subject: { kind: 'document', ...subject } } : {}), ordinal: index + 1, startedAt, state, finishedAt, runs: [],
+            ...describeReviewersFixture({ state, finishedAt, reviewers, failed }),
         })) }));
         return {
             reviewId, projectSourceId: null, workflowId: null, workflowRunId: null, subjectKind: reviewed ? 'document' : 'comparison', sourceKind: 'direct',

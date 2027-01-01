@@ -294,7 +294,9 @@ describe('What came back in a Project', () => {
                 rounds: [{ state: 'completed' as const, finishedAt: 9, asksYou: true as const }],
             })),
             { reviewId: 'private', sourceSessionId: 'unreadable', updatedAt: 5, rounds: [{ state: 'completed', finishedAt: 5, asksYou: true }] },
-            { reviewId: 'letter', sourceSessionId: 'here', updatedAt: 4, rounds: [{ state: 'completed', finishedAt: 1 }, { state: 'completed', finishedAt: 3 }] },
+            { reviewId: 'letter', sourceSessionId: 'here', updatedAt: 4, rounds: [
+                { state: 'completed', finishedAt: 1, reviewers: ['claude', 'codex', 'opencode'] }, { state: 'completed', finishedAt: 3, reviewers: ['codex', 'gemini', 'opencode'] },
+            ] },
             { reviewId: 'asked', sourceSessionId: 'here', updatedAt: 3, rounds: [{ state: 'completed', finishedAt: 4, asksYou: true }] },
         ];
         const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
@@ -309,7 +311,8 @@ describe('What came back in a Project', () => {
             await page.update(widget(true));
             await vi.waitFor(() => expect(page.findByTestId('since.needsYou.review:asked')).not.toBeNull());
             expect(page.findByTestId('since.cameBack.review:letter:2')).not.toBeNull();
-            expect(page.findByTestId('since.cameBack.review:letter:1')).not.toBeNull();
+            expect(page.getTextContent(page.findByTestId('since.cameBack.review:letter:1')!)).toContain('Claude, Codex, and OpenCode');
+            expect(page.getTextContent(page.findByTestId('since.cameBack.review:letter:2')!)).toContain('Codex, Gemini, and OpenCode');
             // Nothing else came back; All results lists the Reviews too.
             expect(page.findByTestId('since.allResults')).not.toBeNull();
             expect(page.findByTestId('since.cameBack.review:other-shop-0:1')).toBeNull();
