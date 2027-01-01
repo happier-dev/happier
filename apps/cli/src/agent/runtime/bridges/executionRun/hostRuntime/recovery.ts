@@ -181,6 +181,9 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
         if (activeInput && 'turnId' in event && event.turnId === nativeTurnId) {
             const projected = { ...event, turnId: activeInput.delivery.turnId };
             if ('agentTurnId' in projected && typeof projected.agentTurnId === 'string') {
+                if (!continuing && projected.kind === 'turn-agent-id-observed') {
+                    outwardAgentTurnId = projected.agentTurnId;
+                }
                 outwardAgentTurnId ??= projected.agentTurnId;
                 if (continuing) projected.agentTurnId = outwardAgentTurnId;
             }

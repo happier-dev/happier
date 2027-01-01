@@ -151,7 +151,10 @@ describe('Run recovery turn identity', () => {
         }
     });
 
-    it('settles the admitted host turn when the continuation has a different native turn ID', async () => {
+    it.each([
+        { liveReplacement: undefined, observeResumedId: true, expectedId: 'native-first' },
+        { liveReplacement: 'native-rebound', observeResumedId: false, expectedId: 'native-rebound' },
+    ])('settles the recovered host turn with its latest ID $expectedId', async ({ liveReplacement, observeResumedId, expectedId }) => {
         const first = providerBoundary();
         const resumed = providerBoundary();
         const runtime = createRecoveringAgentSessionRuntime({
@@ -162,26 +165,28 @@ describe('Run recovery turn identity', () => {
             signal: new AbortController().signal,
         });
         const host = createAgentSessionTurnInvariant({ sessionId: 'run' });
-        const accepted: AgentSessionRuntimeEvent[] = [];
+        const completed = Promise.withResolvers<ReturnType<typeof host.observe>>();
         runtime.watch(event => {
             const observation = host.observe(event);
-            if (observation.status === 'accepted') accepted.push(observation.event);
+            if (event.kind === 'turn-complete') completed.resolve(observation);
         });
         try {
             const delivery = { kind: 'newTurn', turnId: 'outer' } as const;
             await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery });
             first.emit({ kind: 'input-accepted', inputIds: ['initial'], delivery });
             first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host', agentTurnId: 'native-first' });
+            if (liveReplacement) first.emit({ kind: 'turn-agent-id-observed', turnId: 'outer', agentTurnId: liveReplacement });
             expect(host.read().activeTurnId).toBe('outer');
             first.emit({ kind: 'turn-failed', turnId: 'outer', diagnostic: { code: 'usage_limit', severity: 'error' } });
             await vi.waitFor(() => expect(resumed.send).toHaveBeenCalledOnce());
             const { turnId } = resumed.send.mock.calls[0]![0].delivery;
             resumed.emit({ kind: 'turn-start', turnId, startedBy: 'host', agentTurnId: 'native-next' });
-            resumed.emit({ kind: 'turn-agent-id-observed', turnId, agentTurnId: 'native-next' });
+            if (observeResumedId) resumed.emit({ kind: 'turn-agent-id-observed', turnId, agentTurnId: 'native-next' });
             resumed.emit({ kind: 'turn-complete', turnId, agentTurnId: 'native-next' });
-            await vi.waitFor(() => expect(accepted.filter(event => event.kind === 'turn-complete')).toEqual([
-                expect.objectContaining({ turnId: 'outer', agentTurnId: 'native-first' }),
-            ]));
+            await expect(completed.promise).resolves.toMatchObject({
+                status: 'accepted',
+                event: { turnId: 'outer', agentTurnId: expectedId },
+            });
             expect(host.read().activeTurnId).toBeNull();
         } finally {
             await runtime.dispose();

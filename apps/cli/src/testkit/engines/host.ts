@@ -9,6 +9,10 @@ import {
 } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { projectNativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunListRequest, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import {
+  SessionConnectedServiceAuthApplyGenerationResponseV1Schema,
+  type SessionConnectedServiceAuthApplyGenerationRequestV1,
+} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { NativeSubagentControlResultV1Schema } from '@happier-dev/protocol/sessions/subagents';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
@@ -84,6 +88,8 @@ import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent
 import { projectAgentRuntimeDaemonSessionOpenAttestationRequestV1 } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
+import { CommittedUserMessageSeqTracker } from '@/api/session/committedUserMessageSeqTracker';
+import { adaptAgentSessionRuntimeAuthControl } from '@/agent/runtime/session/loop/runtimeAuthControlAdapter';
 import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
 import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -471,6 +477,8 @@ type EngineSessionConversation = EngineConversation & {
   send(text: string, requestedPermission?: PermissionMode, senderMetadata?: Metadata): Promise<void>;
   readMetadata(): Metadata | null;
   stopSession(): Promise<unknown>;
+  applyConnectedServiceAuthGeneration(request: SessionConnectedServiceAuthApplyGenerationRequestV1):
+    Promise<ReturnType<typeof SessionConnectedServiceAuthApplyGenerationResponseV1Schema.parse>>;
   stopNativeSubagent(toolId: string): Promise<ReturnType<typeof NativeSubagentControlResultV1Schema.parse>>;
   readSessionClient(): ApiSessionClient & import('@/mcp/startHappyServer').HappyMcpSessionClient;
   readMetadataWrites(): readonly (Metadata | null)[];
@@ -546,6 +554,7 @@ export async function openSession(
   const rpc = new ServerBoundPermissionRpcHandlerManager(fixtureSessionId);
   const written: unknown[] = [];
   const drafts = new Map<string, unknown>();
+  const committedUserMessageSeqs = new CommittedUserMessageSeqTracker();
   let receive: ((message: UserMessage) => void) | undefined;
   let answered = 0;
   const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
@@ -631,6 +640,8 @@ export async function openSession(
         readQuestionWaitTurnId: () => null,
         isForegroundTurnWaitingForPerson: ApiSessionClient.prototype.isForegroundTurnWaitingForPerson,
       } : {}),
+      getCommittedUserMessageSeq: localId => committedUserMessageSeqs.get(localId),
+      subscribeCommittedUserMessageSeq: listener => committedUserMessageSeqs.subscribe(listener),
       // The offline Home fixture has no archived pending input.
       hasArchivedPendingProviderInput: () => false,
       // On resume, Home supplies the existing committed identities before native notifications arrive.
@@ -787,7 +798,10 @@ export async function openSession(
     else restoreHistoryHome?.mockRestore();
   });
   const operations = opened.operations as typeof opened.operations & HostSessionRuntimeHookRuntime;
-  registerSessionControlHandlers(rpc, { sessionRuntimeControls: { controlNativeSubagent: operations.controlNativeSubagent } });
+  registerSessionControlHandlers(rpc, { sessionRuntimeControls: {
+    controlNativeSubagent: operations.controlNativeSubagent,
+    ...(operations.runtimeAuth ? adaptAgentSessionRuntimeAuthControl(operations.runtimeAuth) : {}),
+  } });
   const isTurnInFlight = () => operations.isTurnInFlight?.() === true;
   const modes = operations.modes ? createSessionRuntimeModesPublisher({ agentId: agent.id, session, source: operations.modes }) : null;
   const models = operations.models ? createSessionRuntimeModelsPublisher({ agentId: agent.id, session, source: operations.models }) : null;
@@ -925,7 +939,11 @@ export async function openSession(
       requestRef: localId, persona: { serverId: configuration.activeServerId, sessionId: session.sessionId },
       messageRole: 'user', inputAdmissionReceipt: receipt, origin: null,
     }) : undefined;
-    if (!homeSession) written.push(new EngineAppInputRow(message, localId));
+    if (!homeSession) {
+      // The offline Home has already committed the row it delivers to the Session.
+      const committedSeq = closedTranscript.length + written.push(new EngineAppInputRow(message, localId));
+      committedUserMessageSeqs.record(localId, committedSeq);
+    }
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending,
       ...(receipt ? { inputAdmissionReceipt: receipt } : {}),
       ...(engine.callerInputConstraints ? { callerInputConstraints: engine.callerInputConstraints } : {}),
@@ -987,6 +1005,10 @@ export async function openSession(
     stop: async () => { await stopTurn!(); },
     async stopSession() {
       return await rpc.handlers.get(RPC_METHODS.KILL_SESSION)!({});
+    },
+    async applyConnectedServiceAuthGeneration(request) {
+      const result = await rpc.handlers.get(SESSION_RPC_METHODS.SESSION_CONNECTED_SERVICE_AUTH_APPLY_GENERATION)!(request);
+      return SessionConnectedServiceAuthApplyGenerationResponseV1Schema.parse(result);
     },
     async stopNativeSubagent(toolId) {
       const result = await rpc.handlers.get(SESSION_RPC_METHODS.SESSION_NATIVE_SUBAGENT_CONTROL)!({
