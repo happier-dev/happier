@@ -1,6 +1,6 @@
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { accountSettingsParse } from '@happier-dev/protocol';
@@ -35,6 +35,66 @@ const relationshipStatus: WorkspaceSyncStatusV1 = {
 };
 
 describe('WorkspaceSyncHandoffAdapter', () => {
+  it.each(['nested repository', 'dirty submodule'] as const)('refuses a remote All files copy of a %s before creating the destination', async kind => {
+    const root = await mkdtemp(join(tmpdir(), 'all-files-remote-copy-'));
+    const sourcePath = join(root, 'source');
+    const targetPath = join(root, 'target');
+    const childName = kind === 'nested repository' ? 'named-nested-repo' : 'named-dirty-submodule';
+    const childPath = join(sourcePath, childName);
+    const git = (cwd: string, ...args: string[]) => runScmExecutable(cwd, 'git', [
+      '-c', 'user.name=Happier Test', '-c', 'user.email=test@example.com', '-c', 'protocol.file.allow=always', ...args,
+    ]);
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+    })]);
+    const sync = managedSync();
+    const adapter = createWorkspaceSyncHandoffAdapter({
+      sync, scmRegistry: registry,
+      bootstrap: async () => {
+        await mkdir(targetPath);
+        return { release: async () => undefined };
+      },
+    });
+    try {
+      await mkdir(sourcePath);
+      git(sourcePath, 'init', '-q');
+      await writeFile(join(sourcePath, 'README.md'), 'parent');
+      git(sourcePath, 'add', 'README.md');
+      git(sourcePath, 'commit', '-qm', 'Parent');
+      const childRepo = kind === 'nested repository' ? childPath : join(root, 'upstream');
+      await mkdir(childRepo);
+      git(childRepo, 'init', '-q');
+      await writeFile(join(childRepo, 'work.txt'), 'original work');
+      git(childRepo, 'add', 'work.txt');
+      git(childRepo, 'commit', '-qm', 'Child');
+      if (kind === 'dirty submodule') {
+        git(sourcePath, 'submodule', 'add', '--', childRepo, childName);
+        git(sourcePath, 'commit', '-qm', 'Record submodule');
+        await writeFile(join(childPath, 'work.txt'), 'uncommitted work');
+      }
+      const request = { ...copyInput('all_files'), sourceRootPath: sourcePath, targetRootPath: targetPath };
+      await expect(materializeWorkspaceSyncForOpen(adapter, request)).rejects.toMatchObject({
+        code: 'workspace_file_unsupported', cause: {
+          effectAttempted: false,
+          error: expect.stringContaining(childName),
+        },
+      });
+      await expect(lstat(targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(sync.copyOnce).not.toHaveBeenCalled();
+      expect(await readFile(join(childPath, 'work.txt'), 'utf8'))
+        .toBe(kind === 'nested repository' ? 'original work' : 'uncommitted work');
+
+      if (kind === 'nested repository') await rename(childPath, join(root, childName));
+      else await writeFile(join(childPath, 'work.txt'), 'original work');
+      await expect(materializeWorkspaceSyncForOpen(adapter, request)).resolves.toEqual({});
+      expect(sync.copyOnce).toHaveBeenCalledOnce();
+      await expect(lstat(targetPath)).resolves.toBeDefined();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['ready', 'busy', 'release refused'] as const)('settles the Git-selected Return stage through its owner (%s)', async state => {
     const dir = await mkdtemp(join(tmpdir(), 'workspace-return-seed-'));
     const source = { id: 'copy', serverId: 'home', machineId: 'controller', rootPath: join(dir, 'copy'), createdAtMs: 1 };

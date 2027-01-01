@@ -1,6 +1,7 @@
 import { readWorkspaceTransferUnsupportedMessage } from '@/scm/workspace/workspaceTransferErrors';
 import { type ManagedWorkspaceSync, type WorkspaceSyncCopyOnceV1 } from './workspaceSyncTypes';
 import { validateWorkspaceSyncContentPolicy } from './workspaceSyncSettings';
+import { isSharedProjectSourceSeed, resolveWorkspaceSyncSeedTransfer } from './workspaceSyncSeedTransfer';
 import type {
   HandoffTargetReplacementApprovalV1, HandoffWorkspaceActionV1,
   WorkspaceSyncPrepareBetweenResultV1, WorkspaceSyncRelationshipV1, WorkspaceSyncStatusV1, WorkspaceRefV1,
@@ -387,6 +388,17 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
             throw Object.assign(new Error('The source folder is not a Git checkout. Choose All files and try again.'),
               { code: 'git_selection_unavailable', effectAttempted: false });
           }
+        }
+        if (options?.checkGitSource && !input.managedCopySource && !input.targetManaged
+          && input.sourceMachineId !== input.targetMachineId && input.action.kind === 'copy_once' && input.action.contentPolicy.selection === 'all_files'
+          && !input.action.contentPolicy.contentOnly && !isSharedProjectSourceSeed(input.action.contentPolicy.selection, context)) {
+          const { assertSelectedWorkspaceRepositoriesPortable } = await import('@/scm/workspace/workspaceTransferResolution');
+          await assertSelectedWorkspaceRepositoriesPortable({
+            sourcePath: input.sourceRootPath,
+            workspaceTransfer: resolveWorkspaceSyncSeedTransfer(input.action.contentPolicy),
+            registry: deps.scmRegistry,
+          });
+          input.signal?.throwIfAborted();
         }
         const relationshipOwner = input.action.kind === 'create_relationship'
           || input.action.kind === 'copy_once' && (!input.sourceWorkspaceRefId || !input.targetWorkspaceRefId)

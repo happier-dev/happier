@@ -267,6 +267,49 @@ async function disposeWorkspaceTransferArtifacts(entries: readonly ScmWorkspaceI
         : []));
 }
 
+function createSelectedNestedRepositoryCheck(input: Readonly<{
+    sourcePath: string;
+    registry?: ScmBackendRegistry;
+}>) {
+    let sourceRoot: Promise<ScmWorkspaceTransferRoot | null> | undefined;
+    return async (entry: Pick<ScmWorkspaceIntegrationWorkspaceTransferEntry, 'relativePath' | 'sourcePath'>) => {
+        // Embedded repositories have a trailing slash; indexed gitlinks are handled by SCM selection.
+        if (!entry.relativePath.endsWith('/')) return;
+        const nested = await resolveWorkspaceTransferRootWithScmWorkspace({
+            sessionCwd: entry.sourcePath,
+            registry: input.registry,
+        });
+        if (nested?.sessionRelativeCwd !== '') return;
+        const source = await (sourceRoot ??= resolveWorkspaceTransferRootWithScmWorkspace({
+            sessionCwd: input.sourcePath,
+            registry: input.registry,
+        }));
+        if (!nested.repositoryIdentityPath || nested.repositoryIdentityPath !== source?.repositoryIdentityPath) {
+            refuseNestedRepository(entry.relativePath.slice(0, -1));
+        }
+    };
+}
+
+/** A file sync that skips the portable export still needs its repository refusals. */
+export async function assertSelectedWorkspaceRepositoriesPortable(input: Readonly<{
+    sourcePath: string;
+    workspaceTransfer: ScmWorkspaceIntegrationWorkspaceTransferRequestInput;
+    registry?: ScmBackendRegistry;
+}>): Promise<void> {
+    await runWithScmBackendRegistryLease(input.registry, async (registry) => {
+        const { transfer } = await resolveWorkspaceTransferStateWithScmWorkspace({ ...input, registry });
+        const assertNestedRepository = createSelectedNestedRepositoryCheck({ ...input, registry });
+        for (const entry of transfer?.entries ?? []) {
+            if (!entry.relativePath.endsWith('/')) continue;
+            const stats = await currentWorkspaceSource().lstat(entry.sourcePath).catch((error: unknown) => {
+                if (isIgnorableWorkspaceExportAccessError(error)) return null;
+                throw error;
+            });
+            if (stats?.isDirectory()) await assertNestedRepository(entry);
+        }
+    });
+}
+
 export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration(input: Readonly<{
     activeServerDir: string;
     sourcePath: string;
@@ -282,7 +325,6 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
         ...(input.workspaceTransfer.contentOnly ? {} : { artifactDirectory: input.activeServerDir }),
     });
     let skippedUnreadableEntries = sourceInputs.skippedUnreadableEntries ?? false;
-    let sourceRoot: Promise<ScmWorkspaceTransferRoot | null> | undefined;
     const workspaceExportArtifacts = await buildWorkspaceExportArtifactsWithSourcePathBlobProviderFromTransferEntries({
         entries: sourceInputs.entries,
         shouldIgnoreAccessError: (error) => {
@@ -291,20 +333,7 @@ export async function buildWorkspaceExportArtifactsWithBlobProviderFromWorkspace
             return true;
         },
         onDirectory: !input.workspaceTransfer.contentOnly && sourceInputs.selectionSource === 'scm'
-            ? async (entry) => {
-                // Git lists untracked embedded repositories with a trailing slash. Indexed gitlinks
-                // (including submodules) have no trailing slash and keep their existing behavior.
-                if (!entry.relativePath.endsWith('/')) return;
-                const nested = await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: entry.sourcePath, registry: input.registry });
-                if (nested?.sessionRelativeCwd !== '') return;
-                const source = await (sourceRoot ??= resolveWorkspaceTransferRootWithScmWorkspace({
-                    sessionCwd: input.sourcePath,
-                    registry: input.registry,
-                }));
-                if (!nested.repositoryIdentityPath || nested.repositoryIdentityPath !== source?.repositoryIdentityPath) {
-                    refuseNestedRepository(entry.relativePath.slice(0, -1));
-                }
-            }
+            ? createSelectedNestedRepositoryCheck(input)
             : undefined,
     }).catch(async (error: unknown) => {
         await disposeWorkspaceTransferArtifacts(sourceInputs.entries);
