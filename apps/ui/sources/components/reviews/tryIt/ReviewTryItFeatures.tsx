@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { Image, View, type LayoutChangeEvent } from 'react-native';
+import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { APP_FEATURE_PAGE_FOLDER } from '@happier-dev/protocol/qa/appFeaturePageV1';
 
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
+import { SafeExpoImage } from '@/components/ui/media/SafeExpoImage';
 import { useFilePreviewSource, type FilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { Text } from '@/components/ui/text/Text';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
@@ -120,7 +121,7 @@ export function FeaturePicture(props: Readonly<{ face: TryItFeatureFace | null; 
   const smallWords = small || props.words === 'small';
   return <View style={[styles.picture, small ? styles.pictureSmall : null, width === null ? null : { width, flexShrink: 0 }, props.dimmed ? styles.dimmed : null]}>
     <View style={[StyleSheet.absoluteFill, styles.wash]} />
-    {uri ? <Image source={{ uri }} style={StyleSheet.absoluteFill} resizeMode="cover" accessible={false} />
+    {uri ? <SafeExpoImage source={{ uri }} style={StyleSheet.absoluteFill} contentFit="cover" contentPosition="top left" accessible={false} />
       : worksWhen ? <View style={styles.worksWhenFrame}><Text variant={smallWords ? 'meta' : 'title'} emphasis="medium" numberOfLines={props.lines ?? (smallWords ? 3 : 5)} style={[styles.worksWhen, smallWords ? styles.worksWhenSmall : null]}>{worksWhen}</Text></View> : null}
     <View style={[StyleSheet.absoluteFill, styles.edge, small ? styles.pictureSmall : null]} />
   </View>;

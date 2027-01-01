@@ -62,11 +62,12 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
   const committer = (branch: string, baseCommit: string, before: Readonly<{ text: string | null; expected: string | null }>) => {
     let { expected } = before;
     return async (text: string, current: AbortSignal): Promise<Extract<HowToTrySaved, { kind: 'commit' }>> => {
-      const last: { refusal?: ScmRepositoryFilesPullRequestPartialV1 } = {};
+      const last: { refusal?: ScmRepositoryFilesPullRequestPartialV1; commitSha?: string } = {};
       const scope = { serverId, machineId, rootPath };
       const result = await runWorkspaceScmMutation({ state: storage.getState(), scope, cwd: rootPath, operation: 'commit', fallbackError: t('common.error'),
         run: async call => {
           last.refusal = undefined;
+          last.commitSha = undefined;
           const saved = await invokeUiScmAction({
             actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1,
             schema: ScmRepositoryFilesCurrentBranchResultV1Schema,
@@ -80,6 +81,7 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
           if (saved.kind === 'commit') return { success: true, commitSha: saved.headCommit };
           // The commit is made, so it is never written again: what failed after it is told beside it.
           if (saved.headCommit) {
+            last.commitSha = saved.headCommit;
             const errorCode = ScmOperationErrorCodeSchema.safeParse(saved.errorCode).data ?? 'COMMAND_FAILED';
             return { success: false, errorCode, commitSha: saved.headCommit,
               outcome: { v: 1, kind: 'effect_applied_with_warning', effect: { kind: 'commit', commitSha: saved.headCommit }, errorCode, nextActions: [{ kind: 'refresh' }] } };
@@ -91,7 +93,8 @@ export async function openHowToTryFile(checkout: HowToTryCheckout, lifetime: Ser
       if (!result.started) throw new HowToTryError('failed', result.message);
       if (result.response === 'cancelled') throw new HowToTryError('notRun');
       const { response } = result;
-      if (response.success || 'commitSha' in response && response.commitSha) return { kind: 'commit', branch, commitSha: response.commitSha,
+      const commitSha = response.success ? response.commitSha : last.commitSha;
+      if (commitSha) return { kind: 'commit', branch, commitSha,
         warning: response.success ? null : getScmUserFacingError({ errorCode: response.errorCode as ScmOperationErrorCode, fallback: t('reviewTests.howToTry.afterCommit') }) };
       const written = last.refusal?.writtenPaths?.includes(path);
       if (!written && CHANGED_CODES.has(last.refusal?.errorCode ?? '')) throw new HowToTryError('changed');

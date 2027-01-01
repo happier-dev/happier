@@ -8,16 +8,24 @@ import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSyst
 import { readExistingAppFeaturePages } from './appMap/readExistingAppFeaturePages';
 import { readTryItFeaturePageFace, type TryItFeaturePages } from './ReviewTryItFeatures';
 
-/** What the app's map in the tester's own project has of its features. Without a project to read, a feature stands for itself. */
-export function useTryItFeaturePages(input: Readonly<{ sessionId: string | null; lifetime: ServerAccountScopeLifetime | null }>): TryItFeaturePages | undefined {
+/** Read the map from the reviewed checkout. Session reviews and older rounds can find it through the tester. */
+export function useTryItFeaturePages(input: Readonly<{
+  checkout: Readonly<{ machineId: string; rootPath: string }> | null;
+  sessionId: string | null;
+  lifetime: ServerAccountScopeLifetime | null;
+}>): TryItFeaturePages | undefined {
   const { lifetime } = input;
-  const sessionId = lifetime ? input.sessionId : null;
+  const { machineId, rootPath } = input.checkout ?? {};
+  const sessionId = lifetime && !input.checkout ? input.sessionId : null;
   const serverId = lifetime?.scope.serverId;
   useHydrateSession(sessionId ?? '', 'TryItFeaturePages', { serverId, hydrateMessages: false });
   const target = useSessionWorkspacePreviewTarget(sessionId, serverId);
   const ready = target?.status === 'ready' ? target : null;
-  const project = React.useMemo(() => ready ? { serverId: ready.serverId, machineId: ready.machineId, rootPath: ready.rootPath,
-    ...(ready.workspace ? { workspace: ready.workspace } : {}) } : null, [ready?.machineId, ready?.rootPath, ready?.serverId, ready?.workspace]); // eslint-disable-line react-hooks/exhaustive-deps
+  const project = React.useMemo(() => {
+    if (serverId && machineId && rootPath) return { serverId, machineId, rootPath };
+    return ready ? { serverId: ready.serverId, machineId: ready.machineId, rootPath: ready.rootPath,
+      ...(ready.workspace ? { workspace: ready.workspace } : {}) } : null;
+  }, [serverId, machineId, rootPath, ready?.machineId, ready?.rootPath, ready?.serverId, ready?.workspace]); // eslint-disable-line react-hooks/exhaustive-deps
   const [faces, setFaces] = React.useState<TryItFeaturePages>();
   React.useEffect(() => {
     setFaces(undefined);
