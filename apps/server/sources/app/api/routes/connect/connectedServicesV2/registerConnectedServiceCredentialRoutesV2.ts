@@ -2,7 +2,6 @@ import { z } from "zod";
 import type { Fastify } from "../../../types";
 import { db } from "@/storage/db";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
-import { inTx } from "@/storage/inTx";
 import {
   ConnectedServiceIdSchema,
   ConnectedServiceCredentialRevisionV1Schema,
@@ -22,8 +21,7 @@ import {
 } from "./credentialMetadataV2";
 import { NotFoundSchema } from "../../../schemas/notFoundSchema";
 import { ConnectedServiceCredentialDeleteQuerySchema } from "../connectedServicesV3/credentialDeleteQuerySchema";
-import { deleteConnectedServiceCredentialInTx } from "../connectedServicesV3/authGroupRepository";
-import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
+import { deleteConnectedServiceCredential } from "../connectedServicesV3/authGroupRepository";
 import { mutateConnectedServiceCredential } from "../credentials/mutation";
 import { resolveConnectedServiceCredentialRevision } from "../credentials/credentialRevision";
 
@@ -194,22 +192,16 @@ export function registerConnectedServiceCredentialRoutesV2(
     const serviceId = request.params.serviceId satisfies ConnectedServiceId;
     const profileId = request.params.profileId;
 
-    const result = await inTx(async (tx) => {
-      const deleteResult = await deleteConnectedServiceCredentialInTx(tx, {
-        accountId: userId,
-        serviceId,
-        profileId,
-        storageMode: "sealed",
-        ...(request.query.expectedCredentialRevision
-          ? { expectedCredentialRevision: request.query.expectedCredentialRevision }
-          : {}),
-        allowReferencedGroupCleanup: request.query.cleanupGroupReferences === true
-          || !isServerFeatureEnabledForRequest("connectedServices.accountGroups", process.env),
-      });
-      if (deleteResult === "deleted") {
-        await recordConnectedServiceAccountProfileChange(tx, { accountId: userId });
-      }
-      return deleteResult;
+    const result = await deleteConnectedServiceCredential({
+      accountId: userId,
+      serviceId,
+      profileId,
+      storageMode: "sealed",
+      ...(request.query.expectedCredentialRevision
+        ? { expectedCredentialRevision: request.query.expectedCredentialRevision }
+        : {}),
+      allowReferencedGroupCleanup: request.query.cleanupGroupReferences === true
+        || !isServerFeatureEnabledForRequest("connectedServices.accountGroups", process.env),
     });
     if (result === "storage_mode_mismatch") {
       return reply.code(400).send({ error: "connect_credential_invalid" });

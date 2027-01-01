@@ -33,6 +33,7 @@ import {
     updateSessionMetadata,
 } from "@/app/session/sessionWriteService";
 import { lockShareableSessionInTx } from "@/app/share/lockShareableSessionInTx";
+import { waitForBlockedBy } from "@/storage/dbcontract/waitForBlockedBy";
 import { db, initDbPostgres } from "@/storage/db";
 import { afterTx, inTx, PostgresWriteReplayRequiredError } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
@@ -716,16 +717,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         return { ...registered, localId, trustedPublisherFence: claim.value.trustedPublisherFence };
     }
 
-    async function waitForBlockedBy(pid: number) {
-        await expect.poll(async () => {
-            const [{ count }] = await db.$queryRaw<{ count: bigint }[]>`
-                SELECT COUNT(*) AS count FROM pg_stat_activity WHERE datname = current_database()
-                    AND ${pid}::integer = ANY(pg_blocking_pids(pid))
-            `;
-            return Number(count);
-        }).toBeGreaterThan(0);
-    }
-
     // Each entry prepares a session-state write and returns the call that has to survive contention.
     const stateWrites = {
         "delivery acceptance": async () => {
@@ -843,7 +834,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             await Promise.race([cursorHeld.promise, otherSession]);
             result = write();
             void result.catch(() => undefined);
-            await waitForBlockedBy(holderPid);
+            await waitForBlockedBy(holderPid, {});
         } finally {
             release.resolve();
             await Promise.allSettled([otherSession, result]);
@@ -949,7 +940,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         try {
             await Promise.race([newer.promise, newerWrite]);
             late = reassertSessionLatestTurnStatus({ ...scope, latestTurnStatus: "in_progress", latestTurnStatusObservedAt: 1_000 });
-            await waitForBlockedBy(newerPid);
+            await waitForBlockedBy(newerPid, {});
         } finally {
             release.resolve();
             await Promise.allSettled([newerWrite, late]);
@@ -978,7 +969,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             update = updateSessionAgentState({
                 actorUserId: editor.id, sessionId: owner.sessionId, expectedVersion: 0, agentStateCiphertext: "next",
             });
-            await waitForBlockedBy(downgradePid);
+            await waitForBlockedBy(downgradePid, {});
         } finally {
             release.resolve();
             await Promise.allSettled([downgrade, update]);
@@ -1005,7 +996,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         try {
             await Promise.race([revoked.promise, revocation]);
             acceptance = resolveAcceptedPendingDelivery({ ...scope, localId, trustedPublisherFence });
-            await waitForBlockedBy(revokerPid);
+            await waitForBlockedBy(revokerPid, {});
         } finally {
             release.resolve();
             await Promise.allSettled([revocation, acceptance]);

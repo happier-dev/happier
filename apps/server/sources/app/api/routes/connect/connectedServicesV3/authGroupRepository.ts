@@ -1,12 +1,18 @@
 import { z } from "zod";
-import { clearConnectedServiceAuthGroupMemberRuntimeBlockers } from "@happier-dev/protocol";
+import {
+    clearConnectedServiceAuthGroupMemberRuntimeBlockers,
+    readConnectedServiceManualActiveProfileRuntimeBlocker,
+} from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inAccountWriteTx } from "@/storage/inAccountWriteTx";
+import type { Tx } from "@/storage/inTx";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import {
+    mergeConnectedServiceAuthGroupPolicyPatch,
     parseConnectedServiceAuthGroupPolicyJson,
     stringifyConnectedServiceAuthGroupPolicy,
+    type ConnectedServiceAuthGroupPolicyPatch,
     type ConnectedServiceAuthGroupPolicyV1,
 } from "./authGroupPolicy";
 import {
@@ -18,6 +24,7 @@ import {
     deleteConnectedServiceUsageSourcesForGroupMember,
     deleteConnectedServiceUsageSourcesForProfile,
 } from "../providerAccountUsage";
+import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
 import { resolveConnectedServiceCredentialRevision } from "../credentials/credentialRevision";
 
 type AuthGroupState = z.infer<typeof ConnectedServiceAuthGroupStateSchema>;
@@ -96,7 +103,7 @@ export function stringifyAuthGroupMemberState(state: AuthGroupMemberState | null
     return JSON.stringify(ConnectedServiceAuthGroupMemberStateSchema.parse(state));
 }
 
-function parseAuthGroupStateJson(stateJson: string | null): AuthGroupState {
+export function parseAuthGroupStateJson(stateJson: string | null): AuthGroupState {
     if (!stateJson) return ConnectedServiceAuthGroupStateSchema.parse({});
     try {
         const parsed = ConnectedServiceAuthGroupStateSchema.safeParse(JSON.parse(stateJson));
@@ -124,7 +131,7 @@ export function encodeAuthGroupStateForActiveProfile(input: Readonly<{
     }));
 }
 
-function parseAuthGroupMemberStateJson(stateJson: string | null): AuthGroupMemberState {
+export function parseAuthGroupMemberStateJson(stateJson: string | null): AuthGroupMemberState {
     if (!stateJson) return ConnectedServiceAuthGroupMemberStateSchema.parse({});
     try {
         const parsed = ConnectedServiceAuthGroupMemberStateSchema.safeParse(JSON.parse(stateJson));
@@ -192,22 +199,87 @@ export async function findAuthGroupForAccount(params: {
     return row ? toAuthGroupResponse(row) : null;
 }
 
-export async function findAuthGroupWithStoredActiveProfileForAccount(params: {
+export async function updateAuthGroup(params: {
     accountId: string;
     serviceId: string;
     groupId: string;
-}): Promise<{ group: AuthGroupResponse; storedActiveProfileId: string | null } | null> {
-    const row = await db.connectedServiceAuthGroup.findUnique({
-        where: {
-            accountId_vendor_groupId: {
-                accountId: params.accountId,
-                vendor: params.serviceId,
-                groupId: params.groupId,
+    displayName?: string | null;
+    policyPatch?: ConnectedServiceAuthGroupPolicyPatch;
+    expectedGeneration?: number;
+    activeProfile?: {
+        profileId: string | null;
+        switchReason: string;
+        overrideRuntimeCooldown?: boolean;
+    };
+}) {
+    const { accountId, serviceId, groupId, activeProfile, policyPatch, displayName } = params;
+    const groupKey = { accountId, vendor: serviceId, groupId };
+    return await inAccountWriteTx(accountId, async (tx) => {
+        const group = await tx.connectedServiceAuthGroup.findUnique({
+            where: { accountId_vendor_groupId: groupKey },
+            select: { id: true, activeProfileId: true, displayName: true, generation: true, policyJson: true, stateJson: true },
+        });
+        if (!group) return { type: "not_found" } as const;
+
+        if (activeProfile?.profileId != null) {
+            const member = await tx.connectedServiceAuthGroupMember.findUnique({
+                where: { accountId_vendor_groupId_profileId: { ...groupKey, profileId: activeProfile.profileId } },
+                select: { enabled: true, stateJson: true },
+            });
+            if (!member?.enabled) return { type: "invalid_active_member" } as const;
+            if (activeProfile.overrideRuntimeCooldown !== true) {
+                const blocker = readConnectedServiceManualActiveProfileRuntimeBlocker(
+                    parseAuthGroupMemberStateJson(member.stateJson),
+                    Date.now(),
+                );
+                if (blocker) {
+                    return { type: "runtime_cooldown", blocker } as const;
+                }
+            }
+        }
+
+        const generationSensitive = activeProfile !== undefined || policyPatch !== undefined;
+        if (generationSensitive && group.generation !== params.expectedGeneration) {
+            return { type: "generation_conflict", generation: group.generation } as const;
+        }
+        const changesDisplayName = displayName !== undefined && displayName !== group.displayName;
+        const changesActiveState = activeProfile !== undefined && (
+            activeProfile.profileId !== group.activeProfileId
+            || (activeProfile.profileId !== null && parseAuthGroupStateJson(group.stateJson).lastSwitchReason !== activeProfile.switchReason)
+        );
+        let changedPolicyJson: string | undefined;
+        if (policyPatch !== undefined) {
+            const policy = parseConnectedServiceAuthGroupPolicyJson(group.policyJson);
+            const nextPolicyJson = encodePolicyForStorage(mergeConnectedServiceAuthGroupPolicyPatch(policy, policyPatch));
+            if (nextPolicyJson !== encodePolicyForStorage(policy)) changedPolicyJson = nextPolicyJson;
+        }
+        const changesGeneration = changesActiveState || changedPolicyJson !== undefined;
+        if (!changesGeneration && !changesDisplayName) return;
+
+        const update = await tx.connectedServiceAuthGroup.updateMany({
+            where: { id: group.id, ...(generationSensitive ? { generation: params.expectedGeneration } : {}) },
+            data: {
+                ...(changesDisplayName ? { displayName } : {}),
+                ...(changedPolicyJson !== undefined ? { policyJson: changedPolicyJson } : {}),
+                ...(changesActiveState ? {
+                    activeProfileId: activeProfile.profileId,
+                    stateJson: encodeAuthGroupStateForActiveProfile({
+                        currentStateJson: group.stateJson,
+                        previousActiveProfileId: group.activeProfileId,
+                        nextActiveProfileId: activeProfile.profileId,
+                        switchReason: activeProfile.switchReason,
+                    }),
+                } : {}),
+                ...(changesGeneration ? { generation: { increment: 1 } } : {}),
             },
-        },
-        include: { members: { orderBy: memberOrderBy } },
+        });
+        if (update.count !== 1) {
+            const current = await tx.connectedServiceAuthGroup.findUnique({ where: { id: group.id }, select: { generation: true } });
+            if (!current) return { type: "not_found" } as const;
+            return { type: "generation_conflict", generation: current.generation } as const;
+        }
+        await recordConnectedServiceAccountProfileChange(tx, { accountId });
     });
-    return row ? { group: toAuthGroupResponse(row), storedActiveProfileId: row.activeProfileId } : null;
 }
 
 export async function hasConnectedServiceProfile(params: {
@@ -251,7 +323,7 @@ export async function isCredentialReferencedByAuthGroup(params: {
     return (await findAuthGroupMemberReference(params)) !== null;
 }
 
-export async function deleteConnectedServiceCredentialInTx(tx: Tx, params: {
+async function deleteConnectedServiceCredentialInTx(tx: Tx, params: {
     accountId: string;
     serviceId: string;
     profileId: string;
@@ -383,7 +455,13 @@ export async function deleteConnectedServiceCredential(params: {
     storageMode: "plain" | "sealed";
     expectedCredentialRevision?: string;
 }): Promise<DeleteConnectedServiceCredentialResult> {
-    return inTx(async (tx) => deleteConnectedServiceCredentialInTx(tx, params));
+    return await inAccountWriteTx(params.accountId, async (tx) => {
+        const result = await deleteConnectedServiceCredentialInTx(tx, params);
+        if (result === "deleted") {
+            await recordConnectedServiceAccountProfileChange(tx, { accountId: params.accountId });
+        }
+        return result;
+    });
 }
 
 export function encodePolicyForStorage(policy: ConnectedServiceAuthGroupPolicyV1): string {

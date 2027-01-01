@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { Fastify } from "../../../types";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
 import {
     CONNECTED_SERVICE_ERROR_CODES,
     ConnectedServiceCredentialHealthV1Schema,
@@ -32,9 +31,8 @@ import {
     normalizeConnectedServiceCredentialMetadataV2,
 } from "../connectedServicesV2/credentialMetadataV2";
 import { NotFoundSchema } from "../../../schemas/notFoundSchema";
-import { deleteConnectedServiceCredentialInTx } from "./authGroupRepository";
+import { deleteConnectedServiceCredential } from "./authGroupRepository";
 import { ConnectedServiceCredentialDeleteQuerySchema } from "./credentialDeleteQuerySchema";
-import { recordConnectedServiceAccountProfileChange } from "../connectedServicesAccountProfileChange";
 import {
     mutateConnectedServiceCredential,
     mutateConnectedServiceCredentialHealth,
@@ -321,22 +319,16 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
         const serviceId = request.params.serviceId satisfies ConnectedServiceId;
         const profileId = request.params.profileId;
 
-        const result = await inTx(async (tx) => {
-            const deleteResult = await deleteConnectedServiceCredentialInTx(tx, {
-                accountId: userId,
-                serviceId,
-                profileId,
-                storageMode: "plain",
-                ...(request.query.expectedCredentialRevision
-                    ? { expectedCredentialRevision: request.query.expectedCredentialRevision }
-                    : {}),
-                allowReferencedGroupCleanup: request.query.cleanupGroupReferences === true
-                    || !isServerFeatureEnabledForRequest("connectedServices.accountGroups", process.env),
-            });
-            if (deleteResult === "deleted") {
-                await recordConnectedServiceAccountProfileChange(tx, { accountId: userId });
-            }
-            return deleteResult;
+        const result = await deleteConnectedServiceCredential({
+            accountId: userId,
+            serviceId,
+            profileId,
+            storageMode: "plain",
+            ...(request.query.expectedCredentialRevision
+                ? { expectedCredentialRevision: request.query.expectedCredentialRevision }
+                : {}),
+            allowReferencedGroupCleanup: request.query.cleanupGroupReferences === true
+                || !isServerFeatureEnabledForRequest("connectedServices.accountGroups", process.env),
         });
         if (result === "storage_mode_mismatch") {
             return reply.code(404).send({ error: "connect_credential_not_found" });

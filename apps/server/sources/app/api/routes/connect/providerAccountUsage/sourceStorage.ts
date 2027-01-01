@@ -548,14 +548,8 @@ export async function unlinkConnectedServiceUsageSource(params: Readonly<{
     serviceId: string;
     profileId: string;
 }>, client: ConnectedServiceUsageSourceClient = db): Promise<"removed" | "not_found"> {
-    const deleted = await client.connectedServiceUsageSource.deleteMany({
-        where: {
-            accountId: params.accountId,
-            serviceId: params.serviceId,
-            profileId: params.profileId,
-        },
-    });
-    return deleted.count > 0 ? "removed" : "not_found";
+    const count = await deleteConnectedServiceUsageSourcesForProfile(params, client);
+    return count > 0 ? "removed" : "not_found";
 }
 
 export async function deleteConnectedServiceUsageSourcesForProfile(params: Readonly<{
