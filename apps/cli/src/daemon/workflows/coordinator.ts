@@ -3929,7 +3929,7 @@ async function executeBlockBody(
           }
         }
         if (!deliveredAlert) {
-          if (deliversCrossing) {
+          if (decision.kind === 'deliver') {
             deliveredAlert = { observationKey, state: availability?.state ?? decision.state };
           } else if (decision.kind === 'deliverRecovery') {
             if (!noticeCopy) throw new WorkflowInputResolutionError('invalid_condition');
