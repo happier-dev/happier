@@ -8,6 +8,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { storage } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -22,6 +23,7 @@ afterEach(async () => { await disposeHome?.(); disposeHome = undefined; });
 type WakeHarness = {
     handleUpdate: (update: unknown) => Promise<void>;
     changesCursor: string | null;
+    resumeInFlight: Promise<void> | null;
 };
 
 describe('syncEngine KV account-change wake suppression (B1 Root 2)', () => {
@@ -48,8 +50,16 @@ describe('syncEngine KV account-change wake suppression (B1 Root 2)', () => {
         });
         disposeHome = restored.dispose;
         const { sync } = await import('./syncEngine');
-        await sync.awaitBootstrapForegroundAcquisition();
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const runtime = sync as unknown as WakeHarness;
+        // Join the initial history acquisition before counting reads caused by a wake.
+        await sync.resumeSync('manual');
+        await waitForHomeGovernance(() => {
+            expect(requests).toContain('/v2/changes');
+            expect(runtime.changesCursor).toBe('5');
+            expect(runtime.resumeInFlight).toBeNull();
+        });
         const durableCursor = runtime.changesCursor;
         const wakes: unknown[] = [];
         const unsubscribe = subscribeHomeAccountChange(event => wakes.push(event));
