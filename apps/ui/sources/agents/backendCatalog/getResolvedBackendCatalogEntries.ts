@@ -135,11 +135,15 @@ function buildCollapsedDiscoveredBackendIdSet(params: Readonly<{
     return collapsedBackendIds;
 }
 
+export function readConfiguredAgentCatalogEntryTitle(entry: ResolvedBackendCatalogEntry | null | undefined): string | undefined {
+    return entry?.kind === 'configuredBackend' ? entry.title : undefined;
+}
+
 export function readConfiguredAgentCatalogTitle(
     entries: readonly ResolvedBackendCatalogEntry[],
     targetKey: string | null | undefined,
 ): string | undefined {
-    return targetKey ? entries.find(entry => entry.kind === 'configuredBackend' && entry.backendTargetKey === targetKey)?.title : undefined;
+    return targetKey ? readConfiguredAgentCatalogEntryTitle(entries.find(entry => entry.backendTargetKey === targetKey)) : undefined;
 }
 
 export function getResolvedBackendCatalogEntries(params: Readonly<{

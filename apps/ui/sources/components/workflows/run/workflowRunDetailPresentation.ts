@@ -42,6 +42,7 @@ import { describeActionAccountSettingsRefusal, describeDeploymentMoveStorageFail
 import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { ScmOperationErrorCodeSchema } from '@happier-dev/protocol/scm';
 import { EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkflowFlowProjection } from '../flow/workflowFlowProjection';
 import type { WorkflowRunPublicationRequest } from './useWorkflowRunPublicationRequests';
@@ -298,6 +299,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
     machine?: Readonly<{ name: string; reachable: boolean; lastSeenAt?: number | null; gone?: WorkflowRunMachineGone }>;
     machineName?: string | null;
     nowMs?: number;
+    readConfiguredAgentTitle?: (targetKey: string) => string | undefined;
 }>): WorkflowInvocationRecoveryPresentation {
     // Every one of those offers goes on on this computer; once it is gone there is none left, and no order is placed quietly.
     const params = input.machine?.gone ? { ...input, recoveryAvailability: null } : input;
@@ -373,7 +375,12 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
             ? lastSeenAt : null,
             ...(params.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1 ? { ended: true as const } : {}), ...(params.machine.gone ? { gone: params.machine.gone } : {}) } : null;
     // A step runs in its Workflow's own Session: the person retries the step or the Run, never restarts that Session.
-    const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
+    const agentTarget = execution?.kind === 'detached_run' ? execution.runtimeSelection?.agentTarget : undefined;
+    const issue = presentSessionRuntimeIssue(runtimeIssue, {
+        sessionRestart: 'unavailable',
+        configuredAgentTitle: runtimeIssue && agentTarget && params.readConfiguredAgentTitle
+            ? params.readConfiguredAgentTitle(buildBackendTargetKeyV2(agentTarget)) : undefined,
+    });
     const deploymentRefusal = reason?.code === 'deployment_unavailable'
         ? describeKnownWorkflowRunFailure(reason.code, undefined, params.machineName)?.message ?? null : describeWorkflowEnvironmentOwnerChange(reason?.code ?? null, reason?.message);
     const reportedMessage = deploymentRefusal === null ? issue.message ?? reason?.message ?? null : null;

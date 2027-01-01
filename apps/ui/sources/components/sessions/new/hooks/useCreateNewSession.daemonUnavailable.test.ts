@@ -151,6 +151,7 @@ async function createHarness() {
     text: () =>
       createTextModuleMock({
         translate: (key: string, params?: Record<string, unknown>) => {
+          if (key === 'session.agentAuthRequired.message') return `session.agentAuthRequired.message:${String(params?.agent ?? '')}`;
           if (key === 'status.lastSeen') return `status.lastSeen:${String(params?.time ?? '')}`;
           if (key === 'time.minutesAgo') return `time.minutesAgo:${String(params?.count ?? '')}`;
           if (key === 'time.hoursAgo') return `time.hoursAgo:${String(params?.count ?? '')}`;
@@ -3428,6 +3429,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     { outcome: 'refused', surface: 'page' },
     { outcome: 'accepted', surface: 'docked handoff' },
     { outcome: 'runner exited', surface: 'docked handoff' },
+    { outcome: 'configured Agent signed out', surface: 'docked handoff' },
   ] as const)('opens the committed Session in the $surface while its first turn settles as $outcome', async ({ outcome, surface }) => {
     const context = await setupTaskHarness();
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -3437,7 +3439,11 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { resolveSessionSpawnNewResultFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
     const sessionId = 'spawnui-committed-session';
     const draftId = 'spawnui-draft';
-    const runnerExited = outcome === 'runner exited';
+    const signedOut = outcome === 'configured Agent signed out';
+    const runnerExited = outcome === 'runner exited' || signedOut;
+    const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+    const target = buildConfiguredAcpAgentSelectionV1('letter').agentTarget;
+    const title = 'Letter agent';
     const prompt = runnerExited ? 'Fix the two startup findings.' : 'Start here';
     writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: prompt }, materializationIntent: 'userEdit' });
     context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
@@ -3463,6 +3469,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
       draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId, setIsCreating,
       allowedTargetServerIds: [context.scope.serverId], draftId, launchUserAttemptId: 'spawnui-attempt', selectedMachine: machine,
+      ...(signedOut ? { agentType: target.identity.localId, spawnBackendTarget: target, configuredAgentTitle: title } : {}),
       promptStore: createNewSessionPromptStore(prompt), router, onStartAnother,
     })), surface === 'docked handoff' ? {
       wrapper: ({ children }) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
@@ -3495,10 +3502,17 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       // The destination replaces the New Session screen: the launch completes without its launcher.
       await hook.unmount();
 
+      const { classifyPrimarySessionRuntimeIssue } = await import('../../../../../../cli/src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue');
+      const message = 'Authentication required';
+      const issue = classifyPrimarySessionRuntimeIssue({
+        provider: target.identity.localId, cause: 'session_error', startupPhase: 'client_start',
+        error: { code: 'acp_session_start_failed', severity: 'error', message, details: { requestErrorCode: -32000 } },
+      });
+      if (signedOut) expect(context.sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].agentTarget).toEqual(target);
       const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: runnerExited,
         ...(runnerExited ? { sessionId } : {}),
         launchError: { kind: 'launch_error' as const,
-          ...(runnerExited ? { code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Session host exited before startup' }
+          ...(signedOut ? { code: issue.code, message, failureCause: issue.failureCause } : runnerExited ? { code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Session host exited before startup' }
             : { code: 'provider_model_not_found', message: 'provider_model_not_found' }) } };
       const settled = outcome === 'accepted'
         ? { ...spawnSuccess(sessionId), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' },
@@ -3524,7 +3538,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         expect(context.modalAlertSpy).not.toHaveBeenCalled();
       } else {
         expect(firstMessage()).toMatchObject({ localId: firstTurnLocalId, text: prompt,
-          pendingLaunch: { state: 'failed', message: resolveSessionSpawnNewResultFailureMessage(refusal), draftId } });
+          pendingLaunch: { state: 'failed', message: signedOut
+            ? expect.stringContaining((await import('@/text')).t('session.agentAuthRequired.message', { agent: title }))
+            : resolveSessionSpawnNewResultFailureMessage(refusal), draftId } });
         expect(storage.getState().markSessionOptimisticThinking).not.toHaveBeenCalled();
         const message = firstMessage()!;
         const { getPendingMessageVisualState, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn }

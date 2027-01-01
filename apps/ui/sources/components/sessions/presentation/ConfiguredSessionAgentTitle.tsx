@@ -15,7 +15,8 @@ export function isConfiguredAcpRunner(agentId?: string | null): boolean {
 }
 
 export function isConfiguredAcpStartSignInFailure(issue?: SessionRuntimeIssueV1 | null): boolean {
-    return issue?.failureCause?.phase === 'client_start' && !issue.teamCredential
+    const phase = issue?.failureCause?.phase;
+    return (phase === 'client_start' || phase === 'authentication') && !issue?.teamCredential
         && isConfiguredAcpRunner(readSessionRuntimeIssueNativeAuthAgentId(issue));
 }
 

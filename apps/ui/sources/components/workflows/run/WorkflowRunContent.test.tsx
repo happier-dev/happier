@@ -648,6 +648,60 @@ async function layoutPopoverContent(
 }
 
 describe('WorkflowRunContent', () => {
+  it('names the configured Agent in the same detached Workflow step refusal the Machine observed', async () => {
+    const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+    const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+    const { applyWorkflowInvocationFactV1, projectWorkflowRetainedRuntimeSelectionV1 } =
+      await import('@happier-dev/protocol/workflows/workflowProgressV1');
+    const { projectExecutionRunError } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/errors');
+    const { observeWorkflowDetachedExecutionRunInput } = await import('../../../../../cli/src/daemon/workflows/stepExecution');
+    const { t } = await import('@/text');
+    const accountId = 'workflow-letter-reader';
+    const homes = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://workflow-letter.test', accountId, currentAccount: true }],
+      route: request => request.path === ACP_CATALOG_ROWS_ROUTE_V1
+        ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [{
+          id: 'letter', name: 'letter', title: 'Letter agent', launch: { kind: 'command', command: 'letter', args: [] }, env: {},
+          capabilities: { supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown',
+            supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' }, createdAt: 1, updatedAt: 1,
+        }] } } }) : createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined,
+    });
+    onTestFinished(() => homes.dispose());
+    const serverId = homes.homes.home!.id;
+    const previous = getStorage().getState();
+    onTestFinished(() => getStorage().setState({ profileScope: previous.profileScope, settingsScope: previous.settingsScope }));
+    getStorage().setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
+    const { agentTarget, agentId } = buildConfiguredAcpAgentSelectionV1('letter');
+    const runId = 'detached-letter-run';
+    const error = projectExecutionRunError(Object.assign(new Error('Authentication required'), {
+      code: 'acp_session_start_failed', details: { requestErrorCode: -32000 },
+    }), { runId, openingAgentId: agentId });
+    const localInputId = 'workflow-letter-input';
+    const observed = await observeWorkflowDetachedExecutionRunInput({ runId, localInputId, get: async () => ({ run: {
+      runId, callId: 'call-1', sidechainId: 'sidechain-1', intent: 'agent', backendTarget: { kind: 'configuredAcpBackend', backendId: agentTarget.definitionId },
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      status: 'failed', startedAtMs: 1, finishedAtMs: 2, inputTurns: { occurrenceId: 'occurrence-1', last: {
+        turnId: 'turn-1', inputIds: [localInputId], state: 'failed', error,
+      } },
+    } }) });
+    if (observed.kind !== 'failed') throw new Error(JSON.stringify(observed));
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'letter-step', parentRecordId: 'root', lifecycle: 'failed' });
+    const progress = applyWorkflowInvocationFactV1(WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+    }), { execution: { kind: 'detached_run', runId, localInputId,
+      runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1({ agentTarget }) },
+      reason: observed.code, reasonMessage: observed.message, runtimeIssueV1: observed.runtimeIssueV1 });
+    const screen = await renderContent({
+      serverId, run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled', ownerAccountId: accountId }),
+      invocations: [invocation], invocationProgressById: new Map([[invocation.id, progress]]), firstFailedInvocationId: invocation.id,
+    });
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.agentAuthRequired.message', { agent: 'Letter agent' })));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('labels the run Pause control with what it does, "Pause after this step" (07 §2.3 item 6)', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'running', availability: { cancel: true, pause: true } }),

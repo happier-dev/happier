@@ -55,6 +55,7 @@ import { SessionMessageSendResultV1Schema, type SessionMessageSendResultV1 } fro
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import sodium from 'libsodium-wrappers';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, type AcpCatalogRecordV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -205,7 +206,7 @@ installSessionShellCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const translateWithParams = createTextModuleMock().t;
         return createTextModuleMock({
-            translate: (key, params) => /^(sessionDirectoryRecovery|session\.pendingActivation\.beforeSend)\./.test(key) && params ? translateWithParams(key, params) : key,
+            translate: (key, params) => /^(sessionDirectoryRecovery|session\.agentAuthRequired|session\.pendingActivation\.beforeSend)\./.test(key) && params ? translateWithParams(key, params) : key,
         });
     },
     modal: async () => {
@@ -324,6 +325,7 @@ let sessionOpenDisabled = false;
 let sessionOpenAskFirst = false;
 let resetStartAskFirst = false;
 let pendingProtocolVersion = 5;
+let acpCatalog: AcpCatalogRecordV1 | undefined;
 let providerBindingAnswer: (() => unknown) | null = null;
 let resetQuotaSnapshot: ProviderAccountUsageSnapshotV1 | null = null;
 let heldResetQuotaRead: Readonly<{ entered(): void; release: Promise<void> }> | null = null;
@@ -433,6 +435,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
         const method = init?.method ?? 'GET';
         if (url.pathname === "/v2/sessions/s1/system-records/record" && readStopRecordForTest) {
             return readStopRecordForTest(input, init);
+        }
+        if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1 && acpCatalog) {
+            return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: acpCatalog } });
         }
         const guestResponse = await guestResumeHttp?.request(input, init);
         if (guestResponse) return guestResponse;
@@ -855,6 +860,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         modalMockState.current?.spies.confirm.mockResolvedValue(true);
     });
     afterEach(async () => {
+        acpCatalog = undefined;
         sendHome = undefined;
         descriptorHome = undefined;
         guestResumeHttp = null;
@@ -1144,6 +1150,50 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 { localId: 'codex_continuation_unreachable', text: 'codex_continuation_unreachable' },
             ]);
             expect(storage.getState().sessionPending.s1.discarded).toEqual(discarded);
+        } finally { await screen.unmount(); }
+    });
+
+    it('names the configured Agent in the chat notice when the ACP endpoint refuses the helper start', async () => {
+        const { execFile } = await import('node:child_process');
+        const { promisify } = await import('node:util');
+        const { fileURLToPath } = await import('node:url');
+        const { SessionRuntimeIssueV1Schema } = await import('@happier-dev/protocol/sessions/control/runtimeIssueV1');
+        const { buildConfiguredAcpAgentSelectionV1 } = await import('@happier-dev/protocol/agents/executionTargetV1');
+        const { flavor, runtimeDescriptorV1, agentId } = buildConfiguredAcpAgentSelectionV1('aaw-signed-out');
+        const cli = new URL('../../../../../cli/', import.meta.url);
+        const loader = new URL('../../packages/cli-common/registerSourceRuntime.mjs', cli);
+        const { stdout } = await promisify(execFile)(process.execPath, [
+            '--conditions=happier-source', '--import', loader.href, '--input-type=module', '-e', `
+            import { RequestError } from '@agentclientprotocol/sdk/unstable';
+            import { AcpAgentPeer } from './src/agent/acp/connection/AcpAgentPeer.ts';
+            import { createPublicAcpDiagnostic } from './src/agent/acp/runtime/publicSession/diagnostic.ts';
+            import { classifyPrimarySessionRuntimeIssue } from './src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue.ts';
+            import { projectRuntimeIssueForServer } from './src/api/session/client/transport/mutations/projectRuntimeIssueForServer.ts';
+            const peer = new AcpAgentPeer({ request: async () => { throw new RequestError(-32000, 'Authentication required'); } }, new AbortController().signal);
+            const error = await peer.newSession({ cwd: '/tmp/target', mcpServers: [] }).catch(error => error);
+            const issue = classifyPrimarySessionRuntimeIssue({ provider: process.argv[1], cause: 'session_error', startupPhase: 'client_start',
+                error: createPublicAcpDiagnostic('acp_session_start_failed', error.message, error), occurredAt: 301 });
+            process.stdout.write(JSON.stringify(projectRuntimeIssueForServer(issue)));
+            `, agentId,
+        ], { cwd: fileURLToPath(cli), env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('tsconfig.json', cli)) } });
+        const issue = SessionRuntimeIssueV1Schema.parse(JSON.parse(stdout));
+        expect(issue).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error', failureCause: {
+            phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: -32000,
+        } });
+        acpCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+            id: 'aaw-signed-out', name: 'letter', title: 'Letter agent',
+            launch: { kind: 'npm', package: 'fixture', version: '1.0', args: [] }, createdAt: 1, updatedAt: 1,
+        }] });
+        updateSession({ activeAt: 300, lastRuntimeIssue: issue, metadata: { ...currentSession().metadata!,
+            flavor, runtimeDescriptorV1, acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'aaw-signed-out', title: 'Old name' },
+        } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => {
+                const notice = screen.findByTestId('session-start-failure');
+                expect(notice).not.toBeNull();
+                expect(screen.getTextContent(notice!)).toContain('session.agentAuthRequired.message(agent=Letter agent)');
+            });
         } finally { await screen.unmount(); }
     });
 

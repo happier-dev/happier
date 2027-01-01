@@ -138,7 +138,7 @@ import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdF
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
 import { buildBackendTargetRouteParams, resolveBackendTargetFromRouteParams } from '@/agents/backendCatalog/backendTargetRouteParams';
 import { resolveNewSessionAgentCatalog } from './screenModel/resolveNewSessionAgentCatalog';
-import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
+import { readConfiguredAgentCatalogTitle, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 import { createTemporaryComputerCreatorDependencies } from './creator/temporaryComputerCreatorDependencies';
@@ -5510,6 +5510,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         backendTarget,
         configuredTargetBlocksStart,
+        configuredAgentTitle: readConfiguredAgentCatalogTitle(resolvedBackendEntries, selectedBackendTargetKey),
         spawnBackendTarget,
         executionRunsEnabled,
         permissionMode,

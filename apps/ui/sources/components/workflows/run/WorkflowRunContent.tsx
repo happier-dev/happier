@@ -728,7 +728,9 @@ const ITEMS_WIDTH_STYLE = { maxWidth: HAPPIER_PAGE_METRICS.columnMaxWidthPx.dash
 export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-run';
     const { theme } = useUnistyles();
-    const presentEngine = useRoleEnginePresentation(undefined, { recorded: true });
+    const presentEngine = useRoleEnginePresentation(props.serverId, { recorded: true });
+    const readConfiguredAgentTitle = React.useCallback((agentTargetKey: string) =>
+        presentEngine({ agentTargetKey }).configuredAgentTitle, [presentEngine]);
     const [technicalOpen, setTechnicalOpen] = React.useState(false);
     const [notifyOpen, setNotifyOpen] = React.useState(false);
     const operationPending = props.pendingControl !== null && props.pendingControl !== undefined;
@@ -1218,6 +1220,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             recoveryAvailability: failureInvocation?.id === props.selectedInvocationId ? props.selectedInvocationRecoveryAvailability : null,
             recoveryReadPending: failureInvocation?.id === props.selectedInvocationId && props.selectedInvocationRecoveryReadPending === true,
             structure: derivedStructure, projection: flowProjection,
+            readConfiguredAgentTitle,
             machineName: props.machineName,
             machineHomeDirectory: props.workspaceHomeDirectory ?? null,
             ...(machineLabel === null || props.machineReachable === undefined ? {} : { machine: { name: machineLabel,
@@ -1225,7 +1228,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             invocations: props.invocations, invocationHistoryComplete: props.invocationHistoryComplete,
         }), [props.failurePresentation, props.run, failureInvocation, structureProgressById, props.selectedInvocationId,
             props.selectedInvocationRecoveryAvailability, props.selectedInvocationRecoveryReadPending, derivedStructure, flowProjection, props.workspaceHomeDirectory,
-            props.machineReachable, machineLabel, props.machineName, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete]);
+            props.machineReachable, machineLabel, props.machineName, props.machineLastSeenAt, props.invocations, props.invocationHistoryComplete, readConfiguredAgentTitle]);
     // One dominant action per state (UX §1, §3.3): the lifecycle owner resolves it, every other eligible
     // action stays secondary. A failed Run leads with Run again next to its failure, or with the Machine
     // setting its typed refusal names when running again unchanged would fail the same way.
@@ -1276,7 +1279,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         const invocation = props.invocations.find((row) => row.id === invocationId);
         const progress = structureProgressById?.get(invocationId) ?? null;
         const failure = invocation === undefined ? null : projectWorkflowRunFailure({ run: props.run, invocation, progress,
-            structure: derivedStructure, projection: flowProjection, machineName: props.machineName,
+            structure: derivedStructure, projection: flowProjection, machineName: props.machineName, readConfiguredAgentTitle,
             machineHomeDirectory: props.workspaceHomeDirectory ?? null });
         return failure === null ? null : { step: failure.step?.name ?? null,
             cause: readWorkflowCommandLastLine(progress?.result) ?? formatWorkflowRunFailureCauseLine(failure) };
@@ -1474,7 +1477,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 if (!parent) return [];
                 if (parent.kind === 'stepFailure' || parent.kind === 'groupAlways' || parent.kind === 'onRunFailure' || parent.kind === 'alwaysAtEnd') {
                     const failure = projectWorkflowRunFailure({ run: props.run, invocation, progress: progress ?? null,
-                        structure: derivedStructure, projection: flowProjection, machineName: props.machineName,
+                        structure: derivedStructure, projection: flowProjection, machineName: props.machineName, readConfiguredAgentTitle,
                         machineHomeDirectory: props.workspaceHomeDirectory ?? null });
                     const cause = failure && formatWorkflowRunFailureCauseLine(failure);
                     return [{ invocationId: invocation.id, blockId: node.blockId, label: node.label,
@@ -1484,7 +1487,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             }
             return [];
         });
-    }, [props.run, props.invocations, flowProjection, structureProgressById, derivedStructure, props.machineName, props.workspaceHomeDirectory, primaryFailureId]);
+    }, [props.run, props.invocations, flowProjection, structureProgressById, derivedStructure, props.machineName, props.workspaceHomeDirectory, primaryFailureId, readConfiguredAgentTitle]);
     const runQueued = props.run.state === 'queued';
     // Until a Run starts, its creation timestamp only records admission.
     const waitsToStart = runQueued || (props.run.state === 'claimed' && machineWaitIsWhole);
@@ -1554,6 +1557,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             run: props.run,
             invocation: selectedInvocation,
             progress: props.selectedInvocationProgress ?? null,
+            readConfiguredAgentTitle,
             recoveryAvailability: props.selectedInvocationRecoveryAvailability ?? null,
             recoveryReadPending: props.selectedInvocationRecoveryReadPending === true,
             machineName: props.machineName,
@@ -1581,7 +1585,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? projected
             : { ...projected, preparedRecovery: props.preparedRecovery };
     }, [failurePresentation, props.invocationHistoryComplete, props.invocations, props.machineLastSeenAt, machineLabel, props.machineName, props.machineReachable, props.preparedRecovery, props.run, selectedInvocation, props.selectedInvocationProgress, props.selectedInvocationRecoveryAvailability,
-        props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection]);
+        props.selectedInvocationRecoveryReadPending, props.workspaceHomeDirectory, purpose, suiteTests, structureProgressById, derivedStructure, flowProjection, readConfiguredAgentTitle]);
     // A group can explain why the Run stopped while its selected held step owns the way forward.
     const selectedChoices = props.run.state === 'interrupted' && failureChoices?.noChoices === true
         && failureChoices.waitLine === null && selectedInvocation !== null

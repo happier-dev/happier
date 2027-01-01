@@ -690,6 +690,7 @@ export function useCreateNewSession(params: Readonly<{
     pluginSettingsReadiness?: AgentPluginSettingsReadiness | null;
     backendTarget?: PersistedBackendTargetRefV2;
     configuredTargetBlocksStart?: boolean;
+    configuredAgentTitle?: string;
     spawnBackendTarget?: BackendTargetRefV2Input;
     transcriptStorage?: 'persisted' | 'direct';
     executionRunsEnabled?: boolean;
@@ -3474,6 +3475,7 @@ export function useCreateNewSession(params: Readonly<{
                 draftId: current.draftId ?? null,
                 sharedConnection: current.sharedModelConnection,
                 startupAgentId: staticAgentId ?? current.agentType,
+                configuredAgentTitle: current.configuredAgentTitle,
                 readCanonicalOperation: () => readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId),
                 write: (presented, settlement) => {
                     if (presented.firstTurnLocalId) settleNewSessionFirstTurnLaunch({
@@ -3998,7 +4000,7 @@ export function useCreateNewSession(params: Readonly<{
                     const { errorCode: code, failureCause } = projectSessionSpawnNewRefusalFailureV1(refusal);
                     return { ...startFailureTitle(code), code, failureCause, context: spawnFailureContext, requestId,
                         reason: resolveSessionSpawnNewResultFailureMessage(
-                            refusal, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType,
+                            refusal, undefined, 'details', current.sharedModelConnection, staticAgentId ?? current.agentType, current.configuredAgentTitle,
                         ),
                     };
                 };

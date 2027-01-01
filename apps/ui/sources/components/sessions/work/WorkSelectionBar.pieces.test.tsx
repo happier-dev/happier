@@ -324,6 +324,9 @@ it.each(['completed', 'failed'] as const)('names the configured agent on a %s Gi
         active: true, activeAt: 1, updatedAt: 1, latestTurnId: turn.id, latestTurnStatus: turn.status };
     const { stdout } = await promisify(execFile)(process.execPath, [
         '--conditions=happier-source', '--import', loader.href, '--input-type=module', '-e', `
+        import { RequestError } from '@agentclientprotocol/sdk/unstable';
+        import { AcpAgentPeer } from './src/agent/acp/connection/AcpAgentPeer.ts';
+        import { createPublicAcpDiagnostic } from './src/agent/acp/runtime/publicSession/diagnostic.ts';
         import { classifyPrimarySessionRuntimeIssue } from './src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue.ts';
         import { projectRuntimeIssueForServer } from './src/api/session/client/transport/mutations/projectRuntimeIssueForServer.ts';
         import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -335,8 +338,9 @@ it.each(['completed', 'failed'] as const)('names the configured agent on a %s Gi
         let failureRow;
         const agentId = resolveAgentIdFromSessionMetadata(JSON.parse(source.metadata));
         if (turn.status === 'failed') {
-            const diagnostic = { code: 'acp_session_start_failed', severity: 'error',
-                message: 'Authentication required', details: { requestErrorCode: -32000 } };
+            const peer = new AcpAgentPeer({ request: async () => { throw new RequestError(-32000, 'Authentication required'); } }, new AbortController().signal);
+            const error = await peer.newSession({ cwd: '/work/shop', mcpServers: [] }).catch(error => error);
+            const diagnostic = createPublicAcpDiagnostic('acp_session_start_failed', error.message, error);
             const issue = classifyPrimarySessionRuntimeIssue({ provider: agentId, cause: 'session_error',
                 startupPhase: 'client_start', error: diagnostic });
             source.lastRuntimeIssue = projectRuntimeIssueForServer(issue);
@@ -384,7 +388,8 @@ it.each(['completed', 'failed'] as const)('names the configured agent on a %s Gi
     const [report] = reducer(createReducer(), [raw]).messages;
     if (report?.kind !== 'agent-event' || report.event.type !== 'worker-update') throw new Error('Expected a worker report row');
     if (status === 'completed') expect(report.event.update.result).toBe('The checkout now shows opening hours.');
-    else expect(report.event.update.runtimeIssueV1).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error' });
+    else expect(report.event.update.runtimeIssueV1).toMatchObject({ code: 'provider_endpoint_auth_required', source: 'auth_error',
+        failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: -32000 } });
 
     const card = await renderScreen(<AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
         <TranscriptEventRow event={report.event} sessionId="lead" serverId={serverId} messageId={report.id} />

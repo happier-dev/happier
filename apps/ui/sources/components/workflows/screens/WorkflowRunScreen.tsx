@@ -1582,6 +1582,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         return title == null ? [] : [[address.sessionId, title] as const];
     })), [invocationSessionAddresses, invocationSessionTitles, isSessionVisible]);
     const presentEngine = useRoleEnginePresentation(activeAccountScope?.serverId, { recorded: true });
+    const readConfiguredAgentTitle = React.useCallback((agentTargetKey: string) =>
+        presentEngine({ agentTargetKey }).configuredAgentTitle, [presentEngine]);
     const invocationStructureProjector = React.useMemo(() => createWorkflowInvocationStructureProjector({
         definition: shownDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,
@@ -1666,6 +1668,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         recoveryAvailability: failureInvocation === null ? null : recoveryAvailabilityByInvocationId.get(failureInvocation.id) ?? null,
         recoveryReadPending: failureInvocation?.id === selectedInvocationId && selectedRecoveryReadPending,
         structure: invocationStructure, projection: announcementProjection,
+        readConfiguredAgentTitle,
         machineName: runMachineName,
         machineHomeDirectory: runMachineHomeDir ?? null,
         ...(summary.machineId === null || runMachineReachable === undefined && !runMachineGone ? {} : { machine: {
@@ -1674,7 +1677,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         invocations: allInvocations,
         invocationHistoryComplete: invocationWindow?.loaded === true && invocationWindow.nextCursor == null,
     }), [summary, failureInvocation, visibleProgressByInvocationId, recoveryAvailabilityByInvocationId, selectedInvocationId,
-        selectedRecoveryReadPending, invocationStructure,
+        selectedRecoveryReadPending, invocationStructure, readConfiguredAgentTitle,
         announcementProjection, runMachineName, runMachineHomeDir, runMachineReachable, runMachineGone, runMachineLastSeenAt, allInvocations, invocationWindow?.loaded, invocationWindow?.nextCursor]);
     // Open the same exact outcome/attention identity the Run already presents. Wait for terminal
     // failure discovery so a completed output cannot briefly displace the failed step.

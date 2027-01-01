@@ -2089,6 +2089,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         seedDraft?: boolean;
         rememberedProfile?: 'missing' | 'available';
         definitionInventory?: boolean;
+        configuredTitle?: string;
         includeCodex?: boolean;
         declareClaudeSessionModes?: boolean;
         includeOpenCode?: boolean;
@@ -2127,7 +2128,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         let acpPhase: AcpPhase = 'ready';
         let pendingAcpRefresh: Promise<void> | null = null;
         const acpRecord = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
-            id: 'kiro', name: 'kiro', title: 'Configured Kiro', launch: { kind: 'command' as const, command: 'kiro-cli', args: ['acp'] }, env: {},
+            id: 'kiro', name: 'kiro', title: input.configuredTitle ?? 'Configured Kiro', launch: { kind: 'command' as const, command: 'kiro-cli', args: ['acp'] }, env: {},
             capabilities: { supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown',
                 supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' }, createdAt: 1, updatedAt: 1,
         }] });
@@ -3573,6 +3574,70 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 else expect(model.simpleProps.connectionStatus?.text).toBeFalsy();
             });
         } finally { await hook.unmount(); }
+    });
+
+    it.each(['foreground', 'background'] as const)('names the selected configured Agent after a refused %s start', async surface => {
+        const fixture = await restoreCatalogAuthoringFixture({ name: `letter-${surface}`, target: bundledTarget, configuredTitle: 'Letter agent' });
+        const { classifyPrimarySessionRuntimeIssue } = await import('../../../../../../cli/src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue');
+        const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+        const { useNewSessionBackgroundLaunchStatus } = await import('../components/useNewSessionBackgroundLaunchStatus');
+        const original = rpc.getMockImplementation();
+        if (!original) throw new Error('Expected Machine RPC boundary');
+        let entered = false;
+        const release = createDeferred<void>();
+        rpc.mockImplementation(async (request: { method: string; payload?: unknown }) => {
+            if (request.method !== RPC_METHODS.SESSION_SPAWN_NEW) return original(request);
+            const launch = SessionSpawnNewInputV2Schema.parse(request.payload);
+            const resolvedTarget = launch.agentTarget;
+            expect(resolvedTarget).toEqual(configuredTarget);
+            const message = 'Authentication required';
+            const issue = classifyPrimarySessionRuntimeIssue({
+                provider: 'custom-acp', cause: 'session_error', startupPhase: 'client_start',
+                error: { code: 'acp_session_start_failed', severity: 'error', message, details: { requestErrorCode: -32000 } },
+            });
+            entered = true;
+            await release.promise;
+            return { type: 'error', code: 'spawn_failed', retryable: false,
+                launchError: { kind: 'launch_error', code: issue.code, message, failureCause: issue.failureCause } };
+        });
+        newSessionBackgroundLaunches.resetForTests();
+        const launchHandOffRef = { current: null as (() => void) | null };
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId, launchHandOffRef }));
+        const openDraft = vi.fn();
+        const background = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openDraft, openSession: () => {} }));
+        const composer = () => {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected compact New Session');
+            return model.simpleProps;
+        };
+        try {
+            await vi.waitFor(() => expect(composer().agentPickerSelectedOptionId).toBe(bundledKey));
+            await act(async () => { composer().onAgentPickerSelect?.(configuredKey); });
+            await vi.waitFor(() => {
+                expect(composer().agentPickerSelectedOptionId).toBe(configuredKey);
+                expect(composer().canCreate, composer().connectionStatus?.text).toBe(true);
+            });
+            let send: ReturnType<ReturnType<typeof composer>['handleCreateSession']>;
+            await act(async () => { send = composer().handleCreateSession({ initialMessage: 'skip' }); });
+            await vi.waitFor(() => expect(entered).toBe(true));
+            await act(async () => {
+                if (surface === 'background') launchHandOffRef.current?.();
+                release.resolve();
+                await send;
+            });
+            const line = surface === 'background' ? background.getCurrent() : composer().connectionStatus;
+            expect(line?.text).toContain(t('session.agentAuthRequired.message', { agent: 'Letter agent' }));
+            if (surface === 'background') {
+                expect(line?.action?.label).toBe(t('sessionDrafts.continueEditing'));
+                await act(async () => { line?.action?.onPress(); });
+                expect(openDraft).toHaveBeenCalledWith(fixture.draftId);
+            }
+        } finally {
+            release.resolve();
+            await background.unmount();
+            await hook.unmount();
+            newSessionBackgroundLaunches.resetForTests();
+        }
     });
 
     it('keeps configured definition status and recovery attached to selection across inventory refresh and reorder', async () => {
