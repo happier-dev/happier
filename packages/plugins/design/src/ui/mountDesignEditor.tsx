@@ -1737,7 +1737,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } }, { signal: observationSignal });
   }
 
-  let retireRefinementSelection: (() => Promise<void>) | undefined;
+  type ProposalMessageRef = DiscussionOpenedMessageV1['messageRef'];
+  let retireRefinementSelection: ((onlyFor?: ProposalMessageRef) => Promise<boolean>) | undefined;
+
+  async function retireProducerBadge(onlyFor?: ProposalMessageRef) {
+    const retire = retireRefinementSelection;
+    if (!retire) return;
+    try {
+      if (await retire(onlyFor) && retireRefinementSelection === retire) retireRefinementSelection = undefined;
+    } catch (error) {
+      await presentActionFailure(error, say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.'));
+    }
+  }
 
   async function openRefinementSession(host: Pick<PluginUiHostApi, 'openSideChat' | 'readComposer' | 'applyComposer'>,
     session: { serverId: string; sessionId: string }, target: CanvasNodeRefV1, parentMessageRef?: DiscussionOpenedMessageV1['messageRef'],
@@ -1769,18 +1780,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ? say('plugins.design.ui.theComposerChangedTryAdding', 'The composer changed. Try adding these parts again.')
           : message });
     }
-    retireRefinementSelection = async () => {
+    retireRefinementSelection = async onlyFor => {
+      if (onlyFor && (!parentMessageRef || onlyFor.messageId !== parentMessageRef.messageId
+        || onlyFor.discussion.discussionId !== parentMessageRef.discussion.discussionId
+        || onlyFor.discussion.serverId !== parentMessageRef.discussion.serverId)) return false;
       const current = await host.readComposer(ref, options);
       if (current.status !== 'ready') throw new PluginError({ code: current.status, message });
       const attached = current.snapshot.attachments.find(item => item.attachment.pluginId === DESIGN_PLUGIN_ID
         && item.attachment.localId === DESIGN_REFINEMENT_ATTACHMENT_ID && item.key === attachment.value.key);
-      if (!attached || observationSignal.aborted) return;
+      if (!attached || observationSignal.aborted) return true;
       const removed = await host.applyComposer(ref, { expectedRevision: current.snapshot.revision,
         operations: [{ kind: 'attachment.remove', instanceId: attached.instanceId }],
       }, options);
       if (removed.status !== 'applied') {
         throw new PluginError({ code: removed.status === 'invalidOperation' ? removed.reason : removed.status, message });
       }
+      return true;
     };
     return true;
   }
@@ -2026,19 +2041,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;
         layerHistory.record({ frameId, inverse });
       } finally {
-        if (retireRefinementSelection) {
-          try {
-            await retireRefinementSelection();
-            retireRefinementSelection = undefined;
-          } catch (error) {
-            await presentActionFailure(error, say('plugins.design.ui.theSessionComposerCouldNot', 'The Session composer could not verify this Design badge.'));
-          }
-        }
+        await retireProducerBadge();
       }
     });
-    else void applyDecision().then(disposition => {
+    else void applyDecision().then(async disposition => {
       if (!disposition) return;
       render();
+      if (disposition.state === 'declined') await retireProducerBadge(proposalRef);
     }).catch(async error => {
       const message = await refusalText(error, say('plugins.design.ui.theProposalCouldNotBe', 'The proposal could not be decided.'));
       if (root && !input.signal.aborted) input.onStatus(message);

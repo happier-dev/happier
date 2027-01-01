@@ -608,7 +608,12 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter' });
 });
 
-it.each(['untouched badge', 'replaced badge'] as const)('retires the unused producer composer selection after accepting an adjustment with %s', async badge => {
+it.each([
+    { badge: 'untouched badge', decision: 'Accept' },
+    { badge: 'replaced badge', decision: 'Accept' },
+    { badge: 'untouched badge', decision: 'Decline' },
+    { badge: 'replaced badge', decision: 'Decline' },
+] as const)('retires the unused producer composer selection on $decision with $badge', async ({ badge, decision }) => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
     const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
@@ -644,7 +649,8 @@ it.each(['untouched badge', 'replaced badge'] as const)('retires the unused prod
     }); });
     expect(composer.attachments).toHaveLength(1);
     let parent = first.firstMessage.messageRef;
-    for (const [request, resultText] of [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const) {
+    const adjustments = decision === 'Decline' ? [] : [['Make it shorter.', 'Shorter'], ['Use a stronger verb.', 'Direct']] as const;
+    for (const [request, resultText] of adjustments) {
         await view.askAgain(request);
         const sent = home.sends.at(-1)!;
         expect(sent).toMatchObject({ session, input: { text: request } });
@@ -664,8 +670,13 @@ it.each(['untouched badge', 'replaced badge'] as const)('retires the unused prod
     const newer = { ...kept, key: replacement.key, value: replacement.value };
     composer = { ...composer, revision: composer.revision + 1, text: 'My next note',
         attachments: badge === 'replaced badge' ? [newer] : [kept] };
-    await view.press('Accept');
-    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Direct' });
+    await view.press(decision);
+    if (decision === 'Accept') {
+        expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Direct' });
+    } else {
+        expect(view.button('Decline')).toBeUndefined();
+        expect(home.revisions.get(ref.artifactId)).toEqual(revision);
+    }
     const attachments = composer.attachments.map(item => ({
         attachmentLocalId: item.attachment.localId, value: { key: item.key, value: item.value, presentation: replacement.presentation },
     }));
