@@ -420,6 +420,7 @@ export const RawIngressStructuredInputV1Schema = lazyZodSchema(() => z.extend(z.
   }).check(z.superRefine(rejectOversizedComposerAttachmentEnvelope)));
 export type RawIngressStructuredInputV1 = Readonly<
   Omit<HappierStructuredInputV1, 'composerAttachments'> & Readonly<{
+    v: 1;
     composerAttachments?: readonly ComposerAttachmentDraftV1[];
     reviewComments?: ReviewCommentsV1;
     sessionAttachments?: readonly SessionAttachmentHandleV1[];
