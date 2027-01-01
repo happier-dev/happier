@@ -97,6 +97,23 @@ export function useHomeCloudConsent(
         return result.ok ? SharedHostedCredentialListOutputV1Schema.safeParse(result.result) : null;
     }, [executeCaptured]);
 
+    // A press ends with its Account, its sign-in or this page. A page that reads again must not end it.
+    React.useEffect(() => {
+        if (!account || !binding) return;
+        return followSignal(presentation, presented => {
+            if (!presented) return;
+            const controller = new AbortController();
+            const { signal } = controller;
+            signalRef.current = signal;
+            const retirement = binding.onRetire(() => controller.abort());
+            return () => {
+                retirement.dispose();
+                controller.abort();
+                if (signalRef.current === signal) signalRef.current = null;
+            };
+        });
+    }, [account, binding, presentation]);
+
     React.useEffect(() => {
         if (!account || !binding || !permitted
             || (scopeOrHome && typeof scopeOrHome !== 'string' && !areServerAccountScopesEqual(binding.scope, scopeOrHome))) return;
@@ -104,7 +121,6 @@ export function useHomeCloudConsent(
             if (!presented) return;
             const controller = new AbortController();
             const { signal } = controller;
-            signalRef.current = signal;
             const retirement = binding.onRetire(() => controller.abort());
             void (async () => {
                 const broker = encrypted && emailEndpointId === undefined ? await (async () => {
@@ -133,7 +149,6 @@ export function useHomeCloudConsent(
             return () => {
                 retirement.dispose();
                 controller.abort();
-                if (signalRef.current === signal) signalRef.current = null;
             };
         });
     }, [account, attempt, binding, credentialRevision, emailEndpointId, encrypted, permitted, presentation, readConsent, scopeOrHome, surface]);

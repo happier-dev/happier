@@ -806,6 +806,38 @@ describe('useSavedSecretCatalog resource authority', () => {
         }
     });
 
+    it('finishes an Allow while the page reads the Account again', async () => {
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const { useHomeCloudConsent } = await import('@/components/settings/connectedServices/account/useHomeCloudConsent');
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'picked-cloud-account' };
+        const pressed = createDeferred<void>();
+        const release = createDeferred<void>();
+        home = await createSecretSettingsTestHarness({
+            serverUrl: 'https://own.example.test', mode: 'plain',
+            handleRequest: async (path, init) => {
+                if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                    return Response.json({ resources: [] });
+                }
+                if (path === '/v1/account/saved-secrets/resources' && init?.method === 'POST') {
+                    pressed.resolve();
+                    await release.promise;
+                }
+                return null;
+            },
+        });
+        const scope = home.scope;
+        const hook = await renderHook(() => useHomeCloudConsent(scope, ref, 'start'));
+        await vi.waitFor(() => expect(hook.getCurrent().canGrant).toBe(true));
+        let allowed: Promise<boolean | undefined> | undefined;
+        await act(async () => { allowed = hook.getCurrent().change('grant'); await pressed.promise; });
+        await act(async () => { invalidateAccountEncryptionModeCache({ reason: 'account-changes', serverId: scope.serverId }); });
+        await vi.waitFor(() => expect(hook.getCurrent().snapshot?.pins).toEqual([]));
+        release.resolve();
+        await act(async () => { expect(await allowed).toBe(true); });
+        expect(home.creations).toHaveLength(1);
+    });
+
     it('keeps private resource selection and personal Actions available while Teams sharing is disabled', async () => {
         home = await createSecretSettingsTestHarness({ sharedEnabled: false, settings: settingsParse({ secrets: [] }) });
         const { entry } = await home.addOwnerResource();
