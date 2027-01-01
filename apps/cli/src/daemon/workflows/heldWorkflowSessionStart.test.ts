@@ -1467,6 +1467,28 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
+  it('seals the name of the guest’s own Agent in the encrypted step Session', async () => {
+    await withGuestRun('guest', async f => {
+      const definition = AcpCatalogDefinitionV1Schema.parse({ id: 'guest-replier', name: 'guest-replier', title: 'GW Replier',
+        launch: { kind: 'command', command: '/guest/replier', args: [] }, createdAt: 1, updatedAt: 1 });
+      const agentTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: definition.id };
+      const held = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth,
+        signIns: { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{ definition }] } } });
+      const prepared = await f.prepare(held, undefined, undefined, undefined, agentTarget);
+      const committed = await f.launch(prepared);
+      if (!committed.ok) throw new Error('Expected the step Session');
+      const [birth] = f.births;
+      if (!birth) throw new Error('The Home got no Session');
+      const sessionDataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
+      if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
+      expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: committed.session.sessionId, sessionDataKey,
+        ownerMetadata: birth.ownerMetadata })).toMatchObject({
+        runtime: { acpConfiguredBackendV1: { backendId: 'guest-replier', title: 'GW Replier' } },
+      });
+    });
+  });
+
   it('seals the resolved approval profile for the owner when a step Session is created', async () => {
     await withGuestRun('guest', async f => {
       const prepared = await f.prepare();
