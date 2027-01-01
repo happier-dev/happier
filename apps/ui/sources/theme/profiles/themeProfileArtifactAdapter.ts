@@ -85,7 +85,9 @@ export function createThemeProfileArtifactAdapter(context: ThemeProfileArtifactC
                 acknowledged = readThemeProfileArtifactDocument({ ...acknowledgement.artifact, sourceServerId: context.serverId },
                     { serverId: context.serverId, accountId: context.ownerAccountId });
             } else {
-                await updateArtifactWithHeaderViaApi({ ...context, artifactId: id, expectedRevision, header, body,
+                const publishedAs = context.readArtifacts()[id]?.rawHeader?.publishedAs;
+                await updateArtifactWithHeaderViaApi({ ...context, artifactId: id, expectedRevision, body,
+                    header: { ...header, ...(publishedAs === undefined ? {} : { publishedAs }) },
                     getArtifact: id => context.readArtifacts()[id], updateArtifact: row => {
                         context.applyArtifacts([{ ...row, sourceServerId: context.serverId }]);
                         acknowledged = { document: projectThemeProfileDocumentPresentation(document),
