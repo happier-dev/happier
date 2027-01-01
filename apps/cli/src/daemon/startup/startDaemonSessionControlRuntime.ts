@@ -570,7 +570,7 @@ import {
   type DisconnectedTerminalHostSupervisionResult,
 } from '../sessions/disconnectedTerminalHostSupervision';
 import { resolveTrackedSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
-import { createDisconnectedTerminalHostResumeLifecycle } from './disconnectedTerminalHostResumeLifecycle';
+import { createDisconnectedTerminalHostResumeLifecycle, stopDisconnectedTerminalHostCandidate } from './disconnectedTerminalHostResumeLifecycle';
 import { resolveTrackedSessionCatalogAgentId, resolveTrackedSessionRuntimeAgentId } from '../sessions/resolveTrackedSessionCatalogAgentId';
 import { findTrackedSessionByRunnerPid } from '../sessions/sessionReportCorrelation';
 import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
@@ -4747,8 +4747,11 @@ export async function startDaemonSessionControlRuntime(
         disconnectedTerminalHostCandidates.find(
           (candidate) => candidate.sessionId === sessionId,
         ) ?? null,
-      resolveResumeGateForCandidate: async (candidate) => {
-        const result = await superviseDisconnectedTerminalHost(candidate);
+      resolveResumeGateForCandidate: async (candidate, handover) => {
+        if (candidate.admittedHandover) return candidate.admittedHandover;
+        const result = handover
+          ? await superviseDisconnectedTerminalHostOnce(candidate, handover)
+          : await superviseDisconnectedTerminalHost(candidate);
         if (
           result.state !== 'recoverable_unservable' ||
           result.reason !== 'runner_absent' ||
@@ -4797,11 +4800,13 @@ export async function startDaemonSessionControlRuntime(
   };
   const superviseDisconnectedTerminalHostOnce = async (
     candidate: DisconnectedTerminalHostCandidate,
+    handover?: Readonly<{ isCurrent: () => boolean }>,
   ): Promise<DisconnectedTerminalHostSupervisionResult> => {
     const adapters = (await params.loadTerminalHostAdapters?.()) ?? {};
     const result = await superviseDisconnectedTerminalHostCandidate({
       candidate,
       terminalHostAdapters: adapters,
+      ...(handover ? { isCurrent: handover.isCurrent, deferRetirement: true } : {}),
       isHeldAgentAlive: sparedHeldAgents.isHeldAgentAlive,
       probeSessionServiceability: async (sessionId) =>
         await probeSessionRunnerServiceability({
@@ -4827,7 +4832,7 @@ export async function startDaemonSessionControlRuntime(
         });
       },
     });
-    if (!disconnectedTerminalHostCandidates.includes(candidate)) return result;
+    if (handover || !disconnectedTerminalHostCandidates.includes(candidate)) return result;
     if (result.state === 'stopped') {
       // Supervision has already removed the exact attachment and its marker.
       forgetDisconnectedTerminalHostCandidates(candidate);
@@ -8590,6 +8595,20 @@ export async function startDaemonSessionControlRuntime(
       )) return null;
       return sparedHeldAgents.spare(tracked);
     },
+    spareTerminalHandover: async ({ tracked, canSpare, endRemainder }) => {
+      if (params.connectedServicesRestartRequestedSessions.has(tracked.trackingKey)) return null;
+      const sessionId = normalizeOptionalString(tracked.happySessionId);
+      if (!sessionId) return null;
+      const happyHomeDir = configuration.happyHomeDir;
+      const attachmentInfo = await readTerminalHostAttachmentInfo({ happyHomeDir, sessionId }).catch(() => null);
+      if (attachmentInfo?.version !== 2 || !canSpare()) return null;
+      const candidate = await resolveTrackedSessionTerminalHostExitCandidate({
+        tracked, pid: tracked.pid, happyHomeDir, attachmentInfo,
+      }).catch(() => null);
+      return candidate
+        ? await disconnectedTerminalHostResumeLifecycle.spareForHandover(candidate, canSpare, endRemainder)
+        : null;
+    },
     endStrandedHeldAgent: tracked => sparedHeldAgents.endStranded(tracked),
     trackedSessionsByKey: params.trackedSessionsByKey,
     spawnResourceCleanupByKey: params.spawnResourceCleanupByKey,
@@ -8677,7 +8696,7 @@ export async function startDaemonSessionControlRuntime(
         happyHomeDir: configuration.happyHomeDir,
       });
     },
-    onFinalTrackedSessionExitStaged: async ({ pid, trackedSession }) => {
+    onFinalTrackedSessionExitStaged: async ({ pid, trackedSession, terminalHandoverAdmission }) => {
       if (params.connectedServicesRestartRequestedSessions.has(trackedSession.trackingKey)) return;
       const sessionId = normalizeOptionalString(trackedSession.happySessionId);
       if (!sessionId) return;
@@ -8743,6 +8762,14 @@ export async function startDaemonSessionControlRuntime(
         return;
       }
       if (trackedSession.stopRequestedReason === 'user_process_kill') return;
+      const handoverCustody = disconnectedTerminalHostResumeLifecycle.selectHandoverCustody(
+        terminalHandoverAdmission, attachmentInfo?.version === 2 ? attachmentInfo.attachmentId : undefined,
+        isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession),
+      );
+      if (handoverCustody) {
+        registerDisconnectedTerminalHostCandidate(handoverCustody);
+        return;
+      }
       const candidate = await resolveTrackedSessionTerminalHostExitCandidate({
         tracked: trackedSession,
         pid,
@@ -9152,33 +9179,10 @@ export async function startDaemonSessionControlRuntime(
         if (runnerProbe.state !== 'runner_absent')
           return { stopResult: trackedStopResult };
 
-        const candidateTrackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>([
-          [
-            candidate.trackingKey,
-            {
-              trackingKey: candidate.trackingKey,
-              startedBy: 'daemon',
-              happySessionId: normalizedSessionId,
-              pid: candidate.pid,
-            },
-          ],
-        ]);
-        const stopDisconnectedHost = createStopSession({
-          trackedSessionsByKey: candidateTrackedSessionsByKey,
-          expectedTerminalAttachmentId: candidate.attachmentId,
+        const candidateStopResult = await stopDisconnectedTerminalHostCandidate(candidate, {
+          ownerRemainder,
           terminalHostAdapters:
             (await params.loadTerminalHostAdapters?.()) ?? {},
-          provenTerminalHostKindsByPid: new Map([
-            [candidate.pid, candidate.handle.kind],
-          ]),
-          ...(candidate.terminalMode
-            ? {
-                provenTerminalModesByPid: new Map([
-                  [candidate.pid, candidate.terminalMode],
-                ]),
-              }
-            : {}),
-          requireTerminalTopologyProof: true,
           areTrackedRunnersExited: async ({ runners }) =>
             await waitForTrackedRunnerProcessesExit({
               runners,
@@ -9203,9 +9207,7 @@ export async function startDaemonSessionControlRuntime(
               terminalMode,
             });
           },
-        });
-        const candidateStopResult =
-          await stopDisconnectedHost(normalizedSessionId, options);
+        }, options);
         return isTerminalHostPhysicallyRetiredStopResult(candidateStopResult)
           ? {
               stopResult: candidateStopResult,

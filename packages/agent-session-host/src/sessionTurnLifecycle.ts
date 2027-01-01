@@ -50,6 +50,8 @@ export type SessionTurnLifecycleParams = Readonly<{
         facts: SessionTurnFactsV1 | null;
         beginEnqueued?: Promise<void>;
     }>) => void;
+    /** Notify a host wait after foreground-turn custody is acquired or released. */
+    onActiveTurnChanged?: () => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
     prepareTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Readonly<{
         issue: SessionRuntimeIssueV1;
@@ -159,6 +161,11 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         return Object.keys(facts).length > 0 ? facts : undefined;
     };
     let activeTurnId: string | null = null;
+    function setActiveTurn(turnId: string | null): void {
+        const wasActive = activeTurnId !== null;
+        activeTurnId = turnId;
+        if (wasActive !== (turnId !== null)) params.onActiveTurnChanged?.();
+    }
     /** Begun when its input was handed over; the Agent hasn't announced it yet. */
     let handedOverTurnId: string | null = null;
     let authorityInputId: string | null = null;
@@ -380,7 +387,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             handedOverTurnId = turnId;
             return () => {
                 if (handedOverTurnId !== turnId) return;
-                activeTurnId ??= turnId;
+                if (activeTurnId === null) setActiveTurn(turnId);
                 lifecycle.observeRuntimeEvent({ ...event(), kind: 'turn-cancelled', cause: 'unknown' });
             };
         },
@@ -390,7 +397,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 && input.issue.failureCause?.code === 'concurrent_interactive_runs_limit') {
                 // The refusal belongs to the refused turn. A turn begun to report it would be refused as well.
                 if (failedTurnId === refusedTurnId) return true;
-                activeTurnId = refusedTurnId;
+                setActiveTurn(refusedTurnId);
             }
             if (activeTurnId === null && input.allocateWhenIdle !== true) return false;
             const turnId = activeTurnId ?? `session-turn:${randomUUID()}`;
@@ -454,7 +461,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     failedTestCommands.clear();
                     pendingTestRunCalls.clear();
                 }
-                activeTurnId = event.turnId;
+                setActiveTurn(event.turnId);
                 const facts = params.readTurnFacts?.();
                 const startingInput = params.readStartingInput?.(event.turnId);
                 const startingInputId = startingInput?.turnId === event.turnId ? startingInput.inputId : undefined;
@@ -576,7 +583,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 { event: 'assistant_message_end', turnId: event.turnId, ...(providerAnswered ? { providerAnswered } : {}) });
                 params.onTurnFactsChanged?.({ turnId: event.turnId, facts: null });
                 projectTurnProgress(null, event.emittedAtMs);
-                activeTurnId = null;
+                setActiveTurn(null);
                 return;
             }
 
@@ -597,7 +604,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 if (activeTurnId === event.turnId) {
                     projectTurnProgress(null, event.emittedAtMs);
                     params.onTurnFactsChanged?.({ turnId: event.turnId, facts: null });
-                    activeTurnId = null;
+                    setActiveTurn(null);
                 }
                 return;
             }
@@ -621,7 +628,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 if (activeTurnId === event.turnId) {
                     projectTurnProgress(null, event.emittedAtMs);
                     params.onTurnFactsChanged?.({ turnId: event.turnId, facts: null });
-                    activeTurnId = null;
+                    setActiveTurn(null);
                 }
                 return;
             }
@@ -642,7 +649,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 if (activeTurnId === event.turnId) {
                     projectTurnProgress(null, event.emittedAtMs);
                     params.onTurnFactsChanged?.({ turnId: event.turnId, facts: null });
-                    activeTurnId = null;
+                    setActiveTurn(null);
                 }
                 return;
             }

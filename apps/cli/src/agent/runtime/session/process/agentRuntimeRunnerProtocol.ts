@@ -425,6 +425,8 @@ export const AgentRuntimeRunnerBootstrapV1Schema = lazyZodSchema(() => z.strictO
   launch: z.optional(z.strictObject({
     runtimeDescriptorV1: RuntimeDescriptorV1Schema,
     terminalHostOwner: z.optional(z.enum(['startup', 'runtime'])),
+    /** The daemon admitted continuation of this Session's retained terminal. */
+    retainedTerminalRecovery: z.optional(z.literal('adopt')),
     sessionConnectedAccounts: z.optional(AgentSessionConnectedAccountsV1Schema),
     /** Host-private native observation from the same materialization lifetime. */
     agentIsolationMemberIdentity: z.optional(AgentIsolationMemberNativeIdentitySchema),

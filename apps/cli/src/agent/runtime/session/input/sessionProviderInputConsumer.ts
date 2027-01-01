@@ -272,6 +272,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let settledAt: number | undefined;
   let observedUnsettled = false;
   let priorLiveWorkSignature: string | null = null;
+  let readForegroundTurnActive: (() => boolean) | undefined;
   let foregroundBoundary: { notify: () => void; holdNextTurn: boolean } | undefined;
   const notifyLiveWorkChanged = (): void => {
     foregroundBoundary?.notify();
@@ -345,10 +346,11 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   ): SessionInputLiveWork => {
     const transferInput = forHandover && canHandOverInput();
     const input = transferInput ? 'settled' : rawInput;
-    // Repeating a settled idle to the Home is no work and no doubt about it.
-    const session = tail && readSettledIdleRevision(tail.settlement) !== undefined
-      ? 'settled' : tail?.custody?.value.state === 'active'
-        || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
+    // Provider Activity may be settled while a foreground turn still owns this host.
+    const session = readForegroundTurnActive?.() === true ? 'active'
+      : tail && readSettledIdleRevision(tail.settlement) !== undefined
+        ? 'settled' : tail?.custody?.value.state === 'active'
+          || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
     const nativeSnapshot = opts.session.readNativeRuntimeActivitySnapshot?.();
     const nativeRuntimeActivity = readNativeRuntimeActivity(nativeSnapshot);
     const nativeWake = nativeSnapshot?.scheduledWake;
@@ -642,6 +644,10 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   return {
     notifyInputReadinessChanged: notifyAdmissionChanged,
+    bindForegroundTurnActivity(readActive) {
+      readForegroundTurnActive = readActive;
+      return notifyLiveWorkChanged;
+    },
     async readLiveWork(readOpts): Promise<SessionInputLiveWork> {
       let pending: PendingQueueState | undefined;
       try {

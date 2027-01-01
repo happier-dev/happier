@@ -819,7 +819,7 @@ export function createDaemonSessionHost(params: Readonly<{
     adoptReattachedSessions: input => {
       const { trackedSessions, observeExit, isCurrentHost } = input;
       const afterHome = 'afterHome' in input ? input.afterHome : Promise.resolve(input);
-      type AdoptedHost = Readonly<{ host: RunningHost; current: boolean; reconciled: Array<Promise<boolean>> }>;
+      type AdoptedHost = { readonly host: RunningHost; readonly current: boolean; readonly reconciled: Array<Promise<boolean>>; handover?: Promise<boolean> };
       const adoptedHosts = new Map<number, AdoptedHost>();
       const adoptHost = (tracked: TrackedSession): AdoptedHost => {
         const { pid, processStartTimeMs } = tracked;
@@ -841,7 +841,8 @@ export function createDaemonSessionHost(params: Readonly<{
         // A host that became a typed command runs that one terminal Session, and hosts no others.
         if (tracked.startedBy === 'terminal') continue;
         if (!tracked.reattachedFromDiskMarker || tracked.hostedSession || !isSessionHostProcessCommand(tracked.processCommand)) continue;
-        const { host, current, reconciled } = adoptHost(tracked);
+        const adoptedHost = adoptHost(tracked);
+        const { host, current, reconciled } = adoptedHost;
         const watched = watchLocalSessionHostSession({ hostPid: host.pid, trackingKey: tracked.trackingKey });
         const handle = createHostedSessionHandle(host, tracked.trackingKey, watched, !current);
         let resolveObserved!: () => void;
@@ -898,6 +899,7 @@ export function createDaemonSessionHost(params: Readonly<{
           observedExit = {
             reason: end.hostLost ? 'process-missing' : 'process-exited',
             code: end.exitCode, signal: end.signal, trackingKey,
+            ...(end.hostLost && await adoptedHost.handover ? { sessionHostHandover: true as const } : {}),
             ...(end.failureCause ? { failureCause: end.failureCause } : {}),
             ...(end.observedProviderSessionId ? { observedProviderSessionId: end.observedProviderSessionId } : {}),
           };
@@ -911,7 +913,8 @@ export function createDaemonSessionHost(params: Readonly<{
           hostUseEnded(host);
         });
       }
-      for (const { host, current, reconciled } of adoptedHosts.values()) {
+      for (const adoptedHost of adoptedHosts.values()) {
+        const { host, current, reconciled } = adoptedHost;
         void Promise.all(reconciled).then(async (admitted) => {
           if (!await afterHome) return;
           if (!admitted.some(Boolean)) {
@@ -923,7 +926,8 @@ export function createDaemonSessionHost(params: Readonly<{
           if (current) return;
           // After applying recorded lifecycle changes, let the old host settle its idle
           // Sessions and hand off outstanding work through existing crash recovery.
-          const handingOver = await handOverLocalSessionHost({ hostPid: host.pid });
+          adoptedHost.handover = handOverLocalSessionHost({ hostPid: host.pid });
+          const handingOver = await adoptedHost.handover;
           logger.debug('[DAEMON RUN] Session host that is no longer current asked to hand over', { hostPid: host.pid, handingOver });
           // A host with running answers goes on and keeps its endpoint. One from before that rule ends at once, or hangs.
           if (await waitForHostExit(host)) {

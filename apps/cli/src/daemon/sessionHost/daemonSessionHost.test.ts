@@ -3599,8 +3599,8 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     await Promise.all([a!.hostedSession!.observed, b!.hostedSession!.observed]);
     // Only the running one is lost with its host and so opened again; the stopped one ended by its Stop.
     expect(exitsBeforeStop).toEqual([0]);
-    expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason]))
-      .toEqual([[a!.trackingKey, 'process-exited'], [b!.trackingKey, 'process-missing']]);
+    expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason, exit.sessionHostHandover]))
+      .toEqual([[a!.trackingKey, 'process-exited', undefined], [b!.trackingKey, 'process-missing', true]]);
     finish.resolve();
     first.releaseAll();
     updated.releaseAll();

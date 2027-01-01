@@ -43,7 +43,8 @@ import { auth } from '../../../../server/sources/app/auth/auth';
 import { applySessionTurnMutation } from '../../../../server/sources/app/session/sessionWriteService';
 import { createReleasedTokenGenerator } from '../../../../../packages/privacy-kit/src/modules/tokens/releasedToken.testkit';
 import { createPresentUserSessionAccessAuthentication } from '../../../../server/sources/app/session/access/sessionAccessAuthentication.testkit';
-import { ExactSessionTurnEndMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { buildRuntimeTurnFailureMarkerLocalId } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
+import { ExactSessionTurnEndMutationV1Schema, SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '../../../../server/sources/app/api/utils/enableErrorHandlers';
@@ -76,6 +77,17 @@ import { createStopSession } from './stopSession';
 import { retireExactTerminalControlServiceability } from './retireTerminalControlServiceability';
 import { projectMachineRpcTransportAcknowledgement } from '@/api/machine/projectMachineRpcTransportAcknowledgement';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
+import { createRuntimeSessionClientDurableMutationOutbox } from '@/api/session/client/transport/mutations/createSessionClientDurableMutationOutbox';
+import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
+import { SESSION_HOST_HANDOVER_EXIT_CODE } from '@/session/transport/rpc/localSessionRpcChannel';
+import { createEndOwnerRemainder } from '../processes/endOwnerRemainder';
+import { createProcessOwnershipRuntime } from '../processes/ownership/processOwnershipRuntime';
+import { writeSessionMarker } from '../sessionRegistry';
+import { createDisconnectedTerminalHostResumeLifecycle } from '../startup/disconnectedTerminalHostResumeLifecycle';
+import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
+import { applyTrackedSessionTurnLifecycle } from './applyTrackedSessionTurnLifecycle';
+import { resolveDisconnectedTerminalHostResumeGate, type DisconnectedTerminalHostCandidate } from './disconnectedTerminalHostSupervision';
 
 const AUTH_SEED = 'stop-retirement-test';
 
@@ -245,6 +257,187 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
             restoreHttp();
             await app.close();
         }
+    });
+
+    it.each([
+        { outcome: 'complete', label: 'replays the saved completion' },
+        { outcome: 'fail', label: 'replays the real provider failure' },
+        { outcome: null, label: 'reports host loss without a saved outcome' },
+    ] as const)('settles the exact turn on terminal handover: $label', async ({ outcome }) => {
+        await withConfiguredDaemonTestHome({ prefix: 'terminal-handover-completion-' }, async ({ homeDir }) => {
+            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const token = await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+            const machineId = randomUUID();
+            const metadata = { machineId, path: homeDir };
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('Invalid Session metadata fixture');
+            const { id: sessionId } = await db.session.create({ data: {
+                accountId: account.id, tag: randomUUID(), active: false, encryptionMode: 'plain',
+                metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+                ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata)),
+            } });
+            const turnId = randomUUID();
+            const attempts = { runnerSocket: 0, oldRunnerHttp: 0, successorHttp: 0 };
+            let oldRunnerGone = false;
+            const app = Fastify().withTypeProvider<ZodTypeProvider>();
+            app.addHook('preValidation', async (request, reply) => {
+                if (request.method !== 'POST' || request.url !== `/v1/sessions/${sessionId}/turns/mutations`) return;
+                const result = SessionTurnMutationV1Schema.safeParse(request.body);
+                if (!result.success || outcome === null || result.data.action !== outcome || result.data.turnId !== turnId
+                    || ExactSessionTurnEndMutationV1Schema.safeParse(result.data).success) return;
+                if (!oldRunnerGone) {
+                    attempts.oldRunnerHttp++;
+                    return reply.code(503).send();
+                }
+                attempts.successorHttp++;
+            });
+            enableSchemaValidation(app); enableErrorHandlers(app); enableAuthentication(app);
+            sessionRoutes(app); accountRoutes(app);
+            const restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
+            await writeStoredCredentialsForServerId(configuration.activeServerId, { token, encryption: null });
+            const machine = new ApiMachineClient(token, { id: machineId, encryptionKey: new Uint8Array(32),
+                encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+            const child = spawn(process.execPath, ['-e',
+                `process.once('message', () => process.exit(${SESSION_HOST_HANDOVER_EXIT_CODE}));`,
+            ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+            const exited = once(child, 'exit');
+            const pane = spawn(process.execPath, ['-e', 'process.once("message", () => process.exit(0));'],
+                { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+            const paneExited = once(pane, 'exit');
+            const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(child.pid!), pid: child.pid!,
+                startedBy: 'daemon', happySessionId: sessionId };
+            const sessions = new Map([[tracked.trackingKey, tracked]]);
+            let finishViaSocket = false;
+            const beginRuntime = () => createRuntimeSessionClientDurableMutationOutbox({ token, sessionId,
+                getSocket: () => !finishViaSocket || oldRunnerGone ? null : {
+                    connected: true,
+                    emit: () => { throw new Error('Unexpected non-acknowledged runner message'); },
+                    async emitWithAck(event, body) {
+                        expect(event).toBe('session-turn-mutation');
+                        expect(SessionTurnMutationV1Schema.parse(body)).toMatchObject({ action: outcome, turnId });
+                        attempts.runnerSocket++;
+                        throw new Error('Runner socket ended before its terminal acknowledgement');
+                    },
+                },
+                requestReconnect: () => {},
+            });
+            const current = beginRuntime();
+            let next: ReturnType<typeof beginRuntime> | undefined;
+            let currentClosed = false;
+            const interceptedEnd = Promise.withResolvers<void>();
+            const releaseEnd = Promise.withResolvers<void>();
+            const lifecycle = createSessionTurnLifecycle({ session: { sessionId,
+                enqueueSessionTurnMutation: async mutation => {
+                    await current.enqueueSessionTurnMutation(mutation);
+                    // ApiSessionClient awaits the flush pass for terminal turns, not Home acceptance.
+                    if (mutation.action === 'complete' || mutation.action === 'fail') await current.flush('flush');
+                },
+            }, onAcceptedTurnLifecycle: async input => {
+                if (input.event === 'assistant_message_end') {
+                    interceptedEnd.resolve();
+                    await releaseEnd.promise;
+                    if (oldRunnerGone) return; // The old runtime exited before daemon ingress.
+                }
+                await applyTrackedSessionTurnLifecycle({ trackedSessions: [tracked], sessionId, ...input });
+            } });
+            try {
+                await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId, startedBy: 'daemon' });
+                const show = () => fetchSessionTurnsProjection({ token, sessionId });
+                const event = { sessionId, turnId, agentTurnId: randomUUID() };
+                lifecycle.observeRuntimeEvent({ ...event, kind: 'turn-start', sequence: 1, emittedAtMs: Date.now(), startedBy: 'host' });
+                await lifecycle.drainAcceptedLifecycle();
+                await current.flush('flush');
+                expect(tracked.activeTurnId).toBe(turnId);
+                expect(await show()).toMatchObject({ turns: [{ turnId, status: 'in_progress' }] });
+                const reply = await commitSessionStoredMessage({ token, sessionId, localId: randomUUID(), messageRole: 'agent',
+                    content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'claude', body: { type: 'message', message: 'B reply' } }) },
+                });
+                const providerIssueCode = 'provider_endpoint_auth_required';
+                if (outcome !== null) {
+                    finishViaSocket = true;
+                    const terminal = { ...event, sequence: 2, emittedAtMs: Date.now() };
+                    lifecycle.observeRuntimeEvent(outcome === 'complete' ? { ...terminal, kind: 'turn-complete' } : {
+                        ...terminal, kind: 'turn-failed',
+                        diagnostic: { code: providerIssueCode, severity: 'error', details: { v: 1, source: 'auth_error' } },
+                    });
+                    await lifecycle.drainHomeLifecycle();
+                    expect(lifecycle.hasActiveTurn()).toBe(false);
+                    expect(attempts.runnerSocket).toBeGreaterThan(0);
+                    expect(attempts.oldRunnerHttp).toBeGreaterThan(0);
+                    await interceptedEnd.promise;
+                }
+                expect(tracked.activeTurnId).toBe(turnId);
+                expect(await show()).toMatchObject({ turns: [{ turnId, status: 'in_progress' }] });
+                current.deactivateDelivery();
+                await current.close();
+                currentClosed = true;
+                child.send('retire');
+                expect(await exited).toEqual([SESSION_HOST_HANDOVER_EXIT_CODE, null]);
+                oldRunnerGone = true;
+
+                const attachmentId = createTerminalAttachmentId();
+                const candidate: DisconnectedTerminalHostCandidate = {
+                    sessionId, trackingKey: tracked.trackingKey, pid: tracked.pid, happyHomeDir: homeDir, attachmentId,
+                    handle: { attachmentId, kind: 'tmux', sessionName: 'terminal-handover', paneId: '%1',
+                        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+                    controlDescriptorAvailable: true,
+                };
+                let admitted: DisconnectedTerminalHostCandidate | undefined;
+                const resume = createDisconnectedTerminalHostResumeLifecycle({
+                    unresolvedTerminalHostSessionIds: new Set(), clearUnresolvedTerminalHostSession: () => {},
+                    findDisconnectedCandidate: () => admitted ?? null, retireCandidate: () => {},
+                    // Native OS terminal observation only. The custody decision remains the production gate.
+                    resolveResumeGateForCandidate: async current => current.admittedHandover ?? resolveDisconnectedTerminalHostResumeGate({
+                        state: 'recoverable_unservable', reason: 'runner_absent', panePid: pane.pid,
+                    }, { controlDescriptorAvailable: current.controlDescriptorAvailable, retainedTerminalRecovery: 'adopt' }),
+                });
+                const daemonScopeKey = randomUUID();
+                const processOwnershipRuntime = createProcessOwnershipRuntime({ daemonScopeKey, listRoots: () => [] });
+                const onExit = createOnChildExited({
+                    trackedSessionsByKey: sessions, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+                    ownerRemainder: createEndOwnerRemainder({ daemonScopeKey, processOwnershipRuntime, firstPass: () => {} }),
+                    getApiMachineForSessions: () => machine,
+                    spareTerminalHandover: ({ canSpare, endRemainder }) => resume.spareForHandover(candidate, canSpare, endRemainder),
+                    onFinalTrackedSessionExitStaged: ({ terminalHandoverAdmission }) => {
+                        admitted = resume.selectHandoverCustody(terminalHandoverAdmission, attachmentId, sessions.get(tracked.trackingKey) === tracked);
+                    },
+                });
+                await onExit(tracked.pid, { reason: 'process-missing', code: null, signal: null,
+                    trackingKey: tracked.trackingKey, sessionHostHandover: true });
+                expect(sessions.size).toBe(0);
+                expect(admitted?.admittedHandover?.panePid).toBe(pane.pid);
+                expect(await resume.resolveResumePreGate(sessionId)).toEqual({ type: 'resume', retainedTerminalRecovery: 'adopt' });
+                if (outcome !== null) {
+                    expect(await show()).toMatchObject({ turns: [{ turnId, status: 'in_progress' }] });
+                    next = beginRuntime();
+                    await next.awaitReady();
+                    await next.flush('connect');
+                    expect(attempts.successorHttp).toBeGreaterThan(0);
+                }
+                expect(await show()).toMatchObject({ turns: [outcome === 'complete'
+                    ? { turnId, status: 'completed' }
+                    : { turnId, status: 'failed', lastRuntimeIssue: {
+                        code: outcome === 'fail' ? providerIssueCode : SESSION_HOST_LOST_TURN_ISSUE_CODE,
+                    } },
+                ] });
+                const { messages } = await fetchEncryptedTranscriptMessagesPage({ token, sessionId, afterSeq: 0, limit: 10 });
+                expect(messages.filter(row => row.seq === reply.seq)).toHaveLength(1);
+                // This boundary exercises lifecycle+journal, not the native provider's own error transcript publisher.
+                const syntheticFailureMarker = messages.filter(row => row.localId === buildRuntimeTurnFailureMarkerLocalId(event));
+                expect(syntheticFailureMarker).toHaveLength(outcome === null ? 1 : 0);
+            } finally {
+                oldRunnerGone = true;
+                releaseEnd.resolve();
+                lifecycle.dispose();
+                await lifecycle.drainAcceptedLifecycle();
+                if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+                if (pane.exitCode === null && pane.signalCode === null) pane.kill('SIGKILL');
+                await Promise.all([exited, paneExited, currentClosed ? null : current.close(), next?.close()]);
+                await machine.shutdown();
+                restoreHttp();
+                await app.close();
+            }
+        });
     });
 
     it('uses the starter’s Session authority for same-Machine Workflow Stop, send, and title changes', async () => {

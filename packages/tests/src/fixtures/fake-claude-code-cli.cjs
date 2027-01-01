@@ -23,6 +23,7 @@ const {
   fakeClaudeEchoResponseText,
   findArgValue,
   mergeMcpServers,
+  parseHookCommandString,
   parseHookForwarderCommand,
   parseMcpConfigs,
   runHookForwarder,
@@ -191,8 +192,10 @@ function safeAppendTranscriptJsonl(obj) {
   try {
     fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
     fs.appendFileSync(transcriptPath, `${JSON.stringify(obj)}\n`, 'utf8');
+    return true;
   } catch {
     // Best-effort: a missing transcript will surface as a provider bundle export failure in tests/QA.
+    return false;
   }
 }
 
@@ -2398,35 +2401,74 @@ if (isSdkStreamJson) {
         if (error.code !== 'ENOENT') throw error;
       }
     }
+    const showStatusline = runtimeContinuityReleaseFile
+      ? parseHookCommandString(JSON.parse(fs.readFileSync(findArgValue(argv, '--settings'), 'utf8')).statusLine?.command)
+      : null;
+    if (runtimeContinuityReleaseFile && showStatusline?.type !== 'node') {
+      throw new Error('Expected the generated Claude statusline forwarder for native handover');
+    }
+    const paint = () => showStatusline && runHookForwarder({
+      hook: showStatusline,
+      payload: { session_id: sessionId, transcript_path: transcriptPath, version: '2.1.292', model: { id: answeringModel },
+      },
+      logPath,
+      invocationId,
+    });
+    const recordTerminalHandover = (phase, details = {}) => safeAppendJsonl(logPath, {
+      type: 'terminal_handover_after_adoption',
+      phase, ts: Date.now(), sessionId, invocationId, pid: process.pid, ...details,
+    });
+    if (showStatusline) {
+      process.once('exit', code => recordTerminalHandover('native_js_exit', { code }));
+    }
     void (async () => {
       void sessionStartReported.then(renderLocalIdleComposer);
+      if (showStatusline) void sessionStartReported.then(() => paint());
       for await (const line of input) {
         await sessionStartReported;
         const prompt = line.trim();
         if (prompt === '/exit') return stop();
         if (!prompt) continue;
-        const forward = async (event, data) => {
-          await runHookForwarder({
+        const afterHandover = Boolean(runtimeContinuityReleaseFile) && prompt.startsWith('TERMINAL_HANDOVER_AFTER_');
+        if (afterHandover) recordTerminalHandover('input_received');
+        const forward = (event, data, captureDeliveryStatus = false) => {
+          return runHookForwarder({
             hook: hook?.type === 'node' ? { ...hook, hookEventName: event } : hook,
             payload: { session_id: sessionId, transcript_path: transcriptPath, cwd: process.cwd(), hook_event_name: event, ...data },
             logPath,
             invocationId,
+            captureDeliveryStatus,
           });
         };
         const credential = readNativeOauthAccessToken();
         const account = credential === 'terminal-resume-account-a' ? 'a'
           : credential === 'terminal-resume-account-b' ? 'b' : null;
         if (account) safeAppendJsonl(logPath, { type: 'terminal_pool_input', account, input: prompt });
-        await forward('UserPromptSubmit', { prompt });
+        if (afterHandover) {
+          // There is no new SessionStart on a retained Claude. An ordinary
+          // statusline render can prove its transcript path to the replacement.
+          // Finishing the render is not an acknowledgement of that admission.
+          await paint();
+          recordTerminalHandover('statusline_forwarder_returned');
+        }
+        const promptDeliveryStatus = await forward('UserPromptSubmit', { prompt }, afterHandover);
+        if (afterHandover) recordTerminalHandover('prompt_forwarder_returned', { deliveryStatus: promptDeliveryStatus });
         const append = (type, message, evidence = {}) => {
           const uuid = randomUUID();
-          safeAppendTranscriptJsonl({
+          const stored = safeAppendTranscriptJsonl({
             ...evidence, type, message, uuid, parentUuid, sessionId, cwd: process.cwd(), isSidechain: false,
             timestamp: new Date().toISOString(),
           });
           parentUuid = uuid;
+          return stored;
         };
-        append('user', { role: 'user', content: prompt }, { origin: { kind: 'human' } });
+        const userStored = append('user', { role: 'user', content: prompt }, { origin: { kind: 'human' } });
+        const holdForHandover = Boolean(runtimeContinuityReleaseFile) && prompt.startsWith('TERMINAL_HANDOVER_HOLD_');
+        if (runtimeContinuityReleaseFile) {
+          safeAppendJsonl(logPath, { type: 'terminal_handover_prompt', sessionId, invocationId, pid: process.pid, prompt });
+        }
+        if (afterHandover) recordTerminalHandover('user_appended', { persisted: userStored });
+        if (holdForHandover) await waitForRuntimeContinuityReleaseFile();
         const refusal = prompt === 'test exhausted credits'
           ? { error: 'billing_error', text: 'Credit balance is too low', status: 400 }
           : prompt === 'test dated usage limit'
@@ -2442,11 +2484,30 @@ if (isSdkStreamJson) {
           continue;
         }
         const reply = fakeClaudeEchoResponseText(prompt);
-        append('assistant', {
+        if (holdForHandover) {
+          // Exercise the supported Stop-before-followed-reply order. Stop names the
+          // finished text, but the follower must not settle the turn without its row.
+          const deliveryStatus = await forward('Stop', {
+            stop_hook_active: false,
+            last_assistant_message: reply,
+            session_crons: [{ id: 'terminal-handover', schedule: '*/5 * * * *', recurring: true, prompt: 'continue' }],
+          }, true);
+          safeAppendJsonl(logPath, { type: 'terminal_handover_stop_reported', sessionId, invocationId, pid: process.pid, deliveryStatus });
+          await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.reply`);
+        }
+        const assistantStored = append('assistant', {
           id: 'msg_' + randomUUID(), role: 'assistant', type: 'message', model: answeringModel,
           content: [{ type: 'text', text: reply }], stop_reason: 'end_turn', stop_sequence: null,
         });
-        await forward('Stop', { stop_hook_active: false });
+        if (holdForHandover) {
+          safeAppendJsonl(logPath, { type: 'terminal_handover_reply_appended', sessionId, invocationId, pid: process.pid });
+        } else if (afterHandover) {
+          recordTerminalHandover('assistant_appended', { persisted: assistantStored });
+          const deliveryStatus = await forward('Stop', { stop_hook_active: false }, true);
+          recordTerminalHandover('stop_forwarder_returned', { deliveryStatus });
+        } else {
+          await forward('Stop', { stop_hook_active: false });
+        }
         process.stdout.write(reply + '\n');
       }
     })();

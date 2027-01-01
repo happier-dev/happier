@@ -20,6 +20,12 @@ import { TmuxUtilities } from './TmuxUtilities.js';
 import { createTerminalAttachPlan } from '@/terminal/attachment/terminalAttachPlan';
 import { createTmuxSingleWindowAttachPlan } from '@/terminal/attachment/tmuxSingleWindowAttachPlan';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { createEndOwnerRemainder } from '@/daemon/processes/endOwnerRemainder';
+import { createLeftBehindPass } from '@/daemon/processes/leftBehind/leftBehindPass';
+import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
+import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
+import { readProcessCensus } from '@/processes/census/processCensus';
+import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -1180,6 +1186,66 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             expect(readFileSync(targetObservation, 'utf8')).toBe('unset');
         } finally {
             killIsolatedTmuxServer(socketPath);
+            await removeTmuxTempDir(dir);
+        }
+    });
+
+    it.skipIf(process.platform !== 'linux')('retains the native pane when its former hosted Session owner is reaped', async () => {
+        const dir = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'hp-owner-'));
+        const socketEnv = { TMUX_TMPDIR: dir };
+        const owner = { kind: 'session', sessionId: `hosted-${randomUUID()}` } as const;
+        const daemonScopeKey = resolveProcessOwnerScopeKey(dir);
+        const ownerTag = formatProcessOwnerTag({ happierHomeDir: dir, owner });
+        const parent = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
+        const parentExit = once(parent, 'exit');
+        const roots: HappierProcessRoot[] = [];
+        const ownershipRuntime = createProcessOwnershipRuntime({ daemonScopeKey, listRoots: () => roots });
+        const leftBehind = createLeftBehindPass({ processOwnershipRuntime: ownershipRuntime });
+        try {
+            await once(parent, 'spawn');
+            if (!parent.pid) throw new Error('Missing fixture host PID');
+            const before = await readProcessCensus({ freshness: 'fresh', pids: [parent.pid] });
+            const parentStart = before.status === 'ok' ? before.rows.find(row => row.pid === parent.pid)?.start : undefined;
+            if (!parentStart) throw new Error('Missing fixture host birth identity');
+            const root = { owner, pid: parent.pid, start: parentStart, ownerCreatedStartTimeMs: parentStart.startTimeMs,
+                ownerCreatedAtMs: Date.now(), live: true, hostedSession: true } satisfies HappierProcessRoot;
+            roots.push(root);
+            const { createTmuxTerminalHostAdapter } = await import('./adapter');
+            const environment = isolatedTmuxEnvironment({ ...socketEnv, [PROCESS_OWNER_ENV_KEY]: ownerTag });
+            await runInHostedSessionScope({ environment }, async () => {
+                const adapter = createTmuxTerminalHostAdapter();
+                const outFile = join(dir, 'native.json');
+                const handle = await adapter.createOrAttachHost({
+                    sessionName: 'native', label: 'native', workingDirectory: dir,
+                    spawnArgv: [process.execPath, writeDumpScript(dir), outFile, '60000'],
+                    spawnEnv: { ...socketEnv, [PROCESS_OWNER_ENV_KEY]: ownerTag }, isolatedEnv: true,
+                });
+                await waitForFile(outFile, 2_000);
+                const { paneAlive, panePid } = await adapter.evaluateLiveness(handle);
+                expect(paneAlive).toBe(true);
+                if (!panePid) throw new Error('Missing native pane PID');
+                const server = runTmux(['display-message', '-p', '#{pid}'], { env: socketEnv });
+                expect(server.status).toBe(0);
+                const serverPid = Number(server.stdout.trim());
+                expect(serverPid).toBeGreaterThan(0);
+                const initial = await readProcessCensus({ freshness: 'fresh', pids: [serverPid, panePid] });
+                const pane = initial.status === 'ok' ? initial.rows.find(row => row.pid === panePid) : undefined;
+                expect(pane?.ownerTag).toBe(ownerTag);
+                const remainder = createEndOwnerRemainder({ processOwnershipRuntime: ownershipRuntime, daemonScopeKey,
+                    firstPass: leftBehind.firstPass, retainEndedRoots: ended => { roots.splice(0, roots.length, ...ended); } });
+                const capture = await remainder.capture(owner);
+                parent.stdin.end();
+                await parentExit;
+                const reaped = await remainder.end(owner, capture, { spare: [panePid] });
+                expect(reaped.status).toBe('complete');
+                expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: true, panePid });
+                expect(reaped.outcomes).not.toContainEqual(expect.objectContaining({ pid: serverPid }));
+            });
+        } finally {
+            leftBehind.dispose();
+            if (parent.exitCode === null && parent.signalCode === null) parent.kill('SIGKILL');
+            await parentExit;
+            runTmux(['kill-server'], { env: socketEnv });
             await removeTmuxTempDir(dir);
         }
     });

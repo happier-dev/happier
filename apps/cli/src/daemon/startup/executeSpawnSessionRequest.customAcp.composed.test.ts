@@ -2576,6 +2576,62 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }
   });
 
+  it.each([undefined, 'adopt'] as const)('uses only the daemon admission (%s) for retained terminal startup', async retainedTerminalRecovery => {
+    installPlainLaunchHomeBoundary();
+    vi.stubEnv('HAPPIER_FEATURE_AGENTS_CLAUDE_UNIFIED_TERMINAL__ENABLED', '1');
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: `#!${process.execPath}\nprocess.exit(0)\n` });
+    const sessionId = 'cclaudeterminalrecovery001';
+    const descriptor = RuntimeDescriptorV1Schema.parse({ v: 1, agentId: 'claude',
+      agent: { backendMode: 'unifiedTerminal', terminalHostKind: 'tmux' } });
+    const machineId = 'df38-machine';
+    const metadata = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials: storage.credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', agentState: null,
+      metadata: { path: storage.home, machineId, runtimeDescriptorV1: descriptor } });
+    const row = V2SessionByIdResponseSchema.parse({ session: { ...createSessionNotificationContextFixture(sessionId),
+      encryptionMode: 'plain', metadataLayoutVersion: 1, share: null, machineId, metadata: metadata.sharedMetadata.ciphertext,
+      ownerMetadata: metadata.ownerMetadata, agentState: metadata.agentState } }).session;
+    const get = vi.mocked(axios.get);
+    const getHome = get.getMockImplementation()!;
+    get.mockImplementation((url, config) => new URL(String(url)).pathname === `/v2/sessions/${sessionId}`
+      ? Promise.resolve(homeResponse({ session: row })) : getHome(url, config));
+    onTestFinished(() => { get.mockImplementation(getHome); });
+    const { parseAndStripTerminalRuntimeFlags } = await import('@/terminal/runtime/terminalRuntimeFlags');
+    let startup: unknown;
+    const authorityFilePath = join(storage.home, 'agent-runner-authority.json');
+    const input = params('alpha', async () => true);
+    const result = await executeSpawnSessionRequest({ ...input, retainedTerminalRecovery,
+      processEnv: { ...input.processEnv, HAPPIER_CLAUDE_PATH: executable,
+        [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: authorityFilePath },
+      options: { directory: storage.home, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        existingSessionId: sessionId, resume: 'retained-native-id', runtimeDescriptorV1: descriptor,
+        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'tmux', tmux: { sessionName: 'adopt-test' } },
+        beforeSessionRunnerLaunch: input.options.beforeSessionRunnerLaunch },
+      // The process transport is the boundary; run the actual bridge on the Add payload.
+      sessionHost: { isRunning: () => true, prestart: async () => {}, setIdleWarmth: async () => {},
+        readIdleHost: async () => undefined, stopIdleHost: async () => {}, adoptReattachedSessions: () => 0,
+        lendIdleHost: async () => false, warmAfterLoan: () => {}, followTypedStart: () => {},
+        addSession: async request => {
+          const runnerBootstrap = request.launch?.runnerBootstrap;
+          if (!runnerBootstrap) throw new Error('Daemon omitted the admitted runner bootstrap');
+          startup = await runAddedHostedSession({ environment: request.env, workingDirectory: request.cwd,
+            end() {}, runnerBootstrap }, async () => {
+            const plan = await new SessionHostBridge().createSessionRuntime(runnerBootstrap.bootstrap.descriptor.backendId, {
+              credentials: storage.credentials, startedBy: 'daemon', existingSessionId: sessionId, directory: request.cwd,
+              happyHomeDir: storage.home, terminalRuntime: parseAndStripTerminalRuntimeFlags([...request.argv]).terminal,
+            });
+            try {
+              return { sessionId: plan.opts.existingSessionId, terminalMode: plan.opts.terminalRuntime?.mode,
+                terminalHostOwner: plan.config.initializeSession?.terminalHostOwner,
+                retainedTerminalRecovery: plan.config.initializeSession?.retainedTerminalRecovery };
+            } finally { await plan.config.pluginRuntimeRegistryLease?.release(); }
+          });
+          return { status: 'failed', result: { type: 'error', errorCode: 'DAEMON_RPC_UNAVAILABLE', errorMessage: 'Fixture host settled' } };
+        } },
+    });
+    expect(startup, JSON.stringify(result)).toEqual({ sessionId, terminalMode: 'plain', terminalHostOwner: 'runtime', retainedTerminalRecovery });
+  });
+
   it.each(['started', 'replaced-machine-resume', 'unrelated-machine-resume', 'child-failed', 'stale-caller-resume', 'retained-requester-resume', 'retained-requester-automatic-resume',
     'retained-requester-automatic-home-replaced-during-read-resume', 'retained-requester-automatic-home-replaced-in-hook-resume',
     'retained-requester-withdrawn-resume', 'retained-requester-foreign-home-resume', 'retained-requester-incomplete-resume',

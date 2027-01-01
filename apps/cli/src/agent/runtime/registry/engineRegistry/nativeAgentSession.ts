@@ -28,7 +28,7 @@ import { omitAccountsReplacedByProvider, withoutAccountsReplacedByProvider, type
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionAgentPath, resolveSessionAgentSkills } from '@/subprocess/supervision/sessionTargetRelay';
-import { bindToHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindToHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import {
     resolveNativeAgentSessionCancellation,
     resolveNativeAgentSessionCompaction,
@@ -2040,6 +2040,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
     sessionInput: PluginSessionBindingInput;
     executionSurfaces?: Partial<Pick<BackendExecutionSurfaces, 'attach' | 'externalSession' | 'terminalRuntime' | 'resolveTerminalPresentation'>>;
     terminalHostOwner?: 'startup' | 'runtime';
+    retainedTerminalRecovery?: NonNullable<HostSessionRuntimeConfig['initializeSession']>['retainedTerminalRecovery'];
     externalSessionHostOperations?: Readonly<{
         bindSession(sessionId: string): ExternalSessionHostOperationPort;
     }> | null;
@@ -4807,9 +4808,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             }
         },
     });
-    if (params.terminalHostOwner) {
+    if (params.terminalHostOwner || params.retainedTerminalRecovery) {
         plan = { ...plan, config: { ...plan.config, initializeSession: {
-            ...plan.config.initializeSession, terminalHostOwner: params.terminalHostOwner,
+            ...plan.config.initializeSession,
+            ...(params.terminalHostOwner ? { terminalHostOwner: params.terminalHostOwner } : {}),
+            ...(params.retainedTerminalRecovery ? { retainedTerminalRecovery: params.retainedTerminalRecovery } : {}),
         } } };
     }
     if (params.prepareRuntimeSource) {
@@ -4834,22 +4837,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
     }
     if (params.prepareManagedProviderBinding) {
         plan = { ...plan, config: { ...plan.config, providerBindingAdmission: 'runtime' } };
-    }
-    if (plan.opts.startedBy === 'daemon' && plan.opts.existingSessionId
-        && plan.opts.terminalRuntime?.mode === 'plain') {
-        const selected = await resolveStartupPresentation({
-            cwd: plan.opts.directory ?? sessionWorkingDirectory(),
-            runtimeDescriptorV1: plan.opts.runtimeDescriptorV1
-                ? projectRuntimeDescriptorForAgentSurface(plan.opts.runtimeDescriptorV1) : undefined,
-            launchEnvironment: { values: params.sessionInput.bootstrap.environmentVariables ?? {},
-                unset: params.sessionInput.bootstrap.unsetEnvironmentVariables ?? [] },
-            configuration: { options: Object.fromEntries(Object.entries(params.sessionInput.runtimePreferences.configurationOptions?.overrides ?? {})
-                .map(([id, option]) => [id, { value: option.value, updatedAtMs: option.updatedAt }])) },
-        });
-        if (selected?.retainedTerminalRecovery === 'adopt') {
-            plan = { ...plan, config: { ...plan.config,
-                initializeSession: { ...plan.config.initializeSession, retainedTerminalRecovery: 'adopt' } } };
-        }
     }
     if (params.pluginMcpRuntimeRegistry) plan = { ...plan, config: { ...plan.config, pluginMcpRuntimeRegistry: params.pluginMcpRuntimeRegistry } };
     const createSessionRuntime = plan.config.createSessionRuntime;

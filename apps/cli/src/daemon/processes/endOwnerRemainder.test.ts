@@ -10,7 +10,15 @@ import { readProcessCensus, type ProcessStartIdentity } from '@/processes/census
 import type { ProcessCensusDependencies } from '@/processes/census/processCensus';
 import { equalProcessStart, type HappierProcessRoot } from './ownership/types';
 import { readTestProcessPid, spawnInlineNodeParentWithChild, waitForProcessExit } from '@/testkit/process/spawn';
+import { SESSION_HOST_HANDOVER_EXIT_CODE } from '@/session/transport/rpc/localSessionRpcChannel';
+import { createTerminalAttachmentId, type BoundTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import type { TerminalHostAdapter } from '@happier-dev/agents';
+import {
+    createDisconnectedTerminalHostResumeLifecycle, stopDisconnectedTerminalHostCandidate,
+} from '../startup/disconnectedTerminalHostResumeLifecycle';
+import { resolveDisconnectedTerminalHostResumeGate, type DisconnectedTerminalHostCandidate } from '../sessions/disconnectedTerminalHostSupervision';
 import { createStopSession } from '../sessions/stopSession';
+import { createOnChildExited } from '../sessions/onChildExited';
 import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRunnerProcessesExit';
 import { listHappierProcessRoots } from './roots/listHappierProcessRoots';
 import { createLeftBehindPass } from './leftBehind/leftBehindPass';
@@ -44,7 +52,13 @@ it.skipIf(process.platform !== 'linux')('ends a fully departed owner without re-
 it.skipIf(process.platform !== 'linux').each([
     { evidence: 'fence', signalDenied: false }, { evidence: 'fence', signalDenied: true },
     { evidence: 'marker', signalDenied: false },
-])('stops a detached native member with $evidence evidence (signal denied=$signalDenied)', async ({ evidence, signalDenied }) => {
+    { evidence: 'marker', signalDenied: false, handover: 'stop-after' },
+    { evidence: 'marker', signalDenied: true, handover: 'stop-after' },
+    { evidence: 'marker', signalDenied: false, handover: 'stop-during' },
+    { evidence: 'marker', signalDenied: false, handover: 'stop-before-candidate-publication' },
+    { evidence: 'marker', signalDenied: false, handover: 'stop-intent-pending-at-exit' },
+    { evidence: 'marker', signalDenied: false, handover: 'stop-at-original-exit' },
+])('settles a detached native member with $evidence evidence (signal denied=$signalDenied, handover=$handover)', async ({ evidence, signalDenied, handover }) => {
     const scope = '123456789abc';
     const owner = { kind: 'session', sessionId: `detached-fence-stop-${randomUUID()}` } as const;
     const unit = createHappierLinuxScopeName(`v1.${scope}.session.${owner.sessionId}`)!;
@@ -54,15 +68,23 @@ it.skipIf(process.platform !== 'linux').each([
     const fixtureStartedAt = Date.now();
     // The intermediate exits before Stop. Fence-only children have an empty
     // environment; marker-only children have no constructed cgroup evidence.
+    const nativeScript = handover
+        ? `process.on('SIGHUP', () => {}); process.stdout.write(String(process.pid)); setTimeout(() => {}, ${fixtureLifetimeMs});`
+        : `setTimeout(() => {}, ${fixtureLifetimeMs});`;
     const parent = spawn(process.execPath, ['-e', `
         const result = require('node:child_process').spawnSync(process.execPath, ['-e', \`
-            const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, ${fixtureLifetimeMs})'], {
-                detached: true, stdio: 'ignore', env: ${JSON.stringify(evidence === 'marker' ? { HAPPIER_PROCESS_OWNER: ownerTag } : {})}
+            const child = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(nativeScript)}], {
+                detached: true, stdio: ${handover ? "['ignore', 'pipe', 'ignore']" : "'ignore'"}, env: ${JSON.stringify(evidence === 'marker' ? { HAPPIER_PROCESS_OWNER: ownerTag } : {})}
             });
-            process.stdout.write(String(child.pid)); child.unref();
+            ${handover
+                ? `child.stdout.once('data', pid => { process.stdout.write(pid); child.stdout.destroy(); child.unref(); });`
+                : `process.stdout.write(String(child.pid)); child.unref();`}
         \`], { encoding: 'utf8' });
-        process.stdout.write(result.stdout + '\\n'); setTimeout(() => {}, ${fixtureLifetimeMs});
-    `], { stdio: ['ignore', 'pipe', 'pipe'] });
+        process.stdout.write(result.stdout + '\\n');
+        ${handover
+            ? `process.stdin.once("data", () => process.exit(${SESSION_HOST_HANDOVER_EXIT_CODE}));`
+            : `setTimeout(() => {}, ${fixtureLifetimeMs});`}
+    `], { stdio: [handover ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     const nativeKill = process.kill.bind(process);
     let childIdentity: { pid: number; start: ProcessStartIdentity } | undefined;
     let leftBehind: ReturnType<typeof createLeftBehindPass> | undefined;
@@ -84,8 +106,20 @@ it.skipIf(process.platform !== 'linux').each([
         childIdentity = { pid: child.pid, start: child.start };
         expect(child.ppid).not.toBe(parent.pid);
         expect(child.ownerTag).toBe(evidence === 'marker' ? ownerTag : undefined);
+        const exitObserved = Promise.withResolvers<void>();
+        const stopAddressed = Promise.withResolvers<void>();
+        let exitSettled = false;
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(root.pid), pid: root.pid, processStartTimeMs: root.start.startTimeMs,
-            happySessionId: owner.sessionId, startedBy: 'daemon', childProcess: parent, linuxLaunchUnit: unit };
+            happySessionId: owner.sessionId, startedBy: 'daemon', childProcess: handover ? undefined : parent, linuxLaunchUnit: unit,
+            ...(handover === 'stop-at-original-exit' ? { stopRequestedAtMs: Date.now() } : {}),
+            ...(handover ? { reattachedFromDiskMarker: true, hostedSession: hostedSessionFixture({
+                observed: exitObserved.promise,
+                hasReportedCommandEnd: () => exitSettled,
+                end: async () => {
+                    stopAddressed.resolve();
+                    return { status: 'termination_requested' };
+                },
+            }) } : {}) };
         const sessions = new Map([[tracked.trackingKey, tracked]]);
         const runtime = createProcessOwnershipRuntime({ daemonScopeKey: scope, censusDependencies,
             listRoots: snapshot => listHappierProcessRoots({ snapshot, daemonScopeKey: scope,
@@ -95,6 +129,176 @@ it.skipIf(process.platform !== 'linux').each([
             retainEndedRoots: roots => { retained.push(...roots); }, firstPass: leftBehind.firstPass,
             systemBoundary: { censusDependencies,
                 kill: (pid, signal) => signalDenied && pid === childPid ? true : nativeKill(pid, signal) } });
+        if (handover) {
+            const departed = once(parent, 'exit');
+            parent.stdin!.end('handover');
+            await expect(departed).resolves.toEqual([SESSION_HOST_HANDOVER_EXIT_CODE, null]);
+            const view = await runtime.readOwners({ freshness: 'fresh', requesterAttribution: 'retained' });
+            if (view.status !== 'ok') throw new Error('Native ownership view unavailable after host departure');
+            expect(view.rows.find(row => row.pid === childPid)).toMatchObject({
+                owner, evidence: expect.arrayContaining([expect.objectContaining({ kind: 'marker', state: 'met' })]),
+            });
+            const attachmentId = createTerminalAttachmentId();
+            const candidate: DisconnectedTerminalHostCandidate = {
+                sessionId: owner.sessionId, trackingKey: tracked.trackingKey, pid: tracked.pid, happyHomeDir: tmpdir(), attachmentId,
+                handle: { attachmentId, kind: 'tmux', sessionName: 'native-terminal', paneId: '%1',
+                    attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' } },
+                controlDescriptorAvailable: true,
+            };
+            let disconnected: DisconnectedTerminalHostCandidate | null = null;
+            const lifecycle = createDisconnectedTerminalHostResumeLifecycle({
+                unresolvedTerminalHostSessionIds: new Set(), clearUnresolvedTerminalHostSession: () => {},
+                findDisconnectedCandidate: () => disconnected,
+                // The native child is real; this terminal-adapter substitute supplies only the exact pane identity.
+                resolveResumeGateForCandidate: async current => current.admittedHandover ?? resolveDisconnectedTerminalHostResumeGate({
+                    state: 'recoverable_unservable', reason: 'runner_absent', panePid: childPid,
+                }, { controlDescriptorAvailable: current.controlDescriptorAvailable, retainedTerminalRecovery: 'adopt' }),
+                retireCandidate: request => {
+                    if (disconnected?.attachmentId === request.attachmentId) disconnected = null;
+                },
+            });
+            let descriptor: BoundTerminalHostAttachmentInfo | null = {
+                version: 2, attachmentId, sessionId: owner.sessionId,
+                handle: { ...candidate.handle, attachmentId }, updatedAt: Date.now(),
+            };
+            let nativeAliveAtDisposal = false;
+            const dispose = vi.fn<TerminalHostAdapter['dispose']>(async () => {
+                const snapshot = await readProcessCensus({ freshness: 'fresh', pids: [childPid] });
+                if (snapshot.status !== 'ok') throw new Error('Cannot prove the native fixture identity');
+                const current = snapshot.rows.find(row => row.pid === childPid);
+                if (current && current.state !== 'zombie') {
+                    expect(equalProcessStart(current.start, child.start)).toBe(true);
+                    nativeAliveAtDisposal = true;
+                    // Terminal boundary: detachment can leave an owned native member ignoring hangup.
+                    nativeKill(childPid, 'SIGHUP');
+                }
+            });
+            const tmux: TerminalHostAdapter = {
+                kind: 'tmux', dispose, createOrAttachHost: async () => candidate.handle,
+                interruptTurn: async () => {},
+                injectUserPrompt: async () => { throw new Error('No input expected during Stop'); },
+                evaluateLiveness: async () => ({ paneAlive: dispose.mock.calls.length === 0, observedAt: Date.now() }),
+            };
+            const stopBoundaries = {
+                ownerRemainder: remainder,
+                terminalHostAdapters: { tmux },
+                readHostAttachmentState: async () => descriptor
+                    ? { status: 'present' as const, info: descriptor } : { status: 'absent' as const },
+                removeHostAttachmentInfo: async () => { descriptor = null; return true; },
+                areTrackedRunnersExited: async () => waitForProcessExit(root.pid, { timeoutMs: 2000 }),
+                waitForTrackedRunnersExit: async () => waitForProcessExit(root.pid, { timeoutMs: 2000 }),
+            };
+            const stopTracked = createStopSession({ ...stopBoundaries, trackedSessionsByKey: sessions });
+            const intentEntered = Promise.withResolvers<void>();
+            const intentReceipt = Promise.withResolvers<void>();
+            const afterTrackingRetired = handover === 'stop-intent-pending-at-exit';
+            const startExplicitStop = () => lifecycle.runStop(owner.sessionId, async () => {
+                if (afterTrackingRetired) {
+                    // Stop has published its local barrier but still awaits the Home intent receipt.
+                    intentEntered.resolve();
+                    await intentReceipt.promise;
+                }
+                const stopOptions = { stoppedByPerson: true } as const;
+                const result = await stopTracked(owner.sessionId, stopOptions);
+                if (afterTrackingRetired) {
+                    expect(result).toMatchObject({ status: 'incomplete', reason: 'tracked_runner_absent' });
+                }
+                if (result.status !== 'incomplete' || result.reason !== 'tracked_runner_absent' || !disconnected) {
+                    return { stopResult: result, ...(disconnected ? { retireCandidate: disconnected } : {}) };
+                }
+                const selected = disconnected;
+                const stopResult = await stopDisconnectedTerminalHostCandidate(selected, stopBoundaries, stopOptions);
+                return { stopResult, retireCandidate: selected };
+            });
+            let racingStop: ReturnType<typeof startExplicitStop> | undefined;
+            let racingResume: ReturnType<typeof lifecycle.resolveResumePreGate> | undefined;
+            const onUnexpectedExit = vi.fn(async () => {});
+            // The Home transport reports inactive; return to the real exit observer to complete local custody.
+            const machine = {
+                captureMachineSessionTerminal: async (sessionId: string) => ({ v: 1, status: 'already_inactive', sessionId } as const),
+                finalizeMachineSessionTerminal: async () => { throw new Error('Already inactive Session was finalized again'); },
+                enqueueDaemonTerminalExactTurnEnd: async () => { throw new Error('The Stop fixture has no active turn'); },
+            };
+            const onChildExited = createOnChildExited({
+                trackedSessionsByKey: sessions, ownerRemainder: remainder, spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => machine,
+                removeSessionMarkerFn: async () => {}, onUnexpectedExit,
+                spareTerminalHandover: ({ canSpare, endRemainder }) => lifecycle.spareForHandover(candidate, canSpare, panePid => {
+                    const ending = endRemainder(panePid);
+                    if (handover === 'stop-during') racingStop = startExplicitStop();
+                    return ending;
+                }),
+                onFinalTrackedSessionExitStaged: async ({ terminalHandoverAdmission }) => {
+                    if (handover === 'stop-before-candidate-publication' || afterTrackingRetired) {
+                        expect(terminalHandoverAdmission).toBeDefined();
+                        racingStop = startExplicitStop();
+                        await (afterTrackingRetired ? intentEntered.promise : stopAddressed.promise);
+                    }
+                    const handoverCustody = lifecycle.selectHandoverCustody(
+                        terminalHandoverAdmission, descriptor?.attachmentId, sessions.get(tracked.trackingKey) === tracked,
+                    );
+                    if (handoverCustody) {
+                        disconnected = handoverCustody;
+                    } else if (afterTrackingRetired) {
+                        // As in the daemon's final-exit callback, this v2 attachment is still registered
+                        // if handover publication was declined. This is the actual persisted descriptor.
+                        disconnected = candidate;
+                    }
+                },
+            });
+            if (handover === 'stop-at-original-exit') {
+                racingStop = startExplicitStop();
+                await stopAddressed.promise;
+            }
+            try {
+                await onChildExited(tracked.pid, { reason: 'process-missing', code: null, signal: null, trackingKey: tracked.trackingKey,
+                    sessionHostHandover: true });
+                const result = () => tracked.ownerRemainderResult?.outcomes.find(outcome => outcome.pid === childPid)?.outcome ?? null;
+                if (handover === 'stop-after') {
+                    expect(onUnexpectedExit).toHaveBeenCalledOnce();
+                    expect(await lifecycle.resolveResumePreGate(owner.sessionId)).toEqual({ type: 'resume', retainedTerminalRecovery: 'adopt' });
+                    expect(result()).toBeNull();
+                    expect(() => nativeKill(childPid, 0)).not.toThrow();
+                } else if (afterTrackingRetired) {
+                    expect(sessions.size).toBe(0);
+                    expect(disconnected).toMatchObject({ attachmentId, admittedHandover: { panePid: childPid } });
+                    expect(() => nativeKill(childPid, 0)).not.toThrow();
+                    racingResume = lifecycle.resolveResumePreGate(owner.sessionId);
+                } else if (handover === 'stop-before-candidate-publication') {
+                    expect(racingStop).toBeDefined();
+                    expect(disconnected).toMatchObject({ attachmentId, admittedHandover: { panePid: childPid } });
+                } else {
+                    expect(disconnected).toBeNull();
+                    if (handover === 'stop-at-original-exit') {
+                        expect(result()).toBe('ended');
+                        expect(onUnexpectedExit).not.toHaveBeenCalled();
+                    } else {
+                        expect(racingStop).toBeDefined();
+                    }
+                }
+            } finally {
+                exitSettled = true;
+                exitObserved.resolve();
+                intentReceipt.resolve();
+            }
+            if (signalDenied) {
+                await expect(startExplicitStop()).resolves.toEqual({
+                    status: 'incomplete', reason: 'runner_signal_incomplete', effectAttempted: true,
+                });
+                expect(dispose).toHaveBeenCalledOnce();
+                expect(nativeAliveAtDisposal).toBe(true);
+                expect(descriptor?.attachmentId).toBe(attachmentId);
+                expect(() => nativeKill(childPid, 0)).not.toThrow();
+                return;
+            }
+            await expect(racingStop ?? startExplicitStop()).resolves.toEqual({ status: 'stopped' });
+            expect(dispose).toHaveBeenCalledOnce();
+            expect(nativeAliveAtDisposal).toBe(handover === 'stop-after' || afterTrackingRetired);
+            expect(descriptor).toBeNull();
+            expect(await (racingResume ?? lifecycle.resolveResumePreGate(owner.sessionId))).toBeNull();
+            expect(await waitForProcessExit(childPid, { timeoutMs: 2000 })).toBe(true);
+            return;
+        }
         const stop = createStopSession({ trackedSessionsByKey: sessions, ownerRemainder: remainder,
             readHostAttachmentState: async () => ({ status: 'absent' }),
             areTrackedRunnersExited: async () => parent.exitCode !== null || parent.signalCode !== null,

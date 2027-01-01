@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
+import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -7488,10 +7489,9 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       expect(progressEvents[0]).toEqual(expect.objectContaining({
         kind: 'turn-progress',
         sessionId: 'happy-session-1',
-        turnId: expect.stringContaining('happy-session-1'),
         emittedAtMs: 61_001,
       }));
-      const turnId = (progressEvents[0] as { turnId: string }).turnId;
+      const turnId = TurnIdSchema.parse((progressEvents[0] as { turnId?: unknown }).turnId);
       expect(runtimeEvents.filter((event) => (event as { kind?: string }).kind === 'turn-start')).toEqual([
         expect.objectContaining({
           kind: 'turn-start',

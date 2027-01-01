@@ -194,6 +194,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
     }>;
     nativeAgentSessionCapabilities?: AgentSessionCapabilities;
     nativeAgentTerminalHostOwner?: 'startup' | 'runtime';
+    nativeAgentRetainedTerminalRecovery?: import('./types').RunnerAgentSessionRuntimeSource['startupRetainedTerminalRecovery'];
     nativeAgentPolicyAgentId?: string;
     nativeAgentSessionProjection?: NonNullable<
         Parameters<typeof createNativeAgentRuntimeSessionPlan>[0]['sessionProjection']
@@ -324,6 +325,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 : {}),
                             executionSurfaces: params.executionSurfaces,
                             terminalHostOwner: params.nativeAgentTerminalHostOwner,
+                            retainedTerminalRecovery: params.nativeAgentRetainedTerminalRecovery,
                             externalSessionHostOperations:
                                 params.externalSessionHostOperations,
                             managedServiceEndpointReadPort:

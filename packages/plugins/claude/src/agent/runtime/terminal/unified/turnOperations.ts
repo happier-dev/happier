@@ -2841,8 +2841,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function beginProviderContinuationTurn(): void {
-    state.promptNonce += 1;
-    state.activeTurnId = createClaudeUnifiedTurnId(params.happierSessionId, state.promptNonce);
+    state.activeTurnId = createClaudeUnifiedTurnId();
     state.activePromptText = null;
     state.dispatchAttemptInFlight = false;
     state.providerAccepted = true;
@@ -2979,8 +2978,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // A host dispatch can still be queued before any bytes reach Claude. Native input owns
     // its own turn; borrowing the reserved host identity consumes that input's correlation.
     if (!state.activeTurnId || isHostTurnWaitingForClaude()) {
-      state.promptNonce += 1;
-      state.activeTurnId = createClaudeUnifiedTurnId(params.happierSessionId, state.promptNonce);
+      state.activeTurnId = createClaudeUnifiedTurnId();
     }
     state.activePromptText = readPromptText(promptText);
     state.providerAccepted = true;
@@ -2991,21 +2989,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
     publishActiveTurnStarted(nowMs, 'provider', cause);
   }
 
-  function readPromptNonce(input: TerminalPromptInput): number | null {
-    const nonce = input.origin?.nonce;
-    if (typeof nonce !== 'string') return null;
-    const prefix = `${params.happierSessionId}:`;
-    if (!nonce.startsWith(prefix)) return null;
-    const parsed = Number.parseInt(nonce.slice(prefix.length), 10);
-    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
-  }
-
   function ensureAcceptedTurnStarted(input: TerminalPromptInput, acceptedTurnId?: string | void): void {
-    const promptNonce = readPromptNonce(input) ?? state.promptNonce;
     if (acceptedTurnId) {
       state.activeTurnId = acceptedTurnId;
     } else if (!state.activeTurnId) {
-      state.activeTurnId = createClaudeUnifiedTurnId(params.happierSessionId, promptNonce);
+      state.activeTurnId = createClaudeUnifiedTurnId();
     }
     state.activePromptText = input.text;
     state.dispatchAttemptInFlight = false;

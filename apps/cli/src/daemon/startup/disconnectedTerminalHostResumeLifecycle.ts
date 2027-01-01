@@ -1,9 +1,17 @@
 import { createSessionStopOperationBarrier } from '../sessions/sessionStopOperationBarrier';
+import { createStopSession } from '../sessions/stopSession';
+import type { StopSessionOptions } from '../sessions/stopSession';
+import type { OwnerRemainderPort } from '../processes/endOwnerRemainder';
+import type { TrackedSession } from '../types';
 import {
   isTerminalHostPhysicallyRetiredStopResult,
   type StopSessionResult,
 } from '../sessions/stopSessionContract';
-import type { DisconnectedTerminalHostCandidate, resolveDisconnectedTerminalHostResumeGate } from '../sessions/disconnectedTerminalHostSupervision';
+import type {
+  DisconnectedTerminalHostCandidate,
+  RetainedTerminalHandoverAdmission,
+  resolveDisconnectedTerminalHostResumeGate,
+} from '../sessions/disconnectedTerminalHostSupervision';
 
 type ResumeGate = ReturnType<typeof resolveDisconnectedTerminalHostResumeGate>;
 
@@ -17,11 +25,40 @@ type StopLifecycleResult = Readonly<{
   retireCandidate?: RetireCandidateInput;
 }>;
 
+export function stopDisconnectedTerminalHostCandidate(
+  candidate: DisconnectedTerminalHostCandidate,
+  params: Pick<Parameters<typeof createStopSession>[0],
+    'terminalHostAdapters' | 'readHostAttachmentState' | 'removeHostAttachmentInfo' |
+    'areTrackedRunnersExited' | 'waitForTrackedRunnersExit' | 'retireExactTerminalControlServiceability'>
+    & Readonly<{ ownerRemainder: Pick<OwnerRemainderPort, 'end'> }>,
+  options?: StopSessionOptions,
+): Promise<StopSessionResult> {
+  const { ownerRemainder, ...stopBoundaries } = params;
+  const tracked: TrackedSession = {
+    trackingKey: candidate.trackingKey,
+    startedBy: 'daemon',
+    happySessionId: candidate.sessionId,
+    pid: candidate.pid,
+  };
+  return createStopSession({
+    ...stopBoundaries,
+    ...(candidate.admittedHandover ? { ownerRemainderAfterTerminalDisposal: ownerRemainder } : {}),
+    trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+    expectedTerminalAttachmentId: candidate.attachmentId,
+    provenTerminalHostKindsByPid: new Map([[candidate.pid, candidate.handle.kind]]),
+    ...(candidate.terminalMode ? { provenTerminalModesByPid: new Map([[candidate.pid, candidate.terminalMode]]) } : {}),
+    requireTerminalTopologyProof: true,
+  })(candidate.sessionId, options);
+}
+
 export function createDisconnectedTerminalHostResumeLifecycle(input: Readonly<{
   unresolvedTerminalHostSessionIds: ReadonlySet<string>;
   clearUnresolvedTerminalHostSession: (sessionId: string) => void;
   findDisconnectedCandidate: (sessionId: string) => DisconnectedTerminalHostCandidate | null;
-  resolveResumeGateForCandidate: (candidate: DisconnectedTerminalHostCandidate) => Promise<ResumeGate>;
+  resolveResumeGateForCandidate: (
+    candidate: DisconnectedTerminalHostCandidate,
+    handover?: Readonly<{ isCurrent: () => boolean }>,
+  ) => Promise<ResumeGate>;
   retireCandidate: (input: RetireCandidateInput) => void | Promise<void>;
 }>) {
   const barrier = createSessionStopOperationBarrier();
@@ -30,6 +67,35 @@ export function createDisconnectedTerminalHostResumeLifecycle(input: Readonly<{
     registerPhysicalStopEffect: barrier.registerPhysicalStopEffect,
     waitForStop: async (sessionId: string): Promise<void> => {
       await barrier.wait(sessionId);
+    },
+    spareForHandover: async <Remainder>(
+      candidate: DisconnectedTerminalHostCandidate,
+      canSpare: () => boolean,
+      endRemainder: (sparedPanePid: number) => Promise<Remainder>,
+    ): Promise<Readonly<{ remainder: Remainder; admission: DisconnectedTerminalHostCandidate }> | null> => {
+      // Stop may itself wait for this exit. It owns destruction, so never wait for it here.
+      const isCurrent = () => canSpare() && !barrier.has(candidate.sessionId);
+      if (!isCurrent()) return null;
+      const gate = await input.resolveResumeGateForCandidate(candidate, { isCurrent }).catch(() => null);
+      if (!isCurrent() || gate?.action !== 'resume' || gate.retainedTerminalRecovery !== 'adopt'
+        || gate.panePid === undefined) return null;
+      const remainder = await endRemainder(gate.panePid);
+      // If Stop won during the spared reap, the exiting runner finishes a full reap before its observer settles.
+      if (!isCurrent()) return null;
+      const admittedHandover: RetainedTerminalHandoverAdmission = {
+        action: 'resume', retainedTerminalRecovery: 'adopt', panePid: gate.panePid,
+      };
+      return { remainder, admission: { ...candidate, admittedHandover } };
+    },
+    selectHandoverCustody: (
+      admission: DisconnectedTerminalHostCandidate | undefined,
+      currentAttachmentId: string | undefined,
+      isCurrentOwner: boolean,
+    ): DisconnectedTerminalHostCandidate | undefined => {
+      // Custody must remain findable by a late Stop after the old runner leaves tracking.
+      // This does not bypass Stop: Resume still waits at the barrier before selecting a candidate.
+      return admission && isCurrentOwner && admission.attachmentId === currentAttachmentId
+        ? admission : undefined;
     },
     resolveResumePreGate: async (
       existingSessionIdRaw: string,

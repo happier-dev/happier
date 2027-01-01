@@ -2363,6 +2363,9 @@ export async function executeSpawnSessionRequest(
                         ...projectAgentIsolationSessionBootstrap(params.agentIsolation, agentLaunchMaterials),
                         ...(terminalPresentation.kind === 'managed_terminal' || terminalPresentation.kind === 'provider_attach'
                             ? { terminalHostOwner: 'runtime' as const } : {}),
+                        ...(normalizedExistingSessionId && params.retainedTerminalRecovery === 'adopt'
+                            && terminalPresentation.kind === 'managed_terminal' && terminalPresentation.retainedTerminalRecovery === 'adopt'
+                            ? { retainedTerminalRecovery: params.retainedTerminalRecovery } : {}),
                         ...(connectedServices.sessionConnectedAccounts ? {
                             sessionConnectedAccounts: [...connectedServices.sessionConnectedAccounts],
                         } : {}),

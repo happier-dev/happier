@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type {
   TerminalHostHandle,
   TerminalInputReadinessV1,
@@ -12,8 +13,9 @@ export function createClaudeUnifiedTerminalSessionName(sessionId: string): strin
   return `happier-claude-${normalized || 'session'}`.slice(0, 96);
 }
 
-export function createClaudeUnifiedTurnId(sessionId: string, index: number): string {
-  return `${sessionId}:claude-unified-turn-${index}`;
+export function createClaudeUnifiedTurnId(): string {
+  // A fresh runner can adopt the same Home session, whose earlier turns remain durable.
+  return `claude-unified-turn-${randomUUID()}`;
 }
 
 function isUserMessageSeq(value: unknown): value is number {

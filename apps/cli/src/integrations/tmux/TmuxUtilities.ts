@@ -3,6 +3,7 @@ import { spawn, type SpawnOptions } from 'child_process';
 import { mkdir } from 'node:fs/promises';
 import { classifySpawnFailure, spawnFailureMessage, SpawnFailureError, type SpawnFailure, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 import { randomUUID } from 'node:crypto';
+import { PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
 import { TerminalHostCreationError, type TerminalHostCreationDisposition } from '../terminal/host/errors';
 
 import {
@@ -289,6 +290,9 @@ export class TmuxUtilities {
       };
       // This command may start the server, which hands its environment to every later window.
       delete (mergedEnv as Record<string, unknown>)[SESSION_MCP_CONTEXT_FILE_ENV];
+      // The server can host multiple Sessions and outlives the initiating window. Only the
+      // one-shot window launch carries its owner's marker, not this shared server bootstrap.
+      delete mergedEnv[PROCESS_OWNER_ENV_KEY];
       // If we are intentionally targeting a specific tmux server (via TMUX_TMPDIR or -S socket),
       // do not inherit an ambient tmux client context from the parent process.
       // Keeping TMUX/TMUX_PANE can cause tmux to connect to the wrong server, ignoring TMUX_TMPDIR.

@@ -3,7 +3,9 @@ import type { SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/tu
 import { ExactSessionTurnEndMutationV1Schema, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { ExactSessionTurnEndMutationV1, SessionTurnMutationV1 } from '@happier-dev/protocol';
 
+import { hasUnconfirmedRuntimeTurnOutcome } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { resolveDaemonObservedExitMutationId } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
+import { configuration } from '@/configuration';
 
 import { logger } from '@/ui/logger';
 
@@ -27,6 +29,7 @@ export type WithObservedExitFailureTranscript = (
 
 export type StageObservedExitResult =
   | Readonly<{ status: 'staged'; markerPid: number }>
+  | Readonly<{ status: 'retained_runtime_outcome'; markerPid: number }>
   | Readonly<{ status: 'no_exact_turn'; markerPid: number }>;
 
 type ObservedExit = Readonly<{
@@ -64,6 +67,7 @@ export function buildObservedExitTurnEnd(
 
 export async function stageObservedExit(params: ObservedExit & Readonly<{
   trackedSession: Pick<TrackedSession, 'pid' | 'sessionRunnerPid' | 'happySessionId' | 'activeTurnId'>;
+  retainedTerminalHandover?: true;
   withFailureTranscript?: WithObservedExitFailureTranscript;
   enqueueExactTurnEnd: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
   releaseMarkerEvidence: (evidence: MarkerEvidenceRelease) => Promise<void>;
@@ -78,6 +82,18 @@ export async function stageObservedExit(params: ObservedExit & Readonly<{
       turnId: null,
     });
     return { status: 'no_exact_turn', markerPid: fallbackMarkerPid };
+  }
+
+  // The retired host can have saved its outcome before the daemon received its
+  // end marker. Its successor replays that journal; synthetic host loss here
+  // would win Home's final-turn decision and discard the real outcome.
+  if (params.hostLost && params.retainedTerminalHandover && await hasUnconfirmedRuntimeTurnOutcome({
+    activeServerDir: configuration.activeServerDir,
+    sessionId: exactTurn.sessionId,
+    turnId: exactTurn.turnId,
+  })) {
+    await params.releaseMarkerEvidence(exactTurn);
+    return { status: 'retained_runtime_outcome', markerPid: exactTurn.markerPid };
   }
 
   const mutation = buildObservedExitTurnEnd(exactTurn, params);

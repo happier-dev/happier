@@ -1,3 +1,4 @@
+import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -6,10 +7,79 @@ import {
   createTerminalHostFixture,
   expectRuntimeEnvelope,
 } from '../../engine.testkit.js';
+import type { ClaudeProviderEvent } from '../../providerEvents.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.testkit.js';
 
 describe('Claude unified native-resume lifecycle integration', () => {
   afterEach(() => vi.useRealTimers());
+
+  it('settles the first native prompt after retained adoption under a new Home turn identity', async () => {
+    const happierSessionId = SessionIdSchema.parse('s'.repeat(135));
+    const providerSessionId = 'claude-retained-turn-identity';
+    const terminal = createTerminalHostFixture();
+
+    function openRuntime(retained: boolean) {
+      const ctx = createPluginContextFixture(terminal.service, createEventsFixture().service);
+      const runtime = createClaudeUnifiedTerminalTurnOperations({
+        nativeOperationsOnly: true,
+        ctx,
+        happierSessionId,
+        directory: '/tmp/claude-project',
+        hostPreference: 'zellij',
+        launchEnv: {},
+        permissionMode: 'default',
+        ...(retained ? { launchIntent: { kind: 'resume_native', providerSessionId } as const } : {}),
+      });
+      const events: ClaudeProviderEvent[] = [];
+      runtime.subscribeRuntimeEvents(event => events.push(event));
+      return { ctx, runtime, events };
+    }
+
+    const old = openRuntime(false);
+    const oldTurnIds: string[] = [];
+    try {
+      await old.runtime.startProviderSession();
+      const hooks = vi.mocked(old.ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+      if (!hooks?.onSessionHook) throw new Error('original Claude session hook was not started');
+      await hooks.onSessionHook(providerSessionId, {
+        hook_event_name: 'SessionStart', session_id: providerSessionId, source: 'startup',
+      });
+      for (const prompt of ['first before handover', 'second before handover']) {
+        await hooks.onSessionHook(providerSessionId, { hook_event_name: 'UserPromptSubmit', session_id: providerSessionId, prompt });
+        await hooks.onSessionHook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId });
+      }
+      oldTurnIds.push(...old.events.filter(event => event.kind === 'turn-start').map(event => event.turnId));
+      expect(new Set(oldTurnIds).size).toBe(2);
+      expect(old.events.filter(event => event.kind === 'turn-complete').map(event => event.turnId)).toEqual(oldTurnIds);
+    } finally {
+      await old.runtime.resetOrDisposeRuntime();
+    }
+
+    // The OS terminal port returns the retained handle to a fresh runtime. No second Claude launch.
+    vi.mocked(terminal.service.adoptExistingHost!).mockResolvedValue(terminal.handle);
+    const successor = openRuntime(true);
+    try {
+      expect(await successor.runtime.prepareTerminalPresentation()).toEqual({ kind: 'managed_terminal', handle: terminal.handle });
+      const hooks = vi.mocked(successor.ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+      if (!hooks?.onSessionHook || !hooks.onStatuslineUpdate) throw new Error('replacement Claude session hooks were not started');
+      await hooks.onStatuslineUpdate({ session_id: providerSessionId });
+      expect(successor.runtime.readSessionIdentity()).toEqual({ sessionId: providerSessionId });
+      expect(terminal.service.createOrAttachHost).toHaveBeenCalledTimes(1);
+      expect(successor.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
+
+      await hooks.onSessionHook(providerSessionId, {
+        hook_event_name: 'UserPromptSubmit', session_id: providerSessionId, prompt: 'first after handover',
+      });
+      await hooks.onSessionHook(providerSessionId, { hook_event_name: 'Stop', session_id: providerSessionId });
+      const successorTurnIds = successor.events.filter(event => event.kind === 'turn-start').map(event => event.turnId);
+      expect(successorTurnIds).toHaveLength(2);
+      expect(successor.events.filter(event => event.kind === 'turn-complete').map(event => event.turnId)).toEqual(successorTurnIds.slice(-1));
+      expect(successorTurnIds.filter(turnId => oldTurnIds.includes(turnId))).toEqual([]);
+      for (const turnId of [...oldTurnIds, ...successorTurnIds]) TurnIdSchema.parse(turnId);
+    } finally {
+      await successor.runtime.resetOrDisposeRuntime();
+    }
+  });
 
   it('does not retain the provisional resume turn from a task notification alone', async () => {
     vi.useFakeTimers();

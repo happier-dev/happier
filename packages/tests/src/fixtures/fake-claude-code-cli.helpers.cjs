@@ -137,9 +137,10 @@ function parseHookForwarderCommand(argv) {
 
 async function runHookForwarder(params) {
   const { hook, payload, logPath, invocationId, spawnImpl = spawn } = params;
-  if (!hook) return;
+  const captureDeliveryStatus = params.captureDeliveryStatus === true;
+  if (!hook) return 'not_invoked';
   if (hook.type === 'node' && hook.scriptPath && Number.isFinite(hook.port)) {
-    await new Promise((resolve) => {
+    return new Promise((resolve) => {
       const args = [hook.scriptPath, String(hook.port)];
       if (typeof hook.hookEventName === 'string' && hook.hookEventName.length > 0) {
         args.push(hook.hookEventName);
@@ -148,9 +149,13 @@ async function runHookForwarder(params) {
         args.push('--secret-file', hook.secretFile);
       }
       const child = spawnImpl(hook.runtimeExecutable || 'node', args, {
-        stdio: ['pipe', 'ignore', 'ignore'],
+        stdio: ['pipe', 'ignore', captureDeliveryStatus ? 'pipe' : 'ignore'],
         env: process.env,
       });
+      let diagnostics = '';
+      // The production forwarder exits 0 even on delivery failure. Classify its own
+      // status messages but never persist stderr, paths, or request data.
+      if (captureDeliveryStatus) child.stderr?.on('data', chunk => { diagnostics += String(chunk); });
       child.on('error', (error) => {
         safeAppendJsonl(logPath, {
           type: 'hook_forwarder_error',
@@ -158,9 +163,9 @@ async function runHookForwarder(params) {
           ts: Date.now(),
           message: error instanceof Error ? error.message : String(error),
         });
-        resolve();
+        resolve('spawn_error');
       });
-      child.on('exit', (code, signal) => {
+      child.on(captureDeliveryStatus ? 'close' : 'exit', (code, signal) => {
         if (code !== 0) {
           safeAppendJsonl(logPath, {
             type: 'hook_forwarder_nonzero_exit',
@@ -169,8 +174,16 @@ async function runHookForwarder(params) {
             code,
             signal,
           });
+          resolve('nonzero_exit');
+          return;
         }
-        resolve();
+        const httpFailure = /Hook server returned HTTP ([45]\d{2})/u.exec(diagnostics);
+        const transportError = /Hook request failed \((ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE)\)/u.exec(diagnostics);
+        resolve(httpFailure ? `http_${httpFailure[1]}`
+          : diagnostics.includes('Hook observation deadline exceeded') ? 'deadline'
+          : transportError ? transportError[1]
+          : diagnostics.includes('Hook request failed') ? 'transport_error'
+          : diagnostics ? 'forwarder_diagnostic' : 'no_failure_reported');
       });
       try {
         child.stdin.write(JSON.stringify(payload));
@@ -193,7 +206,6 @@ async function runHookForwarder(params) {
         });
       }
     });
-    return;
   }
 
   if (hook.type === 'raw' && hook.command) {
@@ -206,6 +218,7 @@ async function runHookForwarder(params) {
       command: hook.command,
     });
   }
+  return 'not_invoked';
 }
 
 module.exports = {
@@ -213,6 +226,7 @@ module.exports = {
   fakeClaudeEchoResponseTextFromSha256,
   findArgValue,
   mergeMcpServers,
+  parseHookCommandString,
   parseHookForwarderCommand,
   parseMcpConfigs,
   runHookForwarder,

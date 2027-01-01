@@ -186,6 +186,7 @@ async function resolveFromRegistry(
         ? {
             startupRuntimeDescriptorV1: runnerRuntimeSource.startupRuntimeDescriptorV1,
             nativeAgentTerminalHostOwner: runnerRuntimeSource.startupTerminalHostOwner,
+            nativeAgentRetainedTerminalRecovery: runnerRuntimeSource.startupRetainedTerminalRecovery,
             nativeAgentScmCommandRunner: runnerRuntimeSource.scmCommandRunner,
             nativeAgentScmCheckpointPhaseRunner: runnerRuntimeSource.scmCheckpointPhaseRunner,
             nativeAgentRuntimeVoiceAuthority:

@@ -29,7 +29,7 @@ import { resolveTerminalHostRealizedMode } from '@/terminal/runtime/terminalMeta
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
 import { createProcessTreeTerminator, type ProcessTreeTerminationInput, type ProcessTreeTerminationResult } from '@/processes/terminate/terminateProcessTree';
 import type { ProcessCensusDependencies } from '@/processes/census/processCensus';
-import type { OwnerRemainderPort } from '../processes/endOwnerRemainder';
+import type { OwnerRemainderPort, OwnerRemainderResult } from '../processes/endOwnerRemainder';
 
 import { isPidSafeHappySessionProcess } from '../pidSafety';
 import { resolveTrackedSessionRunnerIdentity, sameTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
@@ -161,6 +161,8 @@ export function createStopSession(params: Readonly<{
   trackedSessionsByKey: TrackedSessionMap;
   onChildExited?: (pid: number, exit: ChildExit) => Promise<void>;
   ownerRemainder?: OwnerRemainderPort;
+  /** A handover retained this terminal without a successor yet; the pane closes before reaping detached members. */
+  ownerRemainderAfterTerminalDisposal?: Pick<OwnerRemainderPort, 'end'>;
   processCensusDependencies?: ProcessCensusDependencies;
   logPidReuseRefusal?: (message: string) => void;
   logWarning?: (message: string, ...args: unknown[]) => void;
@@ -1020,6 +1022,12 @@ export function createStopSession(params: Readonly<{
       elapsedMs: Date.now() - stopStartedAtMs,
       trackedRunnerCount: pidsToStop.length,
     });
+    const incompleteRemainderStop = (remainder: OwnerRemainderResult, effectAttempted?: true): StopSessionResult => {
+      logWarning(`[DAEMON RUN] Session remainder cleanup was incomplete for ${normalizedSessionId}`, remainder);
+      return incompleteStopSession(remainder.processFailure
+        ? 'process_owner_observation_unavailable' : 'runner_signal_incomplete',
+      remainder.processFailure, effectAttempted === true ? { effectAttempted } : undefined);
+    };
     if (params.ownerRemainder && pidsToStop.length > 0) {
       const expectedSessions = [...expectedTrackedSessionsByPid.values()];
       const completedCaptures = new Set(expectedSessions.filter((session) => session.ownerRemainderResult)
@@ -1033,9 +1041,7 @@ export function createStopSession(params: Readonly<{
       ];
       const incompleteRemainder = remainders.find((remainder) => remainder.status !== 'complete');
       if (incompleteRemainder) {
-        logWarning(`[DAEMON RUN] Session remainder cleanup was incomplete for ${normalizedSessionId}`, incompleteRemainder);
-        return incompleteStopSession(incompleteRemainder.processFailure
-          ? 'process_owner_observation_unavailable' : 'runner_signal_incomplete', incompleteRemainder.processFailure);
+        return incompleteRemainderStop(incompleteRemainder);
       }
     }
     const retirementStartedAtMs = Date.now();
@@ -1053,6 +1059,7 @@ export function createStopSession(params: Readonly<{
       if (!terminalHostAdapterForDisposition) {
         return incompleteStopSession('terminal_host_adapter_unavailable');
       }
+      let remainderStopFailure: StopSessionResult | undefined;
       const disposition = await executeTerminalHostDisposition({
         happyHomeDir: configuration.happyHomeDir,
         sessionId: normalizedSessionId,
@@ -1067,6 +1074,14 @@ export function createStopSession(params: Readonly<{
             sessionId: normalizedSessionId,
             elapsedMs: Date.now() - retirementStartedAtMs,
           });
+          if (params.ownerRemainderAfterTerminalDisposal) {
+            const remainder = await params.ownerRemainderAfterTerminalDisposal.end(remainderOwner);
+            if (remainder.status !== 'complete') {
+              remainderStopFailure = incompleteRemainderStop(remainder, true);
+              // Keep the exact descriptor for a retry, but return the typed process failure below.
+              throw new Error('terminal_owner_remainder_incomplete');
+            }
+          }
           const serviceabilityStartedAtMs = Date.now();
           if (params.retireExactTerminalControlServiceability && retiredTerminalMode) {
             await params.retireExactTerminalControlServiceability({
@@ -1085,6 +1100,7 @@ export function createStopSession(params: Readonly<{
           });
         },
       });
+      if (remainderStopFailure) return remainderStopFailure;
       if (disposition.status === 'destroyed' && disposition.retirementFailed) {
         logWarning('[DAEMON RUN] Exact terminal host was destroyed but control serviceability retirement failed', {
           sessionId: normalizedSessionId,

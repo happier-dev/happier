@@ -8,6 +8,7 @@ import type { Dirent } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 import { configuration } from '@/configuration';
+import { isTerminalSessionTurnMutationAction } from '@/api/session/sessionTurnStatusSnapshot';
 import { SessionRoleEditSchema, type SessionRoleEdit } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { getSessionStateFieldDescriptor } from '@happier-dev/agents/session/state/fieldRegistry';
@@ -1301,12 +1302,17 @@ export function parseRuntimeSessionClientDurableMutation(
     };
 }
 
-/** The start of this turn that a Session host saved and Home has not confirmed yet. Reads only; the host owns its journal. */
-export async function readUnconfirmedRuntimeTurnBegin(params: Readonly<{
+type RuntimeTurnJournalKey = Readonly<{
     activeServerDir: string;
     sessionId: string;
     turnId: string;
-}>): Promise<SessionTurnMutationV1 | null> {
+}>;
+
+/** Read only: the host owns this journal and its delivery. */
+async function findUnconfirmedRuntimeTurnMutation(
+    params: RuntimeTurnJournalKey,
+    matchesAction: (action: SessionTurnMutationV1['action']) => boolean,
+): Promise<SessionTurnMutationV1 | null> {
     const contents = await readSessionMutationFile(resolveSessionClientDurableMutationJournalPaths({
         activeServerDir: params.activeServerDir, sessionId: params.sessionId, custody: 'runtime',
     }).queuePath);
@@ -1321,10 +1327,20 @@ export async function readUnconfirmedRuntimeTurnBegin(params: Readonly<{
     if (!isRecord(file) || file.v !== 1 || !Array.isArray(file.mutations)) return null;
     for (const row of file.mutations) {
         const mutation = parseRuntimeSessionClientDurableMutation(row, params.sessionId, true).mutations[0];
-        if (mutation?.kind === 'session_turn_mutation' && mutation.payload.action === 'begin'
-            && mutation.payload.turnId === params.turnId) return mutation.payload;
+        if (mutation?.kind === 'session_turn_mutation' && 'turnId' in mutation.payload
+            && mutation.payload.turnId === params.turnId && matchesAction(mutation.payload.action)) return mutation.payload;
     }
     return null;
+}
+
+/** The start of this turn that a Session host saved and Home has not confirmed yet. */
+export function readUnconfirmedRuntimeTurnBegin(params: RuntimeTurnJournalKey): Promise<SessionTurnMutationV1 | null> {
+    return findUnconfirmedRuntimeTurnMutation(params, action => action === 'begin');
+}
+
+/** Whether the adopting host's journal already owns this turn's terminal outcome. */
+export async function hasUnconfirmedRuntimeTurnOutcome(params: RuntimeTurnJournalKey): Promise<boolean> {
+    return (await findUnconfirmedRuntimeTurnMutation(params, isTerminalSessionTurnMutationAction)) !== null;
 }
 
 /**

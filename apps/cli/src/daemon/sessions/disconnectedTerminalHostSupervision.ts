@@ -24,6 +24,12 @@ import type { HeldAgentOwner } from '@/daemon/processSupervision/sparedHeldAgent
 import type { SessionTrackingKey } from './sessionTrackingKey';
 import { resolveTrackedSessionTerminalPresentation } from './resolveTrackedSessionTerminalPresentation';
 
+export type RetainedTerminalHandoverAdmission = Readonly<{
+  action: 'resume';
+  retainedTerminalRecovery: 'adopt';
+  panePid: number;
+}>;
+
 export type DisconnectedTerminalHostCandidate = Readonly<{
   sessionId: string;
   trackingKey: SessionTrackingKey;
@@ -36,13 +42,15 @@ export type DisconnectedTerminalHostCandidate = Readonly<{
   spawnOptions?: TrackedSession['spawnOptions'];
   controllerWorkspaceRelaySocketPath?: TrackedSession['controllerWorkspaceRelaySocketPath'];
   metadata?: TrackedSession['happySessionMetadataFromLocalWebhook'];
+  /** The exact adoption already admitted before the old runner's remainder was ended. */
+  admittedHandover?: RetainedTerminalHandoverAdmission;
   /** The Session holder's record of the primary Agent: a `pty` host's only liveness source. */
   heldAgent?: SessionHeldAgentV1;
 }>;
 
 export type DisconnectedTerminalHostSupervisionResult =
   | Readonly<{ state: 'servable' }>
-  | Readonly<{ state: 'recoverable_unservable'; reason: string }>
+  | Readonly<{ state: 'recoverable_unservable'; reason: string; panePid?: number }>
   | Readonly<{ state: 'stopped' }>
   | Readonly<{ state: 'unknown'; reason: 'attachment_changed' | 'adapter_unavailable' | 'probe_inconclusive' | 'retirement_failed' }>;
 
@@ -52,12 +60,15 @@ export function resolveDisconnectedTerminalHostResumeGate(
     controlDescriptorAvailable?: boolean;
     retainedTerminalRecovery?: NonNullable<Awaited<ReturnType<typeof resolveTrackedSessionTerminalPresentation>>>['retainedTerminalRecovery'];
   }>,
-): Readonly<{ action: 'resume'; retainedTerminalRecovery?: 'adopt' }> | Readonly<{ action: 'fence'; reason: string }> {
+): Readonly<{ action: 'resume'; retainedTerminalRecovery?: 'adopt'; panePid?: number }> | Readonly<{ action: 'fence'; reason: string }> {
   const admittedRecovery = result.state === 'recoverable_unservable'
     && result.reason === 'runner_absent'
     && recovery?.controlDescriptorAvailable === true
     && recovery.retainedTerminalRecovery === 'adopt';
-  if (admittedRecovery) return { action: 'resume', retainedTerminalRecovery: 'adopt' };
+  if (admittedRecovery) return {
+    action: 'resume', retainedTerminalRecovery: 'adopt',
+    ...(result.panePid !== undefined ? { panePid: result.panePid } : {}),
+  };
   return result.state === 'stopped' || result.state === 'servable'
     ? { action: 'resume' }
     : { action: 'fence', reason: result.reason };
@@ -213,7 +224,7 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
 async function probeHeldAgentForRecovery(
   candidate: DisconnectedTerminalHostCandidate,
   isAlive: HeldAgentLivenessProbe,
-): Promise<Readonly<{ status: 'alive' | 'dead' | 'inconclusive' }>> {
+): Promise<Readonly<{ status: 'alive' | 'dead' | 'inconclusive'; liveness?: never }>> {
   const held = candidate.heldAgent;
   if (!held) return { status: 'inconclusive' };
   const owner = {
@@ -237,6 +248,8 @@ type DisconnectedTerminalHostSupervisionInput = Readonly<{
   removeTerminalAttachmentInfo?: typeof removeDefaultTerminalHostAttachmentInfo;
   removeSessionMarker?: (trackingKey: SessionTrackingKey) => Promise<void>;
   isCurrent?: () => boolean;
+  /** Before exit staging, a liveness read cannot retire the attachment or its turn evidence. */
+  deferRetirement?: true;
   probeSessionServiceability?: (sessionId: string) => Promise<SessionRunnerServiceabilityProbe>;
   retireExactTerminalControlServiceability?: (input: Readonly<{
     happyHomeDir: string;
@@ -291,7 +304,11 @@ async function probeDisconnectedTerminalHostCandidate(input: DisconnectedTermina
     const serviceability = await input.probeSessionServiceability(input.candidate.sessionId);
     if (input.isCurrent?.() === false) return { state: 'unknown', reason: 'attachment_changed' };
     if (serviceability.state === 'runner_absent') {
-      if (!optionalPresentation) return { state: 'recoverable_unservable', reason: 'runner_absent' };
+      if (!optionalPresentation) {
+        const panePid = probe.liveness?.panePid;
+        return { state: 'recoverable_unservable', reason: 'runner_absent',
+          ...(panePid !== undefined ? { panePid } : {}) };
+      }
       destroyOptionalClient = true;
     } else if (serviceability.state === 'runner_unknown') {
       return { state: 'unknown', reason: 'probe_inconclusive' };
@@ -301,6 +318,7 @@ async function probeDisconnectedTerminalHostCandidate(input: DisconnectedTermina
     } else return { state: 'unknown', reason: 'probe_inconclusive' };
   }
   if (probe.status === 'inconclusive') return { state: 'unknown', reason: 'probe_inconclusive' };
+  if (input.deferRetirement) return { state: 'recoverable_unservable', reason: 'terminal_retirement_pending' };
 
   const terminalMode = current.handle.kind === 'pty'
     ? input.candidate.terminalMode

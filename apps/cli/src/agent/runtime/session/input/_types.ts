@@ -108,6 +108,8 @@ export type WaitForNextProviderInputOptions = Readonly<{
 export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   /** Re-evaluate Pending eligibility after the runtime's settled-turn boundary. */
   notifyInputReadinessChanged: () => void;
+  /** Bind the foreground turn owner and return the callback for its custody edges. */
+  bindForegroundTurnActivity: (readActive: () => boolean) => () => void;
   /** `forHandover`: a message that only waits for its next preparation counts as settled; the next host prepares it. */
   readLiveWork: (opts?: Readonly<{ forHandover?: boolean }>) => Promise<SessionInputLiveWork>;
   /** The prompt loop's wait before it prepares the same message again. */

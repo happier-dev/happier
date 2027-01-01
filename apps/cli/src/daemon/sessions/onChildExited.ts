@@ -25,6 +25,7 @@ import { readProcessRunState } from '../processRunState';
 import { readProcessIdentityByPid } from '../processIdentity';
 import { resolveTrackedSessionExitSettlementEvidence } from './resolveTrackedSessionExitSettlementEvidence';
 import { stageObservedExit } from './stageObservedExit';
+import type { DisconnectedTerminalHostCandidate } from './disconnectedTerminalHostSupervision';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import { readObservedRunnerExitMarker, readRetainedPlainRunnerExitMarker } from './retireTerminalControlServiceability';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -50,6 +51,8 @@ export type ChildExit = {
   failureCause?: SessionSpawnLaunchErrorV1['failureCause'];
   /** The native conversation observed by the retiring hosted command. */
   observedProviderSessionId?: string;
+  /** The departed Session host acknowledged this daemon's handover request. */
+  sessionHostHandover?: true;
   /**
    * The end of one Session of a session host (the host process lives on): observed for that
    * Session only. Absent = the process exited, observed for every Session it hosted.
@@ -125,6 +128,15 @@ export function createOnChildExited(params: Readonly<{
    * owner ends it on every give-up.
    */
   spareHeldAgent?: (tracked: TrackedSession) => Promise<SparedHeldAgentTransaction | null>;
+  /** The exact terminal admitted to retained-host adoption; never an ordinary or requested exit. */
+  spareTerminalHandover?: (input: Readonly<{
+    tracked: TrackedSession;
+    canSpare: () => boolean;
+    endRemainder: (sparedPanePid: number) => ReturnType<OwnerRemainderPort['end']>;
+  }>) => Promise<Readonly<{
+    remainder: Awaited<ReturnType<OwnerRemainderPort['end']>>;
+    admission: DisconnectedTerminalHostCandidate;
+  }> | null>;
   /** A final exit with no spare: a target-held Agent its runner could not stop is ended in its target. */
   endStrandedHeldAgent?: (tracked: TrackedSession) => Promise<void>;
   observeSessionScopeExit?: (tracked: TrackedSession) => Promise<void>;
@@ -173,6 +185,7 @@ export function createOnChildExited(params: Readonly<{
     trackedSession: TrackedSession;
     exit: ChildExit;
     observedAt: number;
+    terminalHandoverAdmission?: DisconnectedTerminalHostCandidate;
   }>) => void | Promise<void>;
   removeSessionMarkerFn?: typeof removeSessionMarker;
   removeSessionMarkerIfOwnedFn?: typeof removeSessionMarkerIfOwned;
@@ -414,7 +427,9 @@ export function createOnChildExited(params: Readonly<{
         }
         if (!isCurrentPidOwner()) return;
       }
-      if ((shouldReportSessionEnd || tracked.ownerRemainderCapture?.scope === 'subtree') && finalSessionId && params.ownerRemainder) {
+      let terminalHandoverAdmission: DisconnectedTerminalHostCandidate | undefined;
+      const ownerRemainder = params.ownerRemainder;
+      if ((shouldReportSessionEnd || tracked.ownerRemainderCapture?.scope === 'subtree') && finalSessionId && ownerRemainder) {
         const remainderStartedAtMs = Date.now();
         // Only an unexpected exit of a daemon runner may be respawned and adopt its Agent.
         spare.transaction = shouldReportSessionEnd && isUnexpected && tracked.startedBy === 'daemon'
@@ -423,9 +438,25 @@ export function createOnChildExited(params: Readonly<{
         if (!spared && shouldReportSessionEnd) await params.endStrandedHeldAgent?.(tracked);
         // A target-held Agent's pids are the target's: nothing on this Machine to spare.
         const sparedLocalHolder = spared && !sessionAgentRunsInManagedTarget(tracked) ? spared.holderPid : null;
-        const remainder = await params.ownerRemainder.end({ kind: 'session', sessionId: finalSessionId }, tracked.ownerRemainderCapture,
-          sparedLocalHolder !== null ? { spare: [sparedLocalHolder] } : undefined);
-        tracked.ownerRemainderResult = remainder;
+        const endRemainder = (sparedPanePid?: number) => {
+          const spare = [
+            ...(sparedLocalHolder !== null ? [sparedLocalHolder] : []),
+            ...(sparedPanePid !== undefined ? [sparedPanePid] : []),
+          ];
+          return ownerRemainder.end({ kind: 'session', sessionId: finalSessionId }, tracked.ownerRemainderCapture,
+            spare.length ? { spare } : undefined);
+        };
+        const canSpare = () => isCurrentPidOwner() && tracked.stopRequestedAtMs === undefined;
+        const handover = exit.sessionHostHandover && shouldReportSessionEnd && isUnexpected
+          && tracked.startedBy === 'daemon' && isServerBackedSessionId(finalSessionId) && canSpare()
+          ? await params.spareTerminalHandover?.({ tracked, canSpare, endRemainder }) : null;
+        if (!isCurrentPidOwner()) return;
+        const remainder = handover?.remainder ?? await endRemainder();
+        terminalHandoverAdmission = handover?.admission;
+        // Only a full terminal reap can satisfy a Stop that finds this retiring runner still tracked.
+        // reportMarkerCustody.retiring already withdraws this runner's marker-granted authority.
+        if (handover) delete tracked.ownerRemainderResult;
+        else tracked.ownerRemainderResult = remainder;
         if (typeof tracked.stopRequestedAtMs === 'number') {
           logger.infoFile('[DAEMON STOP] Runner remainder cleanup completed', {
             sessionId: finalSessionId, status: remainder.status, elapsedMs: Date.now() - remainderStartedAtMs,
@@ -544,6 +575,7 @@ export function createOnChildExited(params: Readonly<{
           trackedSession: spare.transaction
             ? { ...trackedExitSettlementEvidence, activeTurnId: undefined } : trackedExitSettlementEvidence,
           hostLost: isUnexpected,
+          ...(terminalHandoverAdmission ? { retainedTerminalHandover: true as const } : {}),
           ...(!isUnexpected && typeof tracked.stopRequestedAtMs !== 'number' ? { publisherDisconnected: true as const } : {}),
           observedAt,
           withFailureTranscript: apiMachineForSessions?.withObservedExitFailureTranscript,
@@ -603,6 +635,7 @@ export function createOnChildExited(params: Readonly<{
             trackedSession: tracked,
             exit,
             observedAt,
+            terminalHandoverAdmission,
           });
           if (typeof tracked.stopRequestedAtMs === 'number') {
             logger.infoFile('[DAEMON STOP] Runner exit terminal recovery completed', {

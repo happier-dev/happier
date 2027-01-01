@@ -886,6 +886,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     refreshBeforeQueuedBatch: false,
   });
   const sessionTurnLifecycle = createSessionTurnLifecycle({
+    onActiveTurnChanged: () => notifyForegroundTurnChanged(),
     session: {
       get sessionId() {
         return params.session.sessionId;
@@ -1226,6 +1227,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
       : {}),
   });
+  const notifyForegroundTurnChanged = inputConsumer.bindForegroundTurnActivity(() => sessionTurnLifecycle.hasActiveTurn());
   async function flushCapabilitiesAfterSettlement(turnId?: string): Promise<void> {
     await drainRuntimeTranscriptProjections();
     await sessionTurnLifecycle.drainHomeLifecycle();
@@ -1267,6 +1269,9 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const disposeHandoverSave = onHostedSessionHandover(async () => {
     await runtimeTranscriptProjectionSerial;
     await runtimeMessageDeltaBridge.flushAll({ reason: 'handover' });
+    // Save the accepted turn outcome with its output. The daemon marker reply
+    // can wait for this host to retire, so only join the Home publication here.
+    await sessionTurnLifecycle.drainHomeLifecycle();
   });
   // Identity lookup mutates the recorded account, so preserve native arrival
   // order without making daemon/metadata I/O part of transcript durability.
