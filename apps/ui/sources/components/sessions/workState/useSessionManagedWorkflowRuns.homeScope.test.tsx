@@ -367,6 +367,7 @@ describe('Session-managed Workflow exact Home reads through the real Account own
             ...run,
             startedBy: 'user',
             where: { machineId: run.machineId, directory: '/repo' },
+            resultFollowsRun: false,
             stepProgress: undefined,
             stepProgressCurrentness: undefined,
             heldStep: undefined,
