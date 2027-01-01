@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { findWorkflowBlock, updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowActionFieldBindingV1, WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
@@ -114,7 +115,7 @@ describe('Undo into suite browser sizes', () => {
     it('restores at the root of the latest draft when sizes were cleared during the read', async () => {
         const { draft, removal } = prepare();
         let current = draft;
-        const inputs = Promise.withResolvers<readonly typeof sizeInput[]>();
+        const inputs = createDeferred<readonly typeof sizeInput[]>();
         const pending = suites.undoWorkflowSuiteTest(() => current, removal, () => inputs.promise);
         current = { ...suites.setWorkflowSuiteBrowserSizes(current, [], {}).draft, name: 'Edited during Undo' };
         inputs.resolve([]);
