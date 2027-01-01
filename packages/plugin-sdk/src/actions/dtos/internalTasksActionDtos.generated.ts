@@ -98,6 +98,7 @@ export type InternalTasksActionInputById = {
         sessionStep?: undefined | {
             sessionId: string;
             sameTitleBefore?: number | undefined;
+            stepId?: string | undefined;
         };
         useTask?: ActionDtoShape_0a97716cfaac465c;
     } | {
