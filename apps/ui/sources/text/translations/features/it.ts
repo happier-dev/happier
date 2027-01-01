@@ -14326,6 +14326,7 @@ const machineDetailPageTranslations = { it: translated({
             worktrees: {
                 empty: "Nessun worktree su questa macchina.",
                 workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'sta lavorando' : 'stanno lavorando'} qui`,
+                workingSession: ({ title }) => `${title} sta lavorando qui`,
                 mergedIn: ({ number }) => `unito in #${number}`,
                 lead: ({ size,count }) => `${size} in ${count} worktree.`,
                 about: ({ count }) => `${count} ${count === 1 ? 'può essere eliminato' : 'possono essere eliminati'}. Ognuno dice perché resta o perché può andare.`,

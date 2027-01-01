@@ -14318,6 +14318,7 @@ const machineDetailPageTranslations = { ca: translated({
             worktrees: {
                 empty: "No hi ha arbres de treball en aquesta màquina.",
                 workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'treballa' : 'treballen'} aquí`,
+                workingSession: ({ title }) => `${title} treballa aquí`,
                 mergedIn: ({ number }) => `fusionat al #${number}`,
                 lead: ({ size, count }) => `${size} en ${count} ${count === 1 ? 'worktree' : 'worktrees'}.`,
                 about: ({ count }) => `${count} es ${count === 1 ? 'pot' : 'poden'} eliminar. Cadascun diu per què es queda o per què pot marxar.`,

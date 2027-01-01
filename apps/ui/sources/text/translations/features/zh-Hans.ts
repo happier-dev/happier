@@ -14213,6 +14213,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             worktrees: {
                 empty: "此机器上没有工作树。",
                 workingAgents: ({ agents }) => `${agents} 正在此处工作`,
+                workingSession: ({ title }) => `${title} 正在此处工作`,
                 mergedIn: ({ number }) => `已合并到 #${number}`,
                 lead: ({ size, count }) => `${count} 个工作树共 ${size}。`,
                 about: ({ count }) => `${count} 个可以删除。每一个都说明了保留或可删除的原因。`,

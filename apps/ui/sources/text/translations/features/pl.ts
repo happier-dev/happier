@@ -14353,6 +14353,7 @@ const machineDetailPageTranslations = { pl: translated({
             worktrees: {
                 empty: "Brak worktree na tej maszynie.",
                 workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'pracuje' : 'pracują'} tutaj`,
+                workingSession: ({ title }) => `${title} pracuje tutaj`,
                 mergedIn: ({ number }) => `scalone w #${number}`,
                 lead: ({ size, count }) => `${size} · worktree: ${count}.`,
                 about: ({ count }) => `Do usunięcia: ${count}. Przy każdym widać, dlaczego zostaje lub może zniknąć.`,

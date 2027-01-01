@@ -14362,6 +14362,7 @@ const machineDetailPageTranslations = { ru: translated({
             worktrees: {
                 empty: "На этой машине нет worktree.",
                 workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'работает' : 'работают'} здесь`,
+                workingSession: ({ title }) => `${title} работает здесь`,
                 mergedIn: ({ number }) => `влито в #${number}`,
                 lead: ({ size, count }) => `${size} · worktree: ${count}.`,
                 about: ({ count }) => `Можно удалить: ${count}. У каждого указано, почему он остаётся или может уйти.`,

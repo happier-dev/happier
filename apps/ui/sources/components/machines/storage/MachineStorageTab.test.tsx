@@ -2185,6 +2185,30 @@ describe('MachineStorageTab', () => {
         expect(row('older-merge')).toContain(t('machineStorage.reasons.merged_clean'));
         expect(row('older-active')).toContain(t('machineStorage.reasons.in_use'));
     });
+    it('names the Session at work in a worktree by its title, and its Agent while no title is known', async () => {
+        const tree = (id: string, sessionId?: string): StorageItemV1 => ({
+            ...item(id, id, GB, 'keep', 'in_use'),
+            reason: { code: 'in_use', ...(sessionId ? { detail: { sessionId } } : {}), runningAgentIds: ['claude'] },
+            kind: 'worktree', categoryId: 'worktrees', worktreeBranch: `branch-${id}`, path: `/Users/leeroy/dev/project/.dev/worktree/${id}`,
+        });
+        const { screen, serverId } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST
+            ? { revision: 1, items: [tree('titled', 'sess-1'), tree('untitled', 'sess-untitled'), tree('unlisted', 'sess-elsewhere'), tree('no-session')] } : undefined);
+        const row = (id: string) => screen.getTextContent(screen.findByTestId(`machine-storage-worktree-${id}`)!);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-worktree-titled')).not.toBeNull(); });
+        expect(row('titled')).toContain('Claude is working here');
+
+        await act(async () => {
+            await holdingSession(serverId);
+            const { summary: _title, ...untitled } = createSessionFixture().metadata!;
+            installSessionActionFixture({ homes: home, storage, serverId, session: { id: 'sess-untitled',
+                metadata: { ...untitled, path: '/Users/leeroy/dev/project/.dev/worktree/untitled', homeDir: '/Users/leeroy', machineId: 'machine' } } });
+        });
+
+        expect(row('titled')).toContain('branch-titled · Keep my release session is working here');
+        expect(row('titled')).not.toContain('Claude');
+        expect(row('titled')).toContain(t('machineStorage.reasons.in_use'));
+        for (const id of ['untitled', 'unlisted', 'no-session']) expect(row(id)).toContain(`branch-${id} · Claude is working here`);
+    });
     it('refreshes mounted worktree evidence search when the language changes', async () => {
         await preloadTranslationsForSettings('fr');
         setPreferredLanguageFromSettings('fr');

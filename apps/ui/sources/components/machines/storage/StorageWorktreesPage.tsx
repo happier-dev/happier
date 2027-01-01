@@ -16,10 +16,14 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useMachineStorageItems, type MachineStorageItemsHookResult } from '@/sync/domains/machines/storage/useMachineStorageItems';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
+import { useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { readSessionOwnTitle } from '@/utils/sessions/sessionUtils';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
@@ -223,6 +227,7 @@ export const StorageWorktreesPage = React.memo(function StorageWorktreesPage(
               setExpanded((current) => new Set([...current, group.repo]))
             }
             onCheckNow={list.checkItem}
+            serverId={props.serverId}
             machineName={props.machineName}
             homeDir={homeDir}
           />
@@ -254,6 +259,7 @@ export const WorktreeGroup = React.memo(function WorktreeGroup(
     expanded: boolean;
     onExpand: () => void;
     onCheckNow: MachineStorageItemsHookResult['checkItem'];
+    serverId: string;
     machineName: string;
     homeDir: string | undefined;
   }>,
@@ -303,6 +309,7 @@ export const WorktreeGroup = React.memo(function WorktreeGroup(
           compact={props.compact}
           collect={collect.rowProps(row, shown)}
           showDivider={index < shown.length - 1 || hidden > 0}
+          serverId={props.serverId}
           machineName={props.machineName}
           onCheckNow={props.onCheckNow}
         />
@@ -324,10 +331,27 @@ export const WorktreeGroup = React.memo(function WorktreeGroup(
   );
 });
 
-function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
+/** A title the Session carries itself: a folder's name or "Untitled session" says less than the Agent at work. */
+const workingSessionTitle = (source: SessionDisplayNameSource | null) =>
+  source && readSessionOwnTitle(source) ? readableSessionDisplayTitle(source) : null;
+
+/** The Session that holds a worktree in use, by the title this device already has for it. */
+function useWorkingSessionTitle(reason: StorageItemV1['reason'], serverId: string): string | null {
+  const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
+  const addresses = React.useMemo(
+    () => (typeof sessionId === 'string' && sessionId ? [{ sessionId, serverId }] : []),
+    [serverId, sessionId],
+  );
+  const isSessionVisible = useSessionRecordingVisibility(addresses.length > 0);
+  const title = useSessionDisplayNameProjections(addresses, workingSessionTitle)[0];
+  return title && isSessionVisible(addresses[0]!) ? title : null;
+}
+
+function WorktreeRow({ row, serverId, machineName, onCheckNow, ...layout }: Pick<
   React.ComponentProps<typeof StorageItemRow>, 'largest' | 'compact' | 'collect' | 'showDivider'
 > & Readonly<{
   row: StorageItemV1;
+  serverId: string;
   machineName: string;
   onCheckNow: MachineStorageItemsHookResult['checkItem'];
 }>) {
@@ -349,12 +373,14 @@ function WorktreeRow({ row, machineName, onCheckNow, ...layout }: Pick<
     ?? t('machineStorage.states.error', { machine: machineName }));
   const reason = row.reason.code === 'facts_unavailable' && !row.reason.detail?.cause
     ? t('machineStorage.reasons.worktree_facts_unavailable') : undefined;
-  // The chip keeps the short reason; the pull request and the Agent at work stand on the row's line, where they fit.
+  // The chip keeps the short reason; the pull request and who is at work (the Session, else its Agent) stand on the row's line, where they fit.
   const working = storageWorktreeActivityLabel(row.reason);
   const mergedNumber = row.reason.code === 'merged_clean' ? row.reason.detail?.number : undefined;
   const merged = typeof mergedNumber === 'number' && mergedNumber > 0
     ? t('machineStorage.worktrees.mergedIn', { number: mergedNumber }) : undefined;
-  const workingHere = row.reason.code === 'in_use' ? working : undefined;
+  const sessionTitle = useWorkingSessionTitle(row.reason, serverId);
+  const workingHere = sessionTitle ? t('machineStorage.worktrees.workingSession', { title: sessionTitle })
+    : row.reason.code === 'in_use' ? working : undefined;
   const chip = describeStorageVerdict(merged || workingHere ? { ...row, reason: { code: row.reason.code } } : row);
   const used = row.lastUsedAt ?? row.lastChangedAt;
   const evidence = [

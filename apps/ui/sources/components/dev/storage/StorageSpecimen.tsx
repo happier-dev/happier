@@ -260,7 +260,7 @@ function WorktreesSpecimen(props: Readonly<{ now: number }>) {
       ...(code === 'in_use' ? { runningAgentIds: ['claude'] } : {}) },
     collectable: CAN_GO.has(code) }));
   return <ItemList><WorktreeGroup repo={repositoryOf(rows[0]!.path)} rows={rows} bytes={44.1 * 1000 * MB} largest={rows[0]!.size.allocatedBytes} collect={collect}
-    compact={useDeviceType() === 'phone'} expanded onExpand={NOOP} onCheckNow={async () => undefined} machineName="studio-laptop" homeDir="/Users/sam" /></ItemList>;
+    compact={useDeviceType() === 'phone'} expanded onExpand={NOOP} onCheckNow={async () => undefined} serverId="specimen" machineName="studio-laptop" homeDir="/Users/sam" /></ItemList>;
 }
 
 export function StorageSpecimen(

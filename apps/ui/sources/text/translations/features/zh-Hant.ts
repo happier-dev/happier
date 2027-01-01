@@ -14234,6 +14234,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             worktrees: {
                 empty: "這台機器上沒有工作樹。",
                 workingAgents: ({ agents }) => `${agents} 正在這裡工作`,
+                workingSession: ({ title }) => `${title} 正在這裡工作`,
                 mergedIn: ({ number }) => `已合併至 #${number}`,
                 lead: ({ size, count }) => `${count} 個工作樹共 ${size}。`,
                 about: ({ count }) => `${count} 個可以刪除。每一個都說明了保留或可刪除的原因。`,

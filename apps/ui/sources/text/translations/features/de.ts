@@ -14327,6 +14327,7 @@ const machineDetailPageTranslations = { de: translated({
             worktrees: {
                 empty: "Keine Worktrees auf diesem Computer.",
                 workingAgents: ({ agents, count }) => `${agents} ${count === 1 ? 'arbeitet' : 'arbeiten'} hier`,
+                workingSession: ({ title }) => `${title} arbeitet hier`,
                 mergedIn: ({ number }) => `in #${number} gemergt`,
                 lead: ({ size, count }) => `${size} in ${count} ${count === 1 ? 'Worktree' : 'Worktrees'}.`,
                 about: ({ count }) => `${count} ${count === 1 ? 'kann' : 'können'} gelöscht werden. Bei jedem steht, warum er bleibt oder weg kann.`,

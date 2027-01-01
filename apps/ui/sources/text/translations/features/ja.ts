@@ -14273,6 +14273,7 @@ const machineDetailPageTranslations = { ja: translated({
             worktrees: {
                 empty: "このマシンにワークツリーはありません。",
                 workingAgents: ({ agents }) => `${agents} がここで作業中`,
+                workingSession: ({ title }) => `${title} がここで作業中`,
                 mergedIn: ({ number }) => `#${number} でマージ済み`,
                 lead: ({ size, count }) => `${count} 個のワークツリーに ${size}。`,
                 about: ({ count }) => `${count} 個を削除できます。それぞれに残す理由や削除できる理由が表示されます。`,

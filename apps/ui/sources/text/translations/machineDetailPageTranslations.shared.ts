@@ -1874,6 +1874,7 @@ export const english = {
         worktrees: {
             empty: "No worktrees on this machine.",
             workingAgents: ({ agents, count }: { agents: string; count: number }) => `${agents} ${count === 1 ? 'is' : 'are'} working here`,
+            workingSession: ({ title }: { title: string }) => `${title} is working here`,
             mergedIn: ({ number }: { number: number }) => `merged in #${number}`,
             lead: ({ size, count }: { size: string; count: number }) => `${size} in ${count} ${count === 1 ? 'worktree' : 'worktrees'}.`,
             about: ({ count }: { count: number }) => `${count} can be deleted. Each one says why it stays or why it can go.`,
