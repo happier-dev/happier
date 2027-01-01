@@ -373,6 +373,12 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
                 }
                 return;
             }
+            if ('permission' in body && body.permission.subject.kind === 'repair') {
+                const { homeId, ownerAccountId, subject } = body.permission;
+                return admitPersonalBrokerRepair({
+                    homeId, accountId: ownerAccountId, machineId: subject.machineId, installationId: subject.installationId,
+                }, request);
+            }
             if ('scopedPermission' in body) {
                 const failure = await admitScopedBrokerOwner(body.scopedPermission, request);
                 if (failure) return { status: 403, body: failure };

@@ -1,3 +1,5 @@
+import { BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
+import { runBrokerAutomaticMachineRepair } from './privateBrokerMachineRepair';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '@happier-dev/protocol';
 import type { BrokerPersonalSessionCredentialRequest } from './privateBrokerPersonalSessionCredential';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -863,6 +865,11 @@ export function registerPrivateBrokerJobRoutes(
         if (scope.actionId === TEAM_CREDENTIAL_BROKER_SHARE_VALUE_ACTION_ID_V1) {
             if (scheduled || delegated || apiKey || !installedSealedInput) return reply.code(403).send(brokerUnavailable());
             return executeShareValue(payload, installedSealedInput, request, reply);
+        }
+        if (scheduled && scope.actionId === BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1) {
+            if (loadMedia) return reply.code(403).send(brokerUnavailable());
+            const result = await runBrokerAutomaticMachineRepair(store, settings, payload, closing.signal);
+            return reply.code(result.ok ? 200 : 409).send(result);
         }
         if (scheduled && scope.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1) {
             return loadMedia ? reply.code(403).send(brokerUnavailable()) : executeDataViewDelivery(payload, request, reply);

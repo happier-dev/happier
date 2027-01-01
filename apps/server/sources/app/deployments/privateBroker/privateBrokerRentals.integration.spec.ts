@@ -16,6 +16,13 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { registerTeamComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
 import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH } from './privateBrokerTeamStartPermissionWire';
+import {
+    computeBrokerPermissionListDigestV1, createBrokerPermissionListSealContextV1, createBrokerPermissionListSigningInputV1,
+} from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_PERMISSION_LIST_ANSWER_KIND_V1, BrokerPermissionListAnswerV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { readManagedRepairReturn, reportAutomaticMachineRestart } from '@/app/machines/machineAutomaticRestart';
+import { registerMachineMaintenanceRoutes } from '@/app/api/routes/machines/registerMachineMaintenanceRoutes';
+import { MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import {
@@ -30,6 +37,8 @@ import { inTx } from '@/storage/inTx';
 import { recordMachineDisconnect } from '@/app/presence/timeout';
 import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
 import { managedRepairMonitorSubject } from '@/app/workers/homeMonitorStorage';
+import { machinePresenceStartupGraceEndsAt } from '@/app/presence/timeout';
+import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
 import { managedServerEnrollmentKey } from '@/app/plans/accountPlanEntitlement';
 import { encryptString } from '@/modules/encrypt';
@@ -48,6 +57,7 @@ import {
 import { openBrokerAnswerV1, sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
+    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, createBrokerPermissionWithdrawalSigningInputV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, type BrokerPermissionV1, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { createBrokerRentalReceiptSigningInputV1, openVerifiedBrokerRentalReceiptV1, SignedBrokerRentalReceiptV1Schema, verifyBrokerRentalReceiptV1, type BrokerRentalReceiptV1 } from '@happier-dev/protocol/broker/brokerRentalReceiptV1';
@@ -134,6 +144,7 @@ it('serializes the SSH repair refusal for an older rental at the Home route', as
 
 it.each([
     { title: 'lets a different encrypted Account rent on operator entries by press and by authorized repeating slot', failedState: null },
+    { title: 'lets a plain Account use automatic computer repair', failedState: null, plainRepair: true },
     { title: 'lets a failed Boat rental (error) change key and be deleted', failedState: 'error' },
     { title: 'lets a failed Boat rental (cancelled) change key and be deleted', failedState: 'cancelled' },
     { title: 'lets the renter delete a computer that was rented before their signing key changed', failedState: null, signerChange: 'renter' },
@@ -142,6 +153,7 @@ it.each([
     { title: 'moves nothing when the former signing key did not sign the change', failedState: null, signerChange: 'unsigned' },
 ] as const)('$title', async testCase => {
     const { failedState } = testCase;
+    const plainRepair = 'plainRepair' in testCase;
     const signerChange = 'signerChange' in testCase ? testCase.signerChange : undefined;
     const homeId = `srv_${'a'.repeat(32)}`;
     const brokerId = 'rental-broker';
@@ -153,8 +165,10 @@ it.each([
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://localhost', HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: token } });
     const closing: (() => void | Promise<void>)[] = [() => home.close()];
     try {
-        const account = async (seed: number) => {
-            const { accountId } = await createRotatedE2eeAccount({ seed });
+        const account = async (seed: number, plain = false) => {
+            const accountId = plain
+                ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id
+                : (await createRotatedE2eeAccount({ seed })).accountId;
             const signing = deriveAccountSigningSeedV2(new Uint8Array(32).fill(seed + 12));
             closing.push(() => { signing.fill(0); });
             return { accountId, publicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signing), 'base64url'),
@@ -162,7 +176,7 @@ it.each([
                 bearer: await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' }) };
         };
         const operator = await account(82);
-        const renter = await account(83);
+        const renter = await account(83, plainRepair);
         const stranger = await account(84);
         const storage = await createBrokerTestDatabase();
         closing.push(() => storage.close());
@@ -230,6 +244,7 @@ it.each([
         closing.push(() => api.close());
         registerHomeBrokerRoutes(api);
         registerManagedRepairActions(api);
+        registerMachineMaintenanceRoutes(api);
         registerTeamComputeRoutes(api);
         registerAccountErasureRoute(api);
         let brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
@@ -303,11 +318,12 @@ it.each([
             prepared.answerKey.fill(0);
             return publicKey;
         };
-        const press = async (machine: Awaited<ReturnType<typeof createEnrolment>>, publicKey: string) => {
+        const press = async (machine: Awaited<ReturnType<typeof createEnrolment>>, publicKey: string,
+            signer = renter, address = '1.1.1.1') => {
             const issuedAt = Date.now();
             const input = { brokerId, homeId, ...machine, accountId: renter.accountId, operationId: randomUUID(), issuedAt,
-                expiresAt: issuedAt + proofLifetimeMs, target: { address: '1.1.1.1', port: 22, hostKey, fingerprint, publicKey } };
-            return { ...input, signature: await renter.sign(brokerMachineRepairRestartSigningInputV1(input)) };
+                expiresAt: issuedAt + proofLifetimeMs, target: { address, port: 22, hostKey, fingerprint, publicKey } };
+            return { ...input, signature: await signer.sign(brokerMachineRepairRestartSigningInputV1(input)) };
         };
 
         const fresh = await createEnrolment(renter);
@@ -428,6 +444,147 @@ it.each([
         } finally {
             await monitor.stop();
         }
+
+        if (!signerChange && failedState === null) {
+            const issuedAt = Date.now();
+            const clock = (offset: number) => new Date(issuedAt + offset * 60_000).toISOString().slice(11, 16);
+            const window = { v: 1 as const, schedule: { kind: 'daily' as const, timeZone: 'UTC', startTime: clock(-30), endTime: clock(30) } };
+            const enroll = async (signer = renter, address = '1.1.1.1') => {
+                const receiptSeed = randomBytes(32);
+                closing.push(() => { receiptSeed.fill(0); });
+                const receiptPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url');
+                const issuedAt = Date.now();
+                const header = { v: 1 as const, brokerId, homeId, ownerAccountId: signer.accountId, permissionId: randomUUID(),
+                    subject: { kind: 'repair' as const, actionId: MACHINE_REPAIR_ACTION_IDS_V1.restart,
+                        ...old, target: (await press(old, replacementRepairKey, signer, address)).target, window },
+                    entries: [] as [], startsAt: issuedAt, issuedAt, withdrawalPublicKey: signer.publicKey, receiptPublicKey };
+                const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(header, key.keyId),
+                    { receiptSeed: receiptSeed.toString('base64url') });
+                const permission: BrokerPermissionV1 = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+                const enrollment = { permission, sealedDelegate, signature: await signer.sign(createBrokerPermissionSigningInputV1(permission)) };
+                const enrolled = await send(HOME_BROKER_PERMISSIONS_PATH_V1, enrollment, signer.bearer);
+                expect(enrolled.statusCode, enrolled.body).toBe(201);
+                return { permission, ref: { permissionId: permission.permissionId, permissionDigest: computeBrokerPermissionDigestV1(permission) },
+                    receiptPublicKey };
+            };
+            const { permission, ref, receiptPublicKey } = await enroll();
+            const updates = await send(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
+                machineId: old.machineId, includeServiceRestart: true, grants: { serviceRestart: 'automatic' }, window,
+                repairPermission: { ...ref, brokerId, receiptPublicKey },
+            }, renter.bearer);
+            expect(updates.statusCode, updates.body).toBe(200);
+            expect(await readRepairMonitor()).toMatchObject({ enabled: true, scheduledAt: expect.any(Date) });
+            const calls = sshRemote.mock.calls.length;
+            sshRemote.mockResolvedValueOnce({ status: 0, stdout: 'BOOTED_AT=12345678\n', stderr: '' });
+            let checkedAt = issuedAt + 120_000;
+            const automatic = startHomeMonitorWorker({ now: () => checkedAt, arm: () => () => {} });
+            try {
+                await automatic.settled();
+                checkedAt = machinePresenceStartupGraceEndsAt(checkedAt);
+                publishHomeMonitorWake();
+                await automatic.settled();
+                expect(sshRemote).toHaveBeenCalledTimes(calls + 1);
+            } finally {
+                await automatic.stop();
+            }
+            const installed = { ...source, installationId: old.installationId };
+            expect(await readManagedRepairReturn(installed)).toMatchObject({ repair: { kind: 'service' } });
+            const noticeCount = () => db.artifact.count({ where: { accountId: renter.accountId } });
+            const beforeNotice = await noticeCount();
+            expect(await reportAutomaticMachineRestart(installed, { phase: 'ready', bootedAt: 12345678 })).toBe(true);
+            expect(await readManagedRepairReturn(installed)).toBeNull();
+            expect(await noticeCount()).toBe(beforeNotice + 1);
+            const occurrence = { v: 1, brokerId, homeId, kind: 'schedule', ownerAccountId: renter.accountId,
+                actionId: MACHINE_REPAIR_ACTION_IDS_V1.restart, permission: ref, scheduledFor: issuedAt };
+            const wrongMachine = await sendRoutedJob({ occurrence, input: fresh });
+            expect(wrongMachine.json()).toMatchObject({ ok: false });
+            const wrongAction = await sendRoutedJob({
+                occurrence: { ...occurrence, actionId: MACHINE_REPAIR_ACTION_IDS_V1.get }, input: old,
+            });
+            expect(wrongAction.json()).toMatchObject({ ok: false });
+            const replay = await sendRoutedJob({ occurrence: { ...occurrence, scheduledFor: issuedAt + 1 }, input: old });
+            expect(replay.json()).toMatchObject({ ok: true, result: { outcome: 'service_active' } });
+            expect(sshRemote).toHaveBeenCalledTimes(calls + 1);
+            let liveSigner = renter;
+            if (!plainRepair) {
+                const secret = randomBytes(32);
+                closing.push(() => { secret.fill(0); });
+                liveSigner = { ...renter, publicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(secret), 'base64url'),
+                    sign: async bytes => encodeBase64(await signAccountMlDsa65(bytes, secret, randomBytes), 'base64url') };
+                const answerKey = randomBytes(32);
+                closing.push(() => { answerKey.fill(0); });
+                const issuedAt = Date.now();
+                const header = { v: 1 as const, brokerId, homeId, accountId: renter.accountId, signingPublicKey: renter.publicKey,
+                    issuedAt, expiresAt: issuedAt + proofLifetimeMs };
+                const request = { ...header, answerKey: await sealBrokerEntrySecret(key,
+                    createBrokerPermissionListSealContextV1(header, key.keyId), answerKey.toString('base64url')) };
+                const listed = await toBroker(BROKER_ENTRIES_PATH_V1, { permissionList: {
+                    request, signature: await renter.sign(createBrokerPermissionListSigningInputV1(request)),
+                } });
+                expect(listed.status).toBe(200);
+                const { sealedAnswer } = await listed.json();
+                const list = openBrokerAnswerV1(answerKey, computeBrokerPermissionListDigestV1(request),
+                    BROKER_PERMISSION_LIST_ANSWER_KIND_V1, sealedAnswer, BrokerPermissionListAnswerV1Schema);
+                expect(list?.permissions).toContainEqual({ permissionDigest: ref.permissionDigest, permission, paused: false, confirmable: true });
+                const change = await signBrokerSignerChange({ brokerId, homeId, accountId: renter.accountId,
+                    signingPublicKey: renter.publicKey, nextSigningPublicKey: liveSigner.publicKey,
+                    issuedAt: Date.now(), confirmed: [ref.permissionDigest] }, renter.sign,
+                    [{ ...ref, signature: await liveSigner.sign(createBrokerPermissionSigningInputV1(permission)) }]);
+                const rotated = await toBroker(BROKER_ENTRIES_PATH_V1, change);
+                expect(rotated.status, await rotated.text()).toBe(200);
+                const continued = await sendRoutedJob({ occurrence, input: old });
+                expect(continued.json()).toMatchObject({ ok: true, result: { outcome: 'service_active' } });
+            }
+            const request = { v: 1 as const, ...ref, brokerId, homeId, ownerAccountId: renter.accountId, issuedAt: Date.now() };
+            const ended = await send(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, {
+                request, signature: await liveSigner.sign(createBrokerPermissionWithdrawalSigningInputV1(request)),
+            }, renter.bearer);
+            expect(ended.statusCode, ended.body).toBe(200);
+            const off = await send(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
+                machineId: old.machineId, includeServiceRestart: true, grants: { serviceRestart: 'off' }, repairPermission: null,
+            }, renter.bearer);
+            expect(off.statusCode, off.body).toBe(200);
+            expect(await readRepairMonitor()).toEqual({ enabled: false, scheduledAt: null });
+            const withdrawn = await sendRoutedJob({ occurrence, input: old });
+            expect(withdrawn.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            expect(sshRemote).toHaveBeenCalledTimes(calls + 1);
+
+            if (plainRepair) {
+                const { ref } = await enroll();
+                sshRemote.mockImplementationOnce(async ({ target }) =>
+                    ({ status: 255, stdout: '', stderr: `${target}: Permission denied (publickey).\n` }));
+                const refused = await sendRoutedJob({ occurrence: { ...occurrence, permission: ref }, input: old });
+                expect(refused.json()).toMatchObject({ ok: true, result: { outcome: 'authentication_failed' } });
+                sshRemote.mockResolvedValueOnce({ status: 0, stdout: 'BOOTED_AT=12345678\n', stderr: '' });
+                const changed = await send(HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1,
+                    await press(old, replacementRepairKey, renter, '8.8.8.8'), renter.bearer);
+                expect(changed.json(), changed.body).toMatchObject({ ok: true, result: { outcome: 'service_active' } });
+                const endedByTarget = await sendRoutedJob({ occurrence: { ...occurrence, permission: ref }, input: old });
+                expect(endedByTarget.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                expect(sshRemote).toHaveBeenCalledTimes(calls + 3);
+                const renewed = await enroll(renter, '8.8.8.8');
+                const automaticAgain = await send(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
+                    machineId: old.machineId, includeServiceRestart: true, grants: { serviceRestart: 'automatic' },
+                    repairPermission: { ...renewed.ref, brokerId, receiptPublicKey: renewed.receiptPublicKey },
+                }, renter.bearer);
+                expect(automaticAgain.statusCode, automaticAgain.body).toBe(200);
+                const withdrawal = { ...request, ...renewed.ref, issuedAt: Date.now() };
+                const withdrew = await send(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, {
+                    request: withdrawal, signature: await renter.sign(createBrokerPermissionWithdrawalSigningInputV1(withdrawal)),
+                }, renter.bearer);
+                expect(withdrew.statusCode, withdrew.body).toBe(200);
+                const disabled = await send(homeDomainActionPathForMethod(MACHINE_REPAIR_ACTION_IDS_V1.disable, 'POST'),
+                    { machineId: old.machineId }, renter.bearer);
+                expect(disabled.statusCode, disabled.body).toBe(200);
+                const maintenance = await send(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_GET_ACTION_ID_V1, 'POST'),
+                    { machineId: old.machineId, includeServiceRestart: true }, renter.bearer);
+                expect(maintenance.statusCode, maintenance.body).toBe(200);
+                const { policy } = maintenance.json();
+                expect(policy).toMatchObject({ window, grants: { serviceRestart: 'ask' } });
+                expect(policy.repairPermission).toBeUndefined();
+            }
+        }
+        if (plainRepair) return;
 
         const service = { pluginId: 'happier.machine.boat', localId: 'boat' };
         const maxStorageMs = 30 * 24 * 60 * 60_000;

@@ -36,8 +36,9 @@ import {
     computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1,
-    isBrokerEventPermissionV1, isBrokerMachinePermissionV1, type BrokerDataViewDeliverySchedulePressJobV1, type BrokerPermissionEnrollmentV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
+    isBrokerEventPermissionV1, isBrokerMachinePermissionV1, isBrokerRepairPermissionV1, type BrokerDataViewDeliverySchedulePressJobV1, type BrokerPermissionEnrollmentV1, type BrokerEventPermissionV1, type BrokerPermissionRefV1, type BrokerStandingPermissionV1, type BrokerScheduledPermissionSubjectV1, type BrokerPermissionWithdrawalReceiptV1, type BrokerScheduledJobV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { readBrokerMachineRepairBinding, rememberBrokerMachineRepairTarget } from './privateBrokerMachineRepairStore';
 import type { BrokerMachineCredentialJobV1 } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
 import { readMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
@@ -171,6 +172,55 @@ function matchesPermission(row: PermissionRow | undefined, ref: BrokerPermission
 ): row is PermissionRow {
     return row !== undefined && row.target.digest === ref.permissionDigest
         && row.scope.homeId === homeId && row.scope.brokerId === brokerId && row.scope.accountId === ownerAccountId;
+}
+
+export async function recordPrivateBrokerRepairTarget(
+    store: Store, press: import('@happier-dev/protocol/broker/brokerMachineRepairV1').BrokerMachineRepairRestartV1,
+) {
+    const { brokerId, homeId, accountId, machineId, installationId, target } = press;
+    return admitBrokerAccount(store.pool, press, async client => {
+        await rememberBrokerMachineRepairTarget(client, press);
+        await client.query(`
+            UPDATE broker_credential_binding SET ${endPermission()}
+            WHERE scope = $1::jsonb AND target->>'kind' = 'permission'
+                AND target #>> '{permission,subject,kind}' = 'repair'
+                AND target #>> '{permission,subject,machineId}' = $2 AND ${canStillEnd()}
+                AND (target #>> '{permission,subject,installationId}' <> $3
+                    OR target #> '{permission,subject,target}' <> $4::jsonb)
+        `, [{ brokerId, homeId, accountId }, machineId, installationId, target]);
+        return true;
+    });
+}
+
+export async function admitPrivateBrokerRepairJob(
+    store: Store,
+    settings: BrokerPressTimeSettings,
+    occurrence: BrokerScheduledJobV1['occurrence'],
+    target: { machineId: string; installationId: string },
+) {
+    const ref = occurrence.permission;
+    const row = await readPermission(store, ref.permissionId);
+    if (!matchesPermission(row, ref, occurrence)) return signerUnavailable();
+    if (row.withdrawn) return heldBack(row);
+    const { permission } = row.target;
+    if (!isBrokerRepairPermissionV1(permission) || permission.subject.actionId !== occurrence.actionId
+        || permission.subject.machineId !== target.machineId || permission.subject.installationId !== target.installationId
+        || permission.startsAt > Date.now() || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)) return brokerUnavailable();
+    const binding = await readBrokerMachineRepairBinding(store.pool,
+        { homeId: permission.homeId, accountId: permission.ownerAccountId, machineId: target.machineId });
+    if (binding?.signing_public_key !== row.signing_public_key
+        || !sameMachineRepairTarget(binding.target.repair, permission.subject)) return brokerFailure('target_mismatch');
+    return { ok: true as const, permission, permissionResourceId: permissionResourceId(ref.permissionId), revision: row.revision };
+}
+
+function sameMachineRepairTarget(
+    current: { installationId: string; target: import('@happier-dev/protocol/broker/brokerMachineRepairV1').BrokerMachineRepairTargetV1 } | undefined,
+    proposed: { installationId: string; target: import('@happier-dev/protocol/broker/brokerMachineRepairV1').BrokerMachineRepairTargetV1 },
+) {
+    return current !== undefined && current.installationId === proposed.installationId
+        && current.target.address === proposed.target.address && current.target.port === proposed.target.port
+        && current.target.hostKey === proposed.target.hostKey && current.target.fingerprint === proposed.target.fingerprint
+        && current.target.publicKey === proposed.target.publicKey;
 }
 
 export async function admitPrivateBrokerMachinePermission(
@@ -735,7 +785,10 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         // The providers belong to their operator, so the person's own verifier entry names who signs.
         const eventVerifier = isRentalEventPermission(permission)
             ? pins.find(pin => pin.pinned_digest === permission.subject.verifierEntryDigest) : undefined;
-        const ownerKey = computer?.renterSigningPublicKey ?? (eventVerifier ?? pins[0])?.scope.ownerSigningPublicKey ?? analytics?.signingPublicKey;
+        const repair = subject.kind === 'repair' ? { ...subject, homeId, accountId } : undefined;
+        const repairBinding = repair && await readBrokerMachineRepairBinding(store.pool, repair);
+        const ownerKey = computer?.renterSigningPublicKey ?? (eventVerifier ?? pins[0])?.scope.ownerSigningPublicKey
+            ?? analytics?.signingPublicKey ?? repairBinding?.signing_public_key;
         if (!ownerKey || (analytics && analytics.signingPublicKey !== ownerKey) || pins.length !== digests.length
             || !pins.every(pin => pin.scope.homeId === homeId && pin.scope.brokerId === brokerId
                 && (computer || (eventVerifier && pin !== eventVerifier) || (sameBrokerOwnerV1(readBrokerOwnerV1(pin.scope), { kind: 'account', accountId }) && pin.scope.ownerSigningPublicKey === ownerKey)))
@@ -815,6 +868,12 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             if (held.some((pin, index) => pin.scope.ownerSigningPublicKey !== pins[index]?.scope.ownerSigningPublicKey)) {
                 return 'signer_changed' as const;
             }
+            if (repair) {
+                const binding = await readBrokerMachineRepairBinding(client, repair);
+                if (binding?.signing_public_key !== ownerKey
+                    || (binding.target.repair && !sameMachineRepairTarget(binding.target.repair, repair))) return 'signer_changed' as const;
+                if (!binding.target.repair) await rememberBrokerMachineRepairTarget(client, repair);
+            }
             if (subject.kind === 'apiKey') {
                 const rows = await readApiKeyPermissionRows(client, scope, subject.tokenId, entries[0]!.entryDigest);
                 if (rows.some(row => !row.withdrawn)) return 'duplicate_api_key_permission' as const;
@@ -827,6 +886,12 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 WHERE resource_id = $6 AND scope = $2::jsonb AND target->>'kind' = 'permission'
                   AND target->>'digest' = $7 AND target #>> '{permission,subject,kind}' = $8
                   AND signing_public_key = $4
+                  AND ($8 <> 'repair' OR target #>> '{permission,subject,machineId}' = $3::jsonb #>> '{permission,subject,machineId}')
+            ), current_repair AS (
+                SELECT resource_id, target FROM broker_credential_binding
+                WHERE $8 = 'repair' AND scope = $2::jsonb AND ${canStillEnd()}
+                    AND target->>'kind' = 'permission' AND target #>> '{permission,subject,kind}' = 'repair'
+                    AND target #>> '{permission,subject,machineId}' = $3::jsonb #>> '{permission,subject,machineId}'
             ), event_successor AS (
                 SELECT successor.resource_id, successor.target, successor.withdrawn FROM broker_credential_binding AS successor
                 JOIN predecessor ON successor.target #>> '{permission,replaces,permissionId}' = predecessor.target #>> '{permission,permissionId}'
@@ -847,6 +912,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 INSERT INTO broker_credential_binding (resource_id, revision, scope, target, signing_public_key, envelope)
                 SELECT $1, 1, $2::jsonb, $3::jsonb, $4, $5::jsonb
                 WHERE ($6::text IS NULL OR EXISTS (SELECT 1 FROM predecessor))
+                  AND NOT EXISTS (SELECT 1 FROM current_repair
+                      WHERE (target #>> '{permission,issuedAt}')::bigint >= ($3::jsonb #>> '{permission,issuedAt}')::bigint)
                   AND (NOT EXISTS (SELECT 1 FROM event_successor) OR EXISTS (SELECT 1 FROM superseded_event))
                 ON CONFLICT (resource_id) DO NOTHING RETURNING resource_id
             ), replaced AS (
@@ -856,6 +923,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                       SELECT resource_id FROM predecessor
                       UNION ALL
                       SELECT resource_id FROM superseded_event
+                      UNION ALL
+                      SELECT resource_id FROM current_repair
                   )
             )
             SELECT resource_id, NULL::jsonb AS previous_permission FROM enrolled

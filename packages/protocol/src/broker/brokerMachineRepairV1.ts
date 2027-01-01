@@ -1,3 +1,4 @@
+import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
 import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -9,6 +10,7 @@ import { BrokerPressV1Schema, BrokerSealedSecretV1Schema } from './brokerJobV1.j
 export const BROKER_MACHINE_REPAIR_SETUP_ANSWER_V1 = 'machine-repair-setup';
 export const BROKER_MACHINE_REPAIR_SETUP_PATH_V1 = '/v1/broker/machines/repair/setup';
 export const HOME_BROKER_MACHINE_REPAIR_SETUP_PATH_V1 = '/v1/home/broker/machines/repair/setup';
+export const BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1 = MACHINE_REPAIR_ACTION_IDS_V1.restart;
 export const BROKER_MACHINE_REPAIR_RESTART_PATH_V1 = '/v1/broker/machines/repair/restart';
 export const HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1 = '/v1/home/broker/machines/repair/restart';
 

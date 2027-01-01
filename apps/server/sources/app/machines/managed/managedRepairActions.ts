@@ -3,7 +3,8 @@ import { MACHINE_REPAIR_ACTION_IDS_V1, type MachineRepairActionIdV1 } from '@hap
 
 import { admitManagedRepairReboot, beginManagedServiceRestart, eraseManagedRepairReturnInTx, readManagedRepairReturn,
     recordManagedRepairRebootOutcome, recordManagedServiceRestartOutcome } from '@/app/machines/machineAutomaticRestart';
-import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import { clearBrokerRepairPermissionInTx } from '@/app/machines/machineMaintenancePolicy';
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import { readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
 import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
@@ -47,6 +48,10 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
             machineId: input.machineId, installationId: source.installationId, setupId: repair.setupId,
         } });
         if (erased.count === 0) return refuse('setup_stale');
+        if (repair.sealedKey === BROKER_REPAIR_CUSTODY) {
+            await clearBrokerRepairPermissionInTx(tx, input.machineId);
+            await markAccountChanged(tx, { accountId: source.accountId, kind: 'machine', entityId: input.machineId });
+        }
         await eraseManagedRepairReturnInTx(tx, source);
         await refreshManagedRepairHomeMonitorInTx(tx, { ...source, enabled: false, now: new Date() });
         return disabled;

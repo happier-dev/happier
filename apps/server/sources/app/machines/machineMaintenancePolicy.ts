@@ -11,6 +11,7 @@ import {
     type MachineMaintenanceSetInputV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
+import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPlacement';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import type { Tx } from '@/storage/inTx';
@@ -23,9 +24,22 @@ export function parseStoredMaintenancePolicy(raw: unknown): MachineMaintenancePo
 
 // Existing clients decode grants with a strict schema. The repair client opts into its new grant.
 export function projectMachineMaintenancePolicyForClient(policy: MachineMaintenancePolicyV1, includeServiceRestart: boolean): MachineMaintenancePolicyV1 {
-    if (includeServiceRestart || policy.grants.serviceRestart === undefined) return policy;
+    if (includeServiceRestart) return policy;
     const { serviceRestart: _serviceRestart, ...grants } = policy.grants;
-    return { ...policy, grants };
+    const { repairPermission: _repairPermission, ...projected } = policy;
+    return { ...projected, grants };
+}
+
+export async function clearBrokerRepairPermissionInTx(tx: Tx, machineId: string): Promise<void> {
+    const { maintenancePolicyV1 } = await tx.machine.findUniqueOrThrow({
+        where: { id: machineId }, select: { maintenancePolicyV1: true },
+    });
+    const { repairPermission, ...policy } = parseStoredMaintenancePolicy(maintenancePolicyV1);
+    if (!repairPermission) return;
+    await tx.machine.update({
+        where: { id: machineId },
+        data: { maintenancePolicyV1: { ...policy, grants: { ...policy.grants, serviceRestart: 'ask' } } },
+    });
 }
 
 export function readManagedRepairWindow(machine: Readonly<{
@@ -117,6 +131,7 @@ export async function setMachineMaintenancePolicyInTx(
             id: true,
             accountId: true,
             maintenancePolicyV1: true,
+            repairCredential: { select: { sealedKey: true } },
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -132,16 +147,29 @@ export async function setMachineMaintenancePolicyInTx(
         return { ok: false, error: 'machine_access_denied' };
     }
     const current = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
+    const { BROKER_REPAIR_CUSTODY } = await import('./managed/managedRepairCustody');
+    const brokerCustody = machine.repairCredential?.sealedKey === BROKER_REPAIR_CUSTODY;
+    const repairPermission = input.repairPermission === undefined ? current.repairPermission : input.repairPermission;
     const policy: MachineMaintenancePolicyV1 = {
         v: 1,
         window: input.window === undefined ? current.window : input.window,
         grants: { ...current.grants, ...input.grants },
+        ...(repairPermission ? { repairPermission } : {}),
     };
+    if (brokerCustody && policy.grants.serviceRestart === 'automatic' && policy.window && !repairPermission) {
+        return { ok: false, error: 'machine_access_denied' };
+    }
     await tx.machine.update({
         where: { id: machine.id },
         data: { maintenancePolicyV1: policy as Prisma.InputJsonValue },
         select: { id: true },
     });
+    if (brokerCustody && input.repairPermission !== undefined) {
+        await refreshManagedRepairHomeMonitorInTx(tx, {
+            accountId: machine.accountId, machineId: machine.id,
+            enabled: Boolean(repairPermission) && policy.grants.serviceRestart === 'automatic', now: new Date(),
+        });
+    }
     // The Machine's own daemon carries the policy out; its change row tells it to read it again.
     await markAccountChanged(tx, { accountId: machine.accountId, kind: 'machine', entityId: machine.id });
     return {

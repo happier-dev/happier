@@ -65,6 +65,8 @@ type PermissionTerms = Readonly<{ replaces?: BrokerPermissionRefV1 }> & (Readonl
 }> | Readonly<{
     subject: BrokerMachinePermissionSubjectV1;
 }> | Readonly<{
+    subject: Extract<BrokerPermissionV1, { subject: { kind: 'repair' } }>['subject'];
+}> | Readonly<{
     subject: Omit<BrokerApiKeyPermissionSubjectV1, 'rule'>;
 }> | Readonly<{
     event: Omit<BrokerEventPermissionV1['subject'], 'requester' | 'kind'>;
@@ -120,7 +122,7 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
     const computer = schedule?.computer;
     const privateAnalytics = schedule?.privateAnalytics;
     if (!recipientPublicKey || (computer && schedule?.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)) return null;
-    if (entries.entries.length === 0 && !privateAnalytics) return null;
+    if (entries.entries.length === 0 && !privateAnalytics && !('subject' in first && first.subject.kind === 'repair')) return null;
     return withInstalledBrokerJobSigningSeed(authority, Boolean(privateAnalytics), async (homeId, signingSeed) => {
         const { brokerId } = entries;
         const accountId = authority.accountId;
@@ -145,7 +147,7 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
                     };
                 }
                 if (!('actionId' in input)) {
-                    if (input.subject.kind === 'machine') return { subject: input.subject };
+                    if (input.subject.kind === 'machine' || input.subject.kind === 'repair') return { subject: input.subject };
                     return { subject: { ...input.subject, rule: 'entry_hosted_operations' as const },
                         ...('computerStart' in input && input.computerStart ? { computerStart: input.computerStart } : {}) };
                 }
@@ -161,7 +163,7 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
             if (!terms) return null;
             const permissionId = computer?.permissionId ?? ('permissionId' in input ? input.permissionId : undefined) ?? randomUUID();
             if (terms.subject.kind === 'apiKey' && terms.subject.accountId !== accountId) return null;
-            const accountWithdraws = terms.subject.kind === 'machine' || terms.subject.kind === 'apiKey';
+            const accountWithdraws = terms.subject.kind === 'machine' || terms.subject.kind === 'apiKey' || terms.subject.kind === 'repair';
             const receiptSeed = accountWithdraws ? deriveComputerPermissionReceiptSeed(signingSeed, permissionId) : getRandomBytes(32);
             const withdrawalSeed = !accountWithdraws && !computer && !('event' in input) ? getRandomBytes(32) : undefined;
             try {

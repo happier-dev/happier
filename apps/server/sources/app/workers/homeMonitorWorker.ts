@@ -15,8 +15,10 @@ import { resolveAutomationPresetPoolSelections } from '@/app/automations/automat
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1, BrokerMachineRepairRestartSuccessV1Schema } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import type { ReadMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
-import { readManagedRepairWindow } from '@/app/machines/machineMaintenancePolicy';
+import { parseStoredMaintenancePolicy, readManagedRepairWindow } from '@/app/machines/machineMaintenancePolicy';
 import { isMachinePresenceFresh, machinePresenceStartupGraceEndsAt } from '@/app/presence/timeout';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { admitServerMonitorProbeInTx, readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
@@ -95,7 +97,7 @@ function homeMonitorWaveObservations(claims: readonly Readonly<{
             }
         }
         const credentials = eligible.size === 0 ? [] : await (await import('@/app/machines/managed/managedRepairCustody'))
-            .readManagedRepairCredentialsForMachines([...eligible]);
+            .readManagedRepairCredentialsForMachines([...eligible], true);
         return new Map(credentials.map(credential => [credential.machineId, credential]));
     }
 
@@ -229,10 +231,30 @@ export function startHomeMonitorWorker(options: Readonly<{
                     try {
                         const { beginManagedServiceRestart, recordManagedServiceRestartOutcome, admitManagedRepairReboot,
                             recordManagedRepairRebootOutcome } = await import('@/app/machines/machineAutomaticRestart');
-                        const { runAdmittedManagedRepairSsh } = await import('@/app/machines/managed/managedRepairCustody');
+                        const { BROKER_REPAIR_CUSTODY, projectManagedRepairTrust, runAdmittedManagedRepairSsh } =
+                            await import('@/app/machines/managed/managedRepairCustody');
                         const source = { accountId, machineId, installationId: credential.installationId };
                         const admission = { source, setupId: credential.setupId, automatic: true, signal };
                         if (signal.aborted) return { parked: false };
+                        if (credential.sealedKey === BROKER_REPAIR_CUSTODY) {
+                            const pin = parseStoredMaintenancePolicy(machine.maintenancePolicyV1).repairPermission;
+                            if (!pin) return { parked: false };
+                            const restart = await beginManagedServiceRestart({ ...admission, atMs: now() });
+                            if (!restart.ok) return { parked: false };
+                            const { submitPrivateBrokerRequest } = await import('@/app/deployments/privateBroker/submitPrivateBrokerOperation');
+                            const { brokerId, permissionId, permissionDigest } = pin;
+                            const answer = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, {
+                                occurrence: { v: 1, brokerId, homeId: credential.homeId, kind: 'schedule',
+                                    permission: { permissionId, permissionDigest }, ownerAccountId: accountId,
+                                    actionId: BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1, scheduledFor: checkedAt },
+                                input: { machineId, installationId: source.installationId },
+                            }, BrokerMachineRepairRestartSuccessV1Schema, signal, waveEnv);
+                            const result = answer.ok
+                                ? await projectManagedRepairTrust(credential, answer.result)
+                                : answer.errorCode === 'broker_operation_outcome_uncertain' ? { outcome: 'dispatched' as const } : null;
+                            await recordManagedServiceRestartOutcome(restart.receipt, result, now());
+                            return { parked: false };
+                        }
                         const status = (await runAdmittedManagedRepairSsh({ credential, command: 'status', signal })).outcome;
                         if (signal.aborted || (status !== 'service_active' && status !== 'service_failed')) return { parked: false };
                         const restart = await beginManagedServiceRestart({ ...admission, atMs: now() });

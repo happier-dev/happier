@@ -91,8 +91,19 @@ export async function machineRevokeWithProviderCleanup(
                 return async () => code;
             }
         };
+        const { inspectUiDeploymentBrokerCustody } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+        const repair = inspectUiDeploymentBrokerCustody({ homeId: context.serverIdentityId, endpointUrl: context.endpointUrl }).kind === 'bound'
+            ? await import('@/sync/api/machines/brokerMachineRepairSetup').then(async api => {
+                const pin = await api.readBrokerMachineRepairPermission(expectedSettingsScope, id);
+                return pin ? () => api.withdrawBrokerMachineRepairPermission(expectedSettingsScope, pin, new AbortController().signal) : undefined;
+            }).catch(() => undefined)
+            : undefined;
         return await revokeMachineWithProviderCleanup(id, {
-            revoke: () => machineRevokeFromAccount(id, context.request),
+            revoke: async () => {
+                const result = await machineRevokeFromAccount(id, context.request);
+                if (result.ok || result.status === 410 && result.error === 'machine_revoked') void repair?.().catch(() => {});
+                return result;
+            },
             withdrawPermissions: await prepareWithdrawal(),
             readCatalog: () => readProviderCatalogInContext(context),
             writeCatalog: value => writeProviderCatalogAndPublishInContext(context, value),

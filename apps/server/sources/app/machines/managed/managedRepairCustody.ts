@@ -18,6 +18,7 @@ import { db } from '@/storage/db';
 import { isPrivateDeploymentBrokerConfigured } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { lockMachinePublicationInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
+import { clearBrokerRepairPermissionInTx } from '@/app/machines/machineMaintenancePolicy';
 import { eraseManagedRepairReturnInTx } from '@/app/machines/machineAutomaticRestart';
 import { lockAlwaysOnCapacityInTx } from '@/app/plans/accountPlanAddOns';
 import { managedServerEnrollmentKey, readManagedRepairCapacityFailureInTx } from '@/app/plans/accountPlanEntitlement';
@@ -187,12 +188,14 @@ const repairSelection = {
     machine: { select: { accountId: true, installationId: true } },
 } as const;
 
-export async function readManagedRepairCredentialsForMachines(machineIds: readonly string[]) {
-    if (machineIds.length === 0 || isHappierCloudCredentialDeployment()) return [];
+export async function readManagedRepairCredentialsForMachines(machineIds: readonly string[], includeBroker = false) {
+    const exclusiveBroker = isHappierCloudCredentialDeployment();
+    if (machineIds.length === 0 || (!includeBroker && exclusiveBroker)) return [];
     const homeId = await getOrCreateServerIdentityId();
     const rows = await db.machineRepairCredential.findMany({
         where: {
-            machineId: { in: [...machineIds] }, homeId, sealedKey: { not: BROKER_REPAIR_CUSTODY }, hostKey: { not: null }, trustFailure: null,
+            machineId: { in: [...machineIds] }, homeId, hostKey: { not: null }, trustFailure: null,
+            ...(!includeBroker ? { sealedKey: { not: BROKER_REPAIR_CUSTODY } } : exclusiveBroker ? { sealedKey: BROKER_REPAIR_CUSTODY } : {}),
             machine: { kind: 'persistent', revokedAt: null, replacedByMachineId: null },
         },
         select: repairSelection,
@@ -232,6 +235,10 @@ export async function runAdmittedManagedRepairSsh(input: Readonly<{
     const privateKey = openKey(credential, credential.sealedKey, credential.hostKey);
     if (!privateKey) return { outcome: 'custody_unavailable' };
     const result = await runManagedRepairSsh({ ...credential, privateKey, command, signal });
+    return projectManagedRepairTrust(credential, result);
+}
+
+export async function projectManagedRepairTrust(credential: AdmittedManagedRepairCredential, result: ManagedRepairSshResult) {
     const trustFailure = result.outcome;
     if (isManagedRepairTrustFailure(trustFailure)) {
         try {
@@ -300,6 +307,7 @@ export async function projectPersonalBrokerRepairRestart(
                 update: { ...material, trustFailure: null },
             });
             if (prior && !matchesBrokerTarget) {
+                if (prior.sealedKey === BROKER_REPAIR_CUSTODY) await clearBrokerRepairPermissionInTx(tx, press.machineId);
                 await eraseManagedRepairReturnInTx(tx, {
                     accountId: press.accountId, machineId: press.machineId, installationId: prior.installationId,
                 });

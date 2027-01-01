@@ -52,6 +52,10 @@ when expiry changes an automatic grant to ask. Older stored notice readers
 ignore the field. The current App uses the plain missed-restart wording when
 the field is absent, including for previously stored notices.
 
+For a computer whose repair key is held by the private service, the signed
+permission lets the Home request one Happier service restart per approved
+maintenance window, even while the service is healthy.
+
 An authenticated return after automatic SSH repair can produce a managed
 computer Inbox notice with cause `automatic_repair_completed`. Readers that
 predate this cause skip that item. Existing notice causes and repair receipts

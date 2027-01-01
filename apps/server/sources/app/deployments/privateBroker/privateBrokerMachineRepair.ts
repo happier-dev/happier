@@ -9,6 +9,9 @@ import {
 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import { hasValidBrokerPressTime, verifyBrokerOwnerSignatureV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { derivePrivateBrokerOccurrenceIdV1 } from '@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1';
+import { evaluateMaintenanceWindowV1 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import { BrokerRepairJobInputV1Schema, type BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeSshHostKeyFingerprint } from '@happier-dev/protocol/ssh/hostTrust';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -19,6 +22,7 @@ import { normalizeManagedRepairAddress, runManagedRepairSsh } from '@/app/machin
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { consumeBrokerMachineRepairPress, pinBrokerMachineRepairSigner, readBrokerMachineRepairSigner } from './privateBrokerMachineRepairStore';
+import { admitPrivateBrokerRepairJob, recordPrivateBrokerRepairTarget } from './privateBrokerPermissions';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
 import { deriveBrokerSshKey } from './privateBrokerSshKey';
 import { brokerFailure, brokerUnavailable, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
@@ -31,6 +35,41 @@ type Settings = BrokerEntryKeyring & Readonly<{
     rentalReceiptSeed?: Uint8Array;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
 }>;
+
+export async function runBrokerAutomaticMachineRepair(
+    store: Store, settings: Settings, job: BrokerScheduledJobV1, signal: AbortSignal,
+) {
+    const parsed = BrokerRepairJobInputV1Schema.safeParse(job.input);
+    if (!parsed.success || job.rentalRouting || job.runtime !== undefined || signal.aborted) return brokerUnavailable();
+    const admitted = await admitPrivateBrokerRepairJob(store, settings, job.occurrence, parsed.data);
+    if (!admitted.ok) return admitted;
+    const { permission, permissionResourceId, revision } = admitted;
+    const { subject, homeId, ownerAccountId, permissionId } = permission;
+    if (!subject.window) return brokerUnavailable();
+    const due = evaluateMaintenanceWindowV1(subject.window, Date.now());
+    if (!due.inWindow) return brokerUnavailable();
+    const operationId = derivePrivateBrokerOccurrenceIdV1(
+        'happier:broker:machine-repair:v1', homeId, ownerAccountId, permissionId, Date.parse(due.occurrenceStartDate),
+    );
+    const key = deriveBrokerSshKey(settings, { homeId, accountId: ownerAccountId, machineId: subject.machineId }, 'enrolment-login');
+    if (!key || key.publicKey !== subject.target.publicKey) return brokerFailure('target_mismatch');
+    const digest = job.occurrence.permission.permissionDigest;
+    return runConsumedPrivateBrokerOperation<
+        typeof key, ReturnType<typeof BrokerMachineRepairRestartSuccessV1Schema.parse>
+    >({
+        store, operationId, digest, signal, success: BrokerMachineRepairRestartSuccessV1Schema,
+        consume: async () => await store.consume({
+            resourceId: permissionResourceId, resourceRevision: revision, operationId,
+        }, digest) ? key : undefined,
+        readOutcome: () => store.readOutcome(operationId),
+        run: async ({ privateKey }) => ({
+            ok: true, result: await runManagedRepairSsh({
+                address: subject.target.address, port: subject.target.port, hostKey: subject.target.hostKey,
+                privateKey, command: 'restart', publicAddressRequired: true, signal,
+            }),
+        }),
+    });
+}
 
 export function registerBrokerMachineRepair(app: FastifyInstance, store: Store, settings: Settings): void {
     app.post(BROKER_MACHINE_REPAIR_SETUP_PATH_V1, async (request, reply) => {
@@ -94,9 +133,16 @@ export function registerBrokerMachineRepair(app: FastifyInstance, store: Store, 
             store, operationId, digest, signal, success: BrokerMachineRepairRestartSuccessV1Schema,
             consume: async () => admission.consumed ? admission.key : undefined,
             readOutcome: () => store.readOutcome(operationId),
-            run: async key => ({ ok: true, result: await runManagedRepairSsh({
-                address, port, hostKey, privateKey: key.privateKey, command: 'restart', publicAddressRequired: true, signal,
-            }) }),
+            run: async key => {
+                const result = await runManagedRepairSsh({
+                    address, port, hostKey, privateKey: key.privateKey, command: 'restart', publicAddressRequired: true, signal,
+                });
+                if (result.outcome === 'service_active' || result.outcome === 'service_failed' || result.outcome === 'service_inactive') {
+                    const remembered = await recordPrivateBrokerRepairTarget(store, input).catch(() => false);
+                    if (!remembered) return { ok: true, result: { ...result, cleanupWarning: true } };
+                }
+                return { ok: true, result };
+            },
         });
         return reply.code(result.ok ? 200 : 409).send(result);
     });

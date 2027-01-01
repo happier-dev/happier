@@ -36,7 +36,7 @@ export function useStandingPermissionRows(permissions: readonly StandingPermissi
     const serverId = lifetime?.scope.serverId;
     const automationIds = React.useMemo(() => permissions.flatMap(permission => readPermissionTrigger(permission)?.automationId ?? []), [permissions]);
     const machineIds = React.useMemo(() => permissions.flatMap(({ permission: { subject } }) =>
-        subject.kind === 'machine' ? [subject.binding.machineId] : []), [permissions]);
+        subject.kind === 'machine' ? [subject.binding.machineId] : subject.kind === 'repair' ? [subject.machineId] : []), [permissions]);
     const people = React.useMemo(() => permissions.flatMap(({ permission: { subject } }): PrincipalRefV1[] =>
         subject.kind === 'person' ? [{ kind: 'account', accountId: subject.accountId }] : []), [permissions]);
     const workflowNames = useWorkflowInlineLabelsById(automationIds, { demanded: automationIds.length > 0, accountLifetime: lifetime });
@@ -67,6 +67,10 @@ export function useStandingPermissionRows(permissions: readonly StandingPermissi
                 case 'machine': return {
                     title: machineNames[subject.binding.machineId] ?? t('standingPermissions.anyComputer'),
                     subtitle: t('standingPermissions.renews', { signIns: usedNames ?? t('standingPermissions.savedSignIn') }),
+                };
+                case 'repair': return {
+                    title: machineNames[subject.machineId] ?? t('standingPermissions.anyComputer'),
+                    subtitle: joinHappierFacts(t('machineMaintenance.grantServiceRestart'), t('machineMaintenance.windowTitle')),
                 };
                 case 'apiKey': {
                     const name = used.map(entry => signIns.get(entry.entryDigest)?.apiKeyNames.get(subject.tokenId)).find(Boolean);

@@ -275,7 +275,7 @@ describe('MachineMaintenanceSection', () => {
     expect(setCalls).toHaveLength(0);
   });
 
-  it('only offers automatic service restart for ready Home-managed SSH repair', async () => {
+  it('offers automatic service restart for ready SSH repair', async () => {
     repairState = { state: 'off' };
     storedPolicy = { ...storedPolicy, grants: { ...storedPolicy.grants, serviceRestart: 'automatic' } };
     const screen = await renderScreen(
@@ -321,13 +321,26 @@ describe('MachineMaintenanceSection', () => {
       },
     };
     await publishMachineChange();
-    await vi.waitFor(() => expect(grantRow('serviceRestart')).toBeUndefined());
-    expect(getCalls[2]).toEqual({ machineId: MACHINE_ID });
-    expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeTruthy();
-    // Restart Happier is only there for somebody who may manage the server.
-    await screen.update(<MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={false} />);
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('off'));
+    expect(getCalls[2]).toEqual({ machineId: MACHINE_ID, includeServiceRestart: true });
     expect(screen.findByTestId(`${prefix}:service-restart-by-hand`)).toBeNull();
-    await screen.update(<MachineMaintenanceSection serverId={serverId} machineId={MACHINE_ID} machineName="shop-prod" canManage={true} />);
+
+    // This device can't withdraw the permission; the choice is saved all the same.
+    storedPolicy = {
+      ...storedPolicy,
+      grants: { ...storedPolicy.grants, serviceRestart: 'automatic' },
+      repairPermission: {
+        permissionId: '5b0f2b52-6a0c-4f3e-9a55-0c0c6e1f7a10', permissionDigest: Buffer.alloc(32, 5).toString('base64url'),
+        brokerId: 'broker', receiptPublicKey: Buffer.alloc(1952, 7).toString('base64url'),
+      },
+    };
+    await publishMachineChange();
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('automatic'));
+    await React.act(async () => grantRow('serviceRestart')?.props.onChange('ask'));
+    await vi.waitFor(() => expect(grantRow('serviceRestart')?.props.value).toBe('ask'));
+    expect(setCalls.at(-1)).toEqual({
+      machineId: MACHINE_ID, includeServiceRestart: true, grants: { serviceRestart: 'ask' }, repairPermission: null,
+    });
 
     repairState = { state: 'authentication_failed' };
     await publishMachineChange();

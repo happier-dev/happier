@@ -3,7 +3,7 @@ import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/action
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { buildMachineRepairSetupApplyInputV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
-import { beginBrokerMachineRepairSetup, restartBrokerMachine } from '@/sync/api/machines/brokerMachineRepairSetup';
+import { beginBrokerMachineRepairSetup, readBrokerMachineRepairPermission, restartBrokerMachine, withdrawBrokerMachineRepairPermission } from '@/sync/api/machines/brokerMachineRepairSetup';
 import type { BrokerMachineRepairTargetV1 } from '@happier-dev/protocol/broker/brokerMachineRepairV1';
 import type { MachineRepairAccessV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 
@@ -109,7 +109,14 @@ export function useMachineRepairSetup(input: Readonly<{ serverId: string; machin
         if (inFlight()) return;
         setPhase({ kind: 'running', approvalPending: false });
         const result = await run(MACHINE_REPAIR_ACTION_IDS_V1.disable, { machineId },
-            (signal, bound) => executeMachineRepairAction(bound.scope, MACHINE_REPAIR_ACTION_IDS_V1.disable, machineId, { signal, confirmed: true }),
+            async (signal, bound) => {
+                const pin = brokerInstallationId
+                    ? await readBrokerMachineRepairPermission(bound.scope, machineId, signal).catch(() => undefined) : undefined;
+                const disabled = await executeMachineRepairAction(bound.scope, MACHINE_REPAIR_ACTION_IDS_V1.disable, machineId, { signal, confirmed: true });
+                // Turning off also holds on a device that can't sign, or while the private service is away.
+                if (disabled.ok && pin) await withdrawBrokerMachineRepairPermission(bound.scope, pin, signal).catch(() => {});
+                return disabled;
+            },
             () => setPhase({ kind: 'running', approvalPending: true }));
         if (!result) return;
         if (!result.ok) return stop(false, readMachineRepairFailureCode(result));

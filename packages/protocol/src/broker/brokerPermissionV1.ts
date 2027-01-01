@@ -1,3 +1,5 @@
+import { MaintenanceWindowV1Schema } from '../machines/maintenanceWindowV1.js';
+import { BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1, BrokerMachineRepairTargetV1Schema } from './brokerMachineRepairV1.js';
 import { ManagedSep3415WebhookSaveResultV1Schema } from '../automations/automationEventSetupResultV1.js';
 import { ApiTokenUuidV4Schema } from '../auth/accountApiTokenCredentialV1.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
@@ -142,7 +144,23 @@ const machinePermission = () => z.strictObject({
     entries: BrokerPressV1Schema.shape.entries.check(z.maxLength(1)),
 });
 
-const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission> | ReturnType<typeof machinePermission> | ReturnType<typeof apiKeyPermission>>) =>
+const repairPermission = () => z.strictObject({
+    ...permissionFields(),
+    subject: z.strictObject({
+        kind: z.literal('repair'),
+        actionId: z.literal(BROKER_MACHINE_REPAIR_AUTOMATIC_ACTION_ID_V1),
+        machineId: z.string().check(z.minLength(1)),
+        installationId: z.string().check(z.minLength(1)),
+        target: BrokerMachineRepairTargetV1Schema,
+        window: z.nullable(MaintenanceWindowV1Schema),
+    }),
+    entries: z.tuple([]),
+});
+export type BrokerRepairPermissionV1 = z.output<ReturnType<typeof repairPermission>>;
+export const isBrokerRepairPermissionV1 = (permission: BrokerStandingPermissionV1): permission is BrokerRepairPermissionV1 =>
+    permission.subject.kind === 'repair';
+
+const validPermission = (permission: z.output<ReturnType<typeof scheduledPermission> | ReturnType<typeof personPermission> | ReturnType<typeof machinePermission> | ReturnType<typeof apiKeyPermission> | ReturnType<typeof repairPermission>>) =>
     permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
         && (!permission.withdrawsPredecessor || permission.replaces !== undefined)
@@ -155,7 +173,7 @@ const validPermission = (permission: z.output<ReturnType<typeof scheduledPermiss
     && permission.withdrawalPublicKey !== permission.receiptPublicKey;
 
 export const BrokerPermissionV1Schema = lazyZodSchema(() =>
-    z.union([scheduledPermission(), personPermission(), machinePermission(), apiKeyPermission()]).check(z.refine(validPermission)));
+    z.union([scheduledPermission(), personPermission(), machinePermission(), apiKeyPermission(), repairPermission()]).check(z.refine(validPermission)));
 export type BrokerPermissionV1 = z.output<typeof BrokerPermissionV1Schema>;
 
 export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -328,6 +346,9 @@ export const BrokerScheduledJobV1Schema = lazyZodSchema(() => z.strictObject({
     runtime: z.optional(StrictJsonValueSchema),
 }));
 export type BrokerScheduledJobV1 = z.output<typeof BrokerScheduledJobV1Schema>;
+export const BrokerRepairJobInputV1Schema = lazyZodSchema(() => z.pick(repairPermission().shape.subject, {
+    machineId: true, installationId: true,
+}));
 const brokerRentalEventOccurrence = () => z.extend(scope(), {
     kind: z.literal('event'),
     actionId: z.literal(MANAGED_ACQUIRE_ACTION_ID_V1),
