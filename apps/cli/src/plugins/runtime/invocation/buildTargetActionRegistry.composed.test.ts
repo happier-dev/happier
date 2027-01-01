@@ -21,6 +21,9 @@ import { createHostReviewedChildPortV1, invokeHostReviewedChildV1 } from '@happi
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
+import { CHANNELS_PLUGIN_ID, SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1 } from '@happier-dev/channels-protocol/v1';
+import { GITHUB_CHANNEL_ACTION_IDS } from '@happier-dev/protocol/identity/githubApps';
+import { setupGithubChannels } from '../../../../../../packages/plugins/scm-github/src/githubChannelActions.js';
 import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
 import { PLUGIN_MANIFEST as githubManifest } from '@happier-dev/plugins-scm-github/manifest';
@@ -618,6 +621,52 @@ function fact(overrides: Partial<PluginTargetActivationFact> = {}): PluginTarget
 }
 
 describe('buildTargetActionInvocationRegistry', () => {
+    it('refuses a null GitHub Channels setup account and admits an omitted one', async () => {
+        const { id: pluginId, version: pluginVersion } = githubManifest;
+        const localId = GITHUB_CHANNEL_ACTION_IDS.setup;
+        const contribution = { family: 'actions' as const, localId };
+        const unexpected = async (): Promise<never> => { throw new Error('No stored GitHub Account is selected'); };
+        const owner = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected,
+            resolveTarget: unexpected,
+            materializeAccount: unexpected,
+            projectTargetAccounts: unexpected,
+            assertTargetAccountMaterializable: unexpected,
+            materializeNative: async () => {
+                throw new PluginError({ code: 'plugin_connected_account_native_unavailable' });
+            },
+        });
+        const target = buildRegistry({
+            contributes: registry({ pluginManifest: normalizePluginManifestV2(githubManifest) }),
+            targetRegistrations: [{ pluginId, occurrenceId: '7', registration: { ...contribution, value: setupGithubChannels } }],
+            targetActivationFacts: [fact({ pluginId, pluginVersion, required: [contribution], bound: [contribution] })],
+            actionFormConnectedAccounts: owner,
+            createServices: createPluginInvocationServicesFactory({
+                loggerSink: { write() {} },
+                connectedAccounts: createStablePluginConnectedAccountsHost(owner),
+            }),
+            resolveHostBinding: createTargetActionHostBindingResolver({ createServiceBinding: createPluginInvocationServiceBinding }),
+        });
+        const invoke = (input: JsonValue) => target.invoke({ pluginId, localId, input, surface: 'plugin',
+            caller: {
+                kind: 'plugin', pluginId: CHANNELS_PLUGIN_ID, occurrenceId: '7',
+                contribution: { id: SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1,
+                    qualifiedId: `${CHANNELS_PLUGIN_ID}/actions/${SESSION_PULL_REQUEST_BINDING_ACTION_ID_V1}` },
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'immutable-alpha', installSource: 'archive' },
+            },
+        });
+        const setup = { repository: 'acme/widgets' };
+        try {
+            await expect(invoke({ ...setup, credentialRef: null })).resolves.toMatchObject({
+                status: 'unavailable', code: 'plugin_action_form_connected_account_options_unavailable',
+            });
+            await expect(invoke(setup)).resolves.toMatchObject({
+                status: 'failed', code: 'plugin_connected_account_native_unavailable',
+            });
+        } finally { target.dispose(); }
+    });
+
     it('refuses a directly delivered Team credential before an Event watcher can acquire it', async () => {
         const { service, attemptActionId: localId } = GITHUB_BROKER_WATCHER_V1;
         const { pluginId } = service;
