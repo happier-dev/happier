@@ -1,5 +1,7 @@
 import { HostedDataViewDeliveryBindingV1Schema, HostedDataViewDeliverySelectionV1Schema } from './brokerDataViewDeliveryPinV1.js';
 import { BrokerDataViewSealedRunProjectionV1Schema } from './brokerDataViewDeliveryV1.js';
+import { createAnswerReadSchema } from '../json/storedReadSchema.js';
+import { BrokerPermissionRefV1Schema } from '../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -62,10 +64,15 @@ export const HostedDataViewSealedResultSuccessV1Schema = lazyZodSchema(() => z.s
   automationId: id,
   triggerId: id,
   sealedProjection: BrokerDataViewSealedRunProjectionV1Schema,
+  review: z.optional(z.strictObject({
+    artifactId: id,
+    permission: BrokerPermissionRefV1Schema,
+    sealedReview: id,
+  })),
 }));
-export const HostedDataViewReadResultV1Schema = z.union([
+export const HostedDataViewReadResultV1Schema = createAnswerReadSchema(z.union([
   HostedDataViewReadResultSuccessV1Schema, HostedDataViewSealedResultSuccessV1Schema, HostedDataViewReadResultFailureV1Schema,
-]);
+]));
 export type HostedDataViewReadResultV1 = z.infer<typeof HostedDataViewReadResultV1Schema>;
 
 /** The keyholding VIEW Action serializes its admitted source once; Home opens it at the route boundary. */

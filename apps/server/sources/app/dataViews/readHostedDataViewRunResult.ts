@@ -1,5 +1,7 @@
 import { HostedDataViewReadResultSuccessV1Schema, HostedDataViewSealedResultSuccessV1Schema, type HostedDataViewReadResultV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 
+import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { db } from '@/storage/db';
 import { prismaRuntime } from '@/storage/prisma';
@@ -32,6 +34,7 @@ function decodeRawBytes(value: ArrayBufferView | ArrayBuffer | string): Uint8Arr
 export async function readHostedDataViewRunResult(input: Readonly<{
     actorAccountId: string;
     runId: string;
+    includeReview?: boolean;
 }>): Promise<HostedDataViewReadResultV1> {
     const id = workflowRunSqlIdentifier;
     const rows = await db.$queryRaw<readonly HostedDataViewRunResultRow[]>(prismaRuntime.sql`
@@ -62,9 +65,24 @@ export async function readHostedDataViewRunResult(input: Readonly<{
         );
         if (!stored) return unavailable;
         const address = { ok: true, runId: input.runId, viewId: cloudDataViewId, viewRevision: Number(cloudDataViewRevision) };
-        if ('sealedProjection' in stored) return HostedDataViewSealedResultSuccessV1Schema.safeParse({
-            ...address, automationId: run.automationId, triggerId: run.triggerId, sealedProjection: stored.sealedProjection,
-        }).data ?? unavailable;
+        if ('sealedProjection' in stored) {
+            const accountId = input.actorAccountId;
+            const [definition, view] = input.includeReview ? await Promise.all([
+                db.automation.findFirst({
+                    where: { id: run.automationId, accountId },
+                    select: { templateCiphertext: true },
+                }),
+                db.dataView.findFirst({ where: { id: cloudDataViewId, accountId }, select: { viewArtifactId: true } }),
+            ]) : [null, null];
+            const observation = definition && parseAutomationObservationOnlyDefinitionV1(definition.templateCiphertext);
+            const review = view && observation && observation.brokerDelivery && observation.brokerDeliveryReview
+                ? { artifactId: view.viewArtifactId, permission: observation.brokerDelivery.permission, sealedReview: observation.brokerDeliveryReview }
+                : undefined;
+            return HostedDataViewSealedResultSuccessV1Schema.safeParse({
+                ...address, automationId: run.automationId, triggerId: run.triggerId, sealedProjection: stored.sealedProjection,
+                ...(review ? { review } : {}),
+            }).data ?? unavailable;
+        }
         return HostedDataViewReadResultSuccessV1Schema.safeParse({
             sourceKind: stored.sourceKind, projection: stored.projection,
             ...(stored.sourceRevision === undefined ? {} : { sourceRevision: stored.sourceRevision }),

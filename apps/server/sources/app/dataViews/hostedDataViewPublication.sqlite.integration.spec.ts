@@ -12,6 +12,7 @@ import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/regis
 import { updateArtifactTx, deleteArtifact } from '@/app/artifacts/artifactWriteService';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { inTx } from '@/storage/inTx';
+import { deleteAutomationTx } from '@/app/automations/automationCrudService';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -51,6 +52,30 @@ describe('hosted Data View publication', () => {
         });
         return { authorization: `Bearer ${token}` };
     }
+
+    it('keeps a schedule whose target moved after it was selected for View retirement', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const oldTarget = randomUUID();
+        const newTarget = randomUUID();
+        const templateCiphertext = JSON.stringify({ kind: 'observationOnly', templateVersion: 1 });
+        const schedule = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Moved schedule', templateCiphertext, templateVersion: 1,
+            cloudJobKind: 'data_view_run', cloudDataViewId: oldTarget, cloudDataViewRevision: 1,
+        } });
+        const selected = await db.automation.findFirstOrThrow({
+            where: { accountId: owner.id, cloudJobKind: 'data_view_run', cloudDataViewId: oldTarget },
+            select: { id: true },
+        });
+        await db.automation.update({ where: { id: schedule.id }, data: { cloudDataViewId: newTarget } });
+
+        const retired = await inTx(tx => deleteAutomationTx(tx, {
+            accountId: owner.id, automationId: selected.id, hostedDataViewIds: [oldTarget],
+        }));
+        expect(retired).toBe(false);
+        expect(await db.automation.findUniqueOrThrow({ where: { id: schedule.id } })).toMatchObject({
+            cloudDataViewId: newTarget, deletedAt: null, enabled: true, templateCiphertext,
+        });
+    });
 
     it.each(['alert', 'digest'])('passes through the Cloud delivery consent refusal for a %s without publishing the View', async deliveryIntent => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });

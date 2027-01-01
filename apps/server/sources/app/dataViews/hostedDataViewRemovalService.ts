@@ -4,8 +4,8 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx } from '
 import { inTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
-import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
+import { prismaRuntime } from '@/storage/prisma';
+import { retireHostedDataViewAutomationsInTx } from '@/app/automations/automationCrudService';
 
 export async function readHostedDataViewIdsForArtifact(tx: Pick<Tx, 'dataView'>, input: Readonly<{
     viewArtifactId: string;
@@ -19,12 +19,16 @@ export async function readHostedDataViewIdsForArtifact(tx: Pick<Tx, 'dataView'>,
 export async function removeHostedDataViewsForArtifactInTx(tx: Tx, input: Readonly<{
     viewArtifactId: string;
     accountId: string;
+    retireAutomations?: true;
 }>): Promise<void> {
-    const { accountId } = input;
-    const ids = await readHostedDataViewIdsForArtifact(tx, input);
+    const { accountId, viewArtifactId, retireAutomations } = input;
+    const ids = await readHostedDataViewIdsForArtifact(tx, { accountId, viewArtifactId });
     if (ids.length === 0) return;
     for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 6 })) {
         const viewIds = { in: [...idChunk] };
+        if (retireAutomations) {
+            await retireHostedDataViewAutomationsInTx(tx, accountId, viewIds.in);
+        }
         await tx.dataView.deleteMany({ where: { accountId, id: viewIds } });
         await tx.automation.updateMany({
             where: { accountId, cloudJobKind: 'data_view_run', cloudDataViewId: viewIds,
@@ -37,28 +41,6 @@ export async function removeHostedDataViewsForArtifactInTx(tx: Tx, input: Readon
             data: { dataViewResultCiphertext: null, dataViewResultRowCount: null },
         });
     }
-}
-
-/** Lock the consented copy while settling a projection so withdrawal either erases it or wins first. */
-export async function retainHostedDataViewResultInTx(tx: Tx, input: Readonly<{
-    id: string;
-    accountId: string;
-    revision: number;
-    runStartedAt: Date;
-}>): Promise<boolean> {
-    const { id, accountId, revision, runStartedAt } = input;
-    const provider = getDbProviderFromEnv(process.env, 'postgres');
-    if (provider === 'sqlite') {
-        return await tx.dataView.findFirst({ where: { id, accountId, revision,
-            consentedAt: { lte: runStartedAt } }, select: { id: true } }) !== null;
-    }
-    const column = workflowRunSqlIdentifier;
-    const rows = await tx.$queryRaw<readonly { id: string }[]>(prismaRuntime.sql`
-        SELECT ${column('id')} FROM ${column('DataView')}
-        WHERE ${column('id')} = ${id} AND ${column('accountId')} = ${accountId}
-            AND ${column('revision')} = ${revision} AND ${column('consentedAt')} <= ${runStartedAt}
-        FOR UPDATE`);
-    return rows.length !== 0;
 }
 
 /** Withdraw hosted placement for an owned saved view, idempotently. */

@@ -2731,7 +2731,8 @@ async function retireArtifactInTx(tx: Tx, params: RetireArtifactParams) {
             if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
                 await withdrawBoundApiTokenGrantsInTx(tx, { accountId: owner.accountId, profileId: artifactId, cause: 'deleted', now: deletedAt });
             }
-            await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: owner.accountId });
+            await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: owner.accountId,
+                retireAutomations: true });
         }
         await publishArtifactRetirementInTx(tx, { artifactId, bodyVersion: artifact.bodyVersion,
             recipients: recipientCursors, workflowShareCreatorId: actorUserId });

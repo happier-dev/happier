@@ -12,7 +12,7 @@ import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishRequestV1Schema,
 import type { Fastify } from '../../types';
 import { NotFoundSchema } from '@/app/api/schemas/notFoundSchema';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
-import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
+import { isPresentUserAuthTokenKind, PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewDefinition';
 import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -72,7 +72,11 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
         }).ok) {
             return reply.code(403).send({ error: 'credential_scope_denied' });
         }
-        const result = await readHostedDataViewRunResult({ actorAccountId: request.userId, runId: request.params.runId });
+        const result = await readHostedDataViewRunResult({
+            actorAccountId: request.userId,
+            runId: request.params.runId,
+            includeReview: isPresentUserAuthTokenKind(request.authTokenKind),
+        });
         return reply.code(result.ok ? 200 : result.code === 'data_view_result_not_found' ? 404 : 409).send(result);
     });
     app.post(HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, {

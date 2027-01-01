@@ -3,7 +3,10 @@ import { DatabaseStatementResultV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from 
 import { BrokerDataViewSealedRunProjectionV1Schema } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { z } from 'zod/mini';
 
+import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { decryptString, encryptString } from '@/modules/encrypt';
+import type { Tx } from '@/storage/inTx';
+import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { HostedDataViewStoredProjectionV1Schema, serializeHostedDataViewRunProjection, type HostedDataViewRunProjection } from './hostedDataViewEffect';
 
 type ProjectionOwner = Readonly<{ accountId: string; viewId: string }>;
@@ -45,4 +48,26 @@ export function openHostedDataViewRunProjection(owner: ProjectionOwner, cipherte
         return { sourceKind: 'analytics_view', projection };
     }
     return null;
+}
+
+/** Lock the consented copy while settling a projection so withdrawal either erases it or wins first. */
+export async function retainHostedDataViewResultInTx(tx: Tx, input: Readonly<{
+    id: string;
+    accountId: string;
+    revision: number;
+    runStartedAt: Date;
+}>): Promise<boolean> {
+    const { id, accountId, revision, runStartedAt } = input;
+    const provider = getDbProviderFromEnv(process.env, 'postgres');
+    if (provider === 'sqlite') {
+        return await tx.dataView.findFirst({ where: { id, accountId, revision,
+            consentedAt: { lte: runStartedAt } }, select: { id: true } }) !== null;
+    }
+    const column = workflowRunSqlIdentifier;
+    const rows = await tx.$queryRaw<readonly { id: string }[]>(prismaRuntime.sql`
+        SELECT ${column('id')} FROM ${column('DataView')}
+        WHERE ${column('id')} = ${id} AND ${column('accountId')} = ${accountId}
+            AND ${column('revision')} = ${revision} AND ${column('consentedAt')} <= ${runStartedAt}
+        FOR UPDATE`);
+    return rows.length !== 0;
 }

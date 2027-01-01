@@ -5,9 +5,16 @@ import { createServer } from 'node:net';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import { createElement } from 'react';
 
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { auth } from '@/app/auth/auth';
+import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -27,6 +34,7 @@ import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { z } from 'zod';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -143,7 +151,8 @@ it.each([
     ['shortens oversized tables and reports the retained row count in Telegram', 'plain', false, false, undefined],
     ['runs Show the result with a plain Account and no Channel', 'plain', false, false, undefined],
     ['runs Show the result with an E2EE Account and no Channel', 'e2ee', false, false, undefined],
-    ['runs Show the result and reopens it after deleting the schedule', 'e2ee', false, false, undefined],
+    ['runs Show the result through App deletion for a plain Account', 'plain', false, false, undefined],
+    ['runs Show the result through App deletion for an E2EE Account', 'e2ee', false, false, undefined],
     ['runs reviewed reports and private checks for an E2EE Account', 'e2ee', false, false, undefined],
     ['keeps private and shared notices when the optional Telegram Channel fails', 'plain', false, false, undefined],
     ['runs reviewed reports and private checks for a plain Account', 'plain', false, false, undefined],
@@ -303,6 +312,7 @@ it.each([
         registerHomeBrokerRoutes(api);
         registerSavedSecretResourceRoutes(api);
         registerAutomationV3Routes(api);
+        artifactsRoutes(api);
         registerWorkflowRunStorageRoutes(api);
         registerHostedDataViewRoutes(api, home.envBase);
         await api.ready();
@@ -431,9 +441,9 @@ it.each([
                 headers: { authorization: `Bearer ${token}` },
             });
             async function addEntry(purpose: 'data_view_query' | 'telegram_automation_result', secret: string,
-                savedSecret = randomUUID(), revision = 1,
+                savedSecret = randomUUID(), revision = 1, signer = authority,
             ) {
-                const entry = await prepareInstalledBrokerEntry(authority, {
+                const entry = await prepareInstalledBrokerEntry(signer, {
                     brokerId, wrappingKey, entry: { entryId: randomUUID(), entryVersion: 1,
                         authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, destination: null, settings: {},
                         ref: { savedSecret, revision, purpose } }, secret,
@@ -568,10 +578,11 @@ it.each([
                 brokerDelivery: object,
                 name = 'Report',
                 chart?: ReturnType<typeof encodeAnalyticsViewArtifact>,
-                review: boolean | ((artifactId: string) => string) = false,
+                review: boolean | ((artifactId: string) => string | Promise<string>) = false,
+                existingArtifact?: { id: string; headerVersion: number; bodyVersion: number; useChartRef?: boolean },
             ) {
                 const schedule = { kind: 'interval', everyMs, scheduleExpr: null, timezone: null };
-                const viewArtifact = await db.artifact.create({ data: {
+                const viewArtifact = existingArtifact ?? await db.artifact.create({ data: {
                     id: randomUUID(), accountId, bodyVersion: view.revision,
                     ...(chart ? {
                         kind: deriveArtifactStoredKindV1(chart.header), headerVersion: 1,
@@ -582,7 +593,7 @@ it.each([
                         kind: 'fixture', header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(),
                     }),
                 } });
-                const chartRef = chart ? {
+                const chartRef = chart || existingArtifact?.useChartRef ? {
                     artifactId: viewArtifact.id,
                     revision: { headerVersion: viewArtifact.headerVersion, bodyVersion: viewArtifact.bodyVersion },
                 } : undefined;
@@ -594,7 +605,7 @@ it.each([
                     automationId, name, enabled: true, assignments: [],
                     cloudDataView: { dataViewId: view.id, revision: view.revision },
                     observationOnly: { kind: 'observationOnly', templateVersion: 1,
-                        brokerDelivery, ...(review ? { brokerDeliveryReview: typeof review === 'function' ? review(viewArtifact.id) : 'YQ' } : {}) },
+                        brokerDelivery, ...(review ? { brokerDeliveryReview: typeof review === 'function' ? await review(viewArtifact.id) : 'YQ' } : {}) },
                     triggers: [{ triggerId, intervalStartsAt: startsAt, trigger: {
                         kind: 'schedule', enabled: true, schedule, ...(chartRef ? { chartRef } : {}),
                     } }],
@@ -711,55 +722,390 @@ it.each([
                 return;
             }
             if (_title.startsWith('runs Show the result')) {
-                const database = await addEntry('data_view_query', target.href);
+                const reopensAfterRemoval = _title.includes('through App deletion');
+                const reportSigner = reopensAfterRemoval ? { ...authority, encryptionMode } : authority;
+                const database = await addEntry('data_view_query', target.href, undefined, undefined, reportSigner);
                 const startsAt = (Math.floor(Date.now() / hourMs) + 1) * hourMs;
-                const view = { id: randomUUID(), revision: 1 };
-                const automationId = randomUUID();
-                const triggerId = randomUUID();
-                const permissionId = randomUUID();
-                const schedule = { kind: 'interval', everyMs: hourMs, scheduleExpr: null, timezone: null } as const;
-                const answerKey = encryptionMode === 'e2ee' ? randomBytes(32) : undefined;
-                const operand = {
-                    view,
-                    source: { kind: 'database_query', engine: 'postgresql', entryDigest: database.entryDigest,
-                        savedQuery: { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 },
-                        definition: { statement: { sql: 'SELECT 13 AS visitors', parameters: [] },
-                            connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() }, parameters: [] } },
-                    delivery: { kind: 'read' },
-                    ...(answerKey ? { answerKey: encodeBase64(answerKey, 'base64url') } : {}),
-                };
-                const input = { sealedOperand: await sealBrokerEntrySecret(key,
-                    createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand) };
-                const permission = await prepareInstalledBrokerPermission(authority, {
-                    brokerId, wrappingKey, actionId, input, entries: [database], permissionId,
-                    startsAt, endsAt: Number.MAX_SAFE_INTEGER,
-                    subject: { kind: 'schedule', automationId, triggerId, triggerRevision: 0, schedule },
-                });
-                if (!permission) throw new Error('Expected the App to sign the report permission');
-                const enrolled = await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment);
-                expect(enrolled.statusCode, enrolled.body).toBe(201);
-                const reopensAfterRemoval = _title === 'runs Show the result and reopens it after deleting the schedule';
-                const { withdrawalSeed } = permission;
-                if (!withdrawalSeed) throw new Error('Expected the report permission to be withdrawable');
-                const sealReview = answerKey && reopensAfterRemoval ? (artifactId: string) => JSON.stringify({
-                    t: 'encrypted',
-                    c: sealAccountScopedBlobCiphertext({
-                        kind: 'plugin_collection_private_payload',
-                        material: { type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) },
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                        randomBytes,
-                        payload: {
+                async function report(name = 'Report', createView?: (chart: ReturnType<typeof encodeAnalyticsViewArtifact>) => Promise<{ artifactId: string; revision: { headerVersion: number; bodyVersion: number } }>,
+                    existingView?: { artifactId: string; revision: { headerVersion: number; bodyVersion: number } }, notBefore = startsAt) {
+                    const scheduledFor = Math.max(notBefore, (Math.floor(Date.now() / hourMs) + 1) * hourMs);
+                    const savedQuery = { rowId: randomUUID(), ownerAccountId: accountId, revision: 1 };
+                    const artifact = existingView ?? await createView?.(encodeAnalyticsViewArtifact({
+                        title: name, source: { kind: 'database-query', savedQuery }, presentation: { kind: 'table' },
+                    }));
+                    const revision = artifact?.revision.bodyVersion ?? 1;
+                    const view = { id: artifact
+                        ? deriveWorkflowReplacementId(['hosted-data-view/broker-delivery', accountId, artifact.artifactId, revision])
+                        : randomUUID(), revision };
+                    const delivery = existingView ? {
+                        kind: 'alert', condition: { kind: 'threshold', seasonality: 'none', direction: 'below',
+                            threshold: 1, cooldownMs: hourMs,
+                            series: { kind: 'result', producer: { blockId: 'readSeries', scope: { kind: 'current' } }, path: [] } },
+                    } as const : { kind: 'read' } as const;
+                    const automationId = randomUUID();
+                    const triggerId = randomUUID();
+                    const permissionId = randomUUID();
+                    const schedule = { kind: 'interval', everyMs: hourMs, scheduleExpr: null, timezone: null } as const;
+                    const answerKey = encryptionMode === 'e2ee' ? randomBytes(32) : undefined;
+                    const operand = {
+                        view,
+                        source: { kind: 'database_query', engine: 'postgresql', entryDigest: database.entryDigest,
+                            savedQuery,
+                            definition: { statement: { sql: 'SELECT 13 AS visitors', parameters: [] },
+                                connectionRef: { ownerAccountId: accountId, connectionId: randomUUID() }, parameters: [] } },
+                        delivery,
+                        ...(answerKey ? { answerKey: encodeBase64(answerKey, 'base64url') } : {}),
+                    };
+                    const input = { sealedOperand: await sealBrokerEntrySecret(key,
+                        createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand) };
+                    const permission = await prepareInstalledBrokerPermission(reportSigner, {
+                        brokerId, wrappingKey, actionId, input, entries: [database], permissionId,
+                        startsAt: scheduledFor, endsAt: Number.MAX_SAFE_INTEGER,
+                        subject: { kind: 'schedule', automationId, triggerId, triggerRevision: 0, schedule },
+                    });
+                    if (!permission) throw new Error('Expected the App to sign the report permission');
+                    const enrolled = await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment);
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    const { withdrawalSeed } = permission;
+                    if (!withdrawalSeed) throw new Error('Expected the report permission to be withdrawable');
+                    const sealReview = reopensAfterRemoval ? async (artifactId: string) => {
+                        const payload = {
                             automationId, triggerId, artifactId, permission: permission.ref,
-                            target: { dataViewId: view.id, revision: view.revision }, delivery: { kind: 'read' },
+                            target: { dataViewId: view.id, revision: view.revision }, delivery,
                             receiptPublicKey: permission.receiptPublicKey, withdrawalSeed,
-                            readingGrants: { [permissionId]: {
+                            ...(answerKey ? { readingGrants: { [permissionId]: {
                                 answerKey: encodeBase64(answerKey, 'base64url'), brokerId, homeId, triggerRevision: 0,
-                            } },
-                        },
-                    }),
-                }) : false;
-                const armed = await armDelivery(view, automationId, triggerId, startsAt, hourMs,
-                    { brokerId, permission: permission.ref, input }, 'Report', undefined, sealReview);
+                            } } } : {}),
+                        };
+                        if (!answerKey) {
+                            const signature = await withInstalledBrokerJobSigningSeed(reportSigner, false,
+                                async (_home, seed) => encodeBase64(await signAccountMlDsa65(new TextEncoder().encode(
+                                    createCanonicalJsonSigningInput({ domain: 'happier.data-view-delivery.review.v1', payload })), seed, randomBytes), 'base64url'));
+                            if (!signature) throw new Error('Expected the App to have its plaintext Broker signer');
+                            return JSON.stringify({ t: 'plain', v: payload, signature });
+                        }
+                        return JSON.stringify({
+                            t: 'encrypted',
+                            c: sealAccountScopedBlobCiphertext({
+                                kind: 'plugin_collection_private_payload',
+                                material: { type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) },
+                                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                                randomBytes, payload,
+                            }),
+                        });
+                    } : false;
+                    const armed = await armDelivery(view, automationId, triggerId, scheduledFor, hourMs,
+                        { brokerId, permission: permission.ref, input }, name, undefined, sealReview, artifact && { id: artifact.artifactId, ...artifact.revision, useChartRef: !!existingView });
+                    return { armed, artifact, scheduledFor, automationId, triggerId, permissionId, permissionRef: permission.ref, view, answerKey };
+                }
+                if (reopensAfterRemoval) {
+                    const { captureLazyActionAccountContext } = await import('../../../../../ui/sources/sync/ops/actions/actionAccountContext');
+                    const { createArtifactActionsClient } = await import('../../../../../ui/sources/components/artifacts/artifactActionsClient');
+                    const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
+                        await import('../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+                    const homes = createHomeGovernanceHarness();
+                    installHomeGovernanceBoundaries(homes);
+                    const { loadSyncSingletonForTests } = await import('../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+                    await loadSyncSingletonForTests();
+                    const { storage: appStorage } = await import('../../../../../ui/sources/sync/domains/state/storageStore');
+                    const { getActiveServerSnapshot } = await import('../../../../../ui/sources/sync/domains/server/serverRuntime');
+                    const { publishAppliedActiveServerSnapshot } = await import('../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime');
+                    const { addSealingAccountHomeForTests } = await import('../../../../../ui/sources/dev/testkit/harness/accountResourceRecipient');
+                    const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
+                    const { openHostedDataViewRunResult } = await import('../../../../../ui/sources/sync/domains/workflows/hostedDataViewDeliveryBroker');
+                    const { accountTriggerRemoval } = await import('../../../../../ui/sources/components/workflows/triggers/accountTriggerRows');
+                    const { listWorkflowTriggerSets, removeWorkflowTrigger } = await import('../../../../../ui/sources/sync/domains/workflows/workflowTriggerActions');
+                    const { createFrontDoorActionExecute } = await import('../../../../../ui/sources/sync/ops/actions/frontDoorRuntimeActionExecutor');
+                    const { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } = await import('@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1');
+                    const { primeServerFeaturesSnapshot } = await import('../../../../../ui/sources/sync/api/capabilities/serverFeaturesClient');
+                    const { createRootLayoutFeaturesResponse } = await import('../../../../../ui/sources/dev/testkit/fixtures/featureFixtures');
+                    const config = await import('../../../../../ui/sources/sync/runtime/appConfig');
+                    const installedBroker = vi.spyOn(config, 'loadAppConfig');
+                    const previousStorage = appStorage.getState();
+                    const previousServer = getActiveServerSnapshot();
+
+                    async function app(name: string, mode = encryptionMode) {
+                        const appToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                        const serverUrl = `https://${name}.test`;
+                        const sealingCredentials = { ...authority.credentials, token: appToken };
+                        const options = { name, serverUrl, hostedEscrowEnabled: false, serverIdentityId: homeId, accountId };
+                        const serverId = mode === 'e2ee' ? (await addSealingAccountHomeForTests(homes, {
+                            ...options, credentials: sealingCredentials,
+                        })).serverId : await homes.addHome({ ...options, credentials: { token: appToken } });
+                        await homes.setActionPolicy(serverId, ['artifact.create', 'artifact.get', 'artifact.delete',
+                            'workflow.trigger.list', 'workflow.trigger.remove', HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+                        appStorage.getState().activateProfileScope({ serverId, accountId });
+                        appStorage.setState({ settings: { ...appStorage.getState().settings, experiments: true,
+                            featureToggles: { automations: true } } });
+                        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+                        const accountLifetime = captureActiveServerAccountScopeLifetime();
+                        if (!accountLifetime) throw new Error('Expected the App to have an active Account');
+                        const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } },
+                            capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+                        homes.answer(serverId, '/v1/features', { body: features });
+                        homes.answer(serverId, '/v1/features/authenticated', { body: features });
+                        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+                        installedBroker.mockReturnValue({ happierCloudBrokerPin: {
+                            v: 1, brokerId, homeId, homeOrigin: serverUrl, wrappingKey, proofLifetimeMs,
+                            callbackUrl: 'https://broker.example.test/v1/broker/oauth/callback',
+                            appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+                        } });
+                        const relayHome = (path: string) => homes.answer(serverId, path, {
+                            select: async (_payload, { url, init }) => {
+                                const { pathname, search } = new URL(url);
+                                const reply = await api.inject({
+                                    method: init?.method === 'POST' || init?.method === 'DELETE' ? init.method : 'GET',
+                                    url: pathname + search, headers: Object.fromEntries(new Headers(init?.headers)),
+                                    ...(typeof init?.body === 'string' ? { payload: init.body } : {}),
+                                });
+                                return { status: reply.statusCode, body: reply.body ? reply.json() : null };
+                            },
+                        });
+                        for (const path of ['POST /v3/automations/query', 'POST /v1/artifacts', HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1]) {
+                            relayHome(path);
+                        }
+                        const execute = createFrontDoorActionExecute();
+                        const scope = { serverId, accountId };
+                        const artifacts = createArtifactActionsClient(scope, execute);
+                        return { accountLifetime, relayHome, execute, artifacts,
+                            async createView(chart: ReturnType<typeof encodeAnalyticsViewArtifact>) {
+                                // These Views already exist when the deletion journey begins.
+                                const artifactId = randomUUID();
+                                const kind = deriveArtifactStoredKindV1(chart.header);
+                                const bodyEnvelope = { body: chart.body };
+                                const content = encryptionMode === 'plain' ? {
+                                    header: encodePlainArtifactStoredContent(chart.header),
+                                    body: encodePlainArtifactStoredContent(bodyEnvelope),
+                                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                                } : await (async () => {
+                                    const { ArtifactEncryption } = await import('../../../../../ui/sources/sync/encryption/artifactEncryption');
+                                    const { sealArtifactHeader } = await import('../../../../../ui/sources/sync/domains/artifacts/artifactSealedHeader');
+                                    const account = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
+                                    try {
+                                        const { encryption } = await account.resolveAccountEncryption();
+                                        if (!encryption) throw new Error('Expected the App to have the Account content key');
+                                        const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+                                        const codec = new ArtifactEncryption(dataKey);
+                                        return {
+                                            header: await sealArtifactHeader(codec, artifactId, chart.header, { ownerAccountId: accountId }),
+                                            body: await codec.encryptBody(bodyEnvelope),
+                                            dataEncryptionKey: encodeBase64(await encryption.sealOwnResourceDataKey(dataKey,
+                                                { custody: 'content-root', purpose: 'artifact' }), 'base64'),
+                                        };
+                                    } finally {
+                                        account.dispose();
+                                    }
+                                })();
+                                await db.artifact.create({ data: { id: artifactId, accountId, kind, headerVersion: 1, bodyVersion: 1,
+                                    header: decodeBase64(content.header), body: decodeBase64(content.body),
+                                    dataEncryptionKey: decodeBase64(content.dataEncryptionKey) } });
+                                relayHome(`/v1/artifacts/${artifactId}`);
+                                return { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } };
+                            },
+                            context: { surface: 'ui', serverId, expectedAccountId: accountId } as const };
+                    }
+
+                    async function openReport(device: Awaited<ReturnType<typeof app>>, runId: string) {
+                        device.relayHome(HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', runId));
+                        const response = await device.execute(HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1, { runId }, device.context);
+                        if (!response.ok) return response;
+                        const result = HostedDataViewReadResultV1Schema.parse(response.result);
+                        return result.ok && 'sealedProjection' in result
+                            ? await openHostedDataViewRunResult(result, device) : result;
+                    }
+
+                    async function brokerPermission(id: string) {
+                        return (await storage.database.query(
+                            "SELECT withdrawn, envelope IS NOT NULL AS live FROM broker_credential_binding WHERE target->'permission'->>'permissionId' = $1", [id],
+                        )).rows;
+                    }
+
+                    async function deleteView(device: Awaited<ReturnType<typeof app>>, artifact: NonNullable<Awaited<ReturnType<typeof report>>['artifact']>) {
+                        const { artifactId, revision } = artifact;
+                        device.relayHome(`/v1/artifacts/${artifactId}`);
+                        device.relayHome(`/v1/artifacts/${artifactId}/revision/${revision.headerVersion}/${revision.bodyVersion}`);
+                        const removed = await device.artifacts.deleteArtifact({ artifactId, expectedRevision: revision }, { confirmed: true });
+                        expect(removed, JSON.stringify(removed)).toMatchObject({ ok: true });
+                    }
+
+                    const expected = { ok: true, projection: { rows: [{ cells: [{ type: 'integer', value: '13' }] }] } };
+                    try {
+                        async function settle(armed: Awaited<ReturnType<typeof report>>) {
+                            const now = Date.now();
+                            try {
+                                return await runDue(armed.automationId, armed.scheduledFor, 'succeeded');
+                            } finally {
+                                vi.setSystemTime(now);
+                            }
+                        }
+                        async function scheduledIds(device: Awaited<ReturnType<typeof app>>) {
+                            return (await listWorkflowTriggerSets({ scope: 'account_all' }, device)).map(set => set.automationId);
+                        }
+                        const first = await app('first-app');
+                        const withdrawn = await report('Withdraw placement', first.createView);
+                        const withdrawnRun = await settle(withdrawn);
+                        const check = await report('Number Check', undefined, withdrawn.artifact!, withdrawn.scheduledFor + 2 * hourMs);
+
+                        const withdrawPlacement = async () => {
+                            const removal = await post(homeDomainActionPathForMethod(HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1, 'POST'),
+                                { viewArtifactId: withdrawn.artifact!.artifactId });
+                            expect(removal.statusCode, removal.body).toBe(200);
+                        };
+                        await withdrawPlacement();
+                        const savedView = await api.inject({
+                            url: `/v1/artifacts/${withdrawn.artifact!.artifactId}`, headers: { authorization: `Bearer ${token}` },
+                        });
+                        expect(savedView.statusCode).toBe(200);
+                        expect(await db.dataView.count({ where: { accountId, viewArtifactId: withdrawn.artifact!.artifactId } })).toBe(0);
+                        expect(await openReport(first, withdrawnRun.id)).toMatchObject({ ok: false, errorCode: 'data_view_result_unavailable' });
+                        expect(await scheduledIds(first)).toEqual(expect.arrayContaining([withdrawn.automationId, check.automationId]));
+                        const consent = await post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
+                            id: withdrawn.view.id, viewArtifactId: withdrawn.artifact!.artifactId,
+                            viewRevision: withdrawn.view.revision, source: { kind: 'broker_delivery' },
+                        });
+                        expect(consent.statusCode, consent.body).toBe(200);
+                        const next = await db.automationTrigger.findUniqueOrThrow({
+                            where: { id: withdrawn.triggerId }, select: { nextRunAt: true },
+                        });
+                        if (!next.nextRunAt) throw new Error('Expected the same schedule to retain its next occurrence');
+                        const renewedRun = await settle({ ...withdrawn, scheduledFor: next.nextRunAt.getTime() });
+                        expect(await openReport(first, renewedRun.id)).toMatchObject(expected);
+                        expect(await scheduledIds(first)).toEqual(expect.arrayContaining([withdrawn.automationId, check.automationId]));
+                        await withdrawPlacement();
+                        await deleteView(first, withdrawn.artifact!);
+                        expect.soft(await scheduledIds(first), 'the withdrawn View has no published association').toEqual(
+                            expect.arrayContaining([withdrawn.automationId, check.automationId]));
+
+                        const retired = await report('Retired schedule', first.createView);
+                        const retiredRun = await settle(retired);
+                        const active = await report('Active schedule', first.createView);
+                        const activeRun = await settle(active);
+                        const other = await report('Unrelated View', first.createView);
+                        const otherRun = await settle(other);
+                        expect(await openReport(first, retiredRun.id), 'before schedule deletion').toMatchObject(expected);
+                        first.relayHome(`/v3/automations/${retired.automationId}`);
+                        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, first);
+                        const scheduled = sets.find(set => set.automationId === retired.automationId);
+                        if (!scheduled) throw new Error('Expected the App to list the saved schedule');
+                        const removed = await removeWorkflowTrigger(accountTriggerRemoval(scheduled, scheduled.triggers[0]!.id),
+                            { accountLifetime: first.accountLifetime, confirmed: true });
+                        expect(removed).toMatchObject({ automationId: retired.automationId, deleted: true });
+                        expect(await brokerPermission(retired.permissionId)).toEqual([{ withdrawn: true, live: false }]);
+
+                        const storedSchedule = (automationId: string) => db.automation.findUniqueOrThrow({
+                            where: { id: automationId }, select: { templateCiphertext: true, deletedAt: true, cloudDataViewId: true },
+                        });
+                        const retiredSchedule = await storedSchedule(retired.automationId);
+                        const retiredDefinition = JSON.parse(retiredSchedule.templateCiphertext);
+                        expect(retiredSchedule.deletedAt).not.toBeNull();
+                        expect(retiredDefinition.brokerDeliveryReview).toEqual(expect.any(String));
+                        expect.soft(retiredDefinition.brokerDelivery).not.toHaveProperty('input');
+
+                        const second = await app('second-app');
+                        expect(await scheduledIds(second)).not.toContain(retired.automationId);
+                        const exact = await listWorkflowTriggerSets({
+                            scope: 'account_inline', automationIds: [retired.automationId],
+                        }, second);
+                        expect.soft(exact).toEqual([]);
+                        expect.soft(await openReport(second, retiredRun.id), 'after schedule deletion').toMatchObject(expected);
+                        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                        const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                        const refused = await api.inject({
+                            url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', retiredRun.id),
+                            headers: { authorization: `Bearer ${outsiderToken}` },
+                        });
+                        expect(refused.statusCode).toBe(404);
+
+                        await deleteView(second, retired.artifact!);
+                        expect(await openReport(second, retiredRun.id)).toMatchObject({ ok: false, errorCode: 'data_view_result_unavailable' });
+                        expect(await brokerPermission(retired.permissionId)).toEqual([{ withdrawn: true, live: false }]);
+                        expect(await scheduledIds(second)).not.toContain(retired.automationId);
+
+                        expect(await scheduledIds(second)).toContain(active.automationId);
+                        expect(await brokerPermission(active.permissionId)).toEqual([{ withdrawn: false, live: true }]);
+                        await deleteView(second, active.artifact!);
+                        expect(await openReport(second, activeRun.id)).toMatchObject({ ok: false, errorCode: 'data_view_result_unavailable' });
+                        expect(await brokerPermission(active.permissionId)).toEqual([{ withdrawn: true, live: false }]);
+                        expect(await scheduledIds(second)).not.toContain(active.automationId);
+
+                        for (const automationId of [retired.automationId, active.automationId]) {
+                            const schedule = await storedSchedule(automationId);
+                            expect(schedule.deletedAt).not.toBeNull();
+                            const definition = JSON.parse(schedule.templateCiphertext);
+                            expect(definition).not.toHaveProperty('brokerDelivery');
+                            expect(definition).not.toHaveProperty('brokerDeliveryReview');
+                        }
+                        const newHostedId = randomUUID();
+                        const newerPublication = await post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
+                            id: newHostedId, viewArtifactId: other.artifact!.artifactId,
+                            viewRevision: other.view.revision, source: { kind: 'broker_delivery' },
+                        });
+                        expect(newerPublication.statusCode, newerPublication.body).toBe(200);
+                        const reconciled = await api.inject({
+                            method: 'PUT', url: `/v3/automations/${other.automationId}`,
+                            headers: { authorization: `Bearer ${token}` },
+                            payload: { expectedTemplateVersion: other.armed.templateVersion,
+                                name: 'Unrelated View', description: null, enabled: true, assignments: [], removedTriggers: [],
+                                cloudDataView: { dataViewId: newHostedId, revision: other.view.revision },
+                                triggers: [{ kind: 'existing', triggerId: other.triggerId, expectedRevision: other.armed.triggers[0]!.revision }],
+                            },
+                        });
+                        expect(reconciled.statusCode, reconciled.body).toBe(200);
+                        expect((await storedSchedule(other.automationId)).cloudDataViewId).toBe(newHostedId);
+                        expect.soft(await openReport(second, otherRun.id), 'after changing the current hosted ID').toMatchObject(expected);
+                        expect(await brokerPermission(other.permissionId)).toEqual([{ withdrawn: false, live: true }]);
+                        expect(await scheduledIds(second)).toContain(other.automationId);
+
+                        if (encryptionMode === 'e2ee') {
+                            const definition = JSON.parse((await storedSchedule(other.automationId)).templateCiphertext);
+                            await inTx(async tx => {
+                                const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
+                                if (fence.status !== 'ready') throw new Error(fence.status);
+                                expect(await applyAccountEncryptionTransitionInTx(tx, {
+                                    accountId, expectedVersion: fence.account.version, toMode: 'plain',
+                                    contentKey: { kind: 'preserve' },
+                                })).toMatchObject({ mode: 'plain' });
+                            });
+                            // The App's mode migration can retain a plain history envelope for settled readings.
+                            const sealedReview = JSON.stringify({ t: 'plain', v: {
+                                automationId: other.automationId, triggerId: other.triggerId,
+                                artifactId: other.artifact!.artifactId, permission: other.permissionRef,
+                                readingGrants: { [other.permissionId]: {
+                                    answerKey: encodeBase64(other.answerKey!, 'base64url'), brokerId, homeId, triggerRevision: 0,
+                                } },
+                            } });
+                            await db.automation.update({ where: { id: other.automationId }, data: {
+                                templateCiphertext: JSON.stringify({ ...definition,
+                                    brokerDelivery: { brokerId, permission: other.permissionRef }, brokerDeliveryReview: sealedReview,
+                                }),
+                            } });
+
+                            const url = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', otherRun.id);
+                            const person = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                            const signedIn = await api.inject({ method: 'GET', url, headers: { authorization: `Bearer ${person}` } });
+                            expect(signedIn.statusCode, signedIn.body).toBe(200);
+                            expect(signedIn.json()).toMatchObject({ ok: true, review: { sealedReview } });
+
+                            const scoped = await auth.createApiToken({
+                                accountId, tokenId: randomUUID(), label: plainPrivateLabel('View result'),
+                                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1] } },
+                            });
+                            const result = await api.inject({ method: 'GET', url, headers: { authorization: `Bearer ${scoped.token}` } });
+                            expect(result.statusCode, result.body).toBe(200);
+                            expect(result.json()).toMatchObject({ ok: true, sealedProjection: signedIn.json().sealedProjection });
+                            expect.soft(result.json()).not.toHaveProperty('review');
+                            const secondOnPlain = await app('view-review-plain', 'plain');
+                            expect(await openReport(secondOnPlain, otherRun.id)).toMatchObject(expected);
+                        }
+                    } finally {
+                        installedBroker.mockRestore();
+                        homes.reset();
+                        appStorage.setState(previousStorage, true);
+                        publishAppliedActiveServerSnapshot(previousServer);
+                    }
+                    return;
+                }
+                const { armed, automationId, triggerId, permissionId, view, answerKey } = await report();
                 const encryptAtRest = vi.spyOn(KeyTree.prototype, 'symmetricEncrypt');
                 const run = await runDue(automationId, startsAt, 'succeeded').then(settled => {
                     expect(encryptAtRest.mock.calls.filter(([namespace]) =>
@@ -793,87 +1139,6 @@ it.each([
                     headers: { authorization: `Bearer ${unrelatedToken}` },
                 });
                 expect(denied.statusCode, denied.body).toBe(404);
-
-                if (reopensAfterRemoval) {
-                    const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
-                        await import('../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
-                    const homes = createHomeGovernanceHarness();
-                    installHomeGovernanceBoundaries(homes);
-                    const { loadSyncSingletonForTests } = await import('../../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
-                    const singleton = await loadSyncSingletonForTests();
-                    const { storage: appStorage } = await import('../../../../../ui/sources/sync/domains/state/storageStore');
-                    const { getActiveServerSnapshot } = await import('../../../../../ui/sources/sync/domains/server/serverRuntime');
-                    const { publishAppliedActiveServerSnapshot } = await import('../../../../../ui/sources/sync/runtime/orchestration/appliedActiveServerRuntime');
-                    const { addSealingAccountHomeForTests } = await import('../../../../../ui/sources/dev/testkit/harness/accountResourceRecipient');
-                    const { captureActiveServerAccountScopeLifetime } = await import('../../../../../ui/sources/sync/domains/scope/activeServerAccountScope');
-                    const { openHostedDataViewRunResult } = await import('../../../../../ui/sources/sync/domains/workflows/hostedDataViewDeliveryBroker');
-                    const previousStorage = appStorage.getState();
-                    const previousServer = getActiveServerSnapshot();
-                    const resultPath = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', run.id);
-
-                    async function openFromApp(name: string) {
-                        const appToken = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user', signIn: 'new' });
-                        const { serverId } = await addSealingAccountHomeForTests(homes, {
-                            name, serverUrl: `https://${name}.test`, hostedEscrowEnabled: false,
-                            serverIdentityId: homeId, accountId, credentials: { ...authority.credentials, token: appToken },
-                        });
-                        appStorage.getState().activateProfileScope({ serverId, accountId });
-                        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-                        const accountLifetime = captureActiveServerAccountScopeLifetime();
-                        if (!accountLifetime) throw new Error('Expected the App to have an active Account');
-                        homes.answer(serverId, 'POST /v3/automations/query', { select: async (_payload, { url, init }) => {
-                            const { pathname, search } = new URL(url);
-                            const reply = await api.inject({ method: 'POST', url: pathname + search,
-                                headers: Object.fromEntries(new Headers(init?.headers)),
-                                ...(typeof init?.body === 'string' ? { payload: init.body } : {}) });
-                            return { status: reply.statusCode, body: reply.json() };
-                        } });
-                        const reply = await api.inject({ method: 'GET', url: resultPath,
-                            headers: { authorization: `Bearer ${appToken}` } });
-                        const opened = HostedDataViewReadResultV1Schema.parse(reply.json());
-                        return opened.ok && 'sealedProjection' in opened
-                            ? await openHostedDataViewRunResult(opened, { accountLifetime })
-                            : opened;
-                    }
-
-                    const expected = { ok: true, projection: { rows: [{ cells: [{ type: 'integer', value: '13' }] }] } };
-                    try {
-                        expect(await openFromApp('first-app'), 'before schedule deletion').toMatchObject(expected);
-                        const signed = await signInstalledBrokerPermissionWithdrawal({
-                            v: 1, homeId, brokerId, ownerAccountId: accountId, ...permission.ref,
-                        }, withdrawalSeed);
-                        const withdrawn = await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, signed);
-                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
-                        const removed = await api.inject({
-                            method: 'PUT', url: `/v3/automations/${automationId}`,
-                            headers: { authorization: `Bearer ${token}` },
-                            payload: { expectedTemplateVersion: armed.templateVersion, name: 'Report',
-                                description: null, enabled: true, assignments: [], triggers: [],
-                                removedTriggers: [{ triggerId, expectedRevision: armed.triggers[0]!.revision }] },
-                        });
-                        expect(removed.statusCode, removed.body).toBe(200);
-                        expect(removed.json()).toMatchObject({ triggers: [] });
-                        expect(await openFromApp('second-app'), 'after schedule deletion').toMatchObject(expected);
-
-                        const deniedAfterRemoval = await api.inject({ method: 'GET', url: resultPath,
-                            headers: { authorization: `Bearer ${unrelatedToken}` } });
-                        expect(deniedAfterRemoval.statusCode, deniedAfterRemoval.body).toBe(404);
-                        vi.setSystemTime(startsAt + hourMs);
-                        expect(await runAutomationScheduleWorkerPass({ now: new Date(startsAt + hourMs) }))
-                            .toMatchObject({ failed: false });
-                        expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
-
-                        const removedView = await post(HOSTED_DATA_VIEW_REMOVE_PATH_V1, { viewArtifactId: armed.viewArtifactId });
-                        expect(removedView.statusCode, removedView.body).toBe(200);
-                        expect(await openFromApp('third-app')).toMatchObject({ ok: false, code: 'data_view_result_unavailable' });
-                    } finally {
-                        await homes.reset();
-                        singleton.dispose();
-                        appStorage.setState(previousStorage, true);
-                        publishAppliedActiveServerSnapshot(previousServer);
-                    }
-                    return;
-                }
 
                 const withdrawal = await prepareInstalledBrokerWithdrawal(authority, {
                     brokerId, proofLifetimeMs, wrappingKey, entry: database,

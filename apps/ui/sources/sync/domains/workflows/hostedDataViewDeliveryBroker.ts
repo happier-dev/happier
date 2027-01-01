@@ -440,6 +440,25 @@ export async function prepareHostedCheckPress(broker: BoundBroker, { row, trigge
     return job;
 }
 
+function createHostedDataViewHistoryStorageReader(account: LazyActionAccountContext, signal?: AbortSignal) {
+    const content = createUiConnectedAccountContent(account, signal);
+    let storage: Promise<AccountScopedStorageContext> | undefined;
+    return () => storage ??= content.readStorage('identity').then(storage => {
+        if (storage.mode === 'plain' || !storage.readPredecessorHistory) return storage;
+        const { readPredecessorHistory } = storage;
+        return { ...storage, readPredecessorHistory: async () => {
+            try {
+                return await readPredecessorHistory();
+            } catch {
+                signal?.throwIfAborted();
+                account.assertCurrent();
+                // This Check's historical key is unavailable for this read.
+                return null;
+            }
+        } };
+    });
+}
+
 /** Reading material belongs to the retained review, even when its grant can no longer run. */
 export async function readHostedDataViewReadingGrants({ account, checks, signal }: Readonly<{
     account: LazyActionAccountContext;
@@ -456,22 +475,7 @@ export async function readHostedDataViewReadingGrants({ account, checks, signal 
         pages.push(listAutomationDefinitionDetails(account.credentials, { automationIds: automationIds.slice(offset, offset + batchSize) },
             { ...account, invocationSignal: signal ?? account.invocationSignal }));
     }
-    const content = createUiConnectedAccountContent(account, signal);
-    let storage: Promise<AccountScopedStorageContext> | undefined;
-    const readStorage = () => storage ??= content.readStorage('identity').then(storage => {
-        if (storage.mode === 'plain' || !storage.readPredecessorHistory) return storage;
-        const { readPredecessorHistory } = storage;
-        return { ...storage, readPredecessorHistory: async () => {
-            try {
-                return await readPredecessorHistory();
-            } catch {
-                signal?.throwIfAborted();
-                account.assertCurrent();
-                // This Check's historical key is unavailable for this read.
-                return null;
-            }
-        } };
-    });
+    const readStorage = createHostedDataViewHistoryStorageReader(account, signal);
     for (const { automations } of await Promise.all(pages)) {
         for (const row of automations) {
             const { brokerDelivery, brokerDeliveryReview } = row.observationOnly ?? {};
@@ -593,10 +597,15 @@ export async function openHostedDataViewRunResult(
     const { scope } = accountLifetime;
     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
-        const { sealedProjection: { permissionId, plannedAt, sealedAnswer }, automationId, triggerId } = result;
-        const grants = await readHostedDataViewReadingGrants({ account, checks: [{ automationId, triggerId }], signal });
-        const grant = grants.get(triggerId)?.get(permissionId);
-        if (!grant) return null;
+        const { sealedProjection: { permissionId, plannedAt, sealedAnswer }, automationId, triggerId, review } = result;
+        if (!review) return null;
+        const opened = await openHostedDataViewBrokerReviewEnvelope(review, review.sealedReview,
+            createHostedDataViewHistoryStorageReader(account, signal), { kind: 'history' });
+        signal?.throwIfAborted();
+        account.assertCurrent();
+        if (!opened || opened.automationId !== automationId || opened.triggerId !== triggerId || opened.artifactId !== review.artifactId) return null;
+        const grant = opened.readingGrants?.[permissionId];
+        if (!grant || grant.homeId !== account.serverIdentityId) return null;
         const key = decodeCanonicalBase64UrlFixedLength(grant.answerKey, 32);
         if (!key) return null;
         try {

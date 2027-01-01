@@ -1567,6 +1567,10 @@ export async function hasVisibleStandaloneWorkflowSpendingTriggerInTx(
     });
 }
 
+function hostedDataViewAutomationTargetWhere(targetIds: string[]) {
+    return { cloudJobKind: 'data_view_run', cloudDataViewId: { in: targetIds } } satisfies Prisma.AutomationWhereInput;
+}
+
 export async function loadAutomationTx(
     tx: Tx,
     params: {
@@ -1574,11 +1578,15 @@ export async function loadAutomationTx(
         automationId: string;
         includeDeleted?: boolean;
         lockForMutation?: boolean;
+        hostedDataViewIds?: string[];
     },
 ): Promise<AutomationListItem | null> {
     if (params.lockForMutation) await lockAutomationForMutationInTx(tx, params);
     const row = await tx.automation.findFirst({
-        where: visibleAutomationWhere(params),
+        where: {
+            ...visibleAutomationWhere(params),
+            ...(params.hostedDataViewIds ? hostedDataViewAutomationTargetWhere(params.hostedDataViewIds) : {}),
+        },
         select: automationListItemSelect,
     });
 
@@ -7799,6 +7807,7 @@ export async function deleteAutomation(params: {
 export async function deleteAutomationTx(tx: Tx, params: {
     accountId: string;
     automationId: string;
+    hostedDataViewIds?: string[];
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
 }): Promise<Readonly<{ removedRevision: number }> | false> {
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId], includeSourceWatchers: true,
@@ -7809,13 +7818,32 @@ export async function deleteAutomationTx(tx: Tx, params: {
             accountId: params.accountId,
             automationId: params.automationId,
             lockForMutation: true,
+            hostedDataViewIds: params.hostedDataViewIds,
         });
 
         if (!existing) {
+            if (params.hostedDataViewIds) {
+                const retired = await tx.automation.findFirst({
+                    where: {
+                        id: params.automationId, accountId: params.accountId, deletedAt: { not: null },
+                        ...hostedDataViewAutomationTargetWhere(params.hostedDataViewIds),
+                    },
+                    select: { templateCiphertext: true },
+                });
+                if (retired) {
+                    const scrubbed = scrubHostedDataViewReview(retired.templateCiphertext);
+                    if (scrubbed !== retired.templateCiphertext) {
+                        await tx.automation.update({ where: { id: params.automationId }, data: { templateCiphertext: scrubbed } });
+                    }
+                }
+            }
             return false;
         }
 
         const deletedAt = new Date();
+        const templateCiphertext = existing.cloudJobKind !== 'data_view_run' ? existing.templateCiphertext
+            : params.hostedDataViewIds ? scrubHostedDataViewReview(existing.templateCiphertext)
+            : retireSavedBrokerCheckInput(existing.templateCiphertext);
         await withdrawQueuedArmedWorkflowStartsInTx(tx, { accountId: params.accountId, automationId: existing.id, now: deletedAt });
         const softDeleted = await tx.automation.updateMany({
             where: {
@@ -7826,6 +7854,7 @@ export async function deleteAutomationTx(tx: Tx, params: {
             data: {
                 enabled: false,
                 armedWorkflowGrant: prismaRuntime.DbNull,
+                ...(templateCiphertext !== existing.templateCiphertext ? { templateCiphertext } : {}),
                 deletedAt,
             },
         });
@@ -7894,6 +7923,24 @@ export async function deleteAutomationTx(tx: Tx, params: {
         });
 
         return { removedRevision: existing.templateVersion };
+}
+
+function scrubHostedDataViewReview(templateCiphertext: string): string {
+    const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
+    if (!observation?.brokerDelivery && !observation?.brokerDeliveryReview) return templateCiphertext;
+    const { brokerDelivery, brokerDeliveryReview, ...retained } = observation;
+    return createCanonicalJsonSigningInput(retained);
+}
+
+export async function retireHostedDataViewAutomationsInTx(tx: Tx, accountId: string, targetIds: string[]): Promise<void> {
+    const schedules = await tx.automation.findMany({
+        where: { accountId, ...hostedDataViewAutomationTargetWhere(targetIds) },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+    });
+    for (const { id } of schedules) {
+        await deleteAutomationTx(tx, { accountId, automationId: id, hostedDataViewIds: targetIds });
+    }
 }
 
 /**

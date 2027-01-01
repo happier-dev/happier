@@ -29,7 +29,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { updateRowsFromValuesInTx, type RowValueUpdate } from '@/storage/updateRowsFromValues';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
-import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
+import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRunProjection';
 import {
     hasUnsettledCloudCrawlReservation, settleCloudGrowthOccurrenceUsageBatchInTx,
     settleCloudGrowthOccurrenceUsageInTx, stoppedCloudCrawlWhere,
