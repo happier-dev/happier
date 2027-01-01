@@ -60,7 +60,7 @@ describe('POST /v2/sessions/read-batch windowed and targeted turns', () => {
                 id: randomUUID(),
                 sessionId,
                 seq,
-                content: { t: 'plain', v: { role: seq % 2 === 1 ? 'user' : 'agent', content: { type: 'text', text: `m-${seq}` } } },
+                content: { t: 'plain' as const, v: { role: seq % 2 === 1 ? 'user' : 'agent', content: { type: 'text', text: `m-${seq}` } } },
             };
         });
         for (let i = 0; i < msgRows.length; i += 200) {

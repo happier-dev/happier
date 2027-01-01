@@ -913,10 +913,9 @@ describe('ProjectDetailScreen active worktree selection', () => {
         });
         const holdFullList = createDeferred<void>();
         const readBatchRequests: string[][] = [];
-        machineHttpObserver = async (path, init) => {
+        machineHttpObserver = (path, init) => {
             if (path === '/v1/machines') {
-                await holdFullList.promise;
-                return Response.json([machineRow]);
+                return holdFullList.promise.then(() => Response.json([machineRow]));
             }
             if (path === '/v1/machines/read-batch') {
                 const body = JSON.parse(String(init?.body ?? '{}')) as { machineIds?: string[] };
