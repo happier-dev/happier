@@ -286,7 +286,7 @@ export type DesignEditorMountInput = Readonly<{
   /** Follow the revision of a System referenced by this Work. */
   watchLibrary?(
     systemId: string,
-    onRevision: (event: 'invalidated' | 'unavailable') => void,
+    onRevision: (event: 'invalidated' | 'denied' | 'unavailable') => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
@@ -2565,6 +2565,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const readPlaced = () => {
         if (!signal.aborted && designLibrarySystemIds(work).includes(id) && !libraryReads.has(id)) void readLibraries([id]);
       };
+      const observationFailed = () => {
+        libraryWatches.delete(id);
+        lifetime.abort();
+        if (designLibrarySystemIds(work).includes(id)) showLibraryRetry();
+      };
       const ready = watch(id, event => {
         if (signal.aborted) return;
         libraryReads.delete(id);
@@ -2573,9 +2578,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           else libraries.delete(id);
           return;
         }
-        lifetime.abort();
         libraries.delete(id);
         libraryBasis = undefined;
+        if (event === 'unavailable') observationFailed();
+        else lifetime.abort();
         if (writes === 0) render();
       }, { signal }).then(subscription => {
         const release = () => { void Promise.resolve().then(() => subscription.dispose()).catch(() => undefined); };
@@ -2587,8 +2593,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           readPlaced();
         }
       }, () => {
-        if (!signal.aborted) libraryWatches.delete(id);
+        if (signal.aborted) return;
         readPlaced();
+        observationFailed();
       });
       libraryWatches.set(id, { lifetime, ready });
     }
@@ -2686,19 +2693,25 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const active = designLibrarySystemIds(work);
     const failed = systemIds.filter((id, index) => results[index]?.status === 'rejected'
       && active.includes(id) && !libraryReads.has(id));
-    if (failed.length) {
-      input.onStatus(say('plugins.design.ui.theLibraryCouldNotBe', 'The library could not be opened.'), {
-        label: say('plugins.design.ui.retry', 'Retry'),
-        run: async () => {
-          if (stopped()) return;
-          const active = designLibrarySystemIds(work);
-          const unread = failed.filter(id => active.includes(id) && !libraryReads.has(id));
-          if (!unread.length) return;
-          input.onStatus('');
-          return readLibraries(unread);
-        },
-      });
-    }
+    if (failed.length) showLibraryRetry();
+  }
+
+  function showLibraryRetry() {
+    input.onStatus(say('plugins.design.ui.theLibraryCouldNotBe', 'The library could not be opened.'), {
+      label: say('plugins.design.ui.retry', 'Retry'),
+      run: async () => {
+        if (stopped()) return;
+        const active = designLibrarySystemIds(work);
+        const watching = !input.frozenPreview && input.watchLibrary;
+        const unread = active.filter(id => !libraryReads.has(id)
+          && (!watching || libraryWatches.get(id)?.lifetime.signal.aborted === false));
+        const reconnect = watching && active.some(id => !libraryWatches.has(id));
+        if (!reconnect && !unread.length) return;
+        input.onStatus('');
+        if (reconnect) observeLibraries();
+        if (unread.length) await readLibraries(unread);
+      },
+    });
   }
 
 

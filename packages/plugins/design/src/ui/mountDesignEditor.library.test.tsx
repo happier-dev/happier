@@ -1706,7 +1706,7 @@ describe('Studio component library', () => {
   it('marks a placed component behind after a teammate publishes while Studio stays open', async () => {
     const work = createPricingWork();
     const nodeId = layerIdByName(work, frameId, 'Hero');
-    let publish: ((event: 'invalidated' | 'unavailable') => void) | undefined;
+    let publish: ((event: 'invalidated' | 'denied' | 'unavailable') => void) | undefined;
     let revision = 2;
     const reads: string[] = [];
     const liveLibrary = {
@@ -1735,7 +1735,7 @@ describe('Studio component library', () => {
     await act(async () => update!.click());
     expect(host.querySelector('[aria-label="Library updates"]')?.textContent).toContain('v2 → v3');
     expect(reads).toEqual(['acme', 'acme']);
-    await act(async () => publish?.('unavailable'));
+    await act(async () => publish?.('denied'));
     expect(host.querySelector('button[aria-label$="from your libraries"]')).toBeNull();
   });
 
@@ -2098,7 +2098,7 @@ describe('Studio component library', () => {
     const systemReads: unknown[] = [];
     const base = createPricingWork();
     const work = placed(base, layerIdByName(base, frameId, 'Start a Team'), 2);
-    let publish!: (event: 'invalidated' | 'unavailable') => void;
+    let publish!: (event: 'invalidated' | 'denied' | 'unavailable') => void;
     let savedWork: string | undefined;
     const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' };
     const getArtifact = (value: unknown) => {
@@ -2223,7 +2223,7 @@ describe('Studio component library', () => {
     const second = { headerVersion: 1, bodyVersion: 5 };
     const finishFirst = Promise.withResolvers<void>();
     let revision = first;
-    let publish!: (event: 'invalidated' | 'unavailable') => void;
+    let publish!: (event: 'invalidated' | 'denied' | 'unavailable') => void;
     const source = { id: 'cta', title: 'Call to action', revision: 2 };
     const target = { id: 'cta-alt', title: 'Secondary CTA', revision: 1 };
     const { host } = await mount(work, async (id) => {
@@ -2412,16 +2412,18 @@ describe('Studio component library', () => {
 
 
 // Artifact transport is the boundary. All library/Work reads, writes, refreshes and inverses below are produced by Actions.
-it.each([false, true])('carries real library revisions (copied System: %s) into Layers and matching tiles, focuses child fields, and reopens image placement/refresh/reset/Undo', async copied => {
+it.each([{ copied: false, failedWatch: false }, { copied: true, failedWatch: false }, { copied: false, failedWatch: true }, { copied: false, failedWatch: false, failedSiblings: true }])('carries real library revisions (%j) into Layers and matching tiles, focuses child fields, and reopens image placement/refresh/reset/Undo', async ({ copied, failedWatch, failedSiblings }) => {
   const initial = createPricingWork();
   type Row = { header: { kind: string; title: string }; revision: { headerVersion: number; bodyVersion: number }; body: string | { mime: string; blobId: string; sha256: string; sizeBytes: number }; bytes?: Uint8Array };
   const rows = new Map<string, Row>();
   let refuseWorkSave = false;
   let failListAfterPublish = false;
+  let refuseFirstWatch = failedWatch;
   let refuseSystemRead = false;
   let refuseWorkReopen = false;
   const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
-  const listeners = new Set<(event: 'invalidated') => void>();
+  const listeners = new Map<string, (event: 'invalidated') => void>();
+  const refusedReads = new Set<string>();
   const image = FILL_TEMPLATE_HERO;
   const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [image.assetId], assetRoles: { [image.assetId]: { role: 'background', label: 'Sand texture' } }, blocks: [] };
   const packageBytes = encodeDesignPackageV1({ snapshot: JSON.stringify(system), assets: [image] });
@@ -2434,6 +2436,7 @@ it.each([false, true])('carries real library revisions (copied System: %s) into 
     }) {
       if (id === 'artifact.get') {
         const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(value);
+        if (refusedReads.delete(artifactId)) throw new PluginError({ code: 'network_error' });
         if (artifactId === 'acme' && refuseSystemRead) {
           refuseSystemRead = false;
           throw new PluginError({ code: 'network_error' });
@@ -2474,8 +2477,8 @@ it.each([false, true])('carries real library revisions (copied System: %s) into 
       if (update.artifactId === 'acme') {
         refuseSystemRead = failListAfterPublish;
         failListAfterPublish = false;
-        for (const listener of listeners) listener('invalidated');
       }
+      if (!failedSiblings) listeners.get(update.artifactId)?.('invalidated');
       return { artifactId: update.artifactId, revision: row.revision };
     } } },
   } as unknown as PluginAccountActionContext;
@@ -2492,8 +2495,8 @@ it.each([false, true])('carries real library revisions (copied System: %s) into 
     // The host transport dispatches a typed public Action; its own schema parses the payload.
     return action.run(value as never, context);
   };
-  const publish = async (title: string) => run(DESIGN_BLOCK_ACTION_IDS.put, {
-    ref: home('acme'), expectedRevision: rows.get('acme')!.revision, blockId: 'cta', title: 'Call to action',
+  const publish = async (title: string, systemId = 'acme') => run(DESIGN_BLOCK_ACTION_IDS.put, {
+    ref: home(systemId), expectedRevision: rows.get(systemId)!.revision, blockId: 'cta', title: 'Call to action',
     layerTree: importDesignHtml(`<section data-name="Library card"><h2 data-name="Library headline" data-design-param="headline">${title}</h2><p data-name="Library subtitle" data-design-param="subtitle">Subtitle ${title}</p></section>`),
     parameters: [{ key: 'headline', kind: 'text', label: 'Headline' }, { key: 'subtitle', kind: 'text', label: 'Subtitle' }],
   });
@@ -2509,6 +2512,12 @@ it.each([false, true])('carries real library revisions (copied System: %s) into 
     await run(DESIGN_ACTION_IDS.duplicate, { ref: home('publisher'), title: 'Acme', destination: 'personal' });
   } else await publishOther();
   await run(DESIGN_BLOCK_ACTION_IDS.insert, { ref: home('work'), expectedRevision: rows.get('work')!.revision, frameId, systemRef: home('acme'), blockId: 'cta' });
+  if (failedSiblings) {
+    rows.set('second-system', { ...rows.get('acme')!, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Second System' } });
+    await publish('Other one', 'second-system');
+    await run(DESIGN_BLOCK_ACTION_IDS.insert, { ref: home('work'), expectedRevision: rows.get('work')!.revision,
+      frameId, systemRef: home('second-system'), blockId: 'cta' });
+  }
   const read = async () => {
     const result = await run(DESIGN_ACTION_IDS.read, { ref: home('work'), includeAssets: 'scene' });
     const opened = result as unknown as { work: DesignWorkV1; revision: { headerVersion: number; bodyVersion: number } };
@@ -2535,13 +2544,45 @@ it.each([false, true])('carries real library revisions (copied System: %s) into 
     onStatus: showStatus,
     editorOptions: { initialSelection: { frameId, layerId: childId } },
     async watchLibrary(systemId, changed, options) {
-      expect(systemId).toBe('acme');
-      listeners.add(changed);
-      options.signal.addEventListener('abort', () => listeners.delete(changed), { once: true });
-      return { dispose() { listeners.delete(changed); } };
+      expect(['acme', ...(failedSiblings ? ['second-system'] : [])]).toContain(systemId);
+      if (refuseFirstWatch) {
+        refuseFirstWatch = false;
+        throw new PluginError({ code: 'network_error' });
+      }
+      listeners.set(systemId, changed);
+      const dispose = () => { if (listeners.get(systemId) === changed) listeners.delete(systemId); };
+      options.signal.addEventListener('abort', dispose, { once: true });
+      return { dispose };
     },
   });
   await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>('.dce-libparams input[aria-label="Headline"]')).not.toBeNull());
+  if (failedSiblings) {
+    await act(async () => {
+      await publish('Library two');
+      await publish('Other two', 'second-system');
+      for (const id of listeners.keys()) refusedReads.add(id);
+      for (const invalidate of listeners.values()) invalidate('invalidated');
+    });
+    const retry = showStatus.mock.lastCall?.[1];
+    expect(retry?.label).toBe('Retry');
+    await act(async () => retry!.run());
+    const updates = button(host, '2 updates from your libraries');
+    expect(updates).toBeDefined();
+    await act(async () => updates!.click());
+    const popover = host.querySelector('[role="dialog"][aria-label="Library updates"]')!;
+    await act(async () => button(popover, 'Update all')!.click());
+    const saved = text((await read()).work);
+    expect(saved).toContain('Library two');
+    expect(saved).toContain('Other two');
+    expect(button(host, '2 updates from your libraries')).toBeUndefined();
+    return;
+  }
+  if (failedWatch) {
+    expect(listeners.size).toBe(0);
+    const retryObservation = showStatus.mock.lastCall?.[1];
+    expect(retryObservation?.label).toBe('Retry');
+    await act(async () => retryObservation!.run());
+  }
   // Opening on a sub-element shows its placement's Parameters without taking focus from the canvas.
   expect(document.activeElement).not.toBe(host.querySelector('.dce-libparams input[aria-label="Headline"]'));
   const cardRow = (name = 'Library card') => [...host.querySelectorAll<HTMLElement>('[role="treeitem"]')].find(row => row.querySelector('.t')?.textContent === name)!;

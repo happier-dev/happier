@@ -199,7 +199,7 @@ export async function mountDesignPage(context: RenderContext) {
     const watchLibrary: DesignEditorMountInput['watchLibrary'] = (artifactId, onRevision, watchOptions) =>
         hostApi.watchResource({ hostRead: 'artifact.get', input: { artifactId } }, event => {
             if (event.kind === 'invalidated') onRevision('invalidated');
-            if (event.kind === 'error' && event.code === 'denied') onRevision('unavailable');
+            if (event.kind === 'error' && (event.code === 'denied' || event.code === 'unavailable')) onRevision(event.code);
         }, watchOptions);
     const watchBackgroundRemoval = createDesignBackgroundRemovalWatcher(hostApi, serverId);
     const expressionHost = createDesignExpressionHost({ hostApi, signal, postedGifAvailability: appearance.postedGifAvailability });
