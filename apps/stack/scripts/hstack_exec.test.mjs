@@ -1024,12 +1024,13 @@ test('a test in a small place may fill as much memory of its own as on GitHub', 
   assert.equal(shown.stdout, '4\n', shown.stderr);
 });
 
-test('large runs that just started count until they can have shown their memory', { skip, timeout: 90_000 }, async t => {
+for (const [what, memory, disk] of [['memory', 35, 500], ['disk', 200, 27]]) test(`large runs that just started count until they can have shown how much ${what} they take`, { skip, timeout: 90_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
-  // 25 GB beyond what stays free: enough for two that may take 10 each.
+  // Beyond what stays free: 25 GB of memory, enough for two with 10 each, or 7 GB of disk, enough for two with 3 each.
+  writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh\necho head; echo disk 0 0 ${disk}000000 0% /\n`, { mode: 0o755 });
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo 35 ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo ${memory} ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   const places = join(worker, '.happier-stack/run/places');
   const started = new Set();

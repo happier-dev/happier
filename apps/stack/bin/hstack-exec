@@ -501,10 +501,11 @@ free_here() { # size places
 }
 
 # How many more large runs may start now. One takes about 7 GB, seldom more than 10, but only after three minutes; until
-# then it counts with 10. Ten that came within three minutes on 31 December 2026 were all let in by the free memory they
+# then it counts with 10, and with the 3 GB it writes to the disk. Ten that came within three minutes on 31 December 2026 were all let in by the free memory they
 # saw, and the load went to 635. The list of files of a run that was let in says when; it is made anew for its command.
 starts_left() {
-  local left=$((${memory:-0} / 10)) young
+  local left=$((${memory:-0} / 10)) disk=$((($(free_disk_mb "$HOME") / 1000 - needed_disk) / 3)) young
+  [ "$disk" -ge "$left" ] || left=$disk
   young=$(find "$HOME/.happier-stack/run/places" -maxdepth 1 -name 'large-*.list' -mmin -3 | wc -l)
   [ "$left" -ge 1 ] || left=1
   echo $((left - young))
@@ -535,7 +536,7 @@ probe_worker() { # caller size needs places allow-self
   free=$(free_here "$2" "${4:-$(default_places)}")
   [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
   if [ "$2" = large ]; then
-    left=$(starts_left); [ "$left" -gt 0 ] || { echo 'the large runs that just started have not shown their memory yet'; return; }
+    left=$(starts_left); [ "$left" -gt 0 ] || { echo 'the large runs that just started have not shown yet how much memory and disk they take'; return; }
     [ "$free" -le "$left" ] || free=$left
   fi
   echo "$memory $free"
