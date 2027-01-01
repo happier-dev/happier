@@ -7,6 +7,7 @@ import type { FirstPartyComponentId } from './componentCatalog.js';
 import { replaceRuntimePayloadTree } from './copyRuntimePayloadTree.js';
 import { writeEmbeddedPublicReleaseRingMarker } from './embeddedPublicReleaseRingMarker.js';
 import { resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath } from './installLayout.js';
+import { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } from './installLayoutContract.js';
 import { restoreInstalledPayloadStateAfterFailure } from './restoreInstalledPayloadState.js';
 import { syncInstalledPayloadPointer } from './syncInstalledPayloadPointer.js';
 import { readInstalledVersionMarkers, writeInstalledVersionMarker } from './versionMarkers.js';
@@ -94,6 +95,15 @@ export async function promoteVersionedPayloadWithoutLock(params: Readonly<{
         payloadRoot: tempPath,
         releaseRing: layout.channel,
       });
+      // The 0.2 updater installs a version without these two steps. Finish them there, so
+      // installing the same release again is recognized; different bytes are still refused.
+      const installedByReleasedUpdater = await stat(versionPath).then((entry) => entry.isDirectory(), () => false)
+        && await stat(joinPathForPathShape(versionPath, EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE))
+          .then(() => false, (error: NodeJS.ErrnoException) => error.code === 'ENOENT');
+      if (installedByReleasedUpdater) {
+        if (process.platform !== 'win32') await publishRuntimePayloadPermissions(versionPath);
+        await writeEmbeddedPublicReleaseRingMarker({ payloadRoot: versionPath, releaseRing: layout.channel });
+      }
     },
   });
 

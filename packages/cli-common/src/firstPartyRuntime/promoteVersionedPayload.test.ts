@@ -85,6 +85,36 @@ describe('promoteVersionedPayload', () => {
         }
     });
 
+    it.each([
+        { staged: 'first-version', outcome: 'accepts the same release' },
+        { staged: 'other-version', outcome: 'refuses different bytes' },
+    ])('$outcome over a version the released 0.2 updater installed', async ({ staged }) => {
+        const homeDir = await mkdtemp(join(tmpdir(), 'happier-promote-after-released-updater-'));
+        try {
+            const request = { componentId: 'happier-cli', channel: 'stable', versionId: '1.0.0',
+                processEnv: { ...process.env, HAPPIER_HOME_DIR: homeDir } } as const;
+            const { versionPath } = await promoteVersionedPayload({
+                ...request, stagedPayloadPath: await createPayload(homeDir, '1.0.0', 'first-version'),
+            });
+            // stack-v0.2.29 writes no ring marker and keeps the extracted modes.
+            await rm(join(versionPath, 'public-release-ring.id'));
+            await chmod(join(versionPath, 'tools', 'unpacked', 'happier-cliproxyapi-managed'), 0o700);
+
+            const again = promoteVersionedPayload({
+                ...request, stagedPayloadPath: await createPayload(homeDir, '1.0.0', staged),
+            });
+            if (staged === 'first-version') {
+                await expect(again).resolves.toMatchObject({ currentVersionId: '1.0.0' });
+                expect(await readFile(join(versionPath, 'public-release-ring.id'), 'utf8')).toBe('stable\n');
+            } else {
+                await expect(again).rejects.toMatchObject({ code: 'FIRST_PARTY_VERSION_ID_CONFLICT' });
+            }
+            expect(await readFile(join(versionPath, 'happier'), 'utf8')).toBe('first-version');
+        } finally {
+            await rm(homeDir, { recursive: true, force: true });
+        }
+    });
+
     it('ignores AppleDouble metadata files in the staged payload', async () => {
         const homeDir = await mkdtemp(join(tmpdir(), 'happier-promote-versioned-payload-appledouble-'));
         const env = { ...process.env, HAPPIER_HOME_DIR: homeDir };
