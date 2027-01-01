@@ -36,7 +36,9 @@ const GIT_WORKTREE_ADD_TIMEOUT_MS = 60_000;
  * The worktree path is always passed after `--`, and a base ref always last, so
  * a name that begins with a dash can never be read as an option. `existing`
  * checks out a branch that already exists rather than creating one, which is
- * why it carries no base ref: the branch's own tip is the base.
+ * why it carries no base ref: the branch's own tip is the base. A new branch
+ * follows a remote's branch only when it carries the same name; otherwise Git
+ * would make its base the place its commits are pushed to.
  */
 export function buildGitWorktreeAddArgs(params: Readonly<{
     branchName: string;
@@ -50,7 +52,8 @@ export function buildGitWorktreeAddArgs(params: Readonly<{
         return ['worktree', 'add', ...(params.force ? ['--force'] : []), ...(params.noCheckout ? ['--no-checkout'] : []), '--', params.worktreePath, params.branchName];
     }
 
-    const args = ['worktree', 'add', ...(params.force ? ['--force'] : []), ...(params.noCheckout ? ['--no-checkout'] : []), '-b', params.branchName, '--', params.worktreePath];
+    const startsFromOtherBranch = params.baseRef?.includes('/') === true && params.baseRef.slice(params.baseRef.indexOf('/') + 1) !== params.branchName;
+    const args = ['worktree', 'add', ...(params.force ? ['--force'] : []), ...(params.noCheckout ? ['--no-checkout'] : []), ...(startsFromOtherBranch ? ['--no-track'] : []), '-b', params.branchName, '--', params.worktreePath];
     if (params.baseRef) args.push(params.baseRef);
     return args;
 }

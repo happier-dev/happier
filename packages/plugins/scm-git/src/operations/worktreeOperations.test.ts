@@ -224,6 +224,28 @@ describe('git worktree operations', () => {
         }
     });
 
+    it.each([
+        ['session-work', null],
+        ['release', 'origin/release'],
+    ])('starts %s from a remote branch without sending its work to another branch', async (displayName, upstream) => {
+        const repo = realpathSync(mkdtempSync(join(tmpdir(), 'happier-worktree-base-')));
+        const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        try {
+            git(repo, 'init', '-b', 'main');
+            git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'base');
+            git(repo, 'remote', 'add', 'origin', repo);
+            git(repo, 'update-ref', 'refs/remotes/origin/release', 'HEAD');
+            const response = await runWithRealGitScmRuntime(() => gitWorktreeCreate({
+                context: { cwd: repo, projectKey: 'project', detection: { isRepo: true, rootPath: repo, mode: '.git' } },
+                request: { cwd: repo, displayName, baseRef: 'origin/release' },
+            }));
+            expect(response).toMatchObject({ success: true, branchName: displayName });
+            expect(git(repo, 'for-each-ref', '--format=%(upstream:short)', `refs/heads/${displayName}`) || null).toBe(upstream);
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
     it('rejoins the already materialized worktree for an existing branch on retry', async () => {
         const existingWorktreePath = mkdtempSync(join(tmpdir(), 'happier-existing-worktree-'));
         runScmCommandMock
