@@ -1937,20 +1937,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
       };
       const followApproval = async (waiting: DesignHandoff) => {
+        // The admitted send can settle after this editor closes, like its Built decision write.
+        const signal = new AbortController().signal;
         let handoff = waiting;
         while (handoff.approvalPending && input.waitForHandoffApproval) {
           const receipt = handoff.approvalPending;
-          const result = await input.waitForHandoffApproval(receipt, observationSignal).catch(() => undefined);
-          if (!root || observationSignal.aborted) return;
+          const result = await input.waitForHandoffApproval(receipt, signal).catch(() => undefined);
           const observation = readDesignHandoffApproval(result,
             receipt.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? undefined : { serverId, sessionId });
           if (!observation.settled) {
-            input.onStatus(DESIGN_MARKUP_APPROVAL_INBOX);
+            if (root && !observationSignal.aborted) input.onStatus(DESIGN_MARKUP_APPROVAL_INBOX);
             return;
           }
-          handoff = await presentDesignHandoff(input.hostApi, observation.handoff, observationSignal);
-          if (!root || observationSignal.aborted) return;
-          input.onStatus(handoff.outcome);
+          handoff = observation.handoff;
+          if (root && !observationSignal.aborted) {
+            const presented = await presentDesignHandoff(input.hostApi, handoff, observationSignal);
+            if (root && !observationSignal.aborted) input.onStatus(presented.outcome);
+          }
         }
         await record(handoff);
       };

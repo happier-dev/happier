@@ -232,6 +232,7 @@ it.each([
     { scenario: 'a proposal with no source input', matched: false, noSource: true },
     { scenario: 'a send whose decision write failed', matched: false, failWrite: true },
     { scenario: 'an approved send after reopening', matched: true, approve: true },
+    { scenario: 'approval after closing the editor', matched: true, approve: true, closeBeforeApproval: true },
     { scenario: 'a rejected send', matched: false, reject: true },
     { scenario: 'an approval lookup that rejects', matched: false, lookup: 'reject' },
     { scenario: 'an approval lookup that ends unsettled', matched: false, lookup: 'unsettled' },
@@ -313,8 +314,9 @@ it.each([
         await act(async () => { view.detach = mountDesignEditor({
             element: view.element, signal: view.signal, serverId: ref.serverId, canEdit, onStatus,
             ...(sessionRefine ? { chrome: 'details', refinement: true, sessionId: session.sessionId } : { chrome: 'studio' }),
-            waitForHandoffApproval: async receipt => {
+            waitForHandoffApproval: async (receipt, signal) => {
                 await approval;
+                signal.throwIfAborted();
                 if ('lookup' in scenario) {
                     if (scenario.lookup === 'reject') throw new Error('Approval lookup unavailable');
                     return { settled: false, result: null };
@@ -359,6 +361,7 @@ it.each([
             expect(read).not.toHaveProperty(['decisions', observation.id]);
             return;
         }
+        if ('closeBeforeApproval' in scenario) await first.close();
         await act(async () => {
             const decision = await home.decideHandoff('approve' in scenario ? 'approve' : 'reject');
             expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: {
@@ -367,7 +370,7 @@ it.each([
             } });
             approvalDecided();
         });
-        expect(first.button('Repair')?.disabled).toBe(false);
+        if (!('closeBeforeApproval' in scenario)) expect(first.button('Repair')?.disabled).toBe(false);
         if ('reject' in scenario) {
             expect(home.sends).toHaveLength(0);
             expect(builds.get(number)?.decisionSnapshot?.decisions?.repairs).toBeUndefined();
@@ -383,7 +386,7 @@ it.each([
         sessionId: source?.sourceSessionId, inputId: source?.sourceInputId }]);
     const sent = home.sends.at(-1)!;
     expect(sent).toMatchObject({ session, input: { text: `Change the design so that it matches Built ${number}: ${observation.text}` } });
-    await first.close();
+    if (!('closeBeforeApproval' in scenario)) await first.close();
     const before = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
     expect(before).toMatchObject({ decisions: {} });
     expect(before).not.toHaveProperty('repairs.0');
