@@ -122,6 +122,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     visitorTest?: DesignPanelVisitorTest;
     onBuildVersions?: Parameters<typeof mountDesignPanelWidget>[0]['onBuildVersions'];
     onRestoreTurn?: Parameters<typeof mountDesignPanelWidget>[0]['onRestoreTurn'];
+    onShowDrawn?: Parameters<typeof mountDesignPanelWidget>[0]['onShowDrawn'];
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
     onActivity?: Parameters<typeof mountDesignPanelWidget>[0]['onActivity'];
@@ -251,6 +252,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
             readDisplayedRevision: options.readDisplayedRevision,
             onActivity: options.onActivity,
             onRestoreTurn: options.onRestoreTurn,
+            onShowDrawn: options.onShowDrawn,
             prepareMix: options.prepareMix,
             ...(options.displayedRound ? { displayedRound: options.displayedRound } : {}),
             ...(options.presentFailure ? { presentFailure: options.presentFailure } : {}),
@@ -630,6 +632,12 @@ it('reopens the committed Work for a retained round and uses its displayed revis
         return restored;
     });
     const options = { displayedRound, openedWorks, onRestoreTurn,
+        async onShowDrawn(candidate: DesignPanelCandidateSelection, drawn: boolean) {
+            const readOptions = { signal: new AbortController().signal, round: candidate.round };
+            await displayedRound.write(candidate.ref, candidate.refinement!.revision, readOptions,
+                drawn ? 'drawn' : 'refined', candidate.original);
+            return displayedRound.read(candidate.ref, candidate.original!, readOptions);
+        },
         readDisplayedRevision: (ref: { serverId: string; artifactId: string; revision: typeof restored }, options: { signal: AbortSignal }) =>
             displayedRound.read(ref, ref.revision, options) };
     const first = await mountImprovement([], options);
@@ -644,6 +652,16 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     }, 'refined', original);
     await act(async () => first.close());
     const reopened = await mountImprovement([], options);
+    const review = () => reopened.element.querySelector('[aria-label="Design review"]');
+    const toggle = () => reopened.element.querySelector<HTMLButtonElement>('.dpc-below button.dpc-link.end');
+    await vi.waitFor(() => expect(toggle()?.textContent).toBe('As drawn'));
+    expect.soft(review()).toBeNull();
+    await act(async () => toggle()!.click());
+    await vi.waitFor(() => expect(toggle()?.textContent).toBe('Your refinement'));
+    expect(review()?.textContent).toContain('The first version still reads more clearly.');
+    expect(review()?.querySelector('button.pin')?.getAttribute('aria-label')).toContain('The new headline wraps to three lines.');
+    await act(async () => toggle()!.click());
+    await vi.waitFor(() => expect(toggle()?.textContent).toBe('As drawn'));
     await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledOnce());
     expect(reopened.onImplement.mock.calls[0]![0].ref.revision).toEqual(refined);

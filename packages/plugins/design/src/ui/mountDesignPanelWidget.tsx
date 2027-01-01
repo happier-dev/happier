@@ -297,9 +297,13 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
     const roundWords = useDesignRoundFailureWords(improvement?.view, input.presentFailure, signal);
     const rows = improvement ? improvement.view.rounds.map(round => {
         const candidate = improvement.candidates.get(round.round);
-        const refinement = candidate?.selection.refinement;
-        return { index: round.round, selection: candidate?.selection, variant: designImprovementVariant(
-            improvement.view, round, roundWords, candidate?.preview, refinement && {
+        const selection = candidate?.selection;
+        const refinement = selection?.refinement;
+        const reviewedRevision = round.status === 'saved' ? round.revision
+            : round.status === 'rejected' ? selection?.original ?? round.baseRevision : undefined;
+        const showReview = !selection || !reviewedRevision || sameDesignRevision(selection.ref.revision, reviewedRevision);
+        return { index: round.round, selection, variant: designImprovementVariant(
+            improvement.view, round, roundWords, showReview, candidate?.preview, refinement && {
                 revision: refinement.revision.bodyVersion, showing: refinement.showing,
             }, improvement.previewFailure(round.round)) };
     }) : panelRows ?? [];
