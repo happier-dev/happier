@@ -5,6 +5,7 @@ import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/ar
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readMemoryDocInLibrary, readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ReviewListRequestV1Schema, type ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { normalizePlainArtifactRow } from '@/sync/domains/artifacts/normalizePlainArtifactRow';
 import { storage } from '@/sync/domains/state/storage';
 import { demoUnavailableResult } from '@/sync/runtime/demoUnavailable';
@@ -66,6 +67,11 @@ export function registerDemoArtifactActions(backend: DemoBackend, story: DemoSto
         const ownerAccountId = artifactId === story.workflow.id ? story.profile.id : byId.get(artifactId)?.ownerAccountId;
         if (ownerAccountId !== story.profile.id) return demoUnavailableResult();
         return { ok: true, result: { artifactId, ownerAccountId, access: 'owner', grants: [] } };
+    });
+    // The story has no Reviews. Pages that list them beside other work read an empty list.
+    backend.registerAction('reviews.list', input => {
+        ReviewListRequestV1Schema.parse(input);
+        return { ok: true, result: { items: [], cursor: null } satisfies ReviewListResponseV1 };
     });
     backend.registerAction('prompts.library.list', input => {
         const parsed = getActionSpec('prompts.library.list').inputSchema.parse(input) as { query?: string };

@@ -402,6 +402,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('storage:discussion');
         case 'projects/results':
             return has('results:header') && (has('results:empty') || has('results:list') || has('results:collection'));
+        case 'reviews':
+            // The Demo's story has no Reviews.
+            return has('reviews:list') && has('reviews:add');
         case 'inbox':
             return has('inbox.screen') && has('inbox.view:needs_you');
         case 'inbox/history':
