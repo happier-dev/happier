@@ -30,7 +30,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { BrowserBridgeAttachTabInputV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
-import { TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema }
   from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -455,6 +456,28 @@ async function setupHarness(options?: HarnessOptions) {
   return harness;
 }
 
+async function installFirstTurnComposerAdmissionBoundary() {
+  const { apiSocket } = await import('@/sync/api/session/apiSocket');
+  const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+  const {
+    SessionPendingMessageComposerAdmissionPrepareRequestV1Schema,
+    SessionPendingMessageComposerAdmissionPrepareResponseV1Schema,
+  } = await import('@happier-dev/protocol/sessions/userMessageRpc');
+  // The daemon admits the supplied Composer input at the Session RPC boundary.
+  const daemon = vi.spyOn(apiSocket, 'sessionRPC').mockImplementation(async (sessionId, method, input) => {
+    expect(sessionId).toBe('sess_new');
+    if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1) {
+      return { ok: true } as never;
+    }
+    expect(method).toBe(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1);
+    const { text, structuredInput } = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(input);
+    return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
+      ok: true, text, structuredInput, stagedMediaHandles: [],
+    }) as never;
+  });
+  onTestFinished(() => { daemon.mockRestore(); });
+}
+
 function buildCreateSessionHookParams(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const machineEnvPresence: UseMachineEnvPresenceResult = {
     isPreviewEnvSupported: false,
@@ -702,14 +725,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   it('sends an attached issue only once when its first message needs the Session', async () => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ taskPendingInput: true });
     const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
-    const { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } = await import('@happier-dev/triage-protocol/v1');
-    const { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } = await import('@happier-dev/protocol/runtime/input/structuredInputV1');
-    const { apiSocket } = await import('@/sync/api/session/apiSocket');
-    const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-    const {
-      SessionPendingMessageComposerAdmissionPrepareRequestV1Schema,
-      SessionPendingMessageComposerAdmissionPrepareResponseV1Schema,
-    } = await import('@happier-dev/protocol/sessions/userMessageRpc');
     const request = 'Compare the old and new search results after a rename.';
     const promptStore = createNewSessionPromptStore(request);
     const source = { pluginId: 'acme.ledger', localId: 'ledger' };
@@ -718,18 +733,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       entryRef: { source, kindId: 'ticket', collisionScope: 'acme/ledger', entryId: '42' },
       sourceInstance: { source, sourceInstanceId: 'b6226e41-f641-4c38-9af0-f08551555070' },
     };
-    // The Session daemon admits the typed issue. Exercise the real UI Pending write against Home.
-    const daemon = vi.spyOn(apiSocket, 'sessionRPC').mockImplementation(async (sessionId, method, input) => {
-      expect(sessionId).toBe('sess_new');
-      if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1) {
-        return { ok: true } as never;
-      }
-      expect(method).toBe(SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1);
-      const { text, structuredInput } = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(input);
-      return SessionPendingMessageComposerAdmissionPrepareResponseV1Schema.parse({
-        ok: true, text, structuredInput, stagedMediaHandles: [],
-      }) as never;
-    });
+    await installFirstTurnComposerAdmissionBoundary();
     const creationSettled = createDeferred<void>();
     const pendingInputs: unknown[] = [];
     taskPendingWrite.handle = body => { pendingInputs.push(body); return undefined; };
@@ -786,7 +790,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         }) },
       })]);
     } finally {
-      daemon.mockRestore();
       await hook.unmount();
     }
   });
@@ -1241,6 +1244,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     { entry: 'Investigate', competingTake: false },
   ])('sends an outside entry from the authored composer ($entry, competing Take $competingTake)', async ({ entry, competingTake }) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, seedOwnedSession } = await setupHarness({ taskPendingInput: true });
+    await installFirstTurnComposerAdmissionBoundary();
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
     const { createPluginOpenNewSessionHandler } = await import('@/components/plugins/surfaces/pluginOpenNewSessionHostApi');
@@ -1342,7 +1346,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                   const contributions: readonly unknown[] = testkitReadOnlySourceSnapshot().contributions.map(source => ({
                     ...source, operations: { ...source.operations, get: 'get-issue' },
                     descriptor: { ...source.descriptor, kinds: [
-                      ...source.descriptor.kinds, { id: 'error', workflowSubject: 'errorIssue', displayName: 'Error' },
+                      ...source.descriptor.kinds.map(kind => kind.workflowSubject === 'issue' ? { ...kind, task: true } : kind),
+                      { id: 'error', workflowSubject: 'errorIssue', displayName: 'Error' },
                     ] },
                   }));
                   return {
@@ -1533,6 +1538,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         expect(admittedMessages).toEqual([{
           body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
             content: expect.objectContaining({ text: editedText }),
+            meta: expect.objectContaining({
+              [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: expect.objectContaining({
+                composerAttachments: [expect.objectContaining({
+                  attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+                  value: expect.objectContaining({ entryRef: expect.objectContaining({ entryId: 'outside-task-1' }) }),
+                })],
+              }),
+            }),
           }) } }),
           tasks: [expect.objectContaining({ value: expect.objectContaining({
             about: entryRef, attemptBinding: { sessionId: 'sess_new' },
@@ -1568,6 +1581,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const refusedHomeRelease = scenario === 'docked-task-home-release-refused';
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } =
       await setupHarness(task || outsideIssue ? { taskPendingInput: true, taskHomeId: homeId, issueMachineId } : undefined);
+    if (outsideIssue) await installFirstTurnComposerAdmissionBoundary();
     const handoff = scenario === 'docked-task-claimed-handoff' ? {
       reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
     } : undefined;

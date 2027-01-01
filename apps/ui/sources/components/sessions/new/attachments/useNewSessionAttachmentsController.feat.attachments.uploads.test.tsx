@@ -8,6 +8,7 @@ import { registerStandardCleanupTarget, unregisterStandardCleanupTarget, standar
 import renderer, { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import type { ComposerAttachmentDraftV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import type { ComposerSnapshotV1 } from '@happier-dev/protocol/plugins/ui/composer';
 
 import type { PickedAttachment } from '@/components/sessions/attachments/AttachmentFilePicker.types';
@@ -411,7 +412,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
-    it('aaw-ao-template first Send holds even text-only input for the committed Session and reuses the message id after refusal', async () => {
+    it.each([false, true])('holds the first Send for the committed Session and replays its exact input (with a Task Take: %s)', async (withTaskTake) => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
         const firstTurn = 'First message for the copied Bot';
@@ -440,8 +441,16 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(followUpSpawnedSessionWithServerScopeSpy).not.toHaveBeenCalled();
         followUpSpawnedSessionWithServerScopeSpy.mockRejectedValueOnce(new Error('response lost'));
         const launchAttempt = createLaunchAttempt();
+        const attachment = TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1;
+        const taskValue = { entryRef: { entryKey: 'the-taken-task', scopeKey: 'account-a' } };
         const target = { sessionId: 'copied-bot', sessionTarget: { serverId: 'server-a', accountId: 'account-a', sessionId: 'copied-bot' },
-            effectiveSpawnServerId: 'server-a', launchAttempt };
+            effectiveSpawnServerId: 'server-a', launchAttempt,
+            ...(withTaskTake ? { taskTakeReceipt: {
+                action: { pluginId: attachment.pluginId, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 },
+                result: { firstMessageAttachment: { attachmentLocalId: attachment.localId,
+                    value: { key: 'the-taken-task', value: taskValue, presentation: { label: 'The exact Task' } } } },
+            } } : {}),
+        };
         await expect(options.afterCreated(target)).rejects.toThrow('response lost');
         expect(promptStore.getPrompt()).toBe(firstTurn);
         await options.afterCreated(target);
@@ -453,6 +462,13 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             options.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'copied-bot' });
             await flushHookEffects({ cycles: 1, turns: 1 });
         });
+        if (withTaskTake) {
+            const [first, replay] = followUpSpawnedSessionWithServerScopeSpy.mock.calls;
+            expect(first).toEqual(replay);
+            expect(first?.[0]).toMatchObject({ metaOverrides: { happierStructuredInputV1: {
+                composerAttachments: [expect.objectContaining({ attachment, value: taskValue })],
+            } } });
+        }
         expect(clearAcceptedSnapshot).toHaveBeenCalledTimes(1);
         await hook.unmount();
     });

@@ -216,6 +216,7 @@ async function createContext(
     canReadOutsideIssue?: boolean,
     repository?: Readonly<{ kind: 'github'; deployment: string; repository: string }>,
     admitInternalTasks = false,
+    outsideIssueIsTask = true,
 ): Promise<PluginInvocationContext> {
     if (configureSource) {
         const { instance } = testkitConfiguredInstance();
@@ -236,7 +237,12 @@ async function createContext(
                 readCurrent: async () => {
                     const snapshot = testkitReadOnlySourceSnapshot();
                     const contributions = canReadOutsideIssue === undefined ? snapshot.contributions : snapshot.contributions.map(
-                        contribution => ({ ...contribution, operations: { ...contribution.operations, get: 'get-issue' } }),
+                        contribution => ({
+                            ...contribution,
+                            descriptor: { ...contribution.descriptor, kinds: contribution.descriptor.kinds.map(kind =>
+                                kind.workflowSubject === 'issue' && outsideIssueIsTask ? { ...kind, task: true } : kind) },
+                            operations: { ...contribution.operations, get: 'get-issue' },
+                        }),
                     );
                     return { contributions: admitInternalTasks ? [...contributions, {
                         contributor: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, contributionId: INTERNAL_TASK_SOURCE_V1.localId },
@@ -407,7 +413,7 @@ function createFormalReviewContext(input: Readonly<{
                 workflowSubject: 'pullRequest',
                 displayName: 'Pull request',
             }, ...(input.linkedIssueContext === undefined ? [] : [{
-                id: 'issue', workflowSubject: 'issue', displayName: 'Issue',
+                id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true,
             }])],
         },
         operations: { listInstances: {}, scan: {}, get: 'get-issue', verifyReviewWorkspace: operation },
@@ -2260,6 +2266,22 @@ describe('the Session-start Action a mounted header can actually press', () => {
         if (proof === 'archived') expect(await readLinkRows(collections, recipient)).toHaveLength(1);
     });
 
+    it('refuses a Take on an unmarked source before linking or writing a Task', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const context = await createContext(collections, undefined, async id => {
+            throw new Error(`The unmarked source started host work: ${String(id)}`);
+        }, true, true, undefined, false, false);
+        const link = registeredHandler(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1);
+        await expect(link(TriageLinkEntryToSessionInputV1Schema.parse({
+            v: 1, entryRef: testkitEntryRef({ kindId: 'issue' }), display: START_INPUT_BASE.display,
+            sourceInstanceId: testkitConfiguredInstance().instance.sourceInstanceId,
+            claimSessionId: 'recipient', take: { kind: 'outside', title: 'The issue' },
+        }), { ...context, requestId: 'unmarked-source' })).rejects.toMatchObject({
+            code: 'task_source_ineligible', retryable: false,
+        });
+        expect(await readLinkRows(collections, 'recipient')).toHaveLength(0);
+    });
+
     it('takes an issue through the composer prerequisite, replays its lost reply and gives back a refused send', async () => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -2321,10 +2343,20 @@ describe('the Session-start Action a mounted header can actually press', () => {
             code: ACCOUNT_CHANGE_REFUSAL_V1.errorCode, message: ACCOUNT_CHANGE_REFUSAL_V1.error, retryable: false,
         });
 
-        await invoke(bind('recipient'), 'draft-send:postCreate'); // The caller loses this answer.
+        const firstClaim = await invoke(bind('recipient'), 'draft-send:postCreate'); // The caller loses this answer.
+        rows.set('todo.already-started', { key: 'todo.already-started', version: 0, value: {
+            id: 'already-started', title: 'Other work in this Session', about: entryRef, done: false,
+            state: 'started', createdAt: 1, updatedAt: 1, attemptBinding: { sessionId: 'recipient' },
+        } });
         const claim = await invoke(bind('recipient'), 'draft-send:postCreate');
+        const exactAttachment = { value: { value: { entryRef: {
+            source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('issue-task-1', 'requester'),
+        } } } };
+        expect(firstClaim).toMatchObject({ firstMessageAttachment: exactAttachment });
+        expect(claim).toMatchObject({ firstMessageAttachment: exactAttachment });
+        rows.delete('todo.already-started');
         const row = () => rows.get('todo.issue-task-1');
-        expect(claim).toEqual({ v: 1, status: 'linked', taskClaim: { attempt: { sessionId: 'recipient' },
+        expect(claim).toMatchObject({ v: 1, status: 'linked', taskClaim: { attempt: { sessionId: 'recipient' },
             version: 0, task: { ownerAccountId: 'requester', taskId: 'issue-task-1' } } });
         expect(row()).toMatchObject({ version: 0, value: { state: 'started', attemptBinding: { sessionId: 'recipient' } } });
         expect([...rows.keys()].filter(key => key !== 'todo.index')).toEqual(['todo.issue-task-1']);
@@ -2581,7 +2613,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         }, true, true);
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
         const start = TriageStartEntrySessionInputV1Schema.parse({
-            ...START_INPUT_BASE, entryRef: testkitEntryRef(), sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+            ...START_INPUT_BASE, entryRef: testkitEntryRef({ kindId: 'issue' }), sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
             workspaceMode: 'reference_only', destination: NEW_DESTINATION,
             take: { kind: 'outside', title: 'The issue' },
             delivery: { kind: 'send', text: 'Fix', idempotencyKey: 'press', attachments: [] },
@@ -2617,7 +2649,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             } } };
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
         const start = TriageStartEntrySessionInputV1Schema.parse({
-            ...START_INPUT_BASE, entryRef: testkitEntryRef(), sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
+            ...START_INPUT_BASE, entryRef: testkitEntryRef({ kindId: 'issue' }), sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
             workspaceMode: 'reference_only', destination: NEW_DESTINATION,
             take: { kind: 'outside', title: 'The issue' },
             delivery: { kind: 'send', text: 'Fix', idempotencyKey: 'press', attachments: [] },
@@ -2743,13 +2775,11 @@ describe('the Session-start Action a mounted header can actually press', () => {
         if (!resolve) throw new Error('Triage attachment resolver is not registered');
         let taskReads = 0;
         let exactTaskReads = 0;
-        let listFailure: PluginError | DOMException | undefined;
         const spawned = new Map<string, object>();
         const context: PluginInvocationContext = await createContext(collections, invoker, async (id, input) => {
             if (id === 'tasks.internal.read') exactTaskReads++;
             if (id === 'tasks.internal.list' && !PLUGIN_ACTION_INPUT_SCHEMAS['tasks.internal.list'].parse(input).parent) {
                 taskReads++;
-                if (listFailure) throw listFailure;
             }
             if (id === 'tasks.internal.create' || id === 'tasks.internal.list' || id === 'tasks.internal.read'
                 || id === 'tasks.internal.transition') return executeInternalTaskAction({
@@ -2877,7 +2907,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
 
         expect(firstInput?.message).toBe('Fix the issue.');
         const taskLines = `task ${winnerClaim.task.taskId} in Happier tasks\nstate: In progress\ntitle: The issue`;
-        expect(taskReads).toBe(1);
+        expect(taskReads).toBe(0);
 
         const forgedResume = TriageStartEntrySessionInputV1Schema.parse({
             ...start, take, delivery: { ...start.delivery, idempotencyKey: 'forged' },
@@ -2924,57 +2954,14 @@ describe('the Session-start Action a mounted header can actually press', () => {
             .toEqual([{ instanceId: '0', status: 'ready', context: firstIssueContext }]);
         expect(taskReads).toBe(beforeRun);
 
-        const create = (input: PluginActionInputById['tasks.internal.create']) => executeInternalTaskAction({
-            actionId: 'tasks.internal.create', input, scope, port, requireCurrent() {}, createId: () => `task-${++taskId}`,
-        });
         const secondRef = testkitEntryRef({ kindId: 'issue', entryId: '18' });
-        const second = await create({ fields: { title: 'Second work', about: secondRef },
-            claim: { kind: 'take', takeKey: 'second-issue', attemptBinding: { sessionId: winningSessionId } } });
-        if (second.status !== 'applied') throw new Error('Expected the second issue to be taken');
-        const linked = await create({ fields: { title: 'Only linked', links: [{ url: testkitLocator().webUrl! }] } });
-        if (linked.status !== 'applied') throw new Error('Expected the linked-only Task to be created');
-        expect(await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
-            input: { taskId: linked.todo.id, expectedVersion: linked.todo.version, state: 'started',
-                claim: { kind: 'take', attemptBinding: { sessionId: winningSessionId } } },
-            scope, port, requireCurrent() {}, createId: () => 'unused',
-        })).toMatchObject({ status: 'applied', todo: { attemptBinding: { sessionId: winningSessionId } } });
-        expect(await create({ fields: { title: 'Same number, different scope', about: { ...entryRef, collisionScope: 'another/repository' } },
-            claim: { kind: 'take', takeKey: 'another-scope', attemptBinding: { sessionId: winningSessionId } } }))
-            .toMatchObject({ status: 'applied' });
-
-        const firstAttachment = dispatched.attachments[0]!;
-        const batch = [firstAttachment, { instanceId: 'second', key: deriveTriageComposerEntryAttachmentKey(secondRef),
+        const batch = [dispatched.attachments[0]!, { instanceId: 'second', key: deriveTriageComposerEntryAttachmentKey(secondRef),
             value: { v: 1, entryRef: secondRef, sourceInstance: testkitConfiguredInstance().instance } }];
-        const secondLines = `task ${second.todo.id} in Happier tasks\nstate: In progress\ntitle: Second work`;
-        const beforeBatch = taskReads;
-        const twoIssues = (await dispatch(winningSessionId, batch)).attachments;
-        expect(taskReads - beforeBatch).toBe(1);
-        expect(readContext(twoIssues[0])).toBe([firstIssueContext, nativeContext].join('\n'));
-        expect(readContext(twoIssues[1])).toBe([issueContext(secondRef), secondLines].join('\n'));
-
-        // Preserve both older rows if the same issue already has more than one live claim.
-        if (typeof task.value !== 'object' || task.value === null) throw new Error('Expected a stored Task');
-        rows.set('todo.another-task', { ...task, key: 'todo.another-task', value: { ...task.value, id: 'another-task', title: 'Another match' } });
-        const duplicate = readContext((await dispatch(winningSessionId)).attachments[0]);
-        expect(duplicate).toContain(taskLines);
-        expect(duplicate).toContain('task another-task in Happier tasks\nstate: In progress\ntitle: Another match');
-        rows.delete('todo.another-task');
-
-        const returned = await executeInternalTaskAction({ actionId: 'tasks.internal.transition',
-            input: { taskId: winnerClaim.task.taskId, expectedVersion: winnerClaim.version,
-                state: 'completed', claim: { kind: 'result' } },
-            scope, port, requireCurrent() {}, createId: () => 'unused', claimant: winnerClaim.attempt });
-        expect(returned).toMatchObject({ status: 'applied', todo: { state: 'completed', about: entryRef } });
-        expect((await dispatch(winningSessionId)).attachments).toEqual([
-            { instanceId: '0', status: 'ready', context: firstIssueContext },
-        ]);
-        listFailure = new PluginError({ code: 'task_inventory_failed', message: 'Task inventory unavailable' });
         expect((await dispatch(winningSessionId, batch)).attachments).toEqual([
             { instanceId: '0', status: 'ready', context: firstIssueContext },
             { instanceId: 'second', status: 'ready', context: issueContext(secondRef) },
         ]);
-        listFailure = new DOMException('Stopped', 'AbortError');
-        await expect(dispatch(winningSessionId, batch)).rejects.toBe(listFailure);
+        expect(taskReads).toBe(0);
     });
 
     it.each(['machine_target_not_current', 'machine_manage_required'] as const)(

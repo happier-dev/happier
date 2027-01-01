@@ -3,15 +3,12 @@ import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
-import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
-import { INTERNAL_TASK_SOURCE_LABEL_V1 } from '../internalTasks/identity.js';
-import { internalTaskRef } from '../internalTasks/source.js';
-import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
+import { buildClaimedTriageTaskAttachment } from '../composer/claimedTaskAttachment.js';
+import { buildTriageEntryAttachmentPresentation, buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import { planTriageActionDeliveryV1 } from './actionDelivery.js';
 import type { TriageActionDeliveryV1 } from '../settings/actions.js';
 import type { TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
 import type { TriageSessionActionInvokerV1 } from './entrySessionOpen.js';
-import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import type { SessionInputForgeEvidenceV1 } from '@happier-dev/plugin-sdk/sessions';
 import { deliverSessionInputV1, type SessionInputDeliveryPlanV1, type SessionInputDeliveryOutcomeV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
@@ -120,17 +117,8 @@ export function planEntrySessionInput(
     // owns its transport array, so take that ownership at this boundary rather
     // than weakening either public contract.
     const attachments = [...plan.attachments];
-    if (claimedTask !== undefined) {
-        const entryRef = internalTaskRef(claimedTask.taskId, claimedTask.ownerAccountId, '');
-        const draft = buildTriageEntryAttachmentDraftV1({
-            entryRef,
-            sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
-            presentation: buildTriageEntryAttachmentPresentation({
-                entryRef, title: claimedTask.taskId, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1,
-            }),
-        });
-        if (draft !== null && !attachments.some(({ value }) => value.key === draft.value.key)) attachments.push(draft);
-    }
+    const draft = buildClaimedTriageTaskAttachment(claimedTask);
+    if (draft !== null && !attachments.some(({ value }) => value.key === draft.value.key)) attachments.push(draft);
     return { kind: 'input', text: plan.text, attachments };
 }
 

@@ -101,20 +101,24 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
         const marker = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: options.sessionId })
             ?.localSupplement.undeliveredFirstMessage;
         if (marker?.localId === options.localId && marker.taskFirstTurn) {
-            const { take, structuredInput } = marker.taskFirstTurn;
+            const { take } = marker.taskFirstTurn;
+            let { structuredInput } = marker.taskFirstTurn;
             if (take) {
-                const { finishRetainedTaskTake } = await import('@/sync/ops/sessionDrafts/retainedTaskFirstTurn');
-                const failure = await finishRetainedTaskTake({
+                const { addTaskTakeToFirstTurn, finishRetainedTaskTake } = await import('@/sync/ops/sessionDrafts/retainedTaskFirstTurn');
+                const result = await finishRetainedTaskTake({
                     scope, sessionId: options.sessionId, take,
                     executor: { execute: createFrontDoorActionExecute() }, signal: options.actionContext?.signal,
                 });
-                if (failure) return {
+                if (!result.ok) return {
                     type: 'rejected', persistence: 'none', wake: { attempted: false, state: 'not_needed' },
-                    errorCode: failure.errorCode, errorMessage: failure.error,
-                    ...('failureCause' in failure ? { failureCause: failure.failureCause } : {}),
-                    ...('requestId' in failure ? { requestId: failure.requestId } : {}),
-                    ...('details' in failure ? { details: failure.details } : {}),
+                    errorCode: result.errorCode, errorMessage: result.error,
+                    ...('failureCause' in result ? { failureCause: result.failureCause } : {}),
+                    ...('requestId' in result ? { requestId: result.requestId } : {}),
+                    ...('details' in result ? { details: result.details } : {}),
                 };
+                structuredInput = addTaskTakeToFirstTurn(structuredInput, options.localId, {
+                    action: take.binding.action, result: result.result,
+                });
             }
             const { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: _composerInput, ...metaOverrides } = options.metaOverrides ?? {};
             options = { ...options, metaOverrides: structuredInput === undefined ? metaOverrides

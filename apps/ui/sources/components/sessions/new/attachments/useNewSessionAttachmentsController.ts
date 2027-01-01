@@ -7,7 +7,7 @@ import { createReviewCommentsActionChip } from '@/components/sessions/agentInput
 import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions/reviews/comments/resolveReviewCommentDraftAnchorsForPrompt';
 import { createAttachmentActionChip } from '@/components/sessions/agentInput/sessionActions/createAttachmentActionChip';
 import { readFirstMessageTitle } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
-import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewCommentDraftMessageV1Schema } from '@happier-dev/protocol/messages/structured/reviewCommentsV1';
 import { composerRefsV1Equal } from '@happier-dev/protocol/plugins/ui/composerRef';
@@ -53,6 +53,7 @@ import { appendPictureStepNotes } from '@/components/sessions/attachments/pictur
 import { blurActiveElementOnWeb, deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { addTaskTakeToFirstTurn } from '@/sync/ops/sessionDrafts/retainedTaskFirstTurn';
 import { followUpSpawnedSessionWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession';
 import type { HandleCreateSessionOptions } from '@/components/sessions/new/hooks/useCreateNewSession';
 import { buildReviewCommentsOutboundMessage } from '@/sync/domains/input/reviewComments/buildReviewCommentsOutboundMessage';
@@ -554,7 +555,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 ...(temporaryComputerSubmission ? { temporaryComputerSubmission } : {}),
                 // Generic file upload and Temporary Computer need an existing
                 // Session ID; their prepared first turn still enters Message admission.
-                afterCreated: async ({ sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, planFirstText, preuploadedAttachments, signal, onFirstTurnAccepted }) => {
+                afterCreated: async ({ taskTakeReceipt, sessionId, sessionTarget, effectiveSpawnServerId, launchAttempt, planFirstText, preuploadedAttachments, signal, onFirstTurnAccepted }) => {
                     const attachmentMessageLocalId = params.firstMessageRequiresSession
                         ? launchAttempt.firstTurnLocalId : launchAttempt.attachmentMessageLocalId;
                     // Temporary Computer persists this first-turn id before
@@ -591,23 +592,25 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                         })
                         : [];
 
+                    const firstTurnInput = addTaskTakeToFirstTurn(structuredInput, launchAttempt.firstTurnLocalId, taskTakeReceipt);
+                    const metaOverrides = mergeMessageMetaOverrides(
+                        attachmentsMetaOverrides,
+                        firstTurnInput === structuredInput ? input.structuredInputMetaOverrides : {
+                            ...input.structuredInputMetaOverrides,
+                            [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: firstTurnInput,
+                        },
+                    );
                     const outbound = hasReviewCommentDrafts
                         ? buildReviewCommentsOutboundMessage({
                             sessionId,
                             drafts: resolvedReviewCommentDrafts,
                             additionalMessage: prompt,
-                            metaOverrides: mergeMessageMetaOverrides(
-                                attachmentsMetaOverrides,
-                                input.structuredInputMetaOverrides,
-                            ),
+                            metaOverrides,
                         })
                         : {
                             text: prompt,
                             displayText: undefined,
-                            metaOverrides: mergeMessageMetaOverrides(
-                                attachmentsMetaOverrides,
-                                input.structuredInputMetaOverrides,
-                            ),
+                            metaOverrides,
                         };
 
                     try {

@@ -2309,7 +2309,7 @@ describe('configured action execution through the shared Session owner', () => {
                 return { status: 'applied' };
             },
             executeAction: async (id: string) => {
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action,
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, takesTask: mode !== 'ask',
                     workspaceMode: mode === 'ask' ? 'reference_only' : 'repository', target: { ...action.target, delivery: 'compose' } }] };
                 throw new Error(`Unexpected Action ${id}`);
             },
@@ -2327,7 +2327,7 @@ describe('configured action execution through the shared Session owner', () => {
         });
         expect(invoker.callsFor('session.message.send')).toHaveLength(0);
         expect(takes).toEqual(mode === 'ask' ? [] : [{
-            taskId: entryRef.entryId, expectedVersion: take.expectedVersion, state: 'started',
+            taskId: entryRef.entryId, expectedVersion: take.expectedVersion, state: 'started', start: {},
             claim: { kind: 'take', attemptBinding: taskClaim.attempt, replaceAttempt: take.replaceAttempt, takeKey: makeTodoGiveBackTakeKeyV1(delivery.idempotencyKey) },
         }]);
         if (mode === 'refused') {

@@ -1,5 +1,6 @@
 import { TriageEntrySessionTakeV1Schema, TriageTaskClaimReceiptV1Schema } from './taskTakeProtocol.js';
 import {
+    ProtocolComposerAttachmentAuthorValueV1Schema,
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
@@ -8,6 +9,7 @@ import {
 import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import {
     MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
+    TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
     TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
     TriageEntryLocatorV1Schema,
     TriageEntryRefV1Schema,
@@ -87,6 +89,10 @@ export const TriageLinkEntryToSessionActionResultV1Schema = defineProtocolObject
         defineProtocolLiteral('failed'),
     ]),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
+    firstMessageAttachment: defineProtocolObject({
+        attachmentLocalId: defineProtocolLiteral(TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.localId),
+        value: ProtocolComposerAttachmentAuthorValueV1Schema,
+    }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export type TriageLinkEntryToSessionActionResultV1 =
     ReturnType<typeof TriageLinkEntryToSessionActionResultV1Schema.parse>;

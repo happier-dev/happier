@@ -68,7 +68,7 @@ function projectActions(
         appliesTo: [...action.appliesTo],
         profileId: action.profileId,
         workspaceMode: action.workspaceMode,
-        ...(action.takesTask === true ? { takesTask: true as const } : {}),
+        ...(action.takesTask === undefined ? {} : { takesTask: action.takesTask }),
         ...(action.unavailable === undefined ? {} : { unavailable: { ...action.unavailable } }),
         target: action.target.kind === 'reviewStart'
             ? {
@@ -137,7 +137,7 @@ function commandFrom(input: Exclude<TriageAdministerActionInputV1, { kind: 'save
         appliesTo: [...input.appliesTo],
         profileId: input.profileId,
         workspaceMode: input.workspaceMode,
-        ...(input.takesTask === true ? { takesTask: true as const } : {}),
+        ...(input.takesTask === undefined ? {} : { takesTask: input.takesTask }),
         target: input.target.kind === 'reviewStart'
             ? {
                 kind: 'reviewStart' as const,

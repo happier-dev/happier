@@ -52,13 +52,14 @@ export type TriageReobserveEntryInputV1 = Readonly<{
 }>;
 
 export type TriageReobserveEntryResultV1 =
-  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource; comparisonRevision?: TriagePullRequestReviewRevisionV1 }>
+  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskEligible?: boolean; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource; comparisonRevision?: TriagePullRequestReviewRevisionV1 }>
   | Extract<TriageReobserveEntryActionResultV1, { kind: 'present_content_withheld' }>
   | Readonly<{ kind: 'unavailable'; failure?: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'rejected'; reason: CorpusQualificationRejectionV1 }>;
 
 export type TriageReobserveEntryDepsV1 = Readonly<{
   requestId?: string;
+  includeTaskEligibility?: true;
   /** Exact active configured-instance storage read. */
   readConfiguredInstance(
     sourceInstanceId: string,
@@ -129,9 +130,10 @@ export async function readAdmittedTriageEntryV1(
   input: TriageReobserveEntryInputV1,
   contribution: TriageSourceSnapshotV1['contributions'][number],
   configured: TriageConfiguredSourceInstanceV1,
-  deps: Pick<TriageReobserveEntryDepsV1, 'executeGet' | 'nowMs'>,
+  deps: Pick<TriageReobserveEntryDepsV1, 'executeGet' | 'nowMs' | 'includeTaskEligibility'>,
   options: PluginCancellationOptions,
 ): Promise<TriageReobserveEntryResultV1> {
+  const kind = contribution.descriptor.kinds.find(kind => kind.id === input.entryRef.kindId);
   const observed = await deps.executeGet(contribution.operations.get, {
     v: 1,
     instance: configured,
@@ -145,7 +147,7 @@ export async function readAdmittedTriageEntryV1(
       : { lastKnownLocator: input.lastKnownLocator }),
     ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
     ...(input.summaryOnly === true
-      && contribution.descriptor.kinds.find((kind) => kind.id === input.entryRef.kindId)?.summaryRead === true
+      && kind?.summaryRead === true
       ? { summaryOnly: true as const } : {}),
     ...(input.comparisonHeadSha === undefined ? {} : { comparisonHeadSha: input.comparisonHeadSha }),
   }, options);
@@ -168,6 +170,7 @@ export async function readAdmittedTriageEntryV1(
   });
   return qualified.status === 'qualified'
     ? { kind: 'observed', observation: qualified.observation, instance: configured,
+        ...(deps.includeTaskEligibility === true ? { taskEligible: kind?.task === true } : {}),
         ...(input.includeTaskFields === true && observed.kind === 'present' && observed.taskFields !== undefined
           ? { taskFields: observed.taskFields } : {}),
         ...(input.includeTaskFieldChoices === true && observed.kind === 'present' && observed.taskFieldChoices !== undefined
@@ -186,45 +189,54 @@ type TriageReobserveEntryContext = Pick<TriageDataActionContext, 'requestId' | '
   services: Pick<TriageDataActionContext['services'], 'actions' | 'storage' | 'targetedContributions'>;
 }>;
 
+export async function reobserveTriageEntryForAction(
+  input: TriageReobserveEntryActionInputV1,
+  context: TriageReobserveEntryContext,
+  options?: Pick<TriageReobserveEntryDepsV1, 'includeTaskEligibility'>,
+): Promise<TriageReobserveEntryResultV1> {
+  if (input.configuredSource !== undefined
+    && input.configuredSource.instance.sourceInstanceId !== input.sourceInstanceId) {
+    throw new PluginError({ code: 'invalid_input', effectAttempted: false,
+      message: 'The exact read must name the source instance retained by the Event starter.' });
+  }
+  const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
+  return await reobserveTriageEntry(input, {
+    ...options,
+    requestId: context.requestId,
+    readConfiguredInstance: async (_sourceInstanceId, options) => {
+      if (input.configuredSource !== undefined) {
+        const configured = input.configuredSource;
+        const row = await readExactConfiguredSourceInstanceRow(sourceInstances, configured, options);
+        if (row === null || !sameConfiguredSourceAuthority({ ...row.value, configured }, row.value)) return null;
+        return admitConfiguredEntrySourceRow(row, input.entryRef.source, true)?.value.configured ?? null;
+      }
+      const row = await readConfiguredEntrySourceRow(sourceInstances, input, options);
+      return admitConfiguredEntrySourceRow(row, input.entryRef.source, input.forSessionPullRequest)?.value.configured ?? null;
+    },
+    readSourceSnapshot: async (options) => {
+      const observation = context.services.targetedContributions.observeForSelf(
+        TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
+        { onInvalidated: () => {} },
+      );
+      try {
+        return await observation.readCurrent(options);
+      } finally {
+        observation.dispose();
+      }
+    },
+    executeGet: async (operation, getInput, options) => admitSourceFacts(await context.services.actions
+      .executeAdmittedTargetedOperation(operation, getInput, options ?? {})),
+    nowMs: () => Date.now(),
+    ...(context.signal ? { signal: context.signal } : {}),
+  });
+}
+
 export function createTriageReobserveEntryActionHandler(): (
   input: TriageReobserveEntryActionInputV1,
   context: TriageReobserveEntryContext,
 ) => Promise<TriageReobserveEntryActionResultV1> {
   return async (input, context) => {
-    if (input.configuredSource !== undefined
-      && input.configuredSource.instance.sourceInstanceId !== input.sourceInstanceId) {
-      throw new PluginError({ code: 'invalid_input', effectAttempted: false,
-        message: 'The exact read must name the source instance retained by the Event starter.' });
-    }
-    const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
-    const result = await reobserveTriageEntry(input, {
-      requestId: context.requestId,
-      readConfiguredInstance: async (_sourceInstanceId, options) => {
-        if (input.configuredSource !== undefined) {
-          const configured = input.configuredSource;
-          const row = await readExactConfiguredSourceInstanceRow(sourceInstances, configured, options);
-          if (row === null || !sameConfiguredSourceAuthority({ ...row.value, configured }, row.value)) return null;
-          return admitConfiguredEntrySourceRow(row, input.entryRef.source, true)?.value.configured ?? null;
-        }
-        const row = await readConfiguredEntrySourceRow(sourceInstances, input, options);
-        return admitConfiguredEntrySourceRow(row, input.entryRef.source, input.forSessionPullRequest)?.value.configured ?? null;
-      },
-      readSourceSnapshot: async (options) => {
-        const observation = context.services.targetedContributions.observeForSelf(
-          TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1,
-          { onInvalidated: () => {} },
-        );
-        try {
-          return await observation.readCurrent(options);
-        } finally {
-          observation.dispose();
-        }
-      },
-      executeGet: async (operation, getInput, options) => admitSourceFacts(await context.services.actions
-        .executeAdmittedTargetedOperation(operation, getInput, options ?? {})),
-      nowMs: () => Date.now(),
-      ...(context.signal ? { signal: context.signal } : {}),
-    });
+    const result = await reobserveTriageEntryForAction(input, context);
     if (result.kind === 'present_content_withheld') {
       if (input.forSessionPullRequest) throw triageExactReadContentWithheldError(result.reason);
       return result;

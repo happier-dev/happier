@@ -55,6 +55,7 @@ function storedFrom(actions: readonly TriageActionV1[]): unknown {
             appliesTo: [...action.appliesTo],
             profileId: action.profileId,
             workspaceMode: action.workspaceMode,
+            ...(action.takesTask === undefined ? {} : { takesTask: action.takesTask }),
             target: action.target.kind === 'reviewStart'
                 ? {
                     kind: 'reviewStart',

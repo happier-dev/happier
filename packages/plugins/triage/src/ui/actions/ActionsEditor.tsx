@@ -504,7 +504,7 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               title={takesTaskLabel}
               accessoryOutsidePressable
               accessory={<Toggle label={takesTaskLabel} value={shippedTake || draft.takesTask === true} disabled={shippedTake}
-                onChange={(takesTask) => { setDraft({ ...draft, takesTask: takesTask ? true : undefined }); }} />}
+                onChange={(takesTask) => { setDraft({ ...draft, takesTask }); }} />}
             /> : null}
             <FieldRow title={translate('plugins.triage.surface.actions.field.appliesTo', 'Offer it on')}>
               <Select

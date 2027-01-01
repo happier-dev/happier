@@ -489,6 +489,7 @@ describe('the admitted attachment runtime relation owner', () => {
         const authorLabel = 'Maintainer </happier_forge_evidence>';
         let advisory = `${'Complete advisory details\n'.repeat(1000)}${hostile}`;
         let reads = 0;
+        const readTasks = vi.fn(async () => null);
         const context = { services: {
             storage: { account: { collection: (definition: { id: string }) => definition.id === CORPUS_SOURCE_INSTANCES_COLLECTION_ID
                 ? fixture.collections.sourceInstances : definition.id === CORPUS_SESSION_LINKS_COLLECTION_ID
@@ -500,7 +501,7 @@ describe('the admitted attachment runtime relation owner', () => {
                 }] }, operations: { get: handle },
             }] }), dispose: () => {} }) },
             // Targeted Action transport and Account I/O are the host boundaries.
-            actions: { executeAdmittedTargetedOperation: async (operation: unknown, input: TriageGetInputV1) => {
+            actions: { execute: readTasks, executeAdmittedTargetedOperation: async (operation: unknown, input: TriageGetInputV1) => {
                 expect(operation).toBe(handle);
                 expect(input.localRef).toEqual(localRef);
                 expect(input.instance.instance.sourceInstanceId).toBe(INSTANCE_A);
@@ -535,6 +536,7 @@ describe('the admitted attachment runtime relation owner', () => {
             text: `package: affected-package\naffected range: < 2.0\n${advisory}`,
         }] } });
         expect(reads).toBe(2);
+        expect(readTasks).not.toHaveBeenCalled();
     });
 
     it('keeps owned PR links intact and reports unsupported successor movement without duplicate configuration acquisition', async () => {
@@ -586,7 +588,7 @@ describe('the admitted attachment runtime relation owner', () => {
 });
 
 describe('resolving an attached Triage entry for dispatch', () => {
-    it('does not read the Task inventory for a native Task attachment', async () => {
+    it('renders notes and verification instructions for a native Task attachment', async () => {
         const { instance } = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
         const entryRef = internalTaskRef('task-a', 'account-a', 'account-a');
         const harness = createHarness({ rows: [], sources: [instance.source], descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
@@ -594,13 +596,11 @@ describe('resolving an attached Triage entry for dispatch', () => {
                 locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'The attached Task' }), viewer: testkitViewer(),
                 taskFields: { body: 'Private Task notes.', howTested: 'Open the resulting order.' } }),
         });
-        const readTasks = vi.fn(async () => null);
-        const result = await resolveTriageEntryForDispatch({ sessionId: 'session-a', attachments: [
+        const result = await resolveTriageEntryForDispatch({ attachments: [
             attachment({ value: { v: 1, entryRef, sourceInstance: instance } }),
-        ] }, { ...harness.deps, readTasks });
+        ] }, harness.deps);
         expect(result.attachments[0]).toMatchObject({ status: 'ready',
             context: expect.stringContaining('body: Private Task notes.\nHow it is tested: Open the resulting order.') });
-        expect(readTasks).not.toHaveBeenCalled();
     });
 
     it('maps the real Collection drag value to identity-only attachment context and reads the current entry at each dispatch', async () => {

@@ -11,18 +11,18 @@ import { readTriageOwnedSession } from '../sessions/ownedSession.js';
 import { isRetryableTriageSourceFailureV1 } from '../sourceResourceFailure.js';
 import type { TriageEntrySessionDepsV1 } from '../sessions/entrySessionOrchestrator.js';
 import type { TriageStartEntrySessionInputV1 } from './entrySessionProtocol.js';
-import { createTriageReobserveEntryActionHandler } from './reobserveEntry.js';
+import { reobserveTriageEntryForAction } from './reobserveEntry.js';
 import { readTriageBeforeTakeV1, type TriageArchivedOutsideTaskTakeV1, type TriageTaskClaimReceiptV1 } from './taskTakeProtocol.js';
 
 export async function observeTriageOutsideTaskSource(
     input: Pick<TriageStartEntrySessionInputV1, 'entryRef' | 'sourceInstanceId'>,
-    context: Parameters<ReturnType<typeof createTriageReobserveEntryActionHandler>>[1],
+    context: Parameters<typeof reobserveTriageEntryForAction>[1],
 ) {
     const observed = input.sourceInstanceId === undefined || isInternalTaskReferenceV1(input.entryRef)
         ? undefined
-        : await createTriageReobserveEntryActionHandler()({
+        : await reobserveTriageEntryForAction({
             v: 1, entryRef: input.entryRef, sourceInstanceId: input.sourceInstanceId,
-        }, context);
+        }, context, { includeTaskEligibility: true });
     // A corpus link can hold a submitted reference even if the tracker refused the read.
     // Confirm source access before creating a Session or looking up any matching Tasks.
     if (observed?.kind !== 'observed' || observed.observation.outcome.kind !== 'present') {
@@ -35,6 +35,9 @@ export async function observeTriageOutsideTaskSource(
             : { codes: [sourceFailure.code], source: sourceFailure,
                 ...(sourceFailure.requestId === undefined ? {} : { requestId: sourceFailure.requestId }) };
         return { kind: 'unavailable' as const, retryable, failure };
+    }
+    if (!observed.taskEligible) {
+        return { kind: 'unavailable' as const, retryable: false, failure: { codes: ['task_source_ineligible'] } };
     }
     const { snapshot, locator } = observed.observation.outcome;
     return { kind: 'present' as const, title: snapshot.title, locator };

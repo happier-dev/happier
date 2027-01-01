@@ -622,15 +622,23 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           && todo.id === replay.taskId && todo.about !== undefined && sameTriageEntryReference(todo.about, about));
         if (!selected?.todo.attemptBinding) return { status: 'refused', reason: 'task_claim_lost' };
       } else {
-        const graph = candidates.some(({ todo, access }) => access === 'view' && todo.parentId !== undefined)
-          ? await readTodoReadinessGraphV1([], { rows: candidates, unavailable: opened?.unavailableTasks ?? [] }, args.scope.accountId)
-          : undefined;
-        const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about, row => graph?.readiness(row));
-        if (selection.kind === 'choices') return {
-          status: 'task_choices',
-          choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
-        };
-        if (selection.kind === 'selected') selected = selection.candidate;
+        const { takeKey, attemptBinding } = outsideClaim;
+        if (takeKey !== undefined) {
+          selected = candidates.find(({ todo }) => todo.about !== undefined
+            && sameTriageEntryReference(todo.about, about)
+            && matchesTodoTakeIdentityV1({ todo, key: takeKey, requester: args.scope.accountId, attempt: attemptBinding }));
+        }
+        if (selected === undefined) {
+          const graph = candidates.some(({ todo, access }) => access === 'view' && todo.parentId !== undefined)
+            ? await readTodoReadinessGraphV1([], { rows: candidates, unavailable: opened?.unavailableTasks ?? [] }, args.scope.accountId)
+            : undefined;
+          const selection = selectTodoOutsideTakeV1(candidates, args.scope.accountId, about, row => graph?.readiness(row));
+          if (selection.kind === 'choices') return {
+            status: 'task_choices',
+            choices: selection.candidates.map(({ todo, ownerAccountId }) => ({ task: { ownerAccountId, taskId: todo.id }, title: todo.title })),
+          };
+          if (selection.kind === 'selected') selected = selection.candidate;
+        }
       }
     }
     const transition: ReturnType<typeof InternalTaskTransitionInputSchema.parse> | null = outsideClaim && selected

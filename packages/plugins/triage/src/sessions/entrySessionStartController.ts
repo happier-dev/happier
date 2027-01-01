@@ -28,7 +28,6 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 
 import { sameTriageEntryReference } from '../corpus/identity/components.js';
-import { isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { buildTriageForgeEvidenceAttachmentDraftV1 } from '../composer/mutationPlan.js';
 import { openLinkedSession } from '../sessions/entrySessionOpen.js';
@@ -617,18 +616,14 @@ export function planTriageEntryTaskTakeV1(
     action: TriageActionV1,
     entry: Pick<TriageEntrySessionStartRequestV1, 'entryRef' | 'workflowSubject' | 'presentation' | 'take' | 'taskVersion' | 'replaceAttempt'>,
 ): TriageStartEntrySessionInputV1['take'] | null {
-    if (action.target.kind !== 'agent') return undefined;
+    if (!readTriageActionTakesTaskV1(action)) return undefined;
     if (isInternalTaskReferenceV1(entry.entryRef)) {
-        const intent = readTriageActionIntentV1(action);
         const take = entry.take;
-        // A shipped Task-taking action can carry an explicit claim with a reference-only workspace.
-        if (take !== undefined && 'expectedVersion' in take
-            && (intent !== 'ask' || readTriageActionTakesTaskV1(action))) return take;
-        if (intent === 'ask') return undefined;
+        if (take !== undefined && 'expectedVersion' in take) return take;
         return entry.taskVersion === undefined ? null : { expectedVersion: entry.taskVersion,
             ...(entry.replaceAttempt === undefined ? {} : { replaceAttempt: entry.replaceAttempt }) };
     }
-    if (!readTriageActionTakesTaskV1(action) || !isOutsideTaskSubjectV1(entry.workflowSubject)) return undefined;
+    if (entry.workflowSubject !== 'issue') return undefined;
     const archivedTake = entry.take !== undefined && 'kind' in entry.take ? entry.take.archivedTake : undefined;
     return { kind: 'outside', title: entry.presentation.label, ...(archivedTake === undefined ? {} : { archivedTake }) };
 }

@@ -1,4 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildClaimedTriageTaskAttachment } from '../composer/claimedTaskAttachment.js';
 import { observeTriageOutsideTaskSource, takeTriageOutsideTaskForSession } from './outsideTaskTake.js';
 import { releaseInternalTaskForSession, takeInternalTaskForSession } from '../internalTasks/takeForSession.js';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
@@ -56,8 +57,10 @@ export function createTriageLinkEntryToSessionActionHandler(): TriageDataActionH
                     const message = result.status === 'refused' ? result.message : undefined;
                     throw new PluginError({ code, ...(message === undefined ? {} : { message }) });
                 }
+                const firstMessageAttachment = buildClaimedTriageTaskAttachment(result.receipt.task);
                 return { v: 1, status: 'linked',
-                    ...(result.claimOwnedByCall === true ? { taskClaim: result.receipt } : {}) };
+                    ...(result.claimOwnedByCall === true ? { taskClaim: result.receipt } : {}),
+                    ...(firstMessageAttachment === null ? {} : { firstMessageAttachment }) };
             }
             const result = await takeInternalTaskForSession(input.entryRef, input.claimSessionId, input.take, context.requestId, context,
                 context.admittedTaskStart === undefined ? undefined : { kind: 'existing', admission: context.admittedTaskStart });

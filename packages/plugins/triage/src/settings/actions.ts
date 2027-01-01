@@ -215,7 +215,7 @@ export type TriageActionV1 = Readonly<{
     target: TriageActionTargetV1;
     savedDefaults?: TriageActionSavedDefaultsV1;
     /** Personal choice for a saved action, or the declaration default before it is saved. */
-    takesTask?: true;
+    takesTask?: boolean;
     /**
      * Read-only fact, never stored: this is a plugin's record the person edited, and the plugin no longer
      * contributes it (disabled or uninstalled). It stays theirs and is offered nowhere until the plugin returns.
@@ -366,7 +366,7 @@ export const TRIAGE_ACTION_DRAFT_MEMBERS_V1 = {
     profileId: triageNullableActionProfileIdSchema,
     workspaceMode: TriageActionWorkspaceModeV1Schema,
     target: TriageActionMutableTargetV1Schema,
-    takesTask: defineProtocolLiteral(true).optional(),
+    takesTask: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
 } as const;
 
 export const TriageActionIdV1Schema = triageActionIdSchema;
@@ -450,7 +450,7 @@ const stockReview = Object.freeze({
  *  - **Explain this PR in chat** — send an ordinary explanation request with the
  *    pull request attached, without preparing a review checkout.
  */
-const TRIAGE_BUILT_IN_ACTIONS_V1: readonly (TriageActionV1 & Readonly<{ takesTask?: true }>)[] = Object.freeze([
+const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
     Object.freeze({
         actionId: 'ask',
         label: 'Ask',
@@ -522,7 +522,7 @@ export function projectTriageSubjectActionDeclarationV1(
     };
     return Object.freeze({
         actionId: declaration.actionId,
-        ...(declaration.takesTask === true ? { takesTask: true as const } : {}),
+        ...(declaration.takesTask === undefined ? {} : { takesTask: declaration.takesTask }),
         label: declaration.label,
         enabled: true,
         appliesTo: Object.freeze([...declaration.appliesTo]),
@@ -812,7 +812,7 @@ export type TriageActionDraftV1 = Readonly<{
     profileId: string | null;
     workspaceMode: TriageActionWorkspaceModeV1;
     target: TriageActionMutableTargetV1;
-    takesTask?: true;
+    takesTask?: boolean;
 }>;
 
 /**
@@ -1112,7 +1112,7 @@ function readAction(actionId: string, draft: Readonly<{
             profileId,
             workspaceMode,
             target: resolvedTarget,
-            ...(draft.takesTask === true && canTriageActionTakeTaskV1(candidate) ? { takesTask: true } : {}),
+            ...(typeof draft.takesTask === 'boolean' && canTriageActionTakeTaskV1(candidate) ? { takesTask: draft.takesTask } : {}),
         },
     };
 }
@@ -1255,7 +1255,7 @@ function toStoredValue(value: TriageActionsCatalogV1): JsonValue {
                 appliesTo: [...action.appliesTo],
                 profileId: action.profileId,
                 workspaceMode: action.workspaceMode,
-                ...(action.takesTask === true ? { takesTask: true } : {}),
+                ...(action.takesTask === undefined ? {} : { takesTask: action.takesTask }),
                 ...(action.savedDefaults ? { savedDefaults: { ...action.savedDefaults } } : {}),
                 target: action.target.kind === 'reviewStart'
                     ? {

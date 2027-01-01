@@ -50,29 +50,30 @@ it('prepares a fresh outside Fix send to the same Session after the previous sen
     } finally { owner.dispose(); }
 });
 
-it('takes a Happier Task for a custom repository action and leaves a GitHub issue unclaimed for the same action', async () => {
+it.each([undefined, false, true])('takes native and outside Tasks only when a custom repository Action opts in (%s)', async (takesTask) => {
     const session = { serverId: 'server-a', sessionId: 'chosen-session' };
-    const action = { actionId: 'repair-context', label: 'Repair this', enabled: true, appliesTo: ['issue'],
+    const action = { actionId: 'repair-context', label: 'Repair this', enabled: true, appliesTo: ['issue'], takesTask,
         profileId: null, workspaceMode: 'repository',
         target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this.', delivery: 'compose' },
     } as const satisfies TriageActionV1;
     const task = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a', 'account-a') };
     const issue = { source: { pluginId: 'happier.github', localId: 'github-issues' },
         kindId: 'issue', collisionScope: 'project', entryId: 'ISSUE-15' };
-    for (const entryRef of [task, issue]) {
+    const error = { ...issue, kindId: 'error', entryId: 'ERROR-15' };
+    for (const entryRef of [task, issue, error]) {
         const owner = createTriageEntrySessionStartController({
             readSession: async () => session,
             executeAction: async () => { throw new Error('No profiles or prompts are configured'); },
         } as TriageStartHostV1);
         try {
-            const prepared = await owner.getSnapshot().prepareAction({ action, entryRef, workflowSubject: 'issue', taskVersion: 4,
+            const prepared = await owner.getSnapshot().prepareAction({ action, entryRef, workflowSubject: entryRef === error ? 'errorIssue' : 'issue', taskVersion: 4,
                 sourceInstance: { ...testkitConfiguredInstance().instance, source: entryRef.source },
                 display: { locator: testkitLocator(), scopeLabel: 'Tracker' }, presentation: { label: 'Work item' } },
             { signal: new AbortController().signal }, session);
             expect(prepared).not.toBeNull();
             const { taskTake } = TriageRunConfiguredActionInputV1Schema.parse(prepared?.input);
-            if (entryRef === task) expect(taskTake).toMatchObject({ take: { expectedVersion: 4 } });
-            else expect(taskTake).toBeUndefined();
+            if (takesTask !== true || entryRef === error) expect(taskTake).toBeUndefined();
+            else expect(taskTake).toMatchObject({ take: entryRef === task ? { expectedVersion: 4 } : { kind: 'outside' } });
         } finally { owner.dispose(); }
     }
 });
@@ -87,7 +88,7 @@ it('delivers an unbound Task into the chosen workspace by native Send or an expl
     const session = { serverId: 'server-a', sessionId: 'session-a' };
     const repository = { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' } as const;
     const acceptedWorkspace = { checkout: { serverId: session.serverId, workspaceId: 'workspace-a', machineId: 'machine-a', rootPath: '/workspaces/qa' }, repository };
-    const action = { actionId: 'repair-context', label: 'Send task context', enabled: true, appliesTo: ['issue'],
+    const action = { actionId: 'repair-context', label: 'Send task context', enabled: true, appliesTo: ['issue'], takesTask: true,
         profileId: null, workspaceMode: 'repository',
         target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this issue.', delivery: 'compose' },
     } as const satisfies TriageActionV1;
