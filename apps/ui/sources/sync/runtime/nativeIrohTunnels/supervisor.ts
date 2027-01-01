@@ -15,17 +15,18 @@ import type {
     LoopbackTunnelNativeEvent,
     LoopbackTunnelProbeResult,
     LoopbackTunnelSupervisor,
+    RecoverLoopbackTunnelProbe,
 } from '@/sync/runtime/nativeLoopbackTunnels/types';
 
 import { createDesktopIrohLifecycleModule } from './desktopLifecycle';
-import { probeIrohHomeTunnelOrigin, type IrohHomeTunnelProbeFailureReason } from './probe';
+import { probeIrohHomeTunnelOrigin, settleRefusedIrohHomeSignIn, type IrohHomeTunnelProbeFailureReason } from './probe';
 import {
     createInitialIrohHomeTransportDiagnostics,
     projectIrohHomeTransportDiagnosticsEvent,
     projectIrohHomeTransportDiagnosticsFailure,
     projectIrohHomeTransportDiagnosticsReady,
 } from './diagnostics';
-import type { IrohHomeTunnelLease, IrohHomeTunnelRequest } from './types';
+import type { IrohHomeTunnelLease, IrohHomeTunnelRequest, RefusedHomeSignInScope } from './types';
 import {
     createIrohHomeTransportDiagnosticsPublisher,
     type IrohHomeTransportDiagnosticsPublisher,
@@ -39,7 +40,11 @@ export type IrohNativeLifecycleModule = NonNullable<Parameters<typeof createIroh
 /** Terminal admission refusal once the owning supervisor/runtime disposal has begun. */
 export const IROH_HOME_TUNNEL_DISPOSED_ERROR = 'iroh_home_tunnel_disposed';
 
-export type IrohHomeTunnelSupervisor = LoopbackTunnelSupervisor<IrohHomeTunnelRequest, IrohHomeTunnelLease, never>;
+export type IrohHomeTunnelSupervisor = Omit<
+    LoopbackTunnelSupervisor<IrohHomeTunnelRequest, IrohHomeTunnelLease, never>, 'ensureTunnel'
+> & Readonly<{
+    ensureTunnel: (request: IrohHomeTunnelRequest, signal?: AbortSignal, renewal?: RefusedHomeSignInScope) => Promise<IrohHomeTunnelLease>;
+}>;
 
 function readDiagnosticError(error: unknown): Readonly<{ code: string; message?: string }> {
     if (error && typeof error === 'object') {
@@ -223,7 +228,7 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
 
     return {
         ...supervisor,
-        async ensureTunnel(request, signal) {
+        async ensureTunnel(request, signal, renewal) {
             const atMs = Date.now();
             const leaseId = `iroh-home:${buildIrohHomeTunnelKey(request)}`;
             let observation = diagnosticsByLeaseId.get(leaseId);
@@ -246,7 +251,16 @@ export function createIrohHomeTunnelSupervisor(params: Readonly<{
                 publisher.publish(initial);
             }
             try {
-                const lease = await supervisor.ensureTunnel(request, signal);
+                const bearer = request.verification.kind === 'authenticated' ? request.verification.token.trim() : null;
+                const recoverProbe: RecoverLoopbackTunnelProbe<IrohHomeTunnelRequest> | undefined =
+                    renewal && bearer ? async (url, failure) => {
+                        if (failure.reason !== 'auth-failed') return { failure };
+                        const result = await settleRefusedIrohHomeSignIn(url, request, renewal, bearer);
+                        return 'token' in result
+                            ? { request: { ...request, verification: { kind: 'authenticated', token: result.token } } }
+                            : { failure: result };
+                    } : undefined;
+                const lease = await supervisor.ensureTunnel(request, signal, recoverProbe);
                 publishDiagnostics(
                     leaseId,
                     projectIrohHomeTransportDiagnosticsReady(observation.diagnostics, {

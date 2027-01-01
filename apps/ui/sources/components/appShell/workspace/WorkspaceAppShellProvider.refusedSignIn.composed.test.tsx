@@ -14,3 +14,9 @@ it.each(['cold-recovery-key', 'cold-refresh-credential', 'cold-renewal-refused',
         await expectColdHomeLaunch('home', connection);
     },
 );
+
+it.each(['cold-refresh-credential', 'cold-renewal-policy-refused'] as const)(
+    'settles a cold native Iroh launch after its Home refuses the saved sign-in (%s)', async connection => {
+        await expectColdHomeLaunch('home', connection, 'native-iroh');
+    },
+);

@@ -10,13 +10,48 @@ import { captureHomeCredentialRecovery } from '@/sync/runtime/orchestration/home
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailure, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
-import type { IrohHomeTunnelRequest } from './types';
+import type { IrohHomeTunnelRequest, RefusedHomeSignInScope } from './types';
 
 export type IrohHomeTunnelProbeFailureReason =
     | 'health-unavailable'
     | 'auth-failed'
     | 'identity-mismatch'
     | 'features-unavailable';
+
+type IrohHomeProbeFailure = Extract<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>, { ok: false }>;
+
+/** Settle a refusal at the verified origin, under the admitting Home's credential scope. */
+export async function settleRefusedIrohHomeSignIn(
+    url: string,
+    request: Pick<IrohHomeTunnelRequest, 'canonicalServerUrl' | 'homeServerIdentityId'>,
+    renewal: RefusedHomeSignInScope,
+    bearer: string,
+    recovery = captureHomeCredentialRecovery(renewal.serverId, bearer, true),
+    certificateEndpoint?: PreparedHomeCertificateEndpoint,
+): Promise<Readonly<{ token: string }> | IrohHomeProbeFailure> {
+    try {
+        const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
+        const result = await renewRefusedHomeSignIn({
+            serverId: renewal.serverId,
+            serverUrl: request.canonicalServerUrl,
+            serverIdentityId: request.homeServerIdentityId.trim(),
+            runtimeOrigin: url,
+            certificateEndpoint,
+            signal: renewal.signal,
+            token: bearer,
+        });
+        throwIfAborted(renewal.signal);
+        if (result.kind === 'refused') return { ok: false, reason: 'auth-failed' };
+        if (result.kind === 'renewed' && recovery.onRecoveredCredentials(result.credentials, bearer)) {
+            return { token: result.credentials.token };
+        }
+    } catch (error) {
+        throwIfAborted(renewal.signal);
+        if (readHomeClientCertificateFailure(error)) throw error;
+        if (isHomeIdentityMismatch(error)) return { ok: false, reason: 'identity-mismatch' };
+    }
+    return { ok: false, reason: 'health-unavailable', transient: true };
+}
 
 /**
  * Shared Home endpoint verification for a native lease, a declared HTTPS address, or the
@@ -45,7 +80,7 @@ export async function probeIrohHomeTunnelOrigin(
         reuseVerifiedHttps?: true;
         signal?: AbortSignal;
         probeReadinessOnce?: true;
-        renewRefusedSignIn?: Readonly<{ serverId: string; signal: AbortSignal }>;
+        renewRefusedSignIn?: RefusedHomeSignInScope;
     }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
     const homeServerIdentityId = request.homeServerIdentityId.trim();
@@ -113,32 +148,10 @@ export async function probeIrohHomeTunnelOrigin(
         ? { status: 'ready' }
         : await probeReadiness(bearer, renewal ? undefined : followBearer);
     if (readiness.status === 'auth_failed' && bearer && renewal) {
-        try {
-            const { renewRefusedHomeSignIn } = await import('@/auth/storage/refreshStoredCredentials');
-            const result = await renewRefusedHomeSignIn({
-                serverId: renewal.serverId,
-                serverUrl: request.canonicalServerUrl,
-                serverIdentityId: homeServerIdentityId,
-                runtimeOrigin: url,
-                certificateEndpoint: options?.certificateEndpoint,
-                signal: renewal.signal,
-                token: bearer,
-            });
-            throwIfAborted(renewal.signal);
-            if (result.kind === 'withdrawn') return { ok: false, reason: 'health-unavailable', transient: true };
-            if (result.kind === 'renewed') {
-                if (!recovery?.onRecoveredCredentials(result.credentials, bearer)) {
-                    return { ok: false, reason: 'health-unavailable', transient: true };
-                }
-                bearer = result.credentials.token;
-                readiness = await probeReadiness(bearer, followBearer);
-            }
-        } catch (error) {
-            throwIfAborted(renewal.signal);
-            if (readHomeClientCertificateFailure(error)) throw error;
-            if (isHomeIdentityMismatch(error)) return { ok: false, reason: 'identity-mismatch' };
-            return { ok: false, reason: 'health-unavailable', transient: true };
-        }
+        const result = await settleRefusedIrohHomeSignIn(url, request, renewal, bearer, recovery, options?.certificateEndpoint);
+        if ('ok' in result) return result;
+        bearer = result.token;
+        readiness = await probeReadiness(bearer, followBearer);
     }
     if (readiness.status === 'server_unreachable') {
         const failure = readHomeClientCertificateFailureCode(readiness.failure?.code);

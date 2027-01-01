@@ -165,7 +165,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             verification: input.verification,
             ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
         };
-        const lease = await supervisor.ensureTunnel(request, input.signal);
+        const lease = await supervisor.ensureTunnel(request, input.signal, input.renewRefusedSignIn);
         if (disposed) {
             // Disposal began while this admitted start was settling. The late
             // handle is released instead of returned; a failed stop stays owned

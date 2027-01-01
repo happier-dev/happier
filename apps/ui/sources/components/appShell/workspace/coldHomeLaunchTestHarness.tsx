@@ -74,6 +74,7 @@ type RefusalFixture = Readonly<{
 export async function expectColdHomeLaunch(
     destination: 'session' | 'home',
     connection: 'blocked' | 'reachable' | 'slow' | 'held-settings-machines' | 'dual-carrier' | 'dual-carrier-other-home' | 'dual-carrier-unreadable' | 'token-only-live-opt-in' | 'interrupted-first-key' | 'interrupted-first-key-unanswered' | 'second-tab-key' | 'second-tab-key-revoked' | 'second-tab-home-list' | 'refused-paired' | 'refused-0.2' | 'refused-key' | 'refused-key-request' | 'refused-key-login-off' | 'refused-no-challenge' | ColdRenewal | RefusalFixture = 'blocked',
+    transport?: 'native-iroh',
 ) {
     const coldRenewal = typeof connection === 'string' && (
         connection === 'cold-recovery-key' || connection === 'cold-refresh-credential' || connection === 'cold-renewal-refused'
@@ -119,7 +120,8 @@ export async function expectColdHomeLaunch(
     const { readHomeShownUnavailable } = await import('@/components/navigation/connectionStatus/HomeReachabilityGate');
     const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 
-    const scenario = typeof connection === 'string' ? connection : connection.title;
+    const scenarioName = typeof connection === 'string' ? connection : connection.title;
+    const scenario = transport === 'native-iroh' ? scenarioName + '-native' : scenarioName;
     const dualCarrier = typeof connection === 'string' && connection.startsWith('dual-carrier');
     const serverUrl = dualCarrier ? window.location.origin : `https://cold-${scenario}-${destination}.example.test`;
     if (connection === 'held-settings-machines') {
@@ -199,11 +201,50 @@ export async function expectColdHomeLaunch(
     let renewalAttempts = 0;
     let refusedPings = 0;
     let renewalLostNetwork = false;
+    const nativeOrigin = transport === 'native-iroh' ? 'http://127.0.0.1:49189' : null;
+    let nativeListening = false;
+    let successorPings = 0;
+    let refuseSuccessor = false;
+    if (nativeOrigin) {
+        const nativeVault = new Map<string, string>();
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            async invoke(command: string, args: { key: string; value: string }) {
+                switch (command) {
+                    case 'desktop_secure_storage_read':
+                        return nativeVault.get(args.key) ?? null;
+                    case 'desktop_secure_storage_write':
+                        nativeVault.set(args.key, args.value);
+                        return null;
+                    case 'desktop_secure_storage_remove':
+                        nativeVault.delete(args.key);
+                        return null;
+                    case 'iroh_ensure_home_tunnel':
+                        nativeListening = true;
+                        return {
+                            leaseId: 'native-cold-home',
+                            homeServerIdentityId: descriptorIdentity,
+                            homeEndpointId: 'a'.repeat(64),
+                            runtimeOrigin: nativeOrigin,
+                            carrier: 'iroh',
+                            observedPath: 'relay',
+                            startedAtMs: Date.now(),
+                        };
+                    case 'iroh_release_home_tunnel':
+                        nativeListening = false;
+                        return;
+                    case 'iroh_get_tunnel_status':
+                        return { active: nativeListening, connectionActive: nativeListening, observedPath: 'relay' };
+                    default:
+                        throw new Error(`Unexpected desktop command: ${command}`);
+                }
+            },
+        });
+    }
     const renewalDescriptor = {
         v: 1 as const, homeServerIdentityId: descriptorIdentity, canonicalServerUrl: serverUrl, revision: 1,
         endpoints: [
             { kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
-            { kind: 'https' as const, url: serverUrl },
+            ...(!nativeOrigin ? [{ kind: 'https' as const, url: serverUrl }] : []),
         ],
     };
     if (coldRenewal) vi.stubGlobal('SharedWorker', undefined);
@@ -350,6 +391,7 @@ export async function expectColdHomeLaunch(
     const inventoryDemand = machineBoundary ? vi.spyOn(sync, 'acquireAccountInventories') : null;
     const restore = await restoreServerAccountForTest({
         serverUrl, accountId, credentials, retainFailedColdRestore: true, requestOwnsReachabilityProbes: true,
+        ...(nativeOrigin ? { additionalRequestOrigins: [nativeOrigin] } : {}),
         ...(keySignInUnavailable || isRefusedKey ? { serverIdentityId: `srv_cold_${connection}` } : {}),
         ...(firstKey ? { prepareHome: async (home: Readonly<{ serverUrl: string; id: string }>) => {
             const { TokenStorage, ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS } = await import('@/auth/storage/tokenStorage');
@@ -399,7 +441,9 @@ export async function expectColdHomeLaunch(
                 });
             },
         request: async (input, init) => {
-            const path = new URL(String(input)).pathname;
+            const url = new URL(String(input));
+            const { pathname: path, origin } = url;
+            if (nativeOrigin && origin === nativeOrigin && !nativeListening) throw new TypeError('Listener closed');
             if (new Headers(init?.headers).has('Authorization')) authenticatedRequests.push(String(input));
             if (coldRenewal) {
                 if (renewalLostNetwork) throw new TypeError('Failed to fetch');
@@ -415,8 +459,10 @@ export async function expectColdHomeLaunch(
                         audience: { origin: serverUrl, serverIdentityId: descriptorIdentity } });
                 }
                 if (path === '/v1/auth' || path === '/v1/auth/refresh-credential') {
+                    if (nativeOrigin && origin !== nativeOrigin) throw new Error('Renewal left the native listener');
                     renewalAttempts++;
                     await releaseRenewal.promise;
+                    if (nativeOrigin && !nativeListening) throw new TypeError('Listener closed during renewal');
                     if (connection === 'cold-renewal-refused') return Response.json({ error: 'invalid_token' }, { status: 401 });
                     if (connection === 'cold-renewal-policy-refused') return Response.json({ error: 'method_not_available' }, { status: 403 });
                     if (connection === 'cold-renewal-offline') {
@@ -426,8 +472,14 @@ export async function expectColdHomeLaunch(
                     return Response.json({ token: successorToken,
                         ...(path === '/v1/auth/refresh-credential' ? { refreshCredential: `hpr1.cold-device.${'b'.repeat(43)}` } : {}) });
                 }
-                if (new Headers(init?.headers).get('Authorization') === `Bearer ${credentials.token}`) {
-                    if (path === '/v1/auth/ping') refusedPings++;
+                const authorization = new Headers(init?.headers).get('Authorization');
+                if (nativeOrigin && origin === nativeOrigin && path === '/v1/auth/ping'
+                    && authorization === `Bearer ${successorToken}`) {
+                    successorPings++;
+                    if (refuseSuccessor) return Response.json({ error: 'invalid_token' }, { status: 401 });
+                }
+                if (authorization === `Bearer ${credentials.token}`) {
+                    if (path === '/v1/auth/ping' && (!nativeOrigin || origin === nativeOrigin)) refusedPings++;
                     return Response.json({ error: 'invalid_token' }, { status: 401 });
                 }
             }
@@ -546,6 +598,33 @@ export async function expectColdHomeLaunch(
             }
             expect(stored && 'encryptionOffAtMs' in stored ? stored.encryptionOffAtMs : undefined)
                 .toBe(connection === 'cold-token-only' ? undefined : renewable.encryptionOffAtMs);
+            if (nativeOrigin) {
+                const { getIrohHomeTunnelRuntime } = await import('@/sync/runtime/nativeIrohTunnels/runtime');
+                const runtime = getIrohHomeTunnelRuntime();
+                const beforeForeground = { refusedPings, successorPings };
+                await act(async () => {
+                    runtime.markSuspended();
+                    await runtime.markForeground();
+                });
+                expect(renewalAttempts).toBe(1);
+                expect(refusedPings).toBe(beforeForeground.refusedPings);
+                if (connection === 'cold-refresh-credential') {
+                    expect(successorPings).toBeGreaterThan(beforeForeground.successorPings);
+                    expect(admit()).toBe(1);
+                    expect(signIn()).toBeNull();
+                    const beforeRefusal = successorPings;
+                    refuseSuccessor = true;
+                    await act(async () => {
+                        runtime.markSuspended();
+                        await runtime.markForeground();
+                    });
+                    expect(successorPings).toBeGreaterThan(beforeRefusal);
+                    expect(renewalAttempts).toBe(1);
+                } else {
+                    expect(nativeListening).toBe(false);
+                    expect(findAllHostTestInstances(screen.root, node => node.props.testID === 'home-admission-restore')).toHaveLength(1);
+                }
+            }
             return;
         }
         if (typeof connection === 'object' && connection.tokenOnly) {

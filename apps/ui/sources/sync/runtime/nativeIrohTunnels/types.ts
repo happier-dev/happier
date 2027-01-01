@@ -35,8 +35,11 @@ export type IrohHomeTunnelLease = LoopbackTunnelLease & Readonly<{
     observedPath: IrohObservedPath;
 }>;
 
+export type RefusedHomeSignInScope = Readonly<{ serverId: string; signal: AbortSignal }>;
+
 export type IrohHomeTunnelAcquireInput = Readonly<{
     signal?: AbortSignal;
+    renewRefusedSignIn?: RefusedHomeSignInScope;
     homeServerIdentityId: string;
     endpoint: IrohEndpointDescriptorV1;
     canonicalServerUrl: string;

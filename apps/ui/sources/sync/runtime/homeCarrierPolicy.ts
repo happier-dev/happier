@@ -42,6 +42,7 @@ import type {
     IrohHomeRuntimeOriginLease,
     IrohHomeTunnelAcquireInput,
     IrohHomeTunnelVerification,
+    RefusedHomeSignInScope,
 } from '@/sync/runtime/nativeIrohTunnels/types';
 
 export { createOwnedHomeCarrierRelease, drainRetainedHomeCarrierReleases };
@@ -71,14 +72,12 @@ function homeCarrierFailure(
     return classification?.authRefusal ? new HomeCarrierAuthenticationRefusal(classification.authRefusal, error) : error;
 }
 
-type RefusedSignInScope = Readonly<{ serverId: string; signal: AbortSignal }>;
-
 export type HomeCarrierAcquisitionInput = Readonly<{
     applicationCarrierEligibility?: HomeApplicationCarrierEligibility;
     descriptor: HomeConnectionDescriptorV1;
     verification: IrohHomeTunnelVerification;
     credentials?: AuthCredentials;
-    renewRefusedSignIn?: RefusedSignInScope;
+    renewRefusedSignIn?: RefusedHomeSignInScope;
     certificateScope?: 'home' | 'accountService';
     directoryEnrollment?: true;
     certificate?: Readonly<{ attempt?: HomeCertificateAttempt; signal?: AbortSignal }>;
@@ -145,7 +144,7 @@ async function verifyApplicationOrigin(input: Readonly<{
     reuseVerifiedHttps?: true;
     signal?: AbortSignal;
     probeReadinessOnce?: true;
-    renewRefusedSignIn?: RefusedSignInScope;
+    renewRefusedSignIn?: RefusedHomeSignInScope;
 }>): Promise<void> {
     const result = await probeIrohHomeTunnelOrigin(input.runtimeOrigin, {
         remoteHostId: input.serverIdentityId,
@@ -401,6 +400,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 endpoint,
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
                 verification: input.verification,
+                ...(input.renewRefusedSignIn ? { renewRefusedSignIn: input.renewRefusedSignIn } : {}),
                 ...(signal ? { signal } : {}),
                 ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
             });

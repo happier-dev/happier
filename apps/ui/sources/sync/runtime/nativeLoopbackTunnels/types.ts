@@ -127,12 +127,18 @@ export type LoopbackTunnelSupervisorOptions<
     updateLeaseForNativeEvent?: (lease: Lease, event: LoopbackTunnelNativeEvent) => Lease;
 }>;
 
+/** An acquisition-only recovery can replace the request before one more bounded probe. */
+export type RecoverLoopbackTunnelProbe<Request extends LoopbackTunnelRequest> = (
+    url: string,
+    failure: Extract<LoopbackTunnelProbeResult, { ok: false }>,
+) => Promise<Readonly<{ request: Request }> | Readonly<{ failure: Extract<LoopbackTunnelProbeResult, { ok: false }> }>>;
+
 export type LoopbackTunnelSupervisor<
     Request extends LoopbackTunnelRequest = LoopbackTunnelRequest,
     Lease extends LoopbackTunnelLease = LoopbackTunnelLease,
     Limitation extends LoopbackTunnelLimitation = LoopbackTunnelLimitation,
 > = Readonly<{
-    ensureTunnel: (request: Request, signal?: AbortSignal) => Promise<Lease>;
+    ensureTunnel: (request: Request, signal?: AbortSignal, recoverProbe?: RecoverLoopbackTunnelProbe<Request>) => Promise<Lease>;
     listTunnels: () => LoopbackTunnelSnapshot<Lease, Limitation>;
     canUseTunnel: (key: string, leaseId: string, localUrl?: string) => boolean;
     releaseTunnel: (leaseId: string) => Promise<void>;
