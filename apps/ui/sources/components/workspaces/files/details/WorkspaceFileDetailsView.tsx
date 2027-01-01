@@ -1554,6 +1554,10 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         changedPaths,
         loadNextChangedPath,
     });
+    const writeReviewComment = props.reviewCommentsBinding?.save;
+    const pullRequestUrl = changesReview.comparison?.pullRequest?.url;
+    const saveCapturedReviewComment = React.useCallback((draft: ReviewCommentDraft) => writeReviewComment?.(draft, pullRequestUrl),
+        [writeReviewComment, pullRequestUrl]);
     const share = useFilePageSharing({
         scope, filePath, accountScope: editorAccountScope, sessionId, fileRootPath: props.initialView?.rootPath,
         workspaceRefId: props.workspaceRefId, targetKind: props.targetKind ?? props.openableContentViewer?.targetKind,
@@ -1952,7 +1956,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         reviewComments={props.reviewCommentsBinding?.comments}
                         previousFilePath={changesReview.capturedFile?.previousPath}
                         reviewCommentDrafts={props.reviewCommentsBinding ? NO_REVIEW_COMMENT_DRAFTS : reviewCommentDrafts}
-                        onUpsertReviewCommentDraft={props.reviewCommentsBinding?.save ?? reviewDraftHandlers.onUpsertReviewCommentDraft}
+                        onUpsertReviewCommentDraft={writeReviewComment ? saveCapturedReviewComment : reviewDraftHandlers.onUpsertReviewCommentDraft}
                         onDeleteReviewCommentDraft={props.reviewCommentsBinding ? undefined : reviewDraftHandlers.onDeleteReviewCommentDraft}
                         onReviewCommentError={reviewDraftHandlers.onReviewCommentError}
                         jumpToAnchor={trackJumpToAnchor ?? jumpToAnchor}

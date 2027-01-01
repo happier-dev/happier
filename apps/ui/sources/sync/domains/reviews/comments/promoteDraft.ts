@@ -14,6 +14,7 @@ import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/rev
 export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly<{
     draft: ReviewCommentDraft;
     clientMutationId: string;
+    pullRequestUrl?: string;
     workspaceId?: string;
     sessionId?: string;
     runId?: string;
@@ -61,6 +62,7 @@ export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly
             likelyMinified: reviewCommentTextSnapshotIsLikelyMinifiedV1(allLines),
         },
         body: params.draft.body,
+        linkedRefs: params.pullRequestUrl ? [{ kind: 'pullRequest', url: params.pullRequestUrl }] : undefined,
         authorIntent: 'propose',
         clientMutationId: params.clientMutationId,
         authorDeviceId: params.authorDeviceId,
@@ -71,6 +73,7 @@ export function buildDurableReviewCommentCreateRequestFromDraft(params: Readonly
 export type SubmitDurableReviewCommentDraftParams = Readonly<{
     draft: ReviewCommentDraft;
     clientMutationId: string;
+    pullRequestUrl?: string;
     actions: Readonly<{
         create: (input: ReviewCommentCreateRequestV1) => Promise<ReviewCommentCreateResponseV1>;
     }>;
@@ -96,6 +99,7 @@ export async function submitDurableReviewCommentDraft(
         runId: params.runId,
         engineId: params.engineId,
         draft: params.draft,
+        pullRequestUrl: params.pullRequestUrl,
         clientMutationId: params.clientMutationId,
         authorDeviceId: params.authorDeviceId,
         clientLamport: params.clientLamport,

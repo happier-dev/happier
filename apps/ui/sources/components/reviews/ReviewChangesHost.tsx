@@ -27,6 +27,7 @@ import { requestActiveReviewFileForComparison } from '@/components/workspaces/sc
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { Modal } from '@/modal';
 import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
+import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { classifyMachineReadAccessRefusal } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -189,7 +190,10 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
             ? { repositoryRootPath: cwd, source: capture.input.source, changeKeys: [] } : undefined,
         observation: 'keyed' });
     const limits = SCM_REVIEW_LIMITS;
-    const saveGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
+    const writeGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
+    const pullRequestUrl = index.comparison?.pullRequest?.url;
+    const saveGutterComment = React.useCallback((draft: ReviewCommentDraft) => writeGutterComment(draft, pullRequestUrl),
+        [writeGutterComment, pullRequestUrl]);
     const openFile = React.useCallback((path: string) => {
         if (props.onOpenFile) props.onOpenFile(path);
         else requestActiveReviewFileForComparison(identity, path, comparison);

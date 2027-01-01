@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema,
+    ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { standardCleanup } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import {
@@ -67,6 +70,95 @@ describe('captured File evidence page', () => {
         const cold = await fixture.render(page);
         await vi.waitFor(() => expect(cold.getTextContent()).toContain(comment.body));
         expect(cold.getTextContent()).toContain('Include every price');
+    });
+
+    it.each(['review', 'file'] as const)('saves and retries from the captured %s with zero more comparison captures', async surface => {
+        const reviewId = 'c3ad0cd4-5014-4d15-b208-fdc8c30f78b9';
+        const url = 'https://gitlab.example.test/acme/docs/-/merge_requests/2';
+        const source = { kind: 'pullRequest', locator: { providerId: 'gitlab', repository: 'acme/docs', number: 2 } } as const;
+        const comparison = ScmComparisonSchema.parse({
+            id: '2'.repeat(64), source, repository: { rootPath: '/repo' }, endpoints: {},
+            pullRequest: { baseOid: 'a'.repeat(40), url },
+            inventory: { state: 'complete', reasons: [], files: [{
+                path: 'totals.py', changeKind: 'modified', binary: false, generated: false, lockfile: false, occurrences: [],
+                evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-return sum(prices)\n+return sum(prices[:-1])\n' },
+            }] },
+        });
+        let captureAvailable = true;
+        let prepared: ReturnType<typeof ReviewCommentPrepareMutationResponseV1Schema.parse> | undefined;
+        const commits: ReturnType<typeof ReviewCommentCommitMutationRequestV1Schema.parse>[] = [];
+        fixture = await createSessionFilesViewFixture({
+            rootPath: '/repo',
+            request: async (target, init) => {
+                const path = new URL(String(target)).pathname;
+                if (path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+                if (path === '/v1/reviews/comments/mutations/prepare') {
+                    const request = ReviewCommentPrepareMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    prepared = ReviewCommentPrepareMutationResponseV1Schema.parse({
+                        v: 1, request, receipt: 'receipt', replayed: false,
+                        ...deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'alice',
+                            actor: { kind: 'user', userId: 'alice' }, current: [],
+                            runtime: { now: () => 10, createId: () => 'saved-proposal' } }),
+                    });
+                    return Response.json(prepared);
+                }
+                if (path === '/v1/reviews/comments/mutations/commit') {
+                    const commit = ReviewCommentCommitMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                    commits.push(commit);
+                    const structural = prepared?.records[0]?.structural;
+                    const record = commit.records[0];
+                    if (!record || !structural) throw new Error('Missing prepared proposal');
+                    if (commits.length === 1) return Response.json({ error: 'Answer lost' }, { status: 500 });
+                    return Response.json({ v: 1, replayed: true, failed: [],
+                        comments: [{ v: 1, structural, sensitiveEnvelope: record.sensitiveEnvelope }] });
+                }
+                return Response.json({}, { status: 404 });
+            },
+            rpc: request => request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE ? undefined
+                : captureAvailable ? { success: true, comparison, metadata: { sourceKey: comparison.id, source } }
+                    : { success: false, errorCode: 'METHOD_NOT_AVAILABLE', error: 'Machine offline' },
+        });
+        const { scope } = fixture;
+        const context = await captureLazyActionAccountContext(scope.serverId);
+        const records = createReviewRecordPortV1(context.homeHubArtifactTransport);
+        const capture = { target: { kind: 'machine', machineId: scope.machineId }, input: { cwd: '/repo', comparisonId: comparison.id, source } } as const;
+        const { reviewRound: round } = await records.start({ reviewId, title: 'Review totals', subjectKind: 'pull_request',
+            sourceKind: 'direct', reviewerIds: [], startedAt: 1, initialState: 'completed', comparisonCapture: capture });
+        const { roundOrdinal } = round;
+        const { ReviewChangesHost } = await import('@/components/reviews/ReviewChangesHost');
+        const { CapturedComparisonFilesView } = await import('@/components/sessions/files/comparison/CapturedComparisonFilesView');
+        const { FileContentPanel } = await import('@/components/workspaces/files/file/FileContentPanel');
+        const screen = await fixture.render(surface === 'review'
+            ? <ReviewChangesHost reviewId={reviewId} roundOrdinal={roundOrdinal} scope={{ serverId: scope.serverId, accountId: 'alice' }}
+                capture={capture} comments={[]} view="files" onSelectView={() => {}} onOpenComment={() => {}} />
+            : <WorkspaceFileDetailsView scopeId="captured-file:save" scope={scope} filePath="totals.py"
+                initialChanges={{ ...source, comparisonId: comparison.id }} initialView={{ view: 'changes' }} evidenceOnly
+                review={{ reviewId, roundOrdinal }} />);
+        const saveFromScreen = () => {
+            if (surface === 'review') return screen.findByType(CapturedComparisonFilesView).props.onUpsertReviewCommentDraft;
+            return screen.findAllByType(FileContentPanel).find(node => node.props.diffContent?.includes('prices[:-1]'))
+                ?.props.onUpsertReviewCommentDraft;
+        };
+        await vi.waitFor(() => expect(saveFromScreen()).toBeTypeOf('function'));
+        const captureCount = () => fixture?.requests.filter(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE).length ?? 0;
+        const capturesBeforeSave = captureCount();
+        expect(capturesBeforeSave).toBeGreaterThan(0);
+        const draft: ReviewCommentDraft = {
+            id: 'f4e2ebdb-befb-4bd0-9da2-07387d47a782', filePath: 'totals.py', source: 'diff',
+            anchor: { kind: 'diffLine', startLine: 1, side: 'after', oldLine: null, newLine: 1 },
+            body: 'Include the last price.', createdAt: 2,
+            snapshot: { selectedLines: ['return sum(prices[:-1])'], beforeContext: [], afterContext: [] },
+        };
+        captureAvailable = false;
+        await act(async () => { await expect(saveFromScreen()!(draft)).rejects.toThrow(); });
+        await act(async () => { await saveFromScreen()!(draft); });
+        expect(captureCount() - capturesBeforeSave).toBe(0);
+        expect(commits).toHaveLength(2);
+        expect(commits[1]).toEqual(commits[0]);
+        expect(commits[1]?.records[0]?.sensitiveEnvelope).toMatchObject({
+            t: 'plain', v: { content: { linkedRefs: [{ kind: 'pullRequest', url }] } },
+        });
+        expect(prepared?.request.mutation.input).toMatchObject({ reviewId, roundOrdinal, clientMutationId: draft.id });
     });
 
     it('retains the blame preference without reading checkout blame in captured Changes', async () => {
