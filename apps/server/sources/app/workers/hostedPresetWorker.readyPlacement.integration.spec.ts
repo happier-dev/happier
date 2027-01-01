@@ -2642,6 +2642,19 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(runAfterReady.managedCreationId).toBe(managed.id);
             expect(runAfterReady.assignments).toHaveLength(1);
             expect(runAfterReady.assignments[0]?.machineId).toBe(enrolled.id);
+
+            // A later reconnect hint can arrive after this Run was already handed out.
+            emitHostedPresetWake({ kind: 'machine', machineId: enrolled.id });
+            await worker.settled();
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(readyPlacements).toHaveLength(1);
+            const runAfterReconnect = await db.automationRun.findUniqueOrThrow({
+                where: { id: admitted.run.id },
+                include: { assignments: true },
+            });
+            expect(runAfterReconnect.revision).toBe(runAfterReady.revision);
+            expect(runAfterReconnect.assignments).toEqual(runAfterReady.assignments);
         } finally {
             await worker.stop();
         }

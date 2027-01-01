@@ -707,7 +707,7 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         } finally { unsubscribe(); }
     });
 
-    it.each(['its status', 'its connection'] as const)('calls once for waiting work when %s is the first the Home hears of a returning computer', async first => {
+    it.each(['its status', 'its connection'] as const)('wakes waiting work when a computer returns and on a later authenticated reconnect (%s first)', async first => {
         const owner = await db.account.create({ data: { publicKey: `presence-return-${randomUUID()}`, encryptionMode: 'plain' } });
         const machine = await createMachine(owner.id);
         const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: machine.id,
@@ -727,10 +727,13 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
         const wakes = vi.fn();
         const unsubscribe = subscribeHostedPresetWake(wakes);
         try {
-            for (const message of first === 'its status' ? [status, connection] : [connection, status]) {
-                await message();
-                expect(wakes.mock.calls).toEqual([[{ kind: 'machine', machineId: machine.id }]]);
-            }
+            const statusFirst = first === 'its status';
+            const [returned, followed] = statusFirst ? [status, connection] : [connection, status];
+            const wake = [{ kind: 'machine', machineId: machine.id }];
+            await returned();
+            expect(wakes.mock.calls).toEqual([wake]);
+            await followed();
+            expect(wakes.mock.calls).toEqual(statusFirst ? [wake, wake] : [wake]);
         } finally { unsubscribe(); }
     });
 
