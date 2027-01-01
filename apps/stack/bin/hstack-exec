@@ -802,12 +802,15 @@ run_there() {
   # browser and two journeys: on 31 December 2026 one of them was red there after four minutes, each time.
   browser=''; [[ ! "$*" =~ playwright(\.ui|\.voice|-with|\ test)|ui[-:]e2e|e2e:ui|browser/sidecar/[A-Za-z]+\.(integration|slow)\.|reviewTryIt|browserAutomationProducer ]] || browser=browser
   needs=${docker:--}$browser${arch:+,$arch}
-  # A controller with explicit small places can take isolated, focused tests in its worker checkout.
+  # A controller with explicit places can take isolated runs in its worker checkout: focused tests in a small one, tests and
+  # type checks in a large one. It starts no browser or container and builds no package.
   allow_self=no
-  if [ -n "$base" ] && [ "$brief$needs" = yes- ]; then
-    case "$*" in
-      *browser*|*playwright*|*docker*|*integration*|*.e2e.*|*container*) ;;
-      'vitest run '*|'pnpm exec vitest run '*|'pnpm --dir '*' exec vitest run '*) allow_self=yes ;;
+  if [ -n "$base" ] && [ "$needs" = - ]; then
+    case "$size$brief $*" in
+      *browser*|*playwright*|*docker*|*container*|*[Bb]uild*) ;;
+      large*vitest*|large*typecheck*|large*runTypeScriptCli*) allow_self=yes ;;
+      *integration*|*.e2e.*) ;;
+      'smallyes vitest run '*|'smallyes pnpm exec vitest run '*|'smallyes pnpm --dir '*' exec vitest run '*) allow_self=yes ;;
     esac
   fi
   # A worker chosen by name was not asked before.

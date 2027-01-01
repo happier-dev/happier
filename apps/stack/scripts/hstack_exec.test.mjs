@@ -751,6 +751,14 @@ test('only focused isolated tests can use the controller as an automatic worker'
   targets[0].smallPlaces = 0;
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
   assert.equal(where('--base=HEAD', ...one), 'remote');
+  // With large places it also takes slow journeys and type checks, but no browser, container or package build.
+  targets[0].places = 1;
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets }));
+  assert.equal(where('--base=HEAD', '--', 'vitest', 'run', 'suites/a.slow.e2e.test.ts'), 'controller');
+  assert.equal(where('--base=HEAD', '--', 'sh', '-c', 'echo packages/tests typecheck'), 'controller');
+  assert.equal(where('--', 'vitest', 'run', 'suites/a.slow.e2e.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--large', '--', 'vitest', 'run', 'suites/a.browser.slow.e2e.test.ts'), 'remote');
+  assert.equal(where('--base=HEAD', '--large', '--', 'sh', '-c', 'echo run build vitest'), 'remote');
 });
 
 test('runs on a worker share the empty databases they make, for a day', { skip }, t => {
