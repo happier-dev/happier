@@ -35,6 +35,12 @@ import { createDeletedPetAssetCleanupRule } from '@/app/pets/accountPetLibraryRu
 export type RetentionRuleResult = Readonly<{
     id: string;
     deleted: number;
+    /** Actual removals when the batch count includes previewed rows or other maintenance. */
+    removed?: number;
+    /** Candidates left for a later sweep after an unsuccessful removal. */
+    deferred?: number;
+    /** The pass could not establish whether work remains. */
+    scanUnavailable?: true;
     candidatesExamined?: number;
     hasMore?: boolean;
     stopReason?: 'row_budget';
@@ -72,15 +78,17 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
             const { mode } = policy.domains.sessions;
             if (mode === 'keep_forever') return { id: 'sessions', deleted: 0 };
             const cutoff = new Date(now.getTime() - days * 86_400_000);
+            const preview = dryRun || !isSessionRetentionEnforcing(policy, now);
             const result = await runSessionRetentionRule({
                 cutoff, batchSize: Math.min(batchSize, maxCandidatesPerRulePerRun ?? batchSize),
-                mode, dryRun: dryRun || !isSessionRetentionEnforcing(policy, now),
+                mode, dryRun: preview,
                 afterSessionId: scanCursor ?? afterSessionId, maxDeletesPerRulePerRun, sessionWhere, shouldContinue, now,
                 limitTable: table?.ok ? table : undefined,
                 notice: resolveSessionRetentionNoticeIdentity(policy, days),
             });
             if (result.nextSessionId !== null) afterSessionId = result.nextSessionId;
-            return { id: 'sessions', ...result, nextScanCursor: result.nextSessionId ?? undefined };
+            return { id: 'sessions', ...result, removed: preview ? 0 : result.deleted,
+                nextScanCursor: result.nextSessionId ?? undefined };
         };
     }, ({ dryRun, policy, now }) => !dryRun && isSessionRetentionEnforcing(policy, now)),
     sessionSidechainMessages: (table?: LimitTable): RetentionRule => retainByAccountTier('sessionSidechainMessages', 'subagentRetentionDays', table, policy => {
@@ -111,7 +119,7 @@ const RETENTION_RULE_FACTORIES = Object.freeze({
                 ...(preview && dryRunCursor !== undefined ? { startCursor: dryRunCursor } : {}),
             });
             if (preview) dryRunCursor = result.nextCursor;
-            return { id: 'sessionSidechainMessages', ...result };
+            return { id: 'sessionSidechainMessages', ...result, removed: preview ? 0 : result.deleted };
         };
     }),
     toolOutputs: createSessionToolOutputRetentionRule,

@@ -120,8 +120,12 @@ describe("repeatKeyRetentionRule", () => {
         const first = await runRetentionSweep({ policy, env, now, scheduled: true });
         expect(await db.repeatKey.count()).toBe(2);
         expect(first.byRule).toMatchObject({ repeatKeys: 1, authPairingSessions: 1, globalLocks: 0 });
-        expect(first.details.repeatKeys).toMatchObject({ expiredRowsDeleted: 1, stopReason: "row_budget" });
+        expect(first.details.repeatKeys).toMatchObject({
+            expiredRowsDeleted: 1, removed: 1, moreRemain: true, stopReason: "row_budget",
+        });
         await runRetentionSweep({ policy, env, now, scheduled: true });
+        const exhausted = await runRetentionSweep({ policy, env, now, scheduled: true });
+        expect(exhausted.details.repeatKeys).toMatchObject({ removed: 0, moreRemain: false });
         expect(await db.repeatKey.findMany({
             orderBy: { key: "asc" },
             select: { key: true },

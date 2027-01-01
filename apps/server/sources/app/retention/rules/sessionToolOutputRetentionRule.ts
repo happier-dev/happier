@@ -64,7 +64,7 @@ export function createSessionToolOutputRetentionRule(table?: LimitTable): Retent
                 after = { createdAt: row.createdAt, id: row.id };
                 examined += 1;
             }
-            return { id, deleted, candidatesExamined: examined, hasMore: examined < rows.length || rows.length === take,
+            return { id, deleted, removed: preview ? 0 : deleted, candidatesExamined: examined, hasMore: examined < rows.length || rows.length === take,
                 nextScanCursor: after ? `${after.createdAt.getTime()}:${after.id}` : undefined };
         };
     }, ({ dryRun, policy, now }) => !dryRun && (!cloud || isSessionRetentionEnforcing(policy, now)));

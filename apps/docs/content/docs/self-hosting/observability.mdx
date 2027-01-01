@@ -66,6 +66,20 @@ Prometheus should scrape:
 
 Do **not** scrape only the public load balancer. Replica-local metrics such as event-loop lag, memory, active socket counts, and worker presence activity are process-specific.
 
+The existing `retention-worker` completion log reports `details` by rule.
+`removed` counts actual removals in that rule's units, such as expired tool
+outputs, removed cloud copies, or deleted records. Preview counts remain in
+`deleted` and do not increase `removed`. A maintenance pass that only changes
+status or renews records can report `removed: 0`.
+
+`moreRemain` describes the rule's remaining sweep work. `true` means the rule
+found deferred items or signaled continuation, for example after a full batch
+or a cursor with work left. A full batch can end exactly at the last item.
+`false` means the rule finished its scan and `null` means the sweep had no
+usable result for the rule. A preview describes scan progress through the
+candidates it considered. The log reports the latest bounded scan without
+a separate backlog count.
+
 ## Quick start (Docker / Compose)
 
 1. Copy the env template:

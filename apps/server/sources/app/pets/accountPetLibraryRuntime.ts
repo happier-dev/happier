@@ -84,7 +84,8 @@ export function createDeletedPetAssetCleanupRule(): RetentionRule {
                 }
             }
             if (failed > 0) log({ module: "pets", level: "warn", failed }, "Could not reclaim deleted pet assets");
-            return { id, deleted, candidatesExamined, hasMore: candidatesExamined < assets.length || assets.length === batchSize };
+            return { id, deleted, deferred: failed, candidatesExamined,
+                hasMore: candidatesExamined < assets.length || assets.length === batchSize };
         },
     };
 }

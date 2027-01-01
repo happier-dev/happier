@@ -366,6 +366,7 @@ export function createAutomationRunRetentionRule(): RetentionRule {
                         deleted: 0,
                         candidatesExamined: 0,
                         hasMore: false,
+                        scanUnavailable: true,
                     };
                 }
                 afterId = parsedCursor.afterId;

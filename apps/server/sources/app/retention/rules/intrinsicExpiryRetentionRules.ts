@@ -81,7 +81,7 @@ function webhookBatchSize(batchSize: number): number {
 
 function intrinsicRule(
     id: string,
-    pass: (batchSize: number, now: Date) => Promise<Readonly<{ changed: number; full: boolean; examined?: number }>>,
+    pass: (batchSize: number, now: Date) => Promise<Readonly<{ changed: number; full: boolean; examined?: number; removed?: number }>>,
     scheduledMaintenance?: true,
 ): RetentionRule {
     return {
@@ -99,6 +99,7 @@ function intrinsicRule(
                 return {
                     id,
                     deleted: scheduledMaintenance ? 0 : result.changed,
+                    ...(result.removed !== undefined ? { removed: result.removed } : {}),
                     candidatesExamined: result.examined,
                     hasMore: result.full,
                 };
@@ -110,7 +111,7 @@ function intrinsicRule(
                     { module: 'retention', level: 'warn', errorCode: 'intrinsic_expiry_pass_failed', rule: id },
                     'Intrinsic expiry pass failed',
                 );
-                return { id, deleted: 0, hasMore: false };
+                return { id, deleted: 0, hasMore: false, scanUnavailable: true };
             }
         },
     };
@@ -130,11 +131,11 @@ export function createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook?
         intrinsicRule('pluginWebhookClaimRecovery', async (batchSize, now) => {
             const result = await recoverExpiredPluginWebhookClaimsV1({ batchSize, now });
             const changed = result.requeued + result.deadLettered;
-            return { changed, full: changed >= batchSize };
+            return { changed, removed: 0, full: changed >= batchSize };
         }),
         intrinsicRule('pluginWebhookDeliveryAging', async (batchSize, now) => {
             const result = await ageOverduePluginWebhookDeliveriesV1({ batchSize, now });
-            return { changed: result.deadLettered, full: result.deadLettered >= batchSize };
+            return { changed: result.deadLettered, removed: 0, full: result.deadLettered >= batchSize };
         }),
         intrinsicRule('pluginWebhookCredentialRetirement', async (batchSize) => {
             const result = await retireExpiredPluginWebhookCredentialsV1({ batchSize });

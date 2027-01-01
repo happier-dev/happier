@@ -64,7 +64,9 @@ describe("RepeatKey intrinsic-expiry provider contract", () => {
 
         const results = await Promise.all([run(), run()]);
 
-        expect(results.reduce((sum, result) => sum + (result.details.repeatKeys?.expiredRowsDeleted ?? 0), 0)).toBe(11);
+        expect(results.reduce((sum, result) => sum + (result.details.repeatKeys?.removed ?? 0), 0)).toBe(11);
+        const exhausted = await run();
+        expect(exhausted.details.repeatKeys).toMatchObject({ removed: 0, moreRemain: false });
         expect(await db.repeatKey.findMany({
             where: { key: { startsWith: prefix } },
             select: { key: true },

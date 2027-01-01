@@ -93,10 +93,27 @@ describe('runRetentionSweep', () => {
         expect(deleteMany).toHaveBeenCalledTimes(3);
         expect(result.details.globalLocks).toMatchObject({
             deleted: 25,
+            removed: 25,
+            moreRemain: true,
             candidatesExamined: 25,
             batches: 3,
             stopReason: 'row_budget',
         });
+    });
+
+    it('reports an exhausted partial batch and separates preview counts from removal', async () => {
+        const policy = createPolicy();
+        const now = new Date('2025-01-08T00:00:00.000Z');
+        findMany.mockResolvedValueOnce([{ key: 'lock-1' }]).mockResolvedValueOnce([{ key: 'lock-2' }]);
+        deleteMany.mockResolvedValueOnce({ count: 1 });
+
+        const applied = await runRetentionSweep({ policy, now });
+        const preview = await runRetentionSweep({ policy: { ...policy, dryRun: true }, now });
+
+        expect(applied.details.globalLocks).toMatchObject({ removed: 1, moreRemain: false });
+        expect(preview.details.globalLocks).toMatchObject({ deleted: 1, removed: 0, moreRemain: false });
+        expect(findMany).toHaveBeenCalledTimes(2);
+        expect(deleteMany).toHaveBeenCalledTimes(1);
     });
 
     it('says the time ran out, not that a rule stalled, when a round without progress outlasts the budget', async () => {
@@ -117,5 +134,6 @@ describe('runRetentionSweep', () => {
         });
 
         expect(result.details.sessions).toMatchObject({ candidatesExamined: 0, stopReason: 'time_budget' });
+        expect(result.details.globalLocks).toMatchObject({ removed: 0, moreRemain: null, stopReason: 'time_budget' });
     });
 });

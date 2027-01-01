@@ -8,16 +8,21 @@ import { logRetentionScanCheckpointFailed } from './retentionRunLogging';
 
 type RetentionRuleStopReason = 'exhausted' | 'time_budget' | 'row_budget' | 'candidate_budget' | 'stalled';
 
+type RetentionRuleSweepDetail = {
+    deleted: number;
+    removed: number;
+    moreRemain: boolean | null;
+    deferred?: number;
+    expiredRowsDeleted?: number;
+    candidatesExamined: number;
+    batches: number;
+    stopReason: RetentionRuleStopReason;
+};
+
 export type RetentionSweepResult = Readonly<{
     deleted: number;
     byRule: Readonly<Record<string, number>>;
-    details: Readonly<Record<string, Readonly<{
-        deleted: number;
-        expiredRowsDeleted?: number;
-        candidatesExamined: number;
-        batches: number;
-        stopReason: RetentionRuleStopReason;
-    }>>>;
+    details: Readonly<Record<string, Readonly<RetentionRuleSweepDetail>>>;
 }>;
 
 export async function runRetentionSweep(params: {
@@ -36,13 +41,7 @@ export async function runRetentionSweep(params: {
     const standingWindowRuleIds = new Set<string>(readRetentionDomainDefinitions()
         .filter(definition => definition.runsWhenGlobalPolicyIsDisabled).map(definition => definition.id));
     const byRule: Record<string, number> = {};
-    const details: Record<string, {
-        deleted: number;
-        expiredRowsDeleted?: number;
-        candidatesExamined: number;
-        batches: number;
-        stopReason: RetentionRuleStopReason;
-    }> = {};
+    const details: Record<string, RetentionRuleSweepDetail> = {};
     let deleted = 0;
 
     const deadline = readClockMs() + (params.policy.sweepTimeBudgetMs ?? 10_000);
@@ -52,6 +51,8 @@ export async function runRetentionSweep(params: {
     for (const rule of registry) {
         details[rule.id] = {
             deleted: 0,
+            removed: 0,
+            moreRemain: null,
             candidatesExamined: 0,
             batches: 0,
             stopReason: 'exhausted',
@@ -83,10 +84,11 @@ export async function runRetentionSweep(params: {
             // records of domains that keep their window while automatic deletion is off.
             const enforceExpiry = params.scheduled && rule.intrinsicExpiry && (!params.policy.dryRun || params.policy.dryRunByDefault);
             const enforceStandingWindow = params.scheduled && params.policy.dryRunByDefault && standingWindowRuleIds.has(rule.id);
+            const dryRun = !rule.scheduledMaintenance && !enforceExpiry && !enforceStandingWindow && params.policy.dryRun;
             const result = await rule.run({
                 policy: params.policy,
                 batchSize: rule.scheduledMaintenance ? Math.min(batchLimit, remainingCandidates) : batchLimit,
-                dryRun: !rule.scheduledMaintenance && !enforceExpiry && !enforceStandingWindow && params.policy.dryRun,
+                dryRun,
                 maxDeletesPerRulePerRun: batchLimit,
                 remainingDeletes,
                 maxCandidatesPerRulePerRun: Math.min(params.policy.batchSize, remainingCandidates),
@@ -95,6 +97,8 @@ export async function runRetentionSweep(params: {
             });
             const candidatesExamined = result.candidatesExamined ?? result.deleted;
             detail.deleted += result.deleted;
+            detail.removed += result.removed ?? (dryRun ? 0 : result.deleted);
+            if (result.deferred) detail.deferred = (detail.deferred ?? 0) + result.deferred;
             if (enforceExpiry) detail.expiredRowsDeleted = detail.deleted;
             detail.candidatesExamined += candidatesExamined;
             detail.batches += 1;
@@ -103,6 +107,9 @@ export async function runRetentionSweep(params: {
             roundMadeProgress ||= result.deleted > 0 || candidatesExamined > 0;
 
             const hasMore = result.hasMore ?? result.deleted >= batchLimit;
+            detail.moreRemain = detail.deferred
+                ? true
+                : result.scanUnavailable ? null : hasMore || result.stopReason === 'row_budget';
             if (result.stopReason === 'row_budget') {
                 detail.stopReason = result.stopReason;
                 active.delete(rule.id);
