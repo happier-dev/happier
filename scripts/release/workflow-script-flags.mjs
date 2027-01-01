@@ -383,7 +383,7 @@ export function parserFlags(root, script, command, entryFunction) {
     if (ts.isBinaryExpression(node) && literal(node.right)?.startsWith('--')
       && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken].includes(node.operatorToken.kind)) {
       const left = node.left;
-      const scannedArgument = ts.isIdentifier(left) && /^(?:arg|a|token)$/.test(left.text);
+      const scannedArgument = ts.isIdentifier(left) && /^(?:arg|argument|a|token)$/.test(left.text);
       const firstArgument = ts.isElementAccessExpression(left) && ts.isIdentifier(left.expression)
         && left.expression.text === 'argv' && ts.isNumericLiteral(left.argumentExpression)
         && left.argumentExpression.text === '0';

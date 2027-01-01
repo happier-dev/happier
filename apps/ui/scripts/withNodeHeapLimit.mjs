@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 
-import { resolveSignalExitCode, runManagedChildCommand } from '../../../scripts/testing/process/managedChildLifecycle.mjs';
-
 const HEAP_LIMIT_REGEX = /(^|\s)--max[-_]old[-_]space[-_]size(?:=|\s+)(\d+)(?=\s|$)/g;
 
 export function hasMaxOldSpaceSize(nodeOptions) {
@@ -41,6 +39,8 @@ async function main(argv) {
     process.exit(1);
   }
 
+  // Release scripts import the rules above and must not load the test process owner.
+  const { resolveSignalExitCode, runManagedChildCommand } = await import('../../../scripts/testing/process/managedChildLifecycle.mjs');
   const sizeMb = resolveMaxOldSpaceSizeMb(process.env);
   const nextNodeOptions = upsertMaxOldSpaceSize(process.env.NODE_OPTIONS, sizeMb);
 
