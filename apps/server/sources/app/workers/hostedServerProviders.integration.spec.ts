@@ -1115,8 +1115,8 @@ it.each([1, 5])('fills Keep ready to %i on first need and replaces a deleted com
         expect(web.creates()).toBe(0);
         let counts = 0;
         const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
-            // Prisma emits delegate count requests as aggregate operations.
-            if (model === 'ManagedMachine' && action === 'aggregate' && (args as { where?: { machinePoolId?: string } })?.where?.machinePoolId === poolId) counts += 1;
+            if (model === 'ManagedMachine' && (action === 'aggregate' || action === 'findMany')
+                && (args as { where?: { machinePoolId?: string } })?.where?.machinePoolId === poolId) counts += 1;
         } });
         let managedId: string;
         try {
@@ -1145,7 +1145,7 @@ async function openKeepReadyPool(keepReadyMachines: number, maximumMachines = 6)
     onTestFinished(() => journey.ssh.close());
     const poolId = randomUUID();
     const name = plainPrivateLabel('Build Pool');
-    const member = { presetId: journey.preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines, keepReadyMachines };
+    const member = { presetId: journey.preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines, ...(keepReadyMachines ? { keepReadyMachines } : {}) };
     const pool = await journey.post(journey.person, '/v1/machines/pools/create', { poolId, name, members: [member] });
     expect(pool.status, JSON.stringify(pool.body)).toBe(200);
     return { ...journey, poolId, name, member, pool };
@@ -1226,6 +1226,28 @@ it('keeps the raised target when Save asks after the Home has filled its last pl
         expect(web.creates()).toBe(4);
         expect(web.servers.size).toBe(4);
     } finally { held.resolve(); await worker.stop(); }
+}, 90_000);
+
+it.each([1, 2])('fills Keep ready with a restricted computer already allocated (maximum %i)', async maximum => {
+    const { poolId, person, post, press, member, name, pool, preset, joined, web, startWorker } = await openKeepReadyPool(0, maximum);
+    const worker = startWorker();
+    try {
+        const first = await press({ poolId, start: false });
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        const guest = await joined(first.body.machine.id);
+        expect((await guest.ask({ requestId: first.requestId })).status).toBe(200);
+        await worker.settled();
+        await db.machine.update({ where: { id: guest.machineId }, data: { accessClass: 'restricted' } });
+        const saved = await post(person, '/v1/machines/pools/update', {
+            poolId, name, expectedRevision: pool.body.pool.revision, members: [{ ...member, keepReadyMachines: 1 }],
+        });
+        expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+        const presses = await Promise.all([press({ poolId, start: false, keepReady: true }), press({ poolId, start: false, keepReady: true })]);
+        expect(presses.map(({ status, body }) => status === 200 ? 'admitted' : body.code).sort())
+            .toEqual(maximum === 1 ? ['preset_limit_reached', 'preset_limit_reached'] : ['admitted', POOL_KEEP_READY_MET].sort());
+        await worker.settled();
+        expect(web.creates()).toBe(maximum);
+    } finally { await worker.stop(); }
 }, 90_000);
 
 it('uses the lowered Keep ready target after in-flight provisioning', async () => {

@@ -291,6 +291,7 @@ type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: OutboundIdentityFetch['fetch'];
     brokerDeadlineAt?: number;
+    machinePoolId?: string | null;
     homeCompute?: Readonly<{ homeId: string; connectionId: string }>;
     retainedResult?: AcquireResultV1;
     recoverUnreportedSubmission?: boolean | 'lookup-only'; requestId?: string;
@@ -522,11 +523,16 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     }
 }
 
+function hostedMachineHasFiniteRun(input: Readonly<{ retention: RetentionV1; machinePoolId?: string | null }>): boolean {
+    // A Pool member remains available to the Pool between Runs. Its quiet policy still applies.
+    return !input.machinePoolId && input.retention.kind !== 'until-delete';
+}
+
 async function acquireHostedSandbox(input: SandboxProvisionInput, { context, provisioner, invoke }: OpenedProvisioner,
     choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
     const deadline = input.brokerDeadlineAt === undefined ? {} : { deadlineAt: input.brokerDeadlineAt };
-    const finiteRun = input.retention.kind === 'until-delete' ? {} : { finiteRun: true as const };
+    const finiteRun = hostedMachineHasFiniteRun(input) ? { finiteRun: true as const } : {};
     const report = async (value: unknown, recovery?: { previous?: AcquireResultV1 }) => {
         const result = AcquireResultV1Schema.parse(value);
         if (recovery && result.kind === 'rejected' && result.code !== 'managed_not_found') {

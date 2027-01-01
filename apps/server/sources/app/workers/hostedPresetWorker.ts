@@ -145,6 +145,7 @@ import { emitHostedPresetWake, subscribeHostedPresetWake, type HostedPresetWakeH
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
     job: HostedPresetControllerJobCapability;
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
+    machinePoolId?: string | null;
     presetContent?: Extract<Awaited<ReturnType<typeof admitHostedPresetSandbox>>, { presetContent: unknown }>['presetContent'];
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId' | 'privateProvision'> & Readonly<{
@@ -1594,7 +1595,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
 }> = {}): HostedPresetSandboxProvisioner {
     const env = options.env ?? process.env;
     const request = options.fetch ?? fetch;
-    return async ({ job, managed, presetContent, signal }) => {
+    return async ({ job, managed, machinePoolId, presetContent, signal }) => {
         if (job.privateProvision) throw new ManagedMachineError('automation_rearm_required');
         const escrow = job.hostedEscrowArmingGrantId ? await inReadSnapshot(async tx => {
             const row = await tx.managedMachine.findUnique({ where: { id: managed.id } });
@@ -1643,7 +1644,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         let expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
         const provisioned = await runManagedMachineProviderSandboxProvision({
             plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
-            choices: launch.choices, retention: managed.retention, signal, fetch: request, requestId: job.requestId,
+            choices: launch.choices, retention: managed.retention, machinePoolId: machinePoolId ?? job.poolId,
+            signal, fetch: request, requestId: job.requestId,
             ...(credentialRef.kind === 'home' && provider.supportsHostedComputeOwnership ? { homeCompute: { homeId: job.homeId, connectionId: account.resourceId } } : {}),
             ...policy,
             retainedResult: opened.nativeResult,
@@ -2387,19 +2389,20 @@ export function startHostedPresetWorker(options: Readonly<{
     async function makeHostedComputerOnce(input: Readonly<{
         job: HostedPresetControllerJobCapability;
         managed: ManagedMachineV1;
+        machinePoolId?: string | null;
         presetContent?: Parameters<HostedPresetSandboxProvisioner>[0]['presetContent'];
         /** The computer signed in before, but its Happier never reported. */
         resume: boolean;
         assertCurrentInTx(tx: Tx): Promise<void>;
         signal: AbortSignal;
     }>): Promise<void> {
-        const { job, managed, presetContent, resume, assertCurrentInTx, signal } = input;
+        const { job, managed, machinePoolId, presetContent, resume, assertCurrentInTx, signal } = input;
         const { homeId } = job;
         const reservedLease = resume ? null : await readPendingHostedSandboxReservation(managed.id, clockNow);
         if (!managed.enrolledMachineId) {
             await inReadSnapshot(tx => assertHostedPlainGuestAccessInTx(tx, { job, managedId: managed.id }));
         }
-        const { nativeExecutor, service, close, ...provisioned } = await provisionSandbox({ job, managed, ...(presetContent ? { presetContent } : {}), signal });
+        const { nativeExecutor, service, close, ...provisioned } = await provisionSandbox({ job, managed, machinePoolId, ...(presetContent ? { presetContent } : {}), signal });
         try {
             if (signal.aborted) return;
             const enrollment = await inTx(async tx => {
@@ -2799,7 +2802,7 @@ export function startHostedPresetWorker(options: Readonly<{
         const expectedPresetContentDigest = digestManagedControllerPresetContentV1(snapshot.content);
         await allocateHostedSandbox({
             ...policy, plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id, localId: target.localId,
-            managedId, requestId, choices: launch.choices, retention, signal, fetch: options.fetch ?? fetch,
+            managedId, requestId, choices: launch.choices, retention, machinePoolId: row.machinePoolId, signal, fetch: options.fetch ?? fetch,
             ...(provider.supportsHostedComputeOwnership ? { homeCompute: { homeId, connectionId: account.resourceId } } : {}),
             recoverUnreportedSubmission: row.allocation === 'may-exist',
             bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
@@ -2903,8 +2906,8 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (isHomeProvidedMachine(row)) await startFundedHostedMachine(row, { signal, fetch: options.fetch ?? fetch, now: clockNow, onError, powering });
                 else await startClaimedMachine({ homeId, managedId, enrolledMachineId: row.enrolledMachineId, signal });
             }
-            await makeHostedComputer({ job, managed: projectManagedMachine(row), presetContent: readManagedOpaquePresetContent(row),
-                resume: row.enrolledMachineId !== null, signal, assertCurrentInTx: tx => assertHomeCreationPendingInTx(tx, homeId, managedId) });
+            await makeHostedComputer({ job, managed: projectManagedMachine(row), machinePoolId: row.machinePoolId,
+                presetContent: readManagedOpaquePresetContent(row), resume: row.enrolledMachineId !== null, signal, assertCurrentInTx: tx => assertHomeCreationPendingInTx(tx, homeId, managedId) });
         } catch (error) {
             if (signal.aborted) return;
             onError(error);

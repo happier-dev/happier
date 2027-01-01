@@ -39,6 +39,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { readManagedAdmissionState, ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
+import { admitManagedAcquire } from '@/app/machines/managed/managedAcquire';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { isManagedHomeOwnedControlV1, redactManagedMachineCredentialReferences } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
@@ -422,7 +423,8 @@ it.each([
     { lifetime: 'finite Run', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, stopWhenQuiet: undefined, autoStopInterval: 60 },
     { lifetime: 'persistent Machine', retention: { kind: 'until-delete' }, stopWhenQuiet: undefined, autoStopInterval: 0 },
     { lifetime: 'never quiet-stop Machine', retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, stopWhenQuiet: false, autoStopInterval: 0 },
-] as const)('Daytona lifetime: preserves the admitted $lifetime in the native create request', async ({ retention, stopWhenQuiet, autoStopInterval }) => {
+    { lifetime: 'Keep ready computer', retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, stopWhenQuiet: undefined, autoStopInterval: 0 },
+] as const)('Daytona lifetime: applies the native auto-stop policy for a $lifetime', async ({ lifetime, retention, stopWhenQuiet, autoStopInterval }) => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID();
     const presetId = randomUUID();
@@ -454,60 +456,105 @@ it.each([
             } });
         expect(saved.statusCode, saved.body).toBe(200);
     } finally { await app.close(); }
-    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
-        v: 2, templateVersion: 2, triggerEvidence: null,
-        workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-            inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
-                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
-        presetTarget: { homeId, presetId },
-    });
-    if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
-    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Daytona Run',
-        enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
-    const now = new Date();
-    const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
-        automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
-        manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
-    }));
-    expect(admitted.kind).toBe('admitted');
-    if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
-    const job = await transactions.inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
-        homeId, requesterAccountId: account.id, requestId: admitted.run.id, presetId,
-    }));
-    const opened = await admitHostedPresetSandbox({ job });
-    expect(opened.machine.retention).toEqual(autoStopInterval === 0 ? { kind: 'until-delete' } : retention);
+    if (lifetime === 'Keep ready computer') {
+        const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: account.id, name: 'Ready pool' } });
+        await db.machinePoolPresetMember.create({ data: {
+            poolId: pool.id, presetId, priorityTier: 0, sessionsPerMachine: 1, maximumMachines: 1, keepReadyMachines: 1,
+        } });
+        await admitManagedAcquire({
+            requesterAccountId: account.id, custodianAccountId: account.id, homeCreation: { required: true, keepReady: true },
+            input: { requestId: randomUUID(), continuationPresent: false,
+                input: { keepReady: true, selection: { kind: 'preset', homeId, id: presetId, poolId: pool.id } } },
+        });
+    } else {
+        const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 2, triggerEvidence: null,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice',
+                    actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Run' } } }] } } },
+            presetTarget: { homeId, presetId },
+        });
+        if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
+        const automation = await db.automation.create({ data: { accountId: account.id, name: 'Daytona Run',
+            enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
+        const now = new Date();
+        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+            automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
+            manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
+        }));
+        expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+    }
     const guest = createHostedPlainGuest(homeId);
     const creates: unknown[] = [];
+    let native: Record<string, unknown> | undefined;
+    let input = '';
+    let activityWrites = 0;
+    const unexpected: string[] = [];
     // Only the third-party HTTP boundary is stubbed; admission, hosted dispatch,
     // credential materialization and the Daytona adapter all execute normally.
     const request = vi.fn<typeof fetch>(async (url, init) => {
         const location = new URL(String(url));
         expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${secret}`);
         if (location.origin === 'https://app.daytona.io' && location.pathname === '/api/sandbox' && init?.method === 'POST') {
-            creates.push(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)));
-            return Response.json({ id: 'daytona-owned', name: `happier-${opened.machine.id}`, state: 'started',
-                organizationId: 'org-owned', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox',
-                labels: { 'happier-managed-id': opened.machine.id }, autoDeleteInterval: -1 });
+            const create = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+            creates.push(create);
+            native = { id: 'daytona-owned', name: create.name, state: 'started', labels: create.labels,
+                organizationId: 'org-owned', toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox', autoDeleteInterval: -1 };
+            if (lifetime === 'finite Run') return new Response(null, { status: 502 });
+            return Response.json(native);
+        }
+        if (location.origin === 'https://app.daytona.io' && location.pathname === '/api/sandbox/daytona-owned/last-activity') {
+            activityWrites++;
+            return new Response(null, { status: 204 });
+        }
+        if (location.origin === 'https://app.daytona.io' && init?.method === 'GET'
+            && native && (location.pathname === `/api/sandbox/${native.name}` || location.pathname === '/api/sandbox/daytona-owned')) {
+            return Response.json(native);
+        }
+        if (location.pathname === '/toolbox/daytona-owned/files/upload-v2') {
+            input = new TextDecoder().decode(init?.body as Uint8Array);
+            return new Response(null, { status: 204 });
         }
         if (location.origin === 'https://proxy.app.daytona.io'
             && location.pathname === '/toolbox/daytona-owned/process/execute') {
+            const { command } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+            const stdout = command.includes('&& : >"$d/in"') ? '/tmp/input-stage'
+                : command.includes('happier-put-file') ? ''
+                : await guest.run(command, input);
             return Response.json({ exitCode: 0, result: JSON.stringify({ exitCode: 0,
-                stdoutBase64: encodeBase64(new TextEncoder().encode(answerPlatformProbe(
-                    JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).command) ?? JSON.stringify(guest.facts)), 'base64'),
-                stderrBase64: '',
+                stdoutBase64: encodeBase64(new TextEncoder().encode(stdout), 'base64'), stderrBase64: '',
             }) });
         }
+        unexpected.push(`${init?.method} ${location.href}`);
         throw new Error(`Unexpected Daytona request: ${location.href}`);
     });
-    const provision = createHostedPresetSandboxProvisioner({ env: {}, fetch: request });
-    await expect(provision({ job, managed: opened.machine,
-        ...('presetContent' in opened ? { presetContent: opened.presetContent } : {}),
-        signal: new AbortController().signal,
-    })).resolves.toMatchObject({ nativeResource: { sandboxId: 'daytona-owned' }, hostedInstallation: guest.facts });
-    expect(creates).toEqual([expect.objectContaining({
-        autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
-    })]);
-    expect(creates[0]).not.toHaveProperty('ttlMinutes');
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: request, onError });
+    try {
+        await worker.settled();
+        expect(unexpected).toEqual([]);
+        expect(onError.mock.calls.flat()).toEqual([]);
+        expect(guest.registration()).toBeDefined();
+        expect(creates).toEqual([expect.objectContaining({
+            autoStopInterval, autoPauseInterval: 0, autoDeleteInterval: -1,
+        })]);
+        expect(creates[0]).not.toHaveProperty('ttlMinutes');
+        const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+        expect(row.retention).toEqual(stopWhenQuiet === false ? { kind: 'until-delete' } : retention);
+        if (autoStopInterval) expect(activityWrites).toBe(1);
+
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 16 * 60_000 });
+        const machineId = guest.registration()!.machineId;
+        await db.machine.update({ where: { id: machineId }, data: { lastActiveAt: new Date() } });
+        emitHostedPresetWake({ kind: 'machine', machineId });
+        await worker.settled();
+        if (autoStopInterval) expect(activityWrites).toBe(2);
+        expect(creates).toHaveLength(1);
+    } finally {
+        await worker.stop();
+        vi.useRealTimers();
+    }
 });
 
 it.each(['consented', 'quiet-stop', 'deadline-stop', 'manual-pause-before-deadline', 'provider-paused', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'scheduled-cancelled-during-install', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(

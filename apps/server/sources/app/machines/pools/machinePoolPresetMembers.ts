@@ -42,8 +42,12 @@ export async function validateMachinePoolPresetMembersInTx(tx: Tx, params: Machi
     return refused;
 }
 
+function keptPoolMachines(poolId: string, presetId: string) {
+    return { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' as const } };
+}
+
 export async function countMachinePoolPresetMachinesInTx(tx: Tx, poolId: string, presetId: string): Promise<number> {
-    return await tx.managedMachine.count({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' } } });
+    return await tx.managedMachine.count({ where: keptPoolMachines(poolId, presetId) });
 }
 
 /** A person's own restricted computer gets no work it wasn't given directly, so a Pool offers, counts as connected and keeps ready only the others. */
@@ -114,8 +118,16 @@ export async function requireMachinePoolPresetPlaceInTx(tx: Tx, input: Readonly<
         select: { maximumMachines: true, keepReadyMachines: true },
     });
     if (!member) throw new ManagedMachineError('preset_not_found');
-    const maximum = input.keepReady ? Math.min(member.keepReadyMachines, member.maximumMachines) : member.maximumMachines;
-    if (maximum === 0 || await countMachinePoolPresetMachinesInTx(tx, input.poolId, input.presetId) >= maximum) {
-        throw new ManagedMachineError(input.keepReady ? POOL_KEEP_READY_MET : 'preset_limit_reached');
+    if (input.keepReady) {
+        if (member.keepReadyMachines === 0) throw new ManagedMachineError(POOL_KEEP_READY_MET);
+        const kept = await tx.managedMachine.findMany({
+            where: keptPoolMachines(input.poolId, input.presetId),
+            select: { enrolledMachine: { select: { accountId: true, accessClass: true } } },
+        });
+        const filling = kept.filter(({ enrolledMachine }) => !enrolledMachine || takesMachinePoolWork(input.accountId, enrolledMachine));
+        if (filling.length >= member.keepReadyMachines) throw new ManagedMachineError(POOL_KEEP_READY_MET);
+        if (kept.length >= member.maximumMachines) throw new ManagedMachineError('preset_limit_reached');
+    } else if (await countMachinePoolPresetMachinesInTx(tx, input.poolId, input.presetId) >= member.maximumMachines) {
+        throw new ManagedMachineError('preset_limit_reached');
     }
 }
