@@ -120,6 +120,7 @@ export type BundledPluginTranslationKey =
     | 'discord.automation.messageSource.setup.title'
     | 'forgeCi.annotations.more'
     | 'forgeCi.artifacts.more'
+    | 'forgeCi.failure.handoffNote'
     | 'forgeCi.jobs.more'
     | 'forgeCi.log.copyLoaded'
     | 'forgeCi.log.jumpLoadedEnd'
@@ -2307,6 +2308,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.actions.connections.save-for-team'
     | 'plugins.database.actions.connections.share-read-only'
     | 'plugins.database.actions.connections.unshare'
+    | 'plugins.database.actions.queries.connection-placement'
     | 'plugins.database.actions.queries.delete'
     | 'plugins.database.actions.queries.deprecate'
     | 'plugins.database.actions.queries.list'
@@ -2575,6 +2577,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.parameterType'
     | 'plugins.database.console.parameterValue'
     | 'plugins.database.console.parametersLead'
+    | 'plugins.database.console.parametersLine'
     | 'plugins.database.console.partial'
     | 'plugins.database.console.read'
     | 'plugins.database.console.readModeChooseWrite'
@@ -5760,6 +5763,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.unavailable'
     | 'plugins.documentPreviews.unsupported'
     | 'plugins.documentPreviews.word'
+    | 'plugins.documentPreviews.word.comments'
     | 'plugins.documentPreviews.word.contents'
     | 'plugins.documentPreviews.word.copy'
     | 'plugins.documentPreviews.word.copyFailed'
@@ -5774,6 +5778,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.word.letterChanged'
     | 'plugins.documentPreviews.word.noUndo'
     | 'plugins.documentPreviews.word.olderMarks'
+    | 'plugins.documentPreviews.word.placeless'
+    | 'plugins.documentPreviews.word.resolved'
     | 'plugins.documentPreviews.workbook'
     | 'plugins.droid.text.factoryApiKey'
     | 'plugins.elevenlabs.text.bringYourOwnElevenlabsAccount'
@@ -13023,6 +13029,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "discord.automation.messageSource.setup.title",
   "forgeCi.annotations.more",
   "forgeCi.artifacts.more",
+  "forgeCi.failure.handoffNote",
   "forgeCi.jobs.more",
   "forgeCi.log.copyLoaded",
   "forgeCi.log.jumpLoadedEnd",
@@ -15210,6 +15217,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.actions.connections.save-for-team",
   "plugins.database.actions.connections.share-read-only",
   "plugins.database.actions.connections.unshare",
+  "plugins.database.actions.queries.connection-placement",
   "plugins.database.actions.queries.delete",
   "plugins.database.actions.queries.deprecate",
   "plugins.database.actions.queries.list",
@@ -15478,6 +15486,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.parameterType",
   "plugins.database.console.parameterValue",
   "plugins.database.console.parametersLead",
+  "plugins.database.console.parametersLine",
   "plugins.database.console.partial",
   "plugins.database.console.read",
   "plugins.database.console.readModeChooseWrite",
@@ -18663,6 +18672,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.unavailable",
   "plugins.documentPreviews.unsupported",
   "plugins.documentPreviews.word",
+  "plugins.documentPreviews.word.comments",
   "plugins.documentPreviews.word.contents",
   "plugins.documentPreviews.word.copy",
   "plugins.documentPreviews.word.copyFailed",
@@ -18677,6 +18687,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.word.letterChanged",
   "plugins.documentPreviews.word.noUndo",
   "plugins.documentPreviews.word.olderMarks",
+  "plugins.documentPreviews.word.placeless",
+  "plugins.documentPreviews.word.resolved",
   "plugins.documentPreviews.workbook",
   "plugins.droid.text.factoryApiKey",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount",
