@@ -2136,7 +2136,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // Beside an open pane, or in a pane narrower than a page's one toolbar row (`toolbarFoldBelowWidthPx`: the
     // Workflows column open at 1024), the header compacts (lab `editor-L1`/`L2`): Edit with an agent keeps its
     // place as its icon, so the title, its actions and the one primary stay on one line.
-    const headerCompact = !phoneNavigation && (settingsOpen || flowOpen || bandNarrow);
+    // Over the Canvas the settings float and take no room from the header, so it keeps its words (lab io-wfset).
+    const headerCompact = !phoneNavigation && ((settingsOpen && !desktopCanvasFullBleed) || flowOpen || bandNarrow);
     // Narrower than one toolbar row, the band folds into two: the views with Undo and Redo take the page's tab row
     // under it, and Test run waits in `⋯` as on a phone. No name is cut, whatever the language.
     const bandFolded = toolBand && bandNarrow;
@@ -2275,7 +2276,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ),
         // The band is the editor page's header: its buttons stand at the page control height, as `PageHeader`'s do.
         actions: (
-            <RoundButtonSizeScope size="normal"><View style={styles.bandActions}>
+            <RoundButtonSizeScope size="normal" presentation="inline"><View style={styles.bandActions}>
                 {bandFolded ? null : <>
                     <WorkflowEditorHistoryIcons testIDPrefix={testIDPrefix} history={props.history} />
                     <View style={styles.bandDivider} />

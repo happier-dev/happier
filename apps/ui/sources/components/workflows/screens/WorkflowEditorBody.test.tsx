@@ -6069,7 +6069,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         const harness = await loadHarness();
         const revealed: string[] = [];
         // The scroll is the platform's: each mounted View records that it was asked to come into view.
-        const screen = await renderBody(harness, { view: 'flow', onSave: () => {}, onRunNow: () => {}, triggersSummary: 'Manual' }, {
+        const screen = await renderBody(harness, { view: 'flow', onSave: () => {}, onRunNow: () => {}, onEditWithAgent: () => {}, triggersSummary: 'Manual' }, {
             createNodeMock: (element) => {
                 const testID = (element.props as { testID?: unknown }).testID;
                 return element.type !== 'View' || typeof testID !== 'string' || !testID.startsWith('workflow-editor-settings-drawer-') ? null : {
@@ -6086,6 +6086,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         expect(settingsTabShown(screen, 'inputs')).toBe(true);
         // Over the Canvas, settings float and the map keeps its layout under them (lab io-wfset).
         expect(screen.findByType(AppPaneScopeHost).props.destinationDetails?.overPage).toBe(true);
+        // They take no room from the header, so its actions keep their words.
+        expect(screen.findAll((node) => node.props?.testID === 'workflow-editor-edit-with-agent')[0]?.props.title).toBe('workflows.authoring.edit');
         await screen.pressByTestIdAsync('workflow-editor-flow-starts-roles');
         expect(settingsTabShown(screen, 'roles')).toBe(true);
         expect(settingsTabShown(screen, 'inputs')).toBe(false);
