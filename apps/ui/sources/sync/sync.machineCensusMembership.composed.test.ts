@@ -16,6 +16,7 @@ import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/
 import type { Socket } from 'socket.io-client';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import type { InvalidateSync } from '@/utils/sessions/sync';
 import { projectLegacySessionAccessCapabilitiesV1, projectSessionAccessCapabilitiesV1} from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -809,5 +810,183 @@ describe('Machine census membership through public Sync and real stores', () => 
             expect(Object.keys(storage.getState().machineDisplayById)).toHaveLength(0);
             expect(storage.getState().machineListByServerId[serverId]).toEqual([]);
         } finally { release.resolve(); await pending; notifications.stop(); }
+    });
+
+    it('loads an opened Session or Project target computer without waiting for a stalled full machine list and deduplicates in-flight target reads', async () => {
+        const accountId = 'opened-target-machine-account';
+        const serverId = 'srv_opened_target_machine';
+        const sessionMachineId = 'machine-session-1';
+        const projectMachineId = 'machine-project-2';
+        const now = Date.now();
+        const sessionMachineRow = createPlainMachineRowFixture({
+            id: sessionMachineId,
+            accountId,
+            machine: createMachineFixture({
+                id: sessionMachineId,
+                active: true,
+                activeAt: now,
+                metadata: createMachineMetadataFixture({ host: 'session-box.local', displayName: 'Session Box' }),
+                daemonState: { status: 'running' },
+            }),
+        });
+        const projectMachineRow = createPlainMachineRowFixture({
+            id: projectMachineId,
+            accountId,
+            machine: createMachineFixture({
+                id: projectMachineId,
+                active: true,
+                activeAt: now,
+                metadata: createMachineMetadataFixture({ host: 'project-box.local', displayName: 'Project Box' }),
+                daemonState: { status: 'running' },
+            }),
+        });
+        const byId = new Map([[sessionMachineId, sessionMachineRow], [projectMachineId, projectMachineRow]]);
+        const fullListEntered = createDeferred<void>();
+        const holdFullList = createDeferred<void>();
+        const holdProjectReadBatch = createDeferred<void>();
+        const projectReadBatchEntered = createDeferred<void>();
+        let holdProjectBatch = false;
+        const readBatchCalls: string[][] = [];
+        let projectRowsListCalls = 0;
+
+        const workspace = { id: 'wr_opened_1', serverId, machineId: projectMachineId, rootPath: '/repo/opened', createdAtMs: 1 };
+        const projectRowsPayload = createPlainProjectAccountRowListFixture({ workspaceRefs: [workspace] });
+
+        const sessionId = 'sess_opened_1';
+        const sessionPayload = SessionCurrentProjectionRecordV1Schema.parse({
+            id: sessionId,
+            seq: 1,
+            createdAt: now,
+            updatedAt: now,
+            active: true,
+            activeAt: now,
+            encryptionMode: 'plain',
+            metadataLayoutVersion: 0,
+            metadata: JSON.stringify({
+                path: '/repo/session',
+                host: 'session-box.local',
+                machineId: sessionMachineId,
+            }),
+            metadataVersion: 1,
+            agentState: null,
+            agentStateVersion: 0,
+            dataEncryptionKey: null,
+            share: null,
+            responsibleAccountId: null,
+            responsibleAccount: null,
+            effectiveAccess: {
+                v: 1,
+                level: 'owner',
+                sources: [{ kind: 'owner' }],
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }),
+            },
+        });
+
+        const fixture = await restoreServerAccountForTest({
+            serverUrl: 'https://opened-target-machine.example.test',
+            serverIdentityId: serverId,
+            accountId,
+            request: async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 0, updatedAt: 1 }));
+                if (path === '/v1/account/profile') return Response.json({ id: accountId });
+                if (path === '/v1/account/project-rows/list') {
+                    projectRowsListCalls += 1;
+                    return Response.json(projectRowsPayload);
+                }
+                if (path === '/v1/machines') {
+                    fullListEntered.resolve();
+                    await holdFullList.promise;
+                    return Response.json([sessionMachineRow, projectMachineRow]);
+                }
+                if (path === '/v1/machines/read-batch') {
+                    const body = JSON.parse(String(init?.body ?? '{}')) as { machineIds?: string[] };
+                    const ids = Array.isArray(body.machineIds) ? body.machineIds : [];
+                    readBatchCalls.push(ids);
+                    if (holdProjectBatch && ids.includes(projectMachineId)) {
+                        projectReadBatchEntered.resolve();
+                        await holdProjectReadBatch.promise;
+                    }
+                    return createMachineReadBatchResponseFixture(body, id => byId.get(id) ?? null);
+                }
+                if (path === `/v2/sessions/${sessionId}` || path === `/v1/sessions/${sessionId}`) {
+                    return Response.json({ session: sessionPayload });
+                }
+                if (path === `/v1/sessions/${sessionId}/messages`) {
+                    return Response.json({ messages: [], hasMore: false });
+                }
+                return createEmptyAccountBootstrapHttpResponse(path, init) ?? null;
+            },
+        });
+        disposeHome = fixture.dispose;
+        const { sync } = await import('./sync');
+        const { readMachineInventoryRowReadiness } = await import('@/sync/domains/machines/resolveServerScopedMachines');
+        const { useAddressedWorkspaceRefResolutionById } = await import('@/components/projects/detail/useWorkspaceRefById');
+        const { useMachinePresenceSummary } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
+
+        let stalledFullList: Promise<void> | undefined;
+        try {
+            // Start a genuinely stalled full GET /v1/machines census before opening the Session or Project.
+            stalledFullList = sync.refreshMachines();
+            await fullListEntered.promise;
+
+            // 1. Opened Session asks for its own single computer without waiting for GET /v1/machines.
+            const hydrated = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                serverId: fixture.home.id,
+                includeTurnsProjection: true,
+            });
+            expect(hydrated.kind).toBe('available');
+            await vi.waitFor(() => {
+                const machine = storage.getState().machines[sessionMachineId];
+                expect(machine && readMachineInventoryRowReadiness(machine)).toBe('available');
+            });
+            expect(readBatchCalls).toEqual([[sessionMachineId]]);
+            expect(storage.getState().machineListStatusByServerId[fixture.home.id]).not.toBe('idle');
+
+            // 2. Concurrent ensureMachineInventoryTarget calls deduplicate to one read-batch request,
+            // and settled targets perform zero further requests.
+            holdProjectBatch = true;
+            const firstTargetRead = sync.ensureMachineInventoryTarget({ serverId: fixture.home.id, machineId: projectMachineId });
+            await projectReadBatchEntered.promise;
+            const secondTargetRead = sync.ensureMachineInventoryTarget({ serverId: fixture.home.id, machineId: projectMachineId });
+            holdProjectReadBatch.resolve();
+            const [firstResult, secondResult] = await Promise.all([firstTargetRead, secondTargetRead]);
+            expect(firstResult?.id).toBe(projectMachineId);
+            expect(secondResult?.id).toBe(projectMachineId);
+            expect(readBatchCalls.filter(ids => ids.includes(projectMachineId))).toHaveLength(1);
+            await sync.ensureMachineInventoryTarget({ serverId: fixture.home.id, machineId: projectMachineId });
+            expect(readBatchCalls.filter(ids => ids.includes(projectMachineId))).toHaveLength(1);
+
+            // 3. Direct Project route resolution demands projectRows immediately and reads live single-machine presence
+            // without waiting for GET /v1/machines to settle.
+            let latestPresence: ReturnType<typeof useMachinePresenceSummary> | null = null;
+            let latestResolution: ReturnType<typeof useAddressedWorkspaceRefResolutionById> | null = null;
+            function OpenedProjectProbe() {
+                latestResolution = useAddressedWorkspaceRefResolutionById(workspace.id, fixture.home.id);
+                latestPresence = useMachinePresenceSummary(
+                    latestResolution.kind === 'resolved' ? latestResolution.ref.serverId : null,
+                    latestResolution.kind === 'resolved' ? latestResolution.ref.machineId : null,
+                );
+                return null;
+            }
+            const screen = await renderScreen(createElement(OpenedProjectProbe));
+            try {
+                await vi.waitFor(() => {
+                    expect(projectRowsListCalls).toBeGreaterThanOrEqual(1);
+                    expect(latestResolution?.kind).toBe('resolved');
+                    expect(latestPresence?.reachability).toBe('reachable');
+                    expect(latestPresence?.machineIsKnown).toBe(true);
+                });
+                expect(storage.getState().machineListStatusByServerId[fixture.home.id]).not.toBe('idle');
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            holdProjectReadBatch.resolve();
+            holdFullList.resolve();
+            await stalledFullList;
+        }
     });
 });

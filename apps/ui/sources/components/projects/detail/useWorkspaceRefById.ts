@@ -1,4 +1,4 @@
-import { useActiveServerAccountScope, useProjectAccountRows, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useActiveServerAccountScope, useProjectAccountRows, useWorkspaceRefs } from '@/sync/domains/state/storage';
 import * as React from 'react';
 
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -49,8 +49,11 @@ export function useWorkspaceRefResolutionById(workspaceRefId: string | null, exp
     return useLocalWorkspaceRefResolution(workspaceRefId, explicitServerId).resolution;
 }
 
+const PROJECT_ROWS_INVENTORY = Object.freeze(['projectRows'] as const);
+
 function useLocalWorkspaceRefResolution(workspaceRefId: string | null, explicitServerId?: string | null) {
     const enabled = workspaceRefId !== null;
+    useAccountInventoryDemand(PROJECT_ROWS_INVENTORY, enabled);
     const workspaceRefsV1 = useWorkspaceRefs(enabled);
     const census = useProjectAccountRows(rows => rows, enabled);
     const censusComplete = isProjectAccountRowsCensusComplete(census);

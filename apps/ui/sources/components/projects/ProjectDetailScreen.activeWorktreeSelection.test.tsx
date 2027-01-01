@@ -5,7 +5,8 @@ import { buildProjectAccountRowPhysicalKeyV1, PROJECT_ACCOUNT_ROWS_ROUTE_V1, Pro
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 
-import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture, createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -76,12 +77,15 @@ const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a
 const otherHomeUrl = 'https://other-project-home.test';
 const otherHome = createHomeGovernanceHarness();
 let projectRows: ReturnType<typeof createPlainProjectAccountRowListFixture> | undefined;
+let machineHttpObserver: ((path: string, init?: RequestInit) => Response | Promise<Response> | null) | undefined;
 const runtime = installSessionPaneRuntimeTestHarness({
     scopeId: ({ serverId }) => buildProjectPaneScopeId('wr_1', serverId),
     additionalRequestOrigins: [otherHomeUrl],
     request: async (url, init) => {
         const target = new URL(String(url));
         if (target.origin === otherHomeUrl) return otherHome.request(url, init);
+        const observedMachine = machineHttpObserver ? await machineHttpObserver(target.pathname, init) : null;
+        if (observedMachine) return observedMachine;
         if (projectRows && target.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(projectRows);
         if (projectRows && target.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) {
             const { mutations } = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
@@ -137,6 +141,7 @@ beforeEach(async () => {
     viewport.height = 900;
     artifacts.clear();
     projectRows = undefined;
+    machineHttpObserver = undefined;
     daemon.mockReset();
     daemon.mockImplementation(async (request: { method: string }) =>
         request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot }
@@ -898,5 +903,41 @@ describe('ProjectDetailScreen active worktree selection', () => {
         expect(screen.findByType(ProjectCockpitShell).props.surface).toBe('overview');
         expect(screen.findByType(ProjectOverviewWidgets).props.activeRootPath).toBe('/repo');
         expect(runtime.pane.scopeState?.details.isOpen).toBe(true);
+    });
+
+    it('loads the opened Project target computer through read-batch without waiting for a stalled full machine list', async () => {
+        const machineRow = createPlainMachineRowFixture({
+            id: 'machine-1',
+            accountId: 'account-a',
+            machine: createMachineFixture({ id: 'machine-1', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }),
+        });
+        const holdFullList = createDeferred<void>();
+        const readBatchRequests: string[][] = [];
+        machineHttpObserver = async (path, init) => {
+            if (path === '/v1/machines') {
+                await holdFullList.promise;
+                return Response.json([machineRow]);
+            }
+            if (path === '/v1/machines/read-batch') {
+                const body = JSON.parse(String(init?.body ?? '{}')) as { machineIds?: string[] };
+                readBatchRequests.push(Array.isArray(body.machineIds) ? body.machineIds : []);
+                return createMachineReadBatchResponseFixture(body, id => (id === machineRow.id ? machineRow : null));
+            }
+            return null;
+        };
+        storage.setState({ machines: {}, machineListByServerId: {}, machineRecordsByServerId: {}, machineListStatusByServerId: {} });
+        const screen = await renderScreen(<runtime.Wrapper><ProjectDetailScreen workspaceRefId="wr_1"
+            serverId={runtime.serverId} page="overview" isFocused /></runtime.Wrapper>);
+        try {
+            await vi.waitFor(() => {
+                expect(readBatchRequests).toEqual([['machine-1']]);
+                expect(storage.getState().machines['machine-1']?.id).toBe('machine-1');
+            });
+            expect(storage.getState().machineListStatusByServerId[runtime.serverId]).not.toBe('idle');
+        } finally {
+            holdFullList.resolve();
+            machineHttpObserver = undefined;
+            await screen.unmount();
+        }
     });
 });

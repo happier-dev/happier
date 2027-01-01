@@ -108,6 +108,8 @@ import {
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
 import { resolveCanonicalMachineId } from '@/sync/domains/machines/identity/resolveCanonicalMachineId';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { isSessionAccessRecipient } from './engine/sessions/normalizeSessionAccessProjection';
+import { readSharedSessionMachineId } from './ops/sessionMachineTarget';
 import { hasUncommittedLocalOutboundProjection } from '@/sync/store/domains/pending';
 import { normalizeNonEmptyString } from '@/utils/strings/normalizeNonEmptyString';
 import {
@@ -1672,6 +1674,7 @@ class Sync {
     private readonly initialChangesCursor = new InitialChangesCursor();
     private pendingInitialChangesCursorPrefetch: AbortController | null = null;
       private sessionByIdHydrationInFlight = new Map<string, SessionReadInFlightEntry>();
+      private readonly machineTargetReadInFlight = new Map<string, Promise<Machine | null>>();
       private readonly hostedSystemSessionEnsurer = createHostedSystemSessionEnsurer({
           fetchAccountEncryptionCurrentness: (credentials, request) =>
               fetchAccountEncryptionCurrentness(credentials, { request }),
@@ -3296,6 +3299,7 @@ class Sync {
         apiSocket.disposeScopedAuthority();
         for (const hydration of this.sessionByIdHydrationInFlight.values()) hydration.invalidate();
         this.sessionByIdHydrationInFlight.clear();
+        this.machineTargetReadInFlight.clear();
         for (const unit of this.messagesSync.values()) unit.stop();
         this.messagesSync.clear();
         for (const timer of this.pendingMessageCommitRetryTimers.values()) clearTimeout(timer);
@@ -4084,6 +4088,7 @@ class Sync {
         this.bootstrapPauseWaitController?.abort();
         this.retirePendingInitialChangesCursorPrefetch();
         this.bootstrapForegroundReady = null;
+        this.machineTargetReadInFlight.clear();
         for (const demand of this.accountInventoryDemands.values()) demand.admit();
         this.accountInventoryDemands.clear();
         this.bootstrapEnvelopeRepairProfile = null;
@@ -5067,6 +5072,21 @@ class Sync {
             };
             const finishMessageHydration = async (result: EnsureSessionVisibleForRouteResult) => {
                 if (result.kind === 'available' && !options?.authority && options?.hydrateMessages !== false) {
+                    if (!embedScope && includeTurnsProjection) {
+                        const session = readHydrationSession(normalized);
+                        const machineId = session
+                            ? isSessionAccessRecipient(session.access, session.accessLevel)
+                                ? readSharedSessionMachineId(session)
+                                : (resolveSessionMachineId(readSessionOwnerMetadataView(session)) ?? readSharedSessionMachineId(session))
+                            : null;
+                        const targetServerId = String(session?.serverId ?? result.serverId ?? preferredServerId ?? activeServerId).trim();
+                        if (targetServerId && machineId) {
+                            fireAndForget(
+                                this.ensureMachineInventoryTarget({ serverId: targetServerId, machineId }),
+                                { tag: 'Sync.ensureSessionMachineTarget', logError: false },
+                            );
+                        }
+                    }
                     const messages = this.ensureInitialSessionMessages(normalized);
                     if (options?.awaitMessageHydration === true) await messages.awaitQueue();
                 }
@@ -9961,13 +9981,31 @@ class Sync {
 
     /** Explicit work opens a cold or pending row; settled rows need no new read. */
     public ensureMachineInventoryTarget = async (params: Readonly<{ serverId: string; machineId: string }>): Promise<Machine | null> => {
+        const serverId = params.serverId.trim();
+        const machineId = params.machineId.trim();
+        if (!serverId || !machineId) return null;
         const state = storage.getState();
-        const retained = resolveServerScopedMachine(state, params.serverId, params.machineId);
+        const retained = resolveServerScopedMachine(state, serverId, machineId);
         if (retained && readMachineInventoryRowReadiness(retained) !== 'pending') return retained;
+        const generation = this.serverScopeGeneration;
+        const canonicalServerId = resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
+        const inFlightKey = `${generation}\u0000${canonicalServerId}\u0000${machineId}`;
+        const existing = this.machineTargetReadInFlight.get(inFlightKey);
+        if (existing) return existing;
         // Captured Account Actions can run without an attached Sync runtime.
         // Their existing exact Account reader owns that case; absence of a loader is not a read failure.
-        await this.refreshAttachedMachineInventory(params.serverId, [params.machineId]);
-        return resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
+        const read = (async () => {
+            await this.refreshAttachedMachineInventory(serverId, [machineId]);
+            return this.serverScopeGeneration === generation
+                ? resolveServerScopedMachine(storage.getState(), serverId, machineId)
+                : null;
+        })().finally(() => {
+            if (this.machineTargetReadInFlight.get(inFlightKey) === read) {
+                this.machineTargetReadInFlight.delete(inFlightKey);
+            }
+        });
+        this.machineTargetReadInFlight.set(inFlightKey, read);
+        return read;
     }
 
     private refreshAttachedMachineInventory = async (
@@ -10450,19 +10488,23 @@ class Sync {
       };
 
       /** Background content owners share the routed Session's existing startup phase. */
-      public awaitBootstrapForegroundAcquisition = async (target: 'route' | 'machines' = 'route'): Promise<boolean> => {
+      public awaitBootstrapForegroundAcquisition = async (target: 'route' | 'machines' | 'base' = 'route'): Promise<boolean> => {
           const generation = this.serverScopeGeneration;
           const credentials = this.credentials;
           const ready = this.bootstrapForegroundReady;
           if (ready) {
-              if (target === 'machines') await ready.base;
-              // A mounted Home widget can read its roster once its Account is captured.
-              // Other paths retain the routed Session's foreground priority.
-              const hasHomeMachineDemand = target === 'machines'
-                  && readCurrentRouteAddress()?.pathname === '/'
-                  && (this.accountInventoryReaders.get('machines') ?? 0) > 0
-                  && !getRouteAnchorSessionAddress();
-              if (!hasHomeMachineDemand) await ready.route;
+              if (target === 'base') {
+                  await ready.base;
+              } else {
+                  if (target === 'machines') await ready.base;
+                  // A mounted Home widget can read its roster once its Account is captured.
+                  // Other paths retain the routed Session's foreground priority.
+                  const hasHomeMachineDemand = target === 'machines'
+                      && readCurrentRouteAddress()?.pathname === '/'
+                      && (this.accountInventoryReaders.get('machines') ?? 0) > 0
+                      && !getRouteAnchorSessionAddress();
+                  if (!hasHomeMachineDemand) await ready.route;
+              }
           }
           return this.serverScopeGeneration === generation && this.credentials === credentials;
       };
@@ -12457,7 +12499,8 @@ class Sync {
     };
 
     private fetchMachinesOnce = async (machineIds?: readonly string[], selectionMode?: MachineInventorySelectionMode, signal?: AbortSignal) => {
-        if (!await this.awaitBootstrapForegroundAcquisition(machineIds ? 'route' : 'machines')) return;
+        const acquisitionTarget = machineIds && selectionMode === true ? 'base' : machineIds ? 'route' : 'machines';
+        if (!await this.awaitBootstrapForegroundAcquisition(acquisitionTarget)) return;
         if (!this.credentials) return;
         const credentials = this.credentials;
         const appliedTransportTarget = this.getAppliedTransportTarget();

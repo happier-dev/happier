@@ -27,6 +27,8 @@ import { useScopedPluginUiProjection } from '@/components/plugins/projection/use
 import { useResolvedRepoWorktreeSelection } from '@/components/workspaces/scm/worktrees/useResolvedRepoWorktreeSelection';
 import type { RepoWorktreeSelectionResolution } from '@/components/workspaces/scm/worktrees/resolveRepoWorktreeSelection';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import { findVisibleRepoWorktreeByPath } from '@/components/workspaces/scm/worktrees/repoWorktreeIdentity';
@@ -195,6 +197,28 @@ function ResolvedProjectDetailScreen(props: ProjectDetailProps & Readonly<{ work
 
     const requestedActiveRootPath = controlledActiveRootPath ?? localActiveRootPath ?? persistedActiveRootPath ?? workspaceRootPath;
     const worktreeScope = React.useMemo(() => workspaceRef ? workspaceScopeFromProject(workspaceRef, workspaceRootPath) : null, [workspaceRef, workspaceRootPath]);
+    // Demand this Project's own computer directly so Overview/Code/Changes open without waiting for the full machine list.
+    const projectTargetServerId = worktreeScope?.serverId ?? workspaceRef?.serverId ?? null;
+    const projectTargetMachineId = worktreeScope?.machineId ?? workspaceRef?.machineId ?? null;
+    const projectWorkspaceServerId = workspaceRef?.serverId ?? projectTargetServerId;
+    const projectWorkspaceMachineId = workspaceRef?.machineId ?? null;
+    React.useEffect(() => {
+        if (!projectPageFocused || props.isFocused === false || !projectTargetServerId) return;
+        const sync = getSyncSingleton();
+        if (typeof sync?.ensureMachineInventoryTarget !== 'function') return;
+        if (projectTargetMachineId) {
+            fireAndForget(
+                sync.ensureMachineInventoryTarget({ serverId: projectTargetServerId, machineId: projectTargetMachineId }),
+                { tag: 'ProjectDetailScreen.ensureMachineInventoryTarget', logError: false },
+            );
+        }
+        if (projectWorkspaceServerId && projectWorkspaceMachineId && projectWorkspaceMachineId !== projectTargetMachineId) {
+            fireAndForget(
+                sync.ensureMachineInventoryTarget({ serverId: projectWorkspaceServerId, machineId: projectWorkspaceMachineId }),
+                { tag: 'ProjectDetailScreen.ensureMachineInventoryTarget', logError: false },
+            );
+        }
+    }, [projectPageFocused, projectTargetMachineId, projectTargetServerId, projectWorkspaceMachineId, projectWorkspaceServerId, props.isFocused]);
     const standaloneCheckout = useResolvedRepoWorktreeSelection({
         scope: routeOwnsCheckout ? null : worktreeScope,
         defaultRootPath: workspaceRootPath,

@@ -455,6 +455,7 @@ export function createStorageModuleStub<TOverrides extends object>(
         useArtifacts: () => [],
         // A stubbed store has no Artifact bodies to demand; the real owner is covered by its own hooks tests.
         useInboxArtifactBodyHydration: () => ({ pending: false, failed: false, retry: () => {} }),
+        useAccountInventoryDemand: () => {},
         useArtifact: () => null,
         useOpenApprovalSessionReferences: () => [],
         useOpenApprovalArtifactsForSession: () => [],
