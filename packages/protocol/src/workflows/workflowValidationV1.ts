@@ -692,7 +692,7 @@ function validateValueReference(
   }
 }
 
-function readComparisonOperandType(state: WalkState, reference: WorkflowValueReference): 'number' | 'boolean' | undefined {
+function readComparisonOperandType(state: WalkState, reference: WorkflowValueReference): 'number' | 'boolean' | 'string' | undefined {
   switch (reference.kind) {
     case 'literal':
       return typeof reference.value === 'number' ? 'number' : undefined;
@@ -711,7 +711,7 @@ function readComparisonOperandType(state: WalkState, reference: WorkflowValueRef
       if (reference.path?.length) return undefined;
       const source = resolveWorkflowItemsReferenceInScope(state.definition, state.levels);
       const type = readWorkflowAuthoredItemType(state.definition, source);
-      return type === 'number' || type === 'boolean' ? type : undefined;
+      return type === 'text' ? 'string' : type;
     }
     case 'trigger_event': {
       const schema = state.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event))?.payloadSchema;
@@ -761,14 +761,16 @@ function validateCondition(
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
     } else if (current.kind === 'compare') {
-      if (current.right.kind === 'literal' && typeof current.right.value === 'string') {
+      if (current.right.kind === 'literal') {
         const type = readComparisonOperandType(state, current.left);
-        if (type === 'number') {
+        const rightType = typeof current.right.value;
+        if (type === 'number' && typeof current.right.value === 'string') {
           const unfinished = /^[\s.-]*$/u.test(current.right.value);
           state.issues.push(issue(unfinished ? 'missing_required_input' : 'invalid_condition', path, 'A number comparison needs a number.', blockId));
           continue;
         }
-        if (type === 'boolean') {
+        if (type !== undefined && type !== rightType
+          && (rightType === 'string' || rightType === 'number' || rightType === 'boolean')) {
           state.issues.push(issue('invalid_condition', path, 'This condition cannot be compared.', blockId));
           continue;
         }

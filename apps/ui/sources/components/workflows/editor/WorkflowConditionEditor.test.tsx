@@ -98,10 +98,15 @@ describe('building a condition as one sentence', () => {
             right: { kind: 'literal', value: '1000' } }, runtime)).resolves.toBe(true);
     });
 
-    it.each([5, true])('corrects a retained text comparison after changing a For each list to %s', async (value) => {
+    it.each([
+        { previous: '5', value: 5 },
+        { previous: 'true', value: true },
+        { previous: 5, value: '5' },
+        { previous: 5, value: true },
+    ])('corrects a retained $previous comparison after changing a For each list to $value', async ({ previous, value }) => {
         const condition: WorkflowCondition = {
             kind: 'compare', operator: 'eq', left: { kind: 'item', field: 'value' },
-            right: { kind: 'literal', value: String(value) },
+            right: { kind: 'literal', value: previous },
         };
         const before = buildWorkflowEditorDraftFromDefinition({ draftId: 'item-comparison', name: 'Check items',
             definition: createWorkflowDefinitionFixture({
@@ -109,7 +114,7 @@ describe('building a condition as one sentence', () => {
                 blocks: [{
                     kind: 'loop', id: 'each', body: [{ ...consumer, when: condition }],
                     repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
-                        items: { kind: 'literal', value: [String(value)] } },
+                        items: { kind: 'literal', value: [previous] } },
                 }],
             }),
         });
