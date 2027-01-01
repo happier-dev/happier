@@ -80,7 +80,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         const rect = part ? relativeRect(part) : null;
         const zoom = active?.context?.geometry?.layout.zoom;
         const next: OfficeSelection | null = part ? {
-            kind: part.kind,
+            // The logo of every slide sits in the layout, and people call it the logo.
+            kind: part.kind === 'picture' && isInheritedPptxShape(part.id) && /\blogo/i.test(part.label) ? 'logo' : part.kind,
             place: { format: 'pptx', slide: current, shapeId: part.id, ...(part.text ? { text: part.text } : {}) },
             rects: rect ? [rect] : [],
             ...(part.look && rect && zoom !== undefined ? { look: screenLook(part.look, rect, zoom) } : {}),

@@ -1,6 +1,7 @@
 {
   "plugins.documentPreviews.officePage.slideNamed": "Слайд {number}, {name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, изображение",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, логотип",
   "plugins.documentPreviews.officePage.newText": "Новый текст на слайде {number}",
   "plugins.documentPreviews.officePage.textIsNew": "Текст новый",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "Остальные слайды как были.",

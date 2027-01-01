@@ -1,6 +1,7 @@
 {
   "plugins.documentPreviews.officePage.slideNamed": "Folie {number}, {name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, das Bild",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, das Logo",
   "plugins.documentPreviews.officePage.newText": "Neuer Text auf Folie {number}",
   "plugins.documentPreviews.officePage.textIsNew": "Der Text ist neu",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "Die anderen Folien sind wie vorher.",

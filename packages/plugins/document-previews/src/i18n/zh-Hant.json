@@ -1,6 +1,7 @@
 {
   "plugins.documentPreviews.officePage.slideNamed": "投影片 {number}，{name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}，圖片",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}，標誌",
   "plugins.documentPreviews.officePage.newText": "投影片 {number} 上的新文字",
   "plugins.documentPreviews.officePage.textIsNew": "文字已更新",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "其他投影片保持原樣。",

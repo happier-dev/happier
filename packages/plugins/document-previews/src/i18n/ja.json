@@ -1,6 +1,7 @@
 {
   "plugins.documentPreviews.officePage.slideNamed": "スライド {number}、{name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}の画像",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}のロゴ",
   "plugins.documentPreviews.officePage.newText": "スライド {number} の新しいテキスト",
   "plugins.documentPreviews.officePage.textIsNew": "テキストが新しくなりました",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "ほかのスライドは元のままです。",

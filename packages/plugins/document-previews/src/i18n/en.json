@@ -135,6 +135,7 @@
   "plugins.documentPreviews.officePage.viewerSlow": "The viewer took too long to load. This is a simple view.",
   "plugins.documentPreviews.officePage.slideNamed": "Slide {number}, {name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, the picture",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, the logo",
   "plugins.documentPreviews.officePage.newText": "New text on slide {number}",
   "plugins.documentPreviews.officePage.textIsNew": "The text is new",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "The other slides are as they were.",

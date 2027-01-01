@@ -1,6 +1,7 @@
 {
   "plugins.documentPreviews.officePage.slideNamed": "幻灯片 {number}，{name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}，图片",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}，标志",
   "plugins.documentPreviews.officePage.newText": "幻灯片 {number} 上的新文字",
   "plugins.documentPreviews.officePage.textIsNew": "文字已更新",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "其他幻灯片保持原样。",

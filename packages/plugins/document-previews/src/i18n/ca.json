@@ -1,6 +1,7 @@
 {
   "plugins.documentPreviews.officePage.slideNamed": "Diapositiva {number}, {name}",
   "plugins.documentPreviews.officePage.thePicture": "{slide}, la imatge",
+  "plugins.documentPreviews.officePage.theLogo": "{slide}, el logotip",
   "plugins.documentPreviews.officePage.newText": "Text nou a la diapositiva {number}",
   "plugins.documentPreviews.officePage.textIsNew": "El text és nou",
   "plugins.documentPreviews.officePage.otherSlidesAsWere": "Les altres diapositives són com abans.",

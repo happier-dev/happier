@@ -106,7 +106,7 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
         } else if (output.has(name)) {
             response.setHeader('content-type', mime[extname(name)] ?? 'application/octet-stream');
             response.end(output.get(name));
-        } else if (/^(a|b|d-group|d-layout|deck-groups|deck-mixed)\.pptx$/u.test(name)) {
+        } else if (/^(a|b|d-group|d-layout|d-logo|deck-groups|deck-mixed)\.pptx$/u.test(name)) {
             const bytes = await readFile(resolve(fixtures, name));
             if (name !== 'deck-groups.pptx' || mode !== 'adapter') {
                 response.end(bytes);
@@ -352,12 +352,13 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
             ['b', 'slide:0:256:shape:1', undefined],
             ['d-group', 'slide:0:256:shape:1.0', undefined],
             ['d-layout', 'layout:ppt/slideLayouts/slideLayout7.xml:0', 'layout'],
+            ['d-logo', 'layout:ppt/slideLayouts/slideLayout7.xml:0', 'layout'],
         ] as const) {
             await page.evaluate(file => window.deck.open(file), file);
             const box = await canvas.boundingBox();
             if (!box) throw new Error('slide canvas unavailable');
             await page.touchscreen.tap(box.x + box.width * 0.26, box.y + box.height * (1.9 / 7.5));
-            await expect.poll(selection).toMatchObject({ kind: 'picture', place: { format: 'pptx', slide: 0, shapeId } });
+            await expect.poll(selection).toMatchObject({ kind: file === 'd-logo' ? 'logo' : 'picture', place: { format: 'pptx', slide: 0, shapeId } });
             expect((await selection())?.readOnlyReason).toBe(readOnlyReason);
         }
         await page.evaluate(() => window.deck.open('deck-groups'));
