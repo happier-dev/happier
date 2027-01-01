@@ -137,9 +137,11 @@ it('reloads Run again without a message reference through one exact Discussion q
         metadataByRunId: {}, nextCursor: undefined }));
     // No onStarted call, composer localId, reply attribution, or retained start window survives reload.
     const hook = await renderHookState(() => useDiscussionManagedWorkflowRuns({ discussion, accountLifetime: lifetime }));
-    await flushHookEffects({ cycles: 40 });
-    expect(hook.getCurrent().runs.map(value => value.id)).toEqual([run.id]);
-    expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([{ originDiscussionId: discussion.discussionId }]);
+    await vi.waitFor(async () => {
+        await flushHookEffects();
+        expect(hook.getCurrent().runs.map(value => value.id)).toEqual([run.id]);
+    });
+    expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([{ originDiscussionId: discussion.discussionId, includeActiveWaits: true }]);
     expect(readStorage).not.toHaveBeenCalled();
     await hook.unmount();
 });
@@ -169,7 +171,7 @@ it('restores Discussion Runs by origin and checks pushed identities through that
     await flushHookEffects({ cycles: 40 });
     expect(reloaded.getCurrent().runs.map(value => [value.id, value.state])).toEqual([[run.id, 'running']]);
     expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([
-        { originDiscussionId: origin.discussion.discussionId },
+        { originDiscussionId: origin.discussion.discussionId, includeActiveWaits: true },
     ]);
     const listRequests = home.requestsFor(route);
     expect(listRequests.every(request => request.method === 'POST')).toBe(true);
@@ -183,7 +185,7 @@ it('restores Discussion Runs by origin and checks pushed identities through that
     });
     await flushHookEffects({ cycles: 10 });
     expect(readPage).toHaveBeenCalledTimes(reads + 1);
-    expect(readPage.mock.calls.at(-1)?.[0].filter).toEqual({ originDiscussionId: origin.discussion.discussionId, runIds: ['unrelated-run'] });
+    expect(readPage.mock.calls.at(-1)?.[0].filter).toEqual({ originDiscussionId: origin.discussion.discussionId, includeActiveWaits: true, runIds: ['unrelated-run'] });
     run = { ...run, state: 'paused', revision: run.revision + 1 };
     await act(async () => { publishHomeAccountChange(serverId, [`workflow-run:${run.id}`], { changeKinds: ['account'] }); });
     await flushHookEffects({ cycles: 40 });
@@ -214,8 +216,8 @@ it('discovers a composer Run creation pushed after the committed question initia
     // The list owner checks the pushed identity and patches the new member into
     // the window at row level without re-reading the whole relation.
     expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([
-        { originDiscussionId: origin.discussion.discussionId },
-        { originDiscussionId: origin.discussion.discussionId, runIds: [run.id] },
+        { originDiscussionId: origin.discussion.discussionId, includeActiveWaits: true },
+        { originDiscussionId: origin.discussion.discussionId, includeActiveWaits: true, runIds: [run.id] },
     ]);
     expect(readStorage).not.toHaveBeenCalled();
 });
@@ -253,7 +255,7 @@ it('keeps Discussion messages visible while the exact origin query adds their Ru
         return state;
     }, { initialProps: { threadMessages: messages } });
     await flushHookEffects({ cycles: 40 });
-    expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([{ originDiscussionId: 'discussion-band' }]);
+    expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([{ originDiscussionId: 'discussion-band', includeActiveWaits: true }]);
     expect(commits.every(items => items.join(',') === 'question,answer')).toBe(true);
     const loaded = waitForTestEvent(hook.subscribe, () => expect(hook.getCurrent().phase).toBe('loaded'));
     await act(async () => { pending.resolve({ runs: [run], metadataByRunId: {}, nextCursor: undefined }); });
