@@ -180,7 +180,12 @@ async function createPluginChangeService(): Promise<DaemonPluginChangeService> {
   });
   activePluginReloadController = reloadController;
   activePluginCliActionHost ??= await createPluginCliActionHost();
+  const { credentials, serverUrl } = activePluginCliActionHost.managedResourcePreflight;
   const owner = createDaemonPluginRuntimeOwner({
+    marketplaceRegistryHost: {
+      withSource: (sourceId, use, signal) => runWithServerHttpBaseUrl(serverUrl, () =>
+        createCliRegistryHostV1({ credentials, signal }).withSource(sourceId, use)),
+    },
     happyHomeDir: configuration.happyHomeDir,
     reloadController,
     staleCandidateCleanup: 'disabled',
