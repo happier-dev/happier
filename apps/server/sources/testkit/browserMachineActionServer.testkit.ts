@@ -161,7 +161,10 @@ export async function startBrowserMachineActionServer(input: Readonly<{
                     machineRepairSetup: { requestBodyDigest: computeMachineRepairSetupReceiptDigestV1(body) },
                 } });
                 const finished = await finishManagedRepairSetup({ ...request, receipt: { body, proof } });
-                if (!finished.ok) throw new Error(`Fixture repair verification failed: ${finished.error}`);
+                if (!finished.ok) {
+                    const cause = 'error' in finished ? finished.error : finished.result.outcome;
+                    throw new Error(`Fixture repair verification failed: ${cause}`);
+                }
             },
             createOutputMachine: async (fixture: Readonly<{ id: string; active?: boolean; accountId?: string }>) => {
                 const existing = await db.machine.findUnique({ where: { id: fixture.id }, select: { id: true } });
