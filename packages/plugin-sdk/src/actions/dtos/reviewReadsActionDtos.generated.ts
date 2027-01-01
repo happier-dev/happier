@@ -128,6 +128,10 @@ export type ReviewReadsActionResultById = {
                 recordingId: string;
                 mediaRef: ActionDtoShape_9cdba00146d9098d;
             };
+            beforeCheck?: undefined | {
+                met: boolean;
+                observed: string;
+            };
         }[];
     };
     readonly "review.get": {
