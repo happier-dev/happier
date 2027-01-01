@@ -17398,7 +17398,11 @@ class Sync {
                       const address = normalizeSessionAddress(sourceServerId, session.id);
                       if (address) sessionRuntimeObservations.recordServerObservation(address, parsedUpdate.seq, session, this.serverID);
                   }
-                  this.applySessions(sessions, parsedUpdate?.body.t === 'new-session' ? 'full' : 'projection');
+                  // Current birth frames open the shared shell without the owner or Agent-state documents.
+                  // Its lifecycle time cannot supersede a complete by-ID publication.
+                  const publishesFullDocuments = parsedUpdate?.body.t === 'new-session'
+                      && readSessionMetadataLayoutVersion(parsedUpdate.body.metadataLayoutVersion) === 0;
+                  this.applySessions(sessions, publishesFullDocuments ? 'full' : 'projection');
               },
 	              fetchSessions: () => {
                       if (this.embedSessionScope || context.sessionId) return;
