@@ -366,11 +366,12 @@ export function createDiscussionActionDeps(options: Readonly<{
     const authorization = context.externalActionExecutionAuthorization;
     const signedBinding = authorization?.binding;
     const reviewTask = signedBinding?.actionId === REVIEW_APPLY_ACTION_ID_V1 ? signedBinding.reviewApplyTask : undefined;
-    const credentials = reviewTask && authorization && authorization.binding.accountId !== readAccountIdFromToken(options.credentials.token)
+    const requesterCredentials = reviewTask && authorization && authorization.binding.accountId !== readAccountIdFromToken(options.credentials.token)
       ? readRequesterAccountActionTransportContext(authorization)?.credentials
         ?? (authorization.binding.accountEncryptionMode === 'plain' ? { token: authorization.token, encryption: null } : undefined)
       : options.credentials;
-    if (!credentials) return failure('encryption_material_unavailable');
+    if (!requesterCredentials) return failure('encryption_material_unavailable');
+    const credentials: StoredCredentials = requesterCredentials;
     const openKey = (row: DiscussionKeyRow) => openDiscussionKey(row, history, undefined, credentials);
     if (signedBinding?.actionId === actionId
         && !sameStrictJsonValue(signedBinding.discussionTask, 'anchorTask' in parsed.data ? parsed.data.anchorTask : undefined)) {
