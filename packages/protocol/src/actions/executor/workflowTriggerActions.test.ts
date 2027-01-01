@@ -936,7 +936,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
   async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target' | 'inputs'>
     & { spendingLimit?: NonNullable<WorkflowTriggerUpdateRequestV1['patch']['spendingLimit']> } = { target: { kind: 'inline', definition: listed } },
     readRequesterRoles?: WorkflowTriggerActionsDependencies['readRequesterRoles'], rental = false,
-    host?: Readonly<{ runBrokerRentalNow: (input: Readonly<{ automationId: string }>) => Promise<AutomationV3RunMutationResponse> }>) {
+    host?: Required<Pick<WorkflowTriggerActionsDependencies, 'runBrokerRentalNow'>>) {
     const f = fixture(listed);
     const actor = rental ? { ...caller, runtimeAccountId: 'owner' } : caller;
     const keyBytes = tweetnacl.randomBytes(tweetnacl.secretbox.keyLength);
@@ -1075,8 +1075,10 @@ describe('a Workflow a Broker may start while every device is off', () => {
   });
 
   it('admits a rental schedule Run now through the person’s App and returns that exact Run', async () => {
-    const runBrokerRentalNow = vi.fn(async ({ automationId }: Readonly<{ automationId: string }>) => {
-      const receipt = manualReceipt(automationId);
+    const prepareStart = vi.fn<(input: unknown) => void>();
+    const runBrokerRentalNow = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['runBrokerRentalNow']>>(async request => {
+      prepareStart(await request.prepareStart());
+      const receipt = manualReceipt(request.automationId);
       return { ...receipt, workflowRun: { recipeKind: 'workflow-v2' as const, workflowRunId: receipt.run.id } };
     });
     const { actions, actor, saved, read, runNow } = await signed(undefined, undefined, true, { runBrokerRentalNow });
@@ -1091,11 +1093,47 @@ describe('a Workflow a Broker may start while every device is off', () => {
       run: { id: 'run-manual', automationId: input.automationId, cause: { kind: 'manual' } },
       workflowRun: { workflowRunId: 'run-manual' },
     });
-    expect(runBrokerRentalNow).toHaveBeenCalledWith({ ...input, accountId: 'owner',
-      brokerId: 'broker', homeId: draft.project.sessionPlacement.homeId, presetId: 'preset',
+    expect(runBrokerRentalNow).toHaveBeenCalledWith({ ...input,
+      armBinding: { accountId: 'owner', brokerId: 'broker', homeId: draft.project.sessionPlacement.homeId },
+      prepareStart: expect.any(Function) }, actor);
+    expect(prepareStart).toHaveBeenCalledWith({ presetId: 'preset',
       templateVersion: read()!.templateVersion, triggerId: saved.triggerId,
       funding: { kind: 'home', size: 'small' }, durationMs: 300_000,
-      workflow: expect.objectContaining({ source: expect.objectContaining({ kind: 'inline' }) }) }, actor);
+      workflow: expect.objectContaining({ source: expect.objectContaining({ kind: 'inline' }) }) });
+    expect(runNow).not.toHaveBeenCalled();
+  });
+
+  it('returns an admitted Broker Run after the schedule is turned off', async () => {
+    const idempotencyKey = 'person-pressed';
+    let receipt: AutomationV3RunMutationResponse | undefined;
+    let admissions = 0;
+    const runBrokerRentalNow: NonNullable<WorkflowTriggerActionsDependencies['runBrokerRentalNow']> = async request => {
+      if (request.idempotencyKey === idempotencyKey && receipt) return receipt;
+      await request.prepareStart();
+      admissions++;
+      const admitted = manualReceipt(request.automationId);
+      receipt = { ...admitted, workflowRun: { recipeKind: 'workflow-v2', workflowRunId: admitted.run.id } };
+      throw Object.assign(new Error('Reply lost after admission'), { code: 'workflow_outcome_unresolved' });
+    };
+    const { actions, actor, saved, f, read, runNow } = await signed(undefined, undefined, true, { runBrokerRentalNow });
+    const { automationId } = saved.set;
+    const input = { automationId, idempotencyKey };
+    const executor = f.executor(actions);
+    const context = { ...actor, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {},
+      approvalWaivedSurfaces: { 'workflow.trigger.run_now': ['ui'], 'workflow.trigger.update': ['ui'] } }) };
+    expect(await executor.execute('workflow.trigger.run_now', input, context))
+      .toMatchObject({ ok: false, errorCode: 'workflow_outcome_unresolved' });
+    expect(receipt?.run.automationId).toBe(automationId);
+
+    expect(await executor.execute('workflow.trigger.update', { automationId, triggerId: saved.triggerId,
+      expectedRevision: read()!.templateVersion, patch: { enabled: false } }, context)).toMatchObject({ ok: true });
+    expect(read()?.executionRecipe).not.toHaveProperty('privateProvisionArm');
+    expect(read()!.triggers[0]?.enabled).toBe(false);
+
+    expect(await executor.execute('workflow.trigger.run_now', input, context)).toEqual({ ok: true, result: receipt });
+    expect(await executor.execute('workflow.trigger.run_now', { automationId, idempotencyKey: 'fresh-press' }, context))
+      .toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+    expect(admissions).toBe(1);
     expect(runNow).not.toHaveBeenCalled();
   });
 

@@ -704,9 +704,13 @@ describe("Automation current transport and retained 0.2 data", () => {
             expect(response.statusCode, response.body).toBe(200);
             const first = AutomationV3RunMutationResponseSchema.parse(response.json());
             expect(first.workflowRun?.workflowRunId).toBe(first.run.id);
+            await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
             const replay = await app.inject(request);
             expect(replay.statusCode, replay.body).toBe(200);
-            expect(AutomationV3RunMutationResponseSchema.parse(replay.json()).run.id).toBe(first.run.id);
+            expect(AutomationV3RunMutationResponseSchema.parse(replay.json())).toEqual(first);
+            const fresh = await app.inject({ ...request, headers: { ...request.headers, "idempotency-key": randomUUID() } });
+            expect(fresh.statusCode, fresh.body).toBe(409);
+            expect(fresh.json()).toEqual({ error: "automation_disabled" });
             const invalid = await app.inject({ ...request, payload: { unrelated: true } });
             expect(invalid.statusCode, invalid.body).toBe(400);
             expect(invalid.json()).toEqual({ error: "invalid-params" });

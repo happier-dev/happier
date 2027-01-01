@@ -1701,6 +1701,102 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); }
     });
 
+    it('reads the exact Broker receipt for a disabled schedule before any start or acquisition', async () => {
+        const { Platform } = await import('react-native');
+        const appConfig = await import('@/sync/runtime/appConfig');
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const { deriveBrokerWorkflowRunNowOperationIdV1 } = await import('@happier-dev/protocol/deployments/privateBrokerOccurrenceIdV1');
+        const h = await createHarness('e2ee', { credentialKind: 'account' });
+        const originalPlatform = Platform.OS;
+        try {
+            const homeId = h.account.serverIdentityId;
+            if (!homeId) throw new Error('Expected authenticated Home identity');
+            const brokerId = 'installed-broker';
+            const presetId = 'rental-preset';
+            const automationId = 'rented-schedule';
+            const idempotencyKey = 'lost-manual-reply';
+            const pendingKey = 'pending-rental';
+            const operationFor = (key: string) => deriveBrokerWorkflowRunNowOperationIdV1({
+                homeId, brokerId, automationId, accountId, idempotencyKey: key,
+            });
+            const operationId = operationFor(idempotencyKey);
+            const pendingOperationId = operationFor(pendingKey);
+            const managedId = 'rented-machine';
+            const pendingManagedId = 'pending-machine';
+            const saved = savedAutomationReceipt(automationId);
+            const receipt = { run: { ...saved.run, id: operationId },
+                workflowRun: { ...saved.workflowRun, workflowRunId: operationId } };
+            const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(42));
+            vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+                v: 1, brokerId, homeId, homeOrigin: h.home.serverUrl, proofLifetimeMs: 55_000,
+                wrappingKey: { keyId: 'fixture-key', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+            } });
+            Object.defineProperty(Platform, 'OS', { value: 'ios' });
+            h.automationRows.set(automationId, {
+                ...triggerSetRow(automationId, ''), workflowDefinitionId: null, assignments: [],
+                triggers: [storedTrigger('scheduled', { ...scheduleTrigger, enabled: false })],
+                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, presetTarget: { homeId, presetId },
+                    workflow: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                        kind: 'automation_template_payload', material: { type: 'legacy', secret: new Uint8Array(32).fill(24) },
+                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                        randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                        payload: { executionTarget: { kind: 'session' }, inlineDefinition: definition, startedByBroker: true,
+                            workspace: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId } },
+                            display: { name: 'Rental', description: null } },
+                    }) },
+                },
+            });
+            const request = runtimeFetch.getMockImplementation()!;
+            const receiptReads: unknown[] = [];
+            const rentalWrites: string[] = [];
+            runtimeFetch.mockImplementation(async (url, init) => {
+                const { pathname, origin } = new URL(String(url));
+                if (pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
+                    const { creationRequestId } = JSON.parse(String(init?.body));
+                    if (creationRequestId !== operationId && creationRequestId !== pendingOperationId) {
+                        return json({ code: 'managed_not_found' }, 404);
+                    }
+                    const id = creationRequestId === operationId ? managedId : pendingManagedId;
+                    return json(ManagedGetOutputV1Schema.parse({
+                        machine: { id, homeId, custodianAccountId: accountId,
+                            controller: { machineId: 'controller', installationId: 'controller-install' }, enrolledMachineId: 'guest',
+                            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+                            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                            preset: { id: presetId, revision: 1, contentEncryptionMode: 'e2ee' } },
+                        presetContent: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40), 'base64') }, recipientEnvelope: null },
+                    }));
+                }
+                if (pathname === `/v3/automations/${automationId}/run-now`) {
+                    expect(origin).toBe(h.home.serverUrl);
+                    const body = JSON.parse(String(init?.body));
+                    const key = new Headers(init?.headers).get('idempotency-key');
+                    receiptReads.push({ body, key });
+                    return key === idempotencyKey ? json(receipt) : json({ error: 'currentness_conflict' }, 409);
+                }
+                if (origin !== h.home.serverUrl || pathname === machinePresetActionEndpointPathV1('machines.presets.get')) {
+                    rentalWrites.push(pathname);
+                    throw new Error('Unexpected Broker or Preset request');
+                }
+                return request(url, init);
+            });
+
+            const run = (key: string) => h.execute('workflow.trigger.run_now', { automationId, idempotencyKey: key }, h.context);
+            expect(await run(idempotencyKey)).toEqual({ ok: true, result: receipt });
+            await expect(run('fresh-press')).resolves.toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+            await expect(run(pendingKey)).resolves.toMatchObject({ ok: false, errorCode: 'ineligible_state' });
+            expect(receiptReads).toEqual([
+                { body: { brokerRental: { managedId, operationId } }, key: idempotencyKey },
+                { body: { brokerRental: { managedId: pendingManagedId, operationId: pendingOperationId } }, key: pendingKey },
+            ]);
+            expect(rentalWrites).toEqual([]);
+            expect(h.transport).not.toHaveBeenCalled();
+            expect(h.automationWrites).toEqual([]);
+        } finally {
+            Object.defineProperty(Platform, 'OS', { value: originalPlatform });
+            h.account.dispose();
+        }
+    });
+
     it('runs one exact saved Automation occurrence on its captured Home and preserves the whole admission receipt', async () => {
         const h = await createHarness();
         const automationId = 'automation-upkeep';

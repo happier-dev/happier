@@ -883,19 +883,21 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         readRequesterRoles: (roleIds, signal) => readUiRequesterRoles(account, signal ?? account.invocationSignal, roleIds),
         listContributedActionDefinitions,
         workflowRequesterCustody,
-        runBrokerRentalNow: (input, caller) => withActionAccountRequestSignal(account, caller.signal, async signal => {
+        runBrokerRentalNow: (request, caller) => withActionAccountRequestSignal(account, caller.signal, async signal => {
+            const { automationId, idempotencyKey, armBinding, prepareStart } = request;
             account.assertCurrent();
             signal?.throwIfAborted();
             if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account'
                 || !hasActiveTerminalRecoveryKey(account.credentials)) {
                 throw Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
             }
-            const { accountId, automationId, brokerId, homeId, presetId, templateVersion, triggerId } = input;
             const bound = bindUiBrokerAccountCustody(account, signal);
-            if (!signal || accountId !== account.accountId || !bound || bound.pin.brokerId !== brokerId || bound.pin.homeId !== homeId) {
+            if (!signal || !bound || caller.runtimeAccountId !== account.accountId) return targetUnavailable();
+            const { accountId } = account;
+            const { brokerId, homeId } = bound.pin;
+            if (armBinding && (armBinding.accountId !== accountId || armBinding.brokerId !== brokerId || armBinding.homeId !== homeId)) {
                 return targetUnavailable();
             }
-            const { idempotencyKey } = input;
             const operationId = idempotencyKey === undefined ? randomUUID() : deriveBrokerWorkflowRunNowOperationIdV1({
                 brokerId, homeId, accountId, automationId, idempotencyKey,
             });
@@ -903,33 +905,35 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 account.credentials, automationId, { ...account, invocationSignal: signal },
                 { brokerRental: { managedId, operationId }, idempotencyKey },
             ));
-            let managedId: string | undefined;
-            if (idempotencyKey !== undefined) {
-                const retained = await createManagedMachineActionClient(account).execute(MANAGED_GET_ACTION_ID_V1,
+            const retained = idempotencyKey === undefined ? undefined
+                : await createManagedMachineActionClient(account).execute(MANAGED_GET_ACTION_ID_V1,
                     { homeId, creationRequestId: operationId }, { signal }).catch((error: unknown) => {
                     if (error instanceof ManagedMachineActionError && error.status === 404 && error.code === 'managed_not_found') return undefined;
                     throw error;
                 });
-                account.assertCurrent();
-                if (retained) {
-                    if (!('machine' in retained)) return targetUnavailable();
-                    managedId = retained.machine.id;
-                    // The receipt exists only after the rented guest admitted this exact Run.
-                    try {
-                        return await readReceipt(managedId);
-                    } catch (error) {
-                        if (!(error instanceof AutomationApiError) || error.status !== 409 || error.code !== 'currentness_conflict') throw error;
-                    }
-                    const refusal = retained.machine.startRefusal;
-                    if (refusal) {
-                        const { ManagedMachineControllerError } = await import('@happier-dev/cli-common/machines/managed');
-                        // Terminal rental refusals are retained only for confirmed 409 responses.
-                        throw createActionExecuteFailureError(new ManagedMachineControllerError(refusal, 409)
-                            .toActionFailure(WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID));
-                    }
+            account.assertCurrent();
+            if (retained && !('machine' in retained)) return targetUnavailable();
+            const machine = retained?.machine;
+            let managedId = machine?.id;
+            if (managedId !== undefined) {
+                // The receipt exists only after the rented guest admitted this exact Run.
+                try {
+                    return await readReceipt(managedId);
+                } catch (error) {
+                    if (!(error instanceof AutomationApiError) || error.status !== 409 || error.code !== 'currentness_conflict') throw error;
                 }
             }
+
+            const input = await prepareStart();
+            const startRefusal = machine?.startRefusal;
+            if (startRefusal) {
+                const { ManagedMachineControllerError } = await import('@happier-dev/cli-common/machines/managed');
+                // Terminal rental refusals are retained only for confirmed 409 responses.
+                throw createActionExecuteFailureError(new ManagedMachineControllerError(startRefusal, 409)
+                    .toActionFailure(WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID));
+            }
             if (managedId === undefined) {
+                const { presetId, templateVersion, triggerId } = input;
                 const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
                 account.assertCurrent();
                 if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });

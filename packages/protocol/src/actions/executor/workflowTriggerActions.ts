@@ -320,10 +320,14 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   readAccountMode?: () => Promise<'plain' | 'e2ee'>;
   /** This device tried the Account's current key and every earlier one, so content that doesn't open here opens nowhere else either. */
   holdsEveryAccountKey?: () => Promise<boolean>;
-  runBrokerRentalNow?: (input: BrokerRentalWorkflowStartV1 & Readonly<{
-    brokerId: string; homeId: string; accountId: string; presetId: string;
-    funding: z.output<typeof BrokerRentalStartV1Schema>['funding']; durationMs: number; idempotencyKey?: string;
-    workflow: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'executionTarget' | 'roleOverrides'>;
+  runBrokerRentalNow?: (input: Readonly<{
+    automationId: string;
+    idempotencyKey?: string;
+    armBinding?: Readonly<{ brokerId: string; homeId: string; accountId: string }>;
+    prepareStart: () => Promise<Omit<BrokerRentalWorkflowStartV1, 'automationId'> & Readonly<{
+      presetId: string; funding: z.output<typeof BrokerRentalStartV1Schema>['funding']; durationMs: number;
+      workflow: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs' | 'executionTarget' | 'roleOverrides'>;
+    }>>;
   }>, caller: NonNullable<Caller>) => Promise<AutomationV3RunMutationResponse>;
   /** Prepares one scoped arm from the exact definition that this Action will write. */
   prepareArm?: (input: WorkflowTriggerArmInput, signal?: AbortSignal, caller?: Caller) => Promise<AutomationArmingGrantV1 | null>;
@@ -2380,6 +2384,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (workflowInputs !== undefined && (privateProvisionArm || row?.executionRecipe?.v !== 2)) {
         refuse('target_unavailable');
       }
+      const rentalArm = privateProvisionArm && 'kind' in privateProvisionArm ? privateProvisionArm : undefined;
+      // Turning off a Broker schedule withdraws its arm. An admitted Run still has a Home receipt.
+      const withdrawnSchedule = row?.triggers.length === 1 ? row.triggers[0] : undefined;
+      const stoppedBrokerSchedule = !privateProvisionArm && workflowInputs === undefined && rentalWorkflow?.context.startedByBroker
+        && withdrawnSchedule?.kind === 'schedule' && (!row?.enabled || !withdrawnSchedule.enabled);
       let admitted: AutomationV3RunMutationResponse;
       if (input.checkTriggerId !== undefined) {
         caller?.signal?.throwIfAborted();
@@ -2407,47 +2416,54 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         } else {
           admitted = await runNow(input.automationId, options, caller);
         }
-      } else if (privateProvisionArm && 'kind' in privateProvisionArm) {
+      } else if (rentalArm || (stoppedBrokerSchedule && caller?.surface === 'ui'
+        && isPresentUserHostInvocation(caller) && deps.runBrokerRentalNow)) {
         if (!caller || caller.surface !== 'ui' || !isPresentUserHostInvocation(caller) || !deps.runBrokerRentalNow) {
           refuse('automation_rearm_required');
         }
-        const { manualStart, brokerId, homeId, accountId, triggerId } = privateProvisionArm;
-        const presetTarget = row?.executionRecipe?.v === 2 ? row.executionRecipe.presetTarget : undefined;
-        if (!row || !presetTarget || !manualStart || privateProvisionArm.withdrawalPending
-          || caller.runtimeAccountId !== accountId || presetTarget.homeId !== homeId) refuse('target_unavailable');
-        const trigger = row.triggers.find(value => value.id === triggerId);
-        if (!row.enabled || !trigger?.enabled) refuse('automation_disabled');
-        if (!rentalWorkflow) refuse('source_unavailable');
-        const { target, context } = rentalWorkflow;
-        let source: WorkflowRunStartRequestV1['source'];
-        if (target.kind === 'inline') {
-          const inlineSource = WorkflowRunSourceV1Schema.safeParse({ kind: 'inline', definition: target.definition });
-          if (!inlineSource.success) refuse('source_unavailable');
-          source = inlineSource.data;
-        } else {
-          const ref = parseWorkflowDefinitionRefV1(target.ref);
-          if (ref?.kind === 'artifact') {
-            const found = await deps.resolveWorkflow(target.ref, { caller });
-            if (!found.revision || found.revision.bodyVersion !== context.armedWorkflow?.bodyVersions[target.ref]) refuse('currentness_conflict');
-            source = { kind: 'saved', definitionId: ref.artifactId, revision: found.revision,
-              ...(context.visibleTeamId ? { visibleTeamId: context.visibleTeamId } : {}) };
-          } else {
-            source = { kind: 'catalog', workflow: target.ref };
-          }
-        }
-        caller.signal?.throwIfAborted();
         try {
-          admitted = await deps.runBrokerRentalNow({ ...manualStart, brokerId, homeId, accountId, triggerId,
-            presetId: presetTarget.presetId, automationId: input.automationId, templateVersion: row.templateVersion,
-            idempotencyKey: input.idempotencyKey, workflow: { source, inputs: context.inputs,
-              executionTarget: context.executionTarget, roleOverrides: context.roleOverrides } }, caller);
+          admitted = await deps.runBrokerRentalNow({
+            automationId: input.automationId,
+            idempotencyKey: input.idempotencyKey,
+            armBinding: rentalArm && { brokerId: rentalArm.brokerId, homeId: rentalArm.homeId, accountId: rentalArm.accountId },
+            prepareStart: async () => {
+              if (!rentalArm) refuse('automation_disabled');
+              const { manualStart, homeId, triggerId } = rentalArm;
+              const presetTarget = row?.executionRecipe?.v === 2 ? row.executionRecipe.presetTarget : undefined;
+              if (!row || !presetTarget || presetTarget.homeId !== homeId) refuse('target_unavailable');
+              const trigger = row.triggers.find(value => value.id === triggerId);
+              if (!row.enabled || !trigger?.enabled) refuse('automation_disabled');
+              if (!manualStart || rentalArm.withdrawalPending) refuse('target_unavailable');
+              if (!rentalWorkflow) refuse('source_unavailable');
+              const { target, context } = rentalWorkflow;
+              let source: WorkflowRunStartRequestV1['source'];
+              if (target.kind === 'inline') {
+                const inlineSource = WorkflowRunSourceV1Schema.safeParse({ kind: 'inline', definition: target.definition });
+                if (!inlineSource.success) refuse('source_unavailable');
+                source = inlineSource.data;
+              } else {
+                const ref = parseWorkflowDefinitionRefV1(target.ref);
+                if (ref?.kind === 'artifact') {
+                  const found = await deps.resolveWorkflow(target.ref, { caller });
+                  if (!found.revision || found.revision.bodyVersion !== context.armedWorkflow?.bodyVersions[target.ref]) refuse('currentness_conflict');
+                  source = { kind: 'saved', definitionId: ref.artifactId, revision: found.revision,
+                    ...(context.visibleTeamId ? { visibleTeamId: context.visibleTeamId } : {}) };
+                } else {
+                  source = { kind: 'catalog', workflow: target.ref };
+                }
+              }
+              caller.signal?.throwIfAborted();
+              return { ...manualStart, presetId: presetTarget.presetId, templateVersion: row.templateVersion, triggerId,
+                workflow: { source, inputs: context.inputs, executionTarget: context.executionTarget, roleOverrides: context.roleOverrides } };
+            },
+          }, caller);
         } catch (error) {
           const refusal = parseActionExecuteFailure(error);
           if (!refusal) throw error;
           return refusal;
         }
       } else {
-        const privateProvisionPress = privateProvisionArm && !privateProvisionArm.withdrawalPending
+        const privateProvisionPress = privateProvisionArm && !('kind' in privateProvisionArm) && !privateProvisionArm.withdrawalPending
           ? await signPrivateProvisionBrokerPressV1(privateProvisionArm, Date.now(), randomBytes) : undefined;
         caller?.signal?.throwIfAborted();
         const { automationId, ...operands } = input;
