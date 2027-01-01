@@ -36,6 +36,7 @@ import { readSessionAcceptedWorkspace } from '@/sync/domains/session/sessionAcce
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { subscribeMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjection';
+import { readSessionRecordingVisibility, subscribeSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { storage } from '@/sync/domains/state/storageStore';
 import { sync } from '@/sync/sync';
 import { serverFetch } from '@/sync/http/client';
@@ -69,6 +70,7 @@ import { readSessionLatestExternalShareableActivity } from '@/sync/api/session/s
 import { derivePendingRequestFlagsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readRunningExecutionRunRosterSnapshot, subscribeExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
+import { readPluginSessionQuestionTaskAddresses } from './pluginSessionOpenQuestions';
 import {
     createPluginSurfaceHostApiError,
     type PluginSurfaceHostApiHandlers,
@@ -107,7 +109,7 @@ type ProjectedSession = Readonly<{
     requests: ReadonlyMap<string, ProjectedPendingPermission>;
 }>;
 
-function projectSession(session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
+function projectSession(storageState: ReturnType<typeof storage.getState>, session: Session, accountScope: ServerAccountScope | null, includeActivity = true,
     terminalSocketRunIds?: ReadonlySet<string>, pendingMessages?: readonly PendingMessage[], includeArchivedStop?: true): ProjectedSession {
     const status = getSessionStatus(session, Date.now(), { vibingIndex: 0 });
     const { awareness } = status;
@@ -117,7 +119,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const capabilityAgentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
     const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata ?? session.metadata, agentId,
         readExternalSessionLink(ownerMetadata ?? session.metadata));
-    const acceptedWorkspace = readSessionAcceptedWorkspace(session, accountScope, storage.getState());
+    const acceptedWorkspace = readSessionAcceptedWorkspace(session, accountScope, storageState);
     const cached = readCachedDaemonMergedProjectionCacheEntry({
         sections: ['agentsById'],
         machineId: awareness.workspace?.machineId,
@@ -140,9 +142,12 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
         ? resolveWorkStatusTone({ kind: 'session', facts: statusFacts, describeArchivedStop: true })
         : undefined;
     const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
-    const machineReachability = readPendingRequestMachineReachability(storage.getState(), session, accountScope?.serverId, accountScope);
+    const machineReachability = readPendingRequestMachineReachability(storageState, session, accountScope?.serverId, accountScope);
     const asking = withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable');
     const questionPending = derivePendingRequestFlagsFromSession(asking).hasPendingUserActionRequests;
+    const questionTaskAddresses = questionPending && accountScope
+        ? readPluginSessionQuestionTaskAddresses(storageState, session.id, accountScope, readSessionRecordingVisibility())
+        : undefined;
     const finishedRuns = accountScope
         ? readRunningExecutionRunRosterSnapshot({ serverId: accountScope.serverId, sessionId: session.id }).finishedRuns
         : undefined;
@@ -200,6 +205,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
         ...(hostLostAt === undefined && !questionPending && !terminalRunIds?.size ? {} : { taskClaimFacts: {
             ...(hostLostAt === undefined ? {} : { hostLostAt }),
             ...(questionPending ? { questionPending: true } : {}),
+            ...(questionTaskAddresses ? { questionTaskAddresses } : {}),
             ...(terminalRunIds?.size ? { terminalRunIds: [...terminalRunIds] } : {}),
         } }),
         ...(explicitStop && !('status' in explicitStop) ? { hasExplicitStopHold: true } : {}),
@@ -273,7 +279,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         const state = storage.getState();
         const session = readScopedSession(sessionId, input.accountScope, state);
         const pendingMessages = includeWaitingAnswer ? state.sessionPending[normalizeSessionId(sessionId)]?.messages : undefined;
-        return session ? projectSession(session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId), pendingMessages, includeArchivedStop) : null;
+        return session ? projectSession(state, session, input.accountScope, includeActivity, terminalRunsBySession.get(sessionId), pendingMessages, includeArchivedStop) : null;
     };
     let disposed = false;
     const lifetime = new AbortController();
@@ -413,6 +419,8 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         if (!initial) return createPluginSurfaceHostApiError('unavailable', ['session_unavailable']);
 
         let lastDigest = digestSessionState(initial.state);
+        let questionPending = initial.state.taskClaimFacts?.questionPending === true;
+        let unsubscribeRecording: (() => void) | undefined;
         let catalogMachineId: string | undefined;
         let unsubscribeCatalog = () => {};
         const bindCatalog = (state: PluginUiSessionStateV1) => {
@@ -433,15 +441,29 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         bindCatalog(initial.state);
         const readInputs = (state: ReturnType<typeof storage.getState>) => ({
             session: readScopedSession(sessionId, input.accountScope, state),
-            messages: includeActivity ? state.sessionMessages?.[sessionId] : undefined,
-            pendingMessages: includeWaitingAnswer ? state.sessionPending[pendingSessionId]?.messages : undefined,
+            messages: state.sessionMessages?.[pendingSessionId],
+            pendingMessages: state.sessionPending[pendingSessionId]?.messages,
             displayRow: input.accountScope
                 ? readSessionListRowForServerId(state.sessionListRowsByServerId, input.accountScope.serverId, sessionId)
                 : undefined,
             locale: state.settings.preferredLanguage,
             workspaceRefs: readProjectAccountWorkspaceRefs(state),
         });
+        const syncRecordingSubscription = () => {
+            if (questionPending && input.accountScope) {
+                unsubscribeRecording ??= subscribeSessionRecordingVisibility(() => {
+                    if (!input.isCurrent()) return;
+                    const current = readProjectedSession(sessionId, includeActivity, includeWaitingAnswer, includeArchivedStop);
+                    if (current) publishProjected(current.state);
+                });
+            } else {
+                unsubscribeRecording?.();
+                unsubscribeRecording = undefined;
+            }
+        };
         const publishProjected = (projected: PluginUiSessionStateV1, transcriptChanged = false) => {
+            questionPending = projected.taskClaimFacts?.questionPending === true;
+            syncRecordingSubscription();
             const digest = digestSessionState(projected);
             if (digest === lastDigest && !transcriptChanged) return;
             lastDigest = digest;
@@ -472,6 +494,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 && nextInputs.displayRow === lastInputs.displayRow
                 && nextInputs.workspaceRefs === lastInputs.workspaceRefs
                 && nextInputs.locale === lastInputs.locale) return;
+            const previousInputs = lastInputs;
             lastInputs = nextInputs;
             if (!input.isCurrent()) return;
             if (!nextInputs.session) {
@@ -486,15 +509,19 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
                 });
                 return;
             }
-            const projected = projectSession(nextInputs.session, input.accountScope, includeActivity,
-                terminalRunsBySession.get(sessionId), nextInputs.pendingMessages, includeArchivedStop).state;
+            if (nextInputs.session === previousInputs.session && !transcriptChanged && !includeWaitingAnswer && !questionPending
+                && nextInputs.displayRow === previousInputs.displayRow && nextInputs.workspaceRefs === previousInputs.workspaceRefs
+                && nextInputs.locale === previousInputs.locale) return;
+            const projected = projectSession(state, nextInputs.session, input.accountScope, includeActivity,
+                terminalRunsBySession.get(sessionId), includeWaitingAnswer ? nextInputs.pendingMessages : undefined, includeArchivedStop).state;
             bindCatalog(projected);
             publishProjected(projected, transcriptChanged);
-        }, { sessions: [sessionId], ...(includeActivity ? { sessionMessages: [sessionId] } : {}), sessionListRowsByServerId: input.accountScope ? resolveSessionListHomeSubscriptionKeys(input.accountScope.serverId) : [],
-            ...(includeWaitingAnswer ? { sessionPending: [pendingSessionId] } : {}),
+        }, { sessions: [sessionId], sessionMessages: [pendingSessionId], sessionListRowsByServerId: input.accountScope ? resolveSessionListHomeSubscriptionKeys(input.accountScope.serverId) : [],
+            sessionPending: [pendingSessionId],
             settings: ['preferredLanguage'], projectAccountRows: true, profileScope: true });
+        syncRecordingSubscription();
         watches.set(subscriptionId, { release: () => {
-            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns();
+            unsubscribe(); unsubscribeCatalog(); unsubscribeRuns(); unsubscribeRecording?.();
         } });
         return null;
     };

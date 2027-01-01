@@ -46,6 +46,7 @@ export type TriageJobTopProps = Readonly<{
   readingEntry?: boolean;
   /** The Session that works on a piece, where a question of its agent would wait. */
   questionSessionId?: (piece: TriageJobPiece) => string | undefined;
+  addressedQuestionSessionId?: (task: TriageJobTask) => string | undefined;
   /** The Session that leads the job waits for the person, and no Task here says so. */
   leadNeedsYou?: boolean;
   /** The page is a phone's column: what matters now stands under how far it is. */
@@ -138,7 +139,9 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   for (const piece of model.pieces) {
     if (piece.group === 'working' && piece.takenBySessionId !== undefined && !atWork.has(piece.takenBySessionId)) atWork.set(piece.takenBySessionId, piece);
   }
-  const now = words.now(readTriageJobProgressPieces(model), props.leadNeedsYou);
+  const additionalQuestions = model.phases.reduce((count, phase) => count + Number(phase.questionWaiting === true), Number(props.leadNeedsYou === true));
+  const progress = readTriageJobProgressPieces(model);
+  const now = words.now(progress, additionalQuestions);
   const empty = model.complete && total === 0;
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);
@@ -146,10 +149,12 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   const viewer = useSurfaceContext().accountScope?.accountId;
   // The Session that planned the job asks for what no Task's agent asks for; an agent at work comes first.
   const lead = props.readingEntry ? undefined : (around ?? model).root.leadSessionId;
-  const plannerAsks = (about: TriageJobTask, detail: React.ReactElement) => {
+  const namedAsk = (sessionId: string | undefined, about: TriageJobTask, detail: React.ReactElement) => {
     const ownerAccountId = viewer === undefined ? null : internalTaskOwnerAccountIdV1(about.ref, viewer);
-    return lead === undefined || ownerAccountId === null ? [] : [{ sessionId: lead, task: { taskId: about.ref.entryId, ownerAccountId }, detail }];
+    return sessionId === undefined || ownerAccountId === null ? [] : [{ sessionId, task: { taskId: about.ref.entryId, ownerAccountId }, detail }];
   };
+  const plannerAsks = (about: TriageJobTask, detail: React.ReactElement) => namedAsk(lead, about, detail);
+  const addressedAsks = (about: TriageJobTask, detail: React.ReactElement) => namedAsk(props.addressedQuestionSessionId?.(about), about, detail);
   const named = [
     // The page of a phase already says which one it is.
     ...(around == null ? model.phases.flatMap(({ task }) => task === null ? [] : plannerAsks(task, <Asked {...props} about={task} phaseKey="" onShown={setAsked} />))
@@ -158,12 +163,20 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   ];
   const seenSessions = new Set<string>();
   // One Session may work on several Tasks; its question stands with the one that holds the most up, unless it names another.
-  const asks: SessionQuestionProps['candidates'][number][] = byHeld('needs_you').flatMap(piece => {
+  const asks: SessionQuestionProps['candidates'][number][] = [
+    ...addressedAsks(model.root, <Shown onShown={setAsked}>{null}</Shown>),
+    ...model.phases.flatMap(({ task }) => task === null ? [] : addressedAsks(task, <Asked {...props} about={task} phaseKey="" onShown={setAsked} />)),
+    ...byHeld('needs_you').flatMap(piece => addressedAsks(piece, <Asked {...props} about={piece} phaseKey={piece.phaseKey} onShown={setAsked} />)),
+    ...model.phases.flatMap(phase => (phase.progressPieces ?? []).flatMap(piece =>
+      piece.group === 'needs_you' && !('phaseKey' in piece)
+        ? addressedAsks(piece, <Asked {...props} about={piece} phaseKey={phase.key} onShown={setAsked} />) : [])),
+  ];
+  asks.push(...byHeld('needs_you').flatMap(piece => {
     const sessionId = props.questionSessionId?.(piece);
-    if (sessionId === undefined || seenSessions.has(sessionId)) return [];
+    if (sessionId === undefined || seenSessions.has(sessionId) || props.addressedQuestionSessionId?.(piece) === sessionId) return [];
     seenSessions.add(sessionId);
     return [...(sessionId === lead ? named : []), { sessionId, detail: <Asked {...props} about={piece} phaseKey={piece.phaseKey} onShown={setAsked} /> }];
-  });
+  }));
   if (lead !== undefined && !seenSessions.has(lead)) {
     asks.push(...named);
     // What names no Task of this job belongs to the job, not to one of its phases.

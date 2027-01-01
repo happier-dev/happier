@@ -1,11 +1,14 @@
 import { useMemo } from 'react';
 import { selectTodoStatusSessionsV1 } from '@happier-dev/plugin-sdk/protocol';
-import { usePluginSurfaceVisible, useSessionStates } from '@happier-dev/plugin-ui';
+import { usePluginSurfaceVisible, useSessionStates, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { selectAgentState, type TriageListSessionReads } from '../../list/useListSessionActivity.js';
 import { readTriageEntryAgentStateV1 } from '../agentState.js';
-import type { TriageJobActivity, TriageJobModel } from './jobModel.js';
+import { internalTaskRef } from '../../../internalTasks/source.js';
+import { localRefKey, readTriageJobProgressPieces, type TriageJobActivity, type TriageJobModel } from './jobModel.js';
 
 export type TriageJobPieceActivity = TriageJobActivity & Readonly<{ sessionId: string; agentId?: string; agentName?: string; brandPluginId?: string;
+  /** This exact Task was named in an open question. */
+  addressedQuestion?: true;
   /** This person can open the Session. */
   readable?: true }>;
 const NO_IDS: readonly string[] = [];
@@ -16,8 +19,10 @@ const waitsForPerson = (state: ReturnType<typeof selectAgentState> | null | unde
 /** Each Task's Session under its key, and the one that leads the job under the job's. Reuses the reads of a list beside it. */
 export function useTriageJobActivity(model: TriageJobModel | null, listReads?: TriageListSessionReads): ReadonlyMap<string, TriageJobPieceActivity> {
   const visible = usePluginSurfaceVisible();
+  const viewer = useSurfaceContext().accountScope?.accountId;
   const pieces = model?.pieces;
   const rootKey = model?.root.key;
+  const phases = model?.phases;
   const lead = model?.root.leadSessionId;
   const statusPieces = useMemo(() => pieces?.map(piece => ({
     piece, statusIds: selectTodoStatusSessionsV1(piece.takenBySessionId, () => piece.linkedSessionIds, piece.hasEarlierWork),
@@ -37,19 +42,40 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
   const { sessions } = useSessionStates(ids, { includeActivity: false, includeArchivedStop: true, select: selectAgentState });
   return useMemo(() => {
     const activity = new Map<string, TriageJobPieceActivity>();
+    const known = new Set([rootKey, ...phases?.map(phase => phase.key) ?? [],
+      ...(model === null ? [] : readTriageJobProgressPieces(model).map(piece => piece.key))]);
+    const addressedBySession = new Map<string, ReadonlySet<string> | null>();
+    const addressed = new Map<string, TriageJobPieceActivity>();
+    const readState = (sessionId: string) => (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state;
+    const questionScope = (sessionId: string, state: ReturnType<typeof readState>) => {
+      const prior = addressedBySession.get(sessionId);
+      if (prior !== undefined) return prior;
+      const addresses = state?.taskClaimFacts?.questionTaskAddresses;
+      const keys = viewer === undefined || !addresses?.length ? [] : addresses.map(({ taskId, ownerAccountId }) =>
+        localRefKey(internalTaskRef(taskId, ownerAccountId, viewer), viewer));
+      const scope = keys.length > 0 && keys.every(key => known.has(key)) ? new Set(keys) : null;
+      addressedBySession.set(sessionId, scope);
+      if (scope !== null) for (const key of scope) {
+        if (!addressed.has(key)) addressed.set(key, {
+          sessionId, agentId: state?.agent?.agentId, agentName: state?.agent?.displayName, brandPluginId: state?.agent?.brand?.pluginId,
+          questionWaiting: true, addressedQuestion: true, readable: true,
+        });
+      }
+      return scope;
+    };
     for (const { piece, statusIds } of statusPieces ?? []) {
       const firstLink = statusIds[0];
       if (firstLink === undefined) {
         // Before the Session takes the Task and after it returned it, what it does elsewhere is not this piece's state.
         if (piece.assignee?.kind !== 'session') continue;
         const { sessionId } = piece.assignee;
-        const agent = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state?.agent;
+        const agent = readState(sessionId)?.agent;
         activity.set(piece.key, { sessionId, agentId: agent?.agentId, agentName: agent?.displayName, brandPluginId: agent?.brand?.pluginId });
         continue;
       }
       const states = statusIds.flatMap(sessionId => {
-        const state = (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state;
-        return state == null ? [] : [{ ...state, sessionId }];
+        const state = readState(sessionId);
+        return state == null ? [] : [{ ...state, sessionId, scope: questionScope(sessionId, state) }];
       });
       const state = readTriageEntryAgentStateV1(states) ?? states[0];
       const taken = piece.takenBySessionId === undefined ? undefined : state?.pieceFacts;
@@ -60,17 +86,22 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         agentId: state?.agent?.agentId,
         agentName: state?.agent?.displayName,
         brandPluginId: state?.agent?.brand?.pluginId,
-        running: states.some(({ pieceFacts }) => pieceFacts.running === true),
+        running: states.some(other => other.pieceFacts.running === true
+          || other.scope !== null && other.operational === 'action_required' && other.lifecycle === 'active' && other.runtime === 'working'),
         resting: taken?.resting,
         held: taken?.held,
-        questionWaiting: waitsForPerson(state),
+        questionWaiting: state?.operational === 'permission_required'
+          || (state?.scope == null ? waitsForPerson(state) : state.scope.has(piece.key)),
         lastAttempt: piece.state === 'completed' ? undefined : failed ? 'failed' : stopped ? 'stopped' : undefined,
       });
     }
     if (lead !== undefined && rootKey !== undefined) {
-      const state = (listReads?.get(lead) ?? sessions.get(lead))?.state;
-      activity.set(rootKey, { sessionId: lead, questionWaiting: waitsForPerson(state), ...(state == null ? {} : { readable: true }) });
+      const state = readState(lead);
+      const scope = questionScope(lead, state);
+      activity.set(rootKey, { sessionId: lead, questionWaiting: state?.operational === 'permission_required'
+        || (scope === null ? waitsForPerson(state) : scope.has(rootKey)), ...(state == null ? {} : { readable: true }) });
     }
+    for (const [key, question] of addressed) activity.set(key, { ...activity.get(key), ...question });
     return activity;
-  }, [lead, rootKey, statusPieces, listReads, sessions]);
+  }, [lead, rootKey, model, phases, statusPieces, listReads, sessions, viewer]);
 }

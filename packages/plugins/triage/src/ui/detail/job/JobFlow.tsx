@@ -137,7 +137,7 @@ export function TriageJobFlow(props: Readonly<{
 }
 
 function noteOf(item: FlowItem, words: TriageJobWords): string {
-  if (item.kind === 'phase') return words.now(readTriageJobProgressPieces(item.phase));
+  if (item.kind === 'phase') return words.now(readTriageJobProgressPieces(item.phase), Number(item.phase.questionWaiting === true));
   return words.pieceReason(item.task) ?? words.group[item.task.group];
 }
 

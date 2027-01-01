@@ -121,11 +121,16 @@ function JobStory(props: StoryProps & Readonly<{
     const name = (person === undefined ? undefined : nameOf(person)) ?? activity?.get(piece.key)?.agentName;
     return name === undefined ? undefined : { name, you: person !== undefined && person === viewer };
   }, [activity, nameOf, viewer]);
-  const questionSessionId = React.useCallback((piece: TriageJobPiece) => activity?.get(piece.key)?.sessionId, [activity]);
-  const lead = around === null && !props.readingEntry ? activity?.get(props.shown.root.key) : undefined;
+  const questionSessionId = React.useCallback((task: TriageJobTask) => activity?.get(task.key)?.sessionId, [activity]);
+  const addressedQuestionSessionId = React.useCallback((task: TriageJobTask) => {
+    const question = activity?.get(task.key);
+    return question?.addressedQuestion ? question.sessionId : undefined;
+  }, [activity]);
+  const rootActivity = activity?.get((props.model ?? props.shown).root.key);
+  const lead = !props.readingEntry && (around === null || rootActivity?.addressedQuestion) ? rootActivity : undefined;
   // A Task its lead works on already says it.
   const leadNeedsYou = lead?.questionWaiting === true
-    && !props.shown.pieces.some(piece => piece.group === 'needs_you' && questionSessionId(piece) === lead.sessionId);
+    && (lead.addressedQuestion === true || !props.shown.pieces.some(piece => piece.group === 'needs_you' && questionSessionId(piece) === lead.sessionId));
   const start = useTriageJobStartHere();
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
@@ -216,7 +221,8 @@ function JobStory(props: StoryProps & Readonly<{
     },
     top: model === null ? null
       : <TriageJobTop narrow={narrow} model={model} mergeFailure={props.mergeFailure ?? null} around={around} cameBack={cameBack} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={props.readingEntry ? null : start} renderWho={renderWho} doerOf={doerOf}
-        readingEntry={props.readingEntry} leadNeedsYou={leadNeedsYou} questionSessionId={props.readingEntry ? undefined : questionSessionId} accept={props.canEdit ? editing.accept : null} />,
+        readingEntry={props.readingEntry} leadNeedsYou={leadNeedsYou} questionSessionId={props.readingEntry ? undefined : questionSessionId}
+        addressedQuestionSessionId={props.readingEntry ? undefined : addressedQuestionSessionId} accept={props.canEdit ? editing.accept : null} />,
     picture: model === null || cameBack === null ? null : <TriageFinishedPhasePicture model={model} around={around} words={words} onOpen={open} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}

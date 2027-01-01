@@ -90,7 +90,7 @@ function projectLinkRead(previous: LinkRead, owner: LinkRead['owner'], links: Li
     ? previous : { owner, links: value, status, linkedReadFailed };
 }
 
-type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'sessionId' | 'taskClaimFacts'>
+type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'sessionId' | 'taskClaimFacts' | 'runtime'>
   & Readonly<{ pieceFacts: PieceAgentFacts }>;
 export type TriageListSessionReads = ReadonlyMap<string, SessionStateReadV1<AgentStateWithTaskFacts>>;
 
@@ -99,6 +99,7 @@ export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts
   return {
     sessionId: state.sessionId,
     lifecycle: state.lifecycle,
+    runtime: state.runtime,
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
     ...(workerStopWord === undefined ? {} : { workerStopWord }),

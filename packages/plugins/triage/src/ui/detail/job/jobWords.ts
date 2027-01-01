@@ -24,7 +24,7 @@ export type TriageJobWords = Readonly<{
   phaseCount: (phase: TriageJobPhase) => string;
   /** What matters now, of a job or one phase: "2 working · 3 can start". Empty when nothing of it moves yet.
    * A job's lead Session that waits for the person counts beside its Tasks. */
-  now: (pieces: readonly Pick<TriageJobPiece, 'group'>[], leadNeedsYou?: boolean) => string;
+  now: (pieces: readonly Pick<TriageJobPiece, 'group'>[], additionalQuestions?: number) => string;
   /** The same under a phase's name, which also says that it is empty or done. */
   phaseNow: (phase: TriageJobPhase) => string;
   /** The one thing a closed phase says beside its count: Tasks that came back, or that need the person. */
@@ -43,7 +43,7 @@ export const TRIAGE_JOB_GROUP_STATUS: Readonly<Record<PieceGroup, TaskStatusCate
 
 /** A finished Task says its day where the reader is. */
 const DONE_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
-const NOW_ORDER = ['ready_for_review', 'working', 'can_start', 'stopped', 'failed', 'needs_you'] as const satisfies readonly PieceGroup[];
+const NOW_ORDER = ['needs_you', 'ready_for_review', 'working', 'can_start', 'stopped', 'failed'] as const satisfies readonly PieceGroup[];
 const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
 
 export function triageJobPhaseTally(pieces: readonly Pick<TriageJobPiece, 'group'>[]): Readonly<{ done: number; total: number; begun: boolean }> {
@@ -76,6 +76,7 @@ export function triageJobPhaseMark(phase: TriageJobPhase, complete: boolean): Pi
   const status = triageJobPhaseStatus(phase, complete);
   if (status === 'completed') return 'done';
   if (status === 'canceled') return 'canceled';
+  if (phase.questionWaiting) return 'needs_you';
   const left = readTriageJobProgressPieces(phase).filter(piece => !FINISHED.has(piece.group));
   if (left.length > 0 && left.every(piece => piece.group === 'ready_for_review')) return 'ready_for_review';
   return status === 'started' ? 'working' : 'can_start';
@@ -136,8 +137,8 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       can_start: value => count('tasks.job.countCanStart', value, { one: '{count} can start', other: '{count} can start' }),
       stopped: value => count('tasks.job.countStopped', value, { one: '{count} stopped', other: '{count} stopped' }),
     };
-    const now: TriageJobWords['now'] = (pieces, leadNeedsYou = false) => NOW_ORDER.flatMap(key => {
-      const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), Number(key === 'needs_you' && leadNeedsYou));
+    const now: TriageJobWords['now'] = (pieces, additionalQuestions = 0) => NOW_ORDER.flatMap(key => {
+      const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), key === 'needs_you' ? additionalQuestions : 0);
       return value === 0 ? [] : [some[key](value)];
     }).join(' · ');
     const pieceReason: TriageJobWords['pieceReason'] = piece => {
@@ -172,14 +173,16 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       now,
       phaseNow: phase => {
         const pieces = readTriageJobProgressPieces(phase);
+        if (phase.questionWaiting) return now(pieces, 1);
         if (!model.complete) return now(pieces);
         const { done, total } = triageJobPhaseTally(pieces);
         return total === 0 ? text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')
           : done === total && triageJobPhaseStatus(phase, model.complete) === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(pieces);
       },
       phaseNeed: phase => {
+        const pieces = readTriageJobProgressPieces(phase);
         for (const key of ['ready_for_review', 'failed', 'needs_you'] as const) {
-          const value = readTriageJobProgressPieces(phase).reduce((sum, piece) => sum + Number(piece.group === key), 0);
+          const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), Number(key === 'needs_you' && phase.questionWaiting === true));
           if (value > 0) return { group: key, words: some[key](value) };
         }
         return null;

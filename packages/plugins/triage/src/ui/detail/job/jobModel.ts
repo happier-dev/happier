@@ -67,6 +67,7 @@ export function readTriageJobProgressPieces(job: JobProgress): readonly TriageJo
 export type TriageJobPhase = JobProgress & JobEdges & Readonly<{
   key: string;
   task: TriageJobTask | null;
+  questionWaiting?: true;
 }>;
 export type TriageJobModel = JobProgress & Readonly<{
   root: TriageJobTask;
@@ -465,6 +466,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     return [{
       key: row.key, task: projectTask(row, node.blockers), pieces: direct,
       ...(nested.length === 0 ? {} : { progressPieces: [...direct, ...nested] }),
+      ...(options.activity?.get(row.key)?.questionWaiting === true ? { questionWaiting: true as const } : {}),
       after: node.after, before: node.before, waitsFor: node.waitsFor,
     }];
   });

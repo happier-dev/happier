@@ -45,6 +45,7 @@ import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js'
 import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { AgentSessionCompactionAvailabilityV1Schema } from '../../sessions/control/sessionCompactionAvailabilityV1.js';
 import { ActionSessionAddressV1Schema } from '../../actions/sessionTargetV1.js';
+import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 import { SessionIdSchema } from '../../sessions/idsV1.js';
 import { InputPathSchema, readInputPath } from '../../inputs/inputPredicates.js';
 import { writeInputPath } from '../../inputs/inputFieldRuntime.js';
@@ -386,6 +387,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   taskClaimFacts: z.optional(z.strictObject({
     hostLostAt: z.optional(z.number().check(z.int(), z.nonnegative())),
     questionPending: z.optional(z.literal(true)),
+    /** All open questions have these Task addresses. Omitted when their scope is unknown. */
+    questionTaskAddresses: z.optional(z.array(TaskResourceAddressV1Schema).check(z.minLength(1))),
     terminalRunIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   })),
   /** A recorded explicit Stop hold, independent of runner lifecycle. */

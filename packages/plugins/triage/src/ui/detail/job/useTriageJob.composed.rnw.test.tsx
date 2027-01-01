@@ -301,3 +301,49 @@ it('uses the real source child evidence, reads once on presentation, and retains
     await act(async () => { await fixture.dispose(); });
   }
 });
+
+it.each([
+  [['payment'], 'active', ['needs_you', 'working', 'working']],
+  [['payment', 'basket'], 'active', ['needs_you', 'needs_you', 'working']],
+  [['missing'], 'active', ['needs_you', 'needs_you', 'needs_you']],
+  [undefined, 'active', ['needs_you', 'needs_you', 'needs_you']],
+  [['payment'], 'failed', ['needs_you', 'failed', 'failed']],
+] as const)('counts Task questions from a shared Session (%j, %s)', async (taskIds, lifecycle, groups) => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const root = { id: 'job', title: 'Checkout', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true, savedLeadSessionId: 'worker' },
+    ...['payment', 'basket', 'delivery'].map(id => ({
+      ...root, id, parentId: 'job', state: 'started' as const, attemptBinding: { sessionId: 'worker' }, claimedAt: 2,
+    })),
+  ] };
+  let current: ReturnType<typeof useTriageJob>;
+  function Probe() {
+    const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') };
+    current = useTriageJob({ entryRef, inventory: useTriageTaskInventory('job') });
+    return null;
+  }
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  const taskClaimFacts = { questionPending: true as const,
+    ...(taskIds === undefined ? {} : { questionTaskAddresses: taskIds.map(taskId => ({ taskId, ownerAccountId: 'owner' })) }) };
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-task-questions' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => surface({ ...renderContext, activity: { active: true } }),
+    surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => ({
+        sessionId, lifecycle, runtime: lifecycle === 'active' ? 'working' : 'idle', operational: 'action_required',
+        workStatus: { state: 'action_required', bucket: 'needs_you', tone: 'attention', attentionType: 'decision', word: 'Needs you' },
+        pendingPermissions: [], taskClaimFacts,
+      }),
+      watchSession: () => undefined,
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    expect(current!.model?.pieces.map(piece => piece.group)).toEqual(groups);
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});

@@ -30,7 +30,7 @@ describe('the Task page admitted read', () => {
         const counts = { lists: 0, exact: 0, palettes: 0 };
         let unavailable = false;
         let unreadableTaskId: string | undefined;
-        let sessionFacts: { terminalRunIds: string[]; questionPending?: true } | undefined;
+        let sessionFacts: { terminalRunIds: string[]; questionPending?: true; questionTaskAddresses?: { taskId: string; ownerAccountId: string }[] } | undefined;
         const attempts = [
             { sessionId: 'stopped-session', runId: 'bound-run' },
             { sessionId: 'stopped-session', runId: 'fresh-run' },
@@ -185,7 +185,7 @@ describe('the Task page admitted read', () => {
             expect(counts).toEqual({ lists: 1, exact: 0, palettes: 1 });
             expect(mounted!.sessionActivity.releasedClaims.size).toBe(0);
             const terminalRunIds = ['bound-run', 'fresh-run'];
-            sessionFacts = { terminalRunIds, questionPending: true };
+            sessionFacts = { terminalRunIds, questionPending: true, questionTaskAddresses: [{ taskId: 'task-0', ownerAccountId: scope.accountId }] };
             await act(async () => { mounted!.sessionActivity.retry(); });
             expect(mounted!.sessionActivity.releasedClaims.size).toBe(0);
             sessionFacts = { terminalRunIds };
