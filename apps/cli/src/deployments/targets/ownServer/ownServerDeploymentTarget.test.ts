@@ -426,6 +426,7 @@ describe('own-server target at the Action host boundary', () => {
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'public_backup_verify_after_edit' as const, sourceKind: 'repository' as const },
         { scenario: 'routing_review_folder_on_builder' as const, sourceKind: 'repository' as const },
+        { scenario: 'candidate_start_first_interrupted_home' as const, sourceKind: 'repository' as const },
     ]) it.skipIf(scenario === 'public_restore_drill' && !nativePostgresqlAvailable)(
         `native deployment admission, finite execution and retained C1 observation: ${scenario}`, trackNativeScenario(scenario, async ({ task }) => {
         const startedAt = Date.now();
@@ -5914,6 +5915,40 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     const servingEnvironment = await docker.readRuntimeEnvironment('app');
                     const expected = changedAppSecret === 'remove' ? 'unset' : changedAppSecret ? 'replacement-value-sentinel' : 'release-two-fixture';
                     expect(servingEnvironment.DEPLOY_PASSWORD).toBe(expected);
+                }
+                if (scenario === 'candidate_start_first_interrupted_home') {
+                    const interrupted = structuredClone(receipt);
+                    interrupted.deployment.state = 'failed';
+                    previewReceipts.set(interrupted.deployment.id, interrupted);
+                    expect(environment.targetLinks[0]!.targetLink.activeDeploymentId).toBe(serving.deployment.id);
+                    const runningIds = await docker.readContainerIds();
+                    expect(runningIds).toEqual(forwardNativeIds);
+                    expect(runningIds.every(id => !incumbentNativeIds.includes(id))).toBe(true);
+
+                    receipt.deployment = { ...receipt.deployment, id: 'after-interruption', actionOperationId: 'after-interruption-operation',
+                        contentArtifactId: 'after-interruption-content', revision: 1, state: 'queued' };
+                    receipt.content = { ...receipt.content, ownServer: undefined, steps: [],
+                        machineResults: interrupted.content.machineResults.map(({ machineId, installationId, currentDeploymentId }) =>
+                            ({ machineId, installationId, currentDeploymentId, steps: [], activation: 'pending', health: 'unknown' })) };
+                    request = { ...request, input: { ...request.input, contentArtifactId: receipt.deployment.contentArtifactId },
+                        receipt: { ...request.receipt, deploymentId: receipt.deployment.id, deploymentRevision: 1 },
+                        context: { ...request.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
+                    const next = await target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext });
+                    receipt.deployment.state = 'running';
+                    receipt.content.ownServer = { approvedInputBasis: next.inputBasis };
+                    const callsBefore = (await docker.readInvocations()).length;
+                    const renewed = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'activate', selectedDeploymentId: receipt.deployment.id });
+                    expect(renewed, JSON.stringify(renewed)).toMatchObject({ ok: true, state: 'running' });
+
+                    const stop = (await docker.readInvocations()).findIndex((call, index) => index >= callsBefore
+                        && call.args[0] === 'container' && call.args[1] === 'stop');
+                    expect(routeWrites).toHaveLength(2);
+                    expect(stop).toBeGreaterThanOrEqual(routeWrites[1]!);
+                    expect((await docker.readInvocations())[stop]!.args).toEqual(['container', 'stop', ...runningIds]);
+                    expect(receipt.content.machineResults).toEqual([expect.objectContaining({ currentDeploymentId: receipt.deployment.id,
+                        activation: 'succeeded', health: 'healthy' })]);
+                    return;
                 }
                 if (scenario === 'candidate_start_first') {
                     const owner = mounted.registry.projectManagedServices;

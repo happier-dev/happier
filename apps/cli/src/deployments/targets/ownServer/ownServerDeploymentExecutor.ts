@@ -1855,9 +1855,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const generation = expected ? expected.nativeGeneration : parentApproval.nativeGeneration;
                     if (!isDeepStrictEqual(rendered.basis.nativeGeneration, generation)) refuse('deployment_conflict');
                 }
+                // A fresh rollout carries the last serving release of each installation.
+                // After a partial rollout that release can differ from the link's active release.
+                const targetJoining = snapshot.link.members.some(member => member.machineId === host.machineId
+                    && member.installationId === input.installationId && member.state === 'joining');
+                const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending' && targetJoining;
+                const incumbentDeploymentId = restored ? joiningCurrent
+                    ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
+                    : receipt.deployment.id : (previous?.currentDeploymentId ?? snapshot.link.activeDeploymentId);
                 const startFirst = parentApproval.ownServer?.rollout === 'startFirst';
                 if (!restored && startFirst || restored && selectedBasis?.ownServer?.rollout === 'startFirst') {
-                    candidate = prepared.project.createStartFirstCandidate({ replacing: restored || !!snapshot.link.activeDeploymentId });
+                    candidate = prepared.project.createStartFirstCandidate({ replacing: restored || incumbentDeploymentId !== undefined });
                 }
                 // Review binds the stable logical project's native inputs.
                 // Its review Artifact id is not a deployment generation id;
@@ -1917,18 +1925,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             activation: previous?.activation ?? 'pending', health: 'unknown' });
                     }
                 }
-                // Forward cutover observes retained U. Reverse cutover observes
-                // the candidate B from this same receipt, never today's source.
-                // Observe-only/already-restored paths above need no cutover.
-                // A joining member receives U before attempting B. A fresh
-                // installation has no incumbent; a previous failed rollout can
-                // have left a different recorded generation serving locally.
-                const targetJoining = snapshot.link.members.some(member => member.machineId === host.machineId
-                    && member.installationId === input.installationId && member.state === 'joining');
-                const joiningCurrent = input.phase === 'restore' && (previous?.activation ?? 'pending') === 'pending' && targetJoining;
-                const incumbentDeploymentId = restored ? joiningCurrent
-                    ? previous?.currentDeploymentId === selected.deployment.id ? undefined : previous?.currentDeploymentId
-                    : receipt.deployment.id : snapshot.link.activeDeploymentId;
                 const incumbentReceipt = incumbentDeploymentId === receipt.deployment.id ? receipt
                     : incumbentDeploymentId && snapshot.servingReceipt?.deployment.id === incumbentDeploymentId ? snapshot.servingReceipt
                     : incumbentDeploymentId ? await host.readReceipt({ environmentId: receipt.deployment.environmentId,

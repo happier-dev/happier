@@ -498,7 +498,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     'unhealthy first deploy on a receiving Machine', 'unhealthy first deploy on the local Machine',
     'unhealthy first deploy with a native removal refusal',
     'manual recovery after an earlier rollback', 'manual recovery with one kept release',
-    'manual recovery without an earlier rollback', 'replacement route refusal'] as const)(
+    'manual recovery without an earlier rollback', 'replacement route refusal', 'one of two Machines cut over before Home lost contact'] as const)(
     'restores native members to U after %s', { timeout: 300_000 }, async (scenario, testContext) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-own-server-rollout-'));
     const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
@@ -511,11 +511,12 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     const unverified = scenario === 'unverified incumbent joining';
     const manualRecovery = scenario.startsWith('manual recovery');
     const replacementMove = scenario === 'replacement route refusal';
+    const interruptedHome = scenario === 'one of two Machines cut over before Home lost contact';
     const withoutEarlierRollback = scenario === 'manual recovery without an earlier rollback';
     const preactivationFailure = scenario === 'preactivation failure fleet';
     const bindingEdit = scenario.startsWith('plain value edit') || scenario.startsWith('reference edit')
         || scenario.startsWith('secret replacement') || scenario.startsWith('secret removal');
-    const machineIds = preactivationFailure || scenario.endsWith('on two Machines') ? ['machine-a', 'machine-b']
+    const machineIds = preactivationFailure || interruptedHome || scenario.endsWith('on two Machines') ? ['machine-a', 'machine-b']
         : scenario === 'retained rollback without build' || manualRecovery || unverified || activationFailure || unhealthyFirstDeploy
             || scenario.endsWith('on one Machine') ? ['machine-a'] : ['machine-a', 'machine-b', 'machine-c'];
     let selectedMachine = machineIds[0];
@@ -539,8 +540,9 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
         ] };
     }
     if (manualRecovery || replacementMove) environment.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: false };
+    if (interruptedHome) environment.content.ownServer = { rollout: 'startFirst', autoRestorePreviousRelease: false };
     environment.content.retainPreviousDeployments = scenario === 'manual recovery with one kept release' ? 1
-        : scenario === 'retained rollback without build' || manualRecovery || unverified || replacementMove ? 2 : 0;
+        : scenario === 'retained rollback without build' || manualRecovery || unverified || replacementMove || interruptedHome ? 2 : 0;
     environment.environment.protection = 'production';
     environment.environment.owner = { kind: 'team', teamId: 'shared-source-team' };
     const link = environment.targetLinks[0].targetLink;
@@ -556,6 +558,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
     const activationFailures: unknown[] = [];
     const targets = new Map<string, OwnServerDeploymentTargetForHost>();
     const hosts = new Map<string, OwnServerDeploymentTargetHostInput>();
+    const routedContainers = new Map<string, readonly string[]>();
     const saveCountsBeforeBuild = new Map<string, number>();
     const buildRequests: string[] = [];
     let remoteMachineTail = Promise.resolve();
@@ -637,6 +640,19 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                     publicRouteMachine = link.members[0].machineId;
                     return { ...request.receipt, state: 'running' as const };
                 } } : {}),
+                ...(interruptedHome ? { async readStartFirstRoutes() {
+                    return { async switch({ incumbent, candidate }) {
+                        // Each computer's ingress is a separate external system.
+                        const serving = incumbent?.services.flatMap(service => service.replicas.map(replica => replica.id));
+                        const replacement = candidate.services.flatMap(service => service.replicas.map(replica => replica.id));
+                        if (!serving) throw new Error('Expected the current route to have a serving generation');
+                        expect(serving).toEqual(routedContainers.get(machineId));
+                        const running = await tools.get(machineId)!.readContainerIds();
+                        expect(running).toEqual(expect.arrayContaining([...serving, ...replacement]));
+                        routedContainers.set(machineId, replacement);
+                        return { kind: 'switched' as const };
+                    } };
+                } } satisfies Pick<OwnServerDeploymentTargetHostInput, 'readStartFirstRoutes'> : {}),
                 async readEnvironment() { return structuredClone(environment); },
                 async readRetentionHeaders({ deploymentId }) {
                     return structuredClone({ environment: environment.environment, deployment: receipts.get(deploymentId)!.deployment, link });
@@ -694,7 +710,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                         readCurrent: read, open: header => read(header.id),
                     });
                 },
-                ...(manualRecovery || replacementMove ? {
+                ...(manualRecovery || replacementMove || interruptedHome ? {
                     async readMemberVersions() {
                         const versions = deriveDeploymentMemberVersionsV1(link, [...receipts.values()],
                             environment.targetLinks.map(item => item.targetLink));
@@ -725,6 +741,10 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
                 },
                 async dispatchMember(input) {
                     stages.push(`${input.phase}:${input.machineId}:start`);
+                    if (interruptedHome && input.phase === 'activate' && input.machineId === 'machine-b'
+                        && input.request.receipt.deploymentId === 'interrupted') {
+                        return { ok: false as const, errorCode: 'machine_carrier_unavailable', error: 'machine_carrier_unavailable' };
+                    }
                     if (preactivationFailure && input.phase === 'activate') {
                         // Fault only the admitted receiving hop, after fleet preflight/build.
                         const releases = join(await environmentRoot(machineId), 'releases');
@@ -771,13 +791,14 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
             const images = await Promise.all(machineIds.map(machineId => tools.get(machineId)!.registerImage('app', version)));
             const document = JSON.stringify({ services: { app: { image: images[0].registryReference, environment: { VERSION: version,
                 ...(bindingEdit || retiredSecret ? { PLAIN_SETTING: '${PLAIN_SETTING}', REFERENCE_SETTING: '${REFERENCE_SETTING}', SECRET_SETTING: '${SECRET_SETTING:-unset}' } : {}) },
-                ...(unverified ? { healthcheck: { disable: true } } : {}) } } });
+                ...(unverified ? { healthcheck: { disable: true } }
+                    : interruptedHome ? { healthcheck: { test: ['CMD', 'true'] } } : {}) } } });
             const sourceIntent = { kind: 'stored' as const, document, contentRevision: ++sourceRevision,
                 composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, services: ['app'], profiles: [] };
             environment.content.definition = sourceIntent;
             const receipt = createDeploymentReceiptDetailV1();
             receipt.deployment = { ...receipt.deployment, id: version, requestKey: version, state: 'queued', actionOperationId: `operation-${version}`,
-                ...(manualRecovery || replacementMove ? { requestedAtMs: ++requestedAtMs, predecessorDeploymentId: link.activeDeploymentId,
+                ...(manualRecovery || replacementMove || interruptedHome ? { requestedAtMs: ++requestedAtMs, predecessorDeploymentId: link.activeDeploymentId,
                     startedAtMs: undefined, settledAtMs: undefined } : {}),
                 ...(replacementMove ? { targetLinkId: link.id } : {}),
                 acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: identities.get('machine-a')!.installationId },
@@ -853,6 +874,33 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retire
             expect(await readPublicImage()).toBe(next.image.configDigest);
             for (const machineId of link.machines) {
                 expect(await tools.get(machineId)!.readRunningImageConfig('app')).toBe(next.image.configDigest);
+            }
+            return;
+        }
+        if (interruptedHome) {
+            const deploy = (request: OwnServerDeploymentRequest) =>
+                onMachine('machine-a', () => targets.get('machine-a')!.execute(request));
+            const initial = await candidate('initial', 'keepPartial');
+            expect(await deploy(initial.request)).toMatchObject({ ok: true, state: 'succeeded' });
+            for (const id of machineIds) routedContainers.set(id, await tools.get(id)!.readContainerIds());
+
+            const interrupted = await candidate('interrupted', 'keepPartial');
+            const lost = await deploy(interrupted.request);
+            expect(interrupted.receipt.content.failure, JSON.stringify({ lost, dispatchErrors }))
+                .toMatchObject({ code: 'machine_carrier_unavailable', phase: 'activate' });
+            expect(interrupted.receipt.deployment.state).toBe('failed');
+            expect(await tools.get('machine-a')!.readRunningImageConfig('app')).toBe(interrupted.image.configDigest);
+            expect(await tools.get('machine-b')!.readRunningImageConfig('app')).toBe(initial.image.configDigest);
+            expect(link.activeDeploymentId).toBe(initial.receipt.deployment.id);
+
+            const next = await candidate('after-interruption', 'keepPartial');
+            const result = await deploy(next.request);
+            expect(result, JSON.stringify({ result, failure: next.receipt.content.failure, dispatchErrors }))
+                .toMatchObject({ ok: true, state: 'succeeded' });
+            expect(link.activeDeploymentId).toBe(next.receipt.deployment.id);
+            for (const id of machineIds) {
+                expect(await tools.get(id)!.readRunningImageConfig('app')).toBe(next.image.configDigest);
+                expect(await tools.get(id)!.readContainerIds()).toEqual(routedContainers.get(id));
             }
             return;
         }
