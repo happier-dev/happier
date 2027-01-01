@@ -95,7 +95,7 @@ describe('balanced wrapping in shared centred and capsule copy', () => {
         hostApi={createHostApiStub(context)}
       >
         <PluginUi.EmptyState
-          title="Opening primary on NLDW4-5-40-40"
+          title="Opening primary on studio-mac"
           description="The window opens once the Machine answers."
         />
       </PluginUiProviderInternal>,
@@ -104,7 +104,7 @@ describe('balanced wrapping in shared centred and capsule copy', () => {
       const title = Array.from(view.container.querySelectorAll('*')).find(
         (node) =>
           node.childElementCount === 0 &&
-          node.textContent === 'Opening primary on NLDW4-5-40-40',
+          node.textContent === 'Opening primary on studio-mac',
       );
       const description = Array.from(view.container.querySelectorAll('*')).find(
         (node) =>

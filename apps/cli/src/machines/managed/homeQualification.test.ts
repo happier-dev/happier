@@ -15,12 +15,12 @@ describe('managed guest Home resolution', () => {
     const target = resolveHomeTargetFromDescriptor({ authority: 'current_connection', descriptor: {
       v: 1, homeServerIdentityId: 'srv_home', revision: 4,
       canonicalServerUrl: 'http://happier-agent-qa-servers-deploy.localhost:3033',
-      endpoints: [{ kind: 'https', url: 'https://nldw3-5-36-33.tailfce179.ts.net:9443' }],
+      endpoints: [{ kind: 'https', url: 'https://studio-mac.example.ts.net:9443' }],
     } });
-    lookupAll.mockResolvedValue([{ address: '100.118.114.5', family: 4 }]);
+    lookupAll.mockResolvedValue([{ address: '100.64.0.10', family: 4 }]);
     const hostIdentity = { homeMachineHost: 'home-host', controllerMachineHost: 'controller-host' };
     expect(await resolveManagedGuestHome(target, hostIdentity)).toEqual({
-      origin: 'https://nldw3-5-36-33.tailfce179.ts.net:9443', addresses: ['100.118.114.5'],
+      origin: 'https://studio-mac.example.ts.net:9443', addresses: ['100.64.0.10'],
       hostIdentity,
     });
   });
