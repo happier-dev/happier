@@ -145,7 +145,8 @@ export function tailscaleServeHttpsUrlForInternalServerUrlFromStatus(
 
   const comparableTarget = comparableProxyTarget(target);
   // Automatic Happier endpoint discovery needs the root, where its API and socket routes are served.
-  const wantedPath = stripTrailingSlash(options.servePath ?? '/') || '/';
+  const requestedPath = stripTrailingSlash(options.servePath?.trim() ?? '');
+  const wantedPath = requestedPath.startsWith('/') ? requestedPath : `/${requestedPath}`;
   for (const { url, handlers } of readServeSections(serveStatusText)) {
     if (url.protocol !== 'https:' || (options.httpsPort !== undefined && Number(url.port || 443) !== options.httpsPort)) continue;
     for (const handler of handlers) {

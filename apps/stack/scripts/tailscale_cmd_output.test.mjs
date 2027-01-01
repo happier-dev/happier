@@ -144,7 +144,7 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
     assert.equal(overridden.code, 0, overridden.stderr);
     assert.equal(stripAnsi(overridden.stdout).trim(), otherUrl);
 
-    const mounted = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url', '--path=/relay'], {
+    const mounted = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url', '--path=relay'], {
       cwd: repoRoot,
       env,
     });
