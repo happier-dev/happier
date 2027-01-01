@@ -4348,6 +4348,35 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         });
     });
 
+    it('restores the attached composer from a live Run update after the post-Resume read falls back to history', async () => {
+        runState = liveRun({ status: 'failed', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' },
+            error: { code: 'execution_run_host_lost', message: 'host lost' } });
+        publishMarker('failed');
+        resumeReply = async () => {
+            getReply = async () => ({
+                ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable',
+            });
+            return { ok: true };
+        };
+        await mount({ serverId });
+        await loaded();
+        await screen.pressByTestIdAsync('session-run-details-resume');
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-details-history-retry')).not.toBeNull());
+        expect(composer()).toHaveLength(0);
+
+        runState = liveRun({ lifecycle: { v: 1, state: 'current' }, turnInFlight: false });
+        getReply = async () => wireResult();
+        await act(async () => notifyExecutionRunActivityFromUpdate(serverId, {
+            type: 'execution-run-updated', sessionId: 's1', run: runState,
+        }));
+        await vi.waitFor(() => {
+            expect(info().run.status).toBe('running');
+            expect(composer()).toHaveLength(1);
+            expect(screen.findByTestId('session-run-details-history-retry')).toBeNull();
+        });
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)).toHaveLength(1);
+    });
+
     it('restores a Run and its editor’s composer after Home reconnects without a new transcript event', async () => {
         shareWithGuest();
         runState = liveRun();

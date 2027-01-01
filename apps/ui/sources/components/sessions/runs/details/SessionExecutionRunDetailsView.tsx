@@ -748,8 +748,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             const run = sameTurn && turns ? { ...next.run, inputTurns: { ...turns, last: previousTurn } } : next.run;
             setState({ ...next, run, ...(waitChanged ? { usageLimitRecoveryTarget: undefined } : {}) });
             const settledTurnChanged = !sameTurn && !turns?.current && (turn?.state === 'failed' || turn?.state === 'completed');
-            if (waitChanged || settledTurnChanged) {
-                if (presented) void load(waitChanged ? undefined : 'settled_turn');
+            // A push can update the status, but the live read owns interaction for this Run.
+            const refreshFallback = attachedRun.source !== 'session_rpc';
+            if (refreshFallback || waitChanged || settledTurnChanged) {
+                if (presented) void load(refreshFallback || waitChanged ? undefined : 'settled_turn');
                 else lastAutomaticLoad.current = null;
             }
             return;
