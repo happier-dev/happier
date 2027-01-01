@@ -1242,7 +1242,8 @@ export type ActionExecutorContext = Readonly<{
   artifactBinaryTransfer?: Readonly<{
     expectedHomeServerId?: string;
     readOpenedWorkspaceFile?: () => Uint8Array;
-    opened?: (artifactId: string, bytes: Uint8Array) => void;
+    opened?: (artifactId: string, bytes: Uint8Array,
+      edition?: import('../../artifacts/artifactBinaryV1.js').ArtifactBodyEditionFactsV1) => void;
     retained?: Readonly<{ bodyVersion: number; opened: (artifactId: string, bytes: Uint8Array) => void }>;
     consume?: (destination: Readonly<{ artifactId: string; expectedRevision?: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
       uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string;
@@ -1250,7 +1251,7 @@ export type ActionExecutorContext = Readonly<{
           revision: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
           reference: import('../../artifacts/artifactBinaryV1.js').ArtifactBlobReferenceV1;
         }>) => void;
-      }> | undefined;
+      } & import('../../artifacts/artifactBinaryV1.js').ArtifactBodyEditionFactsV1> | undefined;
     /** In-process scheduled-media custody; only the sealed result reaches the plugin. */
     scheduledMediaHandoff?: Readonly<{
       request: Readonly<{ requesterAccountId: string; teamId: string | null; scheduledPostId: string; scheduledAt: number;

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     ArtifactActionOutputSchemasV1} from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -10,11 +11,14 @@ import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standa
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
+import { POWERPOINT_PRESENTATION_MIME } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import type { OpenedWorkspaceFileEdition } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 
 const transport = vi.hoisted(() => ({ download: vi.fn(), save: vi.fn() }));
@@ -35,6 +39,8 @@ const { Modal, ModalProvider } = await import('@/modal');
 const { createArtifactActionsClient } = await import('./artifactActionsClient');
 const { useSaveWorkspaceFileAsArtifact } = await import('@/components/workspaces/files/file/useSaveWorkspaceFileAsArtifact');
 let served: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
+let originalDeckPlatform: typeof Platform.OS | undefined;
+let deckHome: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 let machineRoute: ((request: ServedHomeRequest) => Promise<Response | undefined>) | undefined;
 
 async function serveArtifactAccount(serverUrl: string, actionId?: string, exactMachineApproval = false) {
@@ -79,6 +85,11 @@ describe('Artifact surface pending approvals', () => {
         standardCleanup();
         await served?.dispose();
         served = undefined;
+        try { await deckHome?.dispose(); } finally {
+            deckHome = undefined;
+            if (originalDeckPlatform !== undefined) Platform.OS = originalDeckPlatform;
+            originalDeckPlatform = undefined;
+        }
         machineRoute = undefined;
         transport.download.mockReset();
         transport.save.mockReset();
@@ -195,6 +206,74 @@ describe('Artifact surface pending approvals', () => {
             // Who gets the copy is asked by the one share window, in place of the page of the copy.
             if (sharing) await vi.waitFor(() => expect(screen.findByType(DocumentShareSheet).props.artifactId).toBe(artifacts.list()[0]!.id));
         } finally { await screen.unmount(); }
+    });
+
+    it('waits for the opened deck inspection and saves readable bytes after it settles without a warning', async () => {
+        // The Home fixture receives the web binary upload frame.
+        originalDeckPlatform = Platform.OS;
+        Platform.OS = 'web';
+        const bytes = Uint8Array.of(0x50, 0x4b, 3, 4);
+        deckHome = await createPlainArtifactHomeFixture('https://deck-copy-inspection.test', {
+            accountId: 'owner-1', serverFeatures: createRootLayoutFeaturesResponse(),
+            handleRequest: async (path, init) => {
+                if (path !== ARTIFACT_UPLOAD_PATH_V1 || init?.method !== 'POST') return null;
+                const frame = new Uint8Array(await new Response(init.body).arrayBuffer());
+                const split = frame.indexOf(10);
+                const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, split));
+                if (metadata.kind !== 'create') throw new Error('Expected the new Artifact upload');
+                expect(frame.subarray(split + 1)).toEqual(bytes);
+                return deckHome!.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                    id: metadata.artifactId, kind: metadata.artifactKind, header: metadata.header, body: metadata.body,
+                    dataEncryptionKey: metadata.dataEncryptionKey, provenance: metadata.provenance, provenanceDataEncryptionKey: metadata.provenanceDataEncryptionKey,
+                }) });
+            },
+        });
+        const { home: { id: serverId }, boundary: artifacts } = deckHome;
+        const machine = createMachineFixture({ id: 'source-machine' });
+        storage.setState({ machineListByServerId: { [serverId]: [machine] } });
+        const sha256 = hashArtifactBinaryContent(bytes);
+        transport.download.mockImplementation(async ({ destination }) => {
+            await destination.writeBytes(bytes);
+            return { ok: true, name: 'deck.pptx', sizeBytes: bytes.length };
+        });
+        const first = { sha256, bytes, mimeType: POWERPOINT_PRESENTATION_MIME };
+        let edition: OpenedWorkspaceFileEdition = first;
+        const listeners = new Set<() => void>();
+        const hook = await renderHook(() => useSaveWorkspaceFileAsArtifact({
+            scope: { serverId, accountId: 'owner-1' }, sourceSessionId: null,
+            sourceWorkspace: { machineId: machine.id, rootPath: '/repo' }, filePath: 'deck.pptx',
+            expectedSha256: first.sha256, mime: first.mimeType,
+            deckEdition: {
+                read: () => edition,
+                watch: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+            },
+        }));
+        try {
+            await act(async () => { hook.getCurrent().open(); });
+            await flushHookEffects();
+            expect(hook.getCurrent().canSubmit).toBe(false);
+            expect(await hook.getCurrent().submit()).toBeNull();
+            expect(artifacts.list()).toHaveLength(0);
+
+            await act(async () => {
+                edition = { ...first, pictureInspectionSettled: true, previousPictureMayRemain: true };
+                for (const listener of listeners) listener();
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().canSubmit).toBe(true));
+            expect(hook.getCurrent().previousPictureMayRemain).toBe(true);
+
+            await act(async () => {
+                edition = { ...first, pictureInspectionSettled: true };
+                for (const listener of listeners) listener();
+            });
+            expect(hook.getCurrent().sourceChanged).toBe(false);
+            expect(hook.getCurrent().previousPictureMayRemain).toBeUndefined();
+            let saved: string | null = null;
+            await act(async () => { saved = await hook.getCurrent().submit(); });
+            expect(saved, JSON.stringify(hook.getCurrent().status)).toEqual(expect.any(String));
+            expect(artifacts.list()).toHaveLength(1);
+            expect(decodePlainArtifactStoredContent(artifacts.list()[0]!.body)).not.toHaveProperty('previousPictureMayRemain');
+        } finally { await hook.unmount(); }
     });
 
     it.each(['session', 'workspace', 'workspace-with-session'] as const)('prefills a private %s file copy and publishes the edited title and path through the real UI composition', async sourceKind => {

@@ -53,6 +53,8 @@ export const ArtifactRevisionProvenanceV1Schema = lazyZodSchema(() => z.strictOb
   returned: z.optional(ArtifactReturnedV1Schema),
   projectKey: z.optional(z.string().check(z.minLength(1))),
   projectSourceId: z.optional(z.string().check(z.minLength(1))),
+  /** The previous picture may still be embedded in the binary contents of this version. */
+  previousPictureMayRemain: z.optional(z.literal(true)),
   restoredFromBodyVersion: z.optional(z.number().check(z.int(), z.positive(), z.int())),
   /** What this version's maker checked, in their words. Naming checks again for the same version replaces all of them. */
   checks: z.optional(z.strictObject({
@@ -83,6 +85,12 @@ export const ArtifactBodyEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ArtifactBodyEnvelopeV1 = z.infer<typeof ArtifactBodyEnvelopeV1Schema>;
 export const ArtifactBodyEnvelopeV1StoredSchema = createStoredReadSchema(ArtifactBodyEnvelopeV1Schema);
+
+export type ArtifactBodyEditionFactsV1 = Pick<ArtifactRevisionProvenanceV1, 'previousPictureMayRemain'>;
+
+export function readArtifactBodyEditionFactsV1(edition?: ArtifactBodyEditionFactsV1 | null): ArtifactBodyEditionFactsV1 {
+  return edition?.previousPictureMayRemain ? { previousPictureMayRemain: true } : {};
+}
 
 export function createArtifactBodyEnvelopeV1(body: ArtifactBodyV1 | null): ArtifactBodyEnvelopeV1 {
   return { body };

@@ -23,6 +23,7 @@ import type {
     PluginUiSurfacePlacementProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import { EMPTY_PLUGIN_UI_PROJECTION, normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
+import { resolveArtifactFileViewer } from '@/components/artifacts/artifactFileViewer';
 import { createPluginUiProjectionUnionPublication, mergeInstalledPluginUiProjections, readPluginUiContributionSupplies } from '@/sync/domains/plugins/ui/projectionUnion';
 
 import {
@@ -59,7 +60,7 @@ function viewer(input: Readonly<{
 function candidate(input: Readonly<{
     pluginId: string;
     viewer: WorkspaceFileViewerDeclaration;
-    targetKind?: 'project' | 'session';
+    targetKind?: 'project' | 'session' | 'app';
     instancePolicy?: 'singleton' | 'multiple';
 }>): WorkspaceFileViewerCandidate {
     const { id, destination, ...selector } = input.viewer;
@@ -101,7 +102,39 @@ function preferences(selections: WorkspaceFileViewerPreferencesV1['selections'])
     return { v: 1, selections };
 }
 
+function keptArtifactViewerInput(name: string, mime: string, projection: Parameters<typeof resolveArtifactFileViewer>[0]['projection']) {
+    return {
+        artifactId: 'document', name, mime,
+        reference: { blobId: '4a294370-7575-4e56-9220-ea2c06025f32', mime, sizeBytes: 1, sha256: '0'.repeat(64) },
+        readBytes: async () => new Uint8Array(1),
+        scope: { serverId: 'home', accountId: 'account' },
+        projection,
+        formFactor: 'tablet',
+    } as const;
+}
+
 describe('resolveWorkspaceFileViewer', () => {
+    it('launches the opened PowerPoint Artifact edition with its own picture notice', () => {
+        const mime = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+        const { entry, placement: destination } = candidate({
+            pluginId: 'happier.document-previews', targetKind: 'app',
+            viewer: { id: 'pptx-app-viewer', destination: 'pptx-app-file', contentClasses: ['binary'],
+                mimeTypes: [mime], defaultForExtensions: true },
+        });
+        const placement: PluginUiSurfacePlacementProjection = {
+            ...destination, renderer: { kind: 'hostedWeb', contributionId: 'office-pptx-kept' },
+        };
+        const input = {
+            ...keptArtifactViewerInput('deck.pptx', mime, { ...EMPTY_PLUGIN_UI_PROJECTION,
+                openableContentViewersById: { [entry.id]: entry }, surfacePlacementsById: { [placement.id]: placement } }),
+            platform: 'web',
+        } as const;
+        const edited = resolveArtifactFileViewer({ ...input, bodyVersion: 7, previousPictureMayRemain: true });
+        expect(edited?.placement).toEqual(placement);
+        expect(edited?.launch).toEqual({ format: 'pptx', writable: false, previousPictureMayRemain: true });
+        expect(resolveArtifactFileViewer({ ...input, bodyVersion: 6 })?.launch).toEqual({ format: 'pptx', writable: false });
+    });
+
     it.each(['ios', 'android', 'desktop'] as const)('opens the Office quick previews from Files on %s without hosted engines', async platform => {
         const { manifest: sourceManifest } = await import('../../../../../../../../packages/plugins/document-previews/src/manifest');
         const manifest = PluginPortableReleaseManifestV1Schema.parse(sourceManifest);
@@ -118,6 +151,17 @@ describe('resolveWorkspaceFileViewer', () => {
             });
         });
         const projection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest, artifacts), platform);
+
+        const word = resolveArtifactFileViewer({
+            ...keptArtifactViewerInput('document.docx',
+                'application/vnd.openxmlformats-officedocument.wordprocessingml.document', projection),
+            platform, bodyVersion: 7,
+        });
+        expect(word?.placement).toMatchObject({
+            descriptorId: 'docx-app-file',
+            renderer: { kind: 'reactNative', contributionId: 'docx' },
+        });
+        expect(word?.launch).toBeUndefined();
 
         for (const targetKind of ['project', 'session'] as const) {
             const availablePluginViewers = resolveWorkspaceFileViewerCandidates({ projection, targetKind, platform, formFactor: 'tablet' });

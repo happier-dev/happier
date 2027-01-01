@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { POWERPOINT_PRESENTATION_MIME } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -78,13 +79,27 @@ export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableAr
     if (!canShareArtifact(target)) return;
     const header = target.rawHeader ?? target.header ?? {};
     const projectKey = readArtifactAccessCapabilities(target).isOwner ? target.provenance?.projectKey : undefined;
+    const version = shown?.id === target.id && shown.bodyVersion !== undefined && shown.body && sharesOneVersion(shown)
+        ? { artifact: shown, body: shown.body, bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion }
+        : undefined;
+    const edition = version?.artifact ?? target;
+    const readPictureWarning = edition.body === undefined && header.mime === POWERPOINT_PRESENTATION_MIME
+        ? async (signal: AbortSignal) => {
+            const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+            try {
+                const artifact = await account.readArtifact(target.id, { signal, prepareRecipientKeys: false,
+                    ...(target.revision ? { revision: target.revision } : {}) });
+                return artifact?.provenance?.previousPictureMayRemain === true;
+            } finally { account.dispose(); }
+        } : undefined;
     showDocumentShareSheet({ artifactId: target.id, kind: typeof header.kind === 'string' ? header.kind : null,
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
         name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
         ...(header.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? { readDesignAlbum: true as const } : {}),
-        ...(shown?.bodyVersion !== undefined && shown.body && sharesOneVersion(shown) ? { version: { artifact: shown, body: shown.body,
-            bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion } } : {}),
+        ...(edition.provenance?.previousPictureMayRemain ? { previousPictureMayRemain: true as const } : {}),
+        ...(readPictureWarning ? { readPictureWarning } : {}),
+        ...(version ? { version } : {}),
         ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),
         ...(typeof projectKey === 'string' ? { projectKey } : {}),
         ...(target.storageMode === 'e2ee' ? { sealed: true } : {}) });

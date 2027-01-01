@@ -236,6 +236,7 @@ export type FilesPaneTranslations = Readonly<{
         connectedEditorFrom: string;
         connectedEditorSaveCopy: string;
         connectedEditorUseNewest: string;
+        previousPictureMayRemain: string;
         fromMachine: (params: Readonly<{ machine: string }>) => string;
     }>;
     /** P7 language features on the File page: the card, the state note, Problems and References. */
@@ -540,6 +541,7 @@ export const filesPaneTranslationsEnglish = { en: {
             connectedEditorFrom: "From your document editor",
             connectedEditorSaveCopy: "Save as a copy",
             connectedEditorUseNewest: "Use this, drop mine",
+            previousPictureMayRemain: "The previous picture may still be inside this file.",
             fromMachine: ({ machine }) => "from " + machine,
         },
         intelligence: {

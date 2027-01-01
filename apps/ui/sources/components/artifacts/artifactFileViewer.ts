@@ -1,5 +1,6 @@
 import type { PluginUiDestinationRuntimeFormFactorV1, PluginUiPlatformV1 } from '@happier-dev/protocol/plugins/ui';
 
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/office-action-contract';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 
 import { createArtifactOpenableContentBinding, deriveWorkspaceFileOpenableContentKind } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
@@ -16,6 +17,7 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     scope: ServerAccountScope;
     writableRevision?: ArtifactRevisionV1;
     officeWordReview?: unknown;
+    previousPictureMayRemain?: true;
     projection: PluginUiProjectionModel;
     platform: PluginUiPlatformV1;
     formFactor: PluginUiDestinationRuntimeFormFactorV1;
@@ -30,14 +32,17 @@ export function resolveArtifactFileViewer(input: Parameters<typeof createArtifac
     if (selected.kind !== 'plugin') return null;
 
     const placement = selected.candidate.candidate.placement;
-    const keptWord = placement.pluginId === 'happier.document-previews' && placement.descriptorId === 'docx-app-file'
-        && placement.renderer.kind === 'hostedWeb';
+    const office = placement.pluginId === OFFICE_ACTION_REFS.inspect.pluginId && placement.renderer.kind === 'hostedWeb';
+    const keptWord = office && placement.descriptorId === 'docx-app-file';
+    const keptDeck = office && placement.descriptorId === 'pptx-app-file';
     const marker = keptWord ? readArtifactWordReviewMarker(input.officeWordReview, input) : null;
 
     return {
         placement,
         keptWord,
-        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}) } : undefined,
+        launch: keptWord ? { name, ...(input.writableRevision ? { writable: true } : {}) }
+            : keptDeck ? { format: 'pptx', writable: input.writableRevision !== undefined,
+            ...(input.previousPictureMayRemain ? { previousPictureMayRemain: input.previousPictureMayRemain } : {}) } : undefined,
         prepare: marker ? (current: ReturnType<typeof createArtifactOpenableContentBinding>, signal: AbortSignal) =>
             resolveArtifactWordReviewBinding({ ...input, signal, marker, writable: input.writableRevision !== undefined }, current) : undefined,
         source: { kind: 'artifact' as const, artifactId: input.artifactId, revision: String(input.bodyVersion) },

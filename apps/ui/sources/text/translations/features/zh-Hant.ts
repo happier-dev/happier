@@ -7727,6 +7727,7 @@ const filesPaneTranslations = { 'zh-Hant': {
             connectedEditorFrom: "來自你的文件編輯器",
             connectedEditorSaveCopy: "另存為副本",
             connectedEditorUseNewest: "使用此版本，捨棄我的",
+            previousPictureMayRemain: "先前的圖片可能仍在此檔案中。",
             fromMachine: ({ machine }) => "來自 " + machine,
         },
         intelligence: {

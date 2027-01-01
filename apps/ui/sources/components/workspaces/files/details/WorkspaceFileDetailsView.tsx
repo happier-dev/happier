@@ -554,6 +554,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             onRevealInFilesTree={onRevealInFilesTree}
             readOpenedEdition={binding?.readOpenedEdition}
             watchOpenedEdition={binding?.watchOpenedEdition}
+            inspectDeckForSave={office && selected.candidate.placement.renderer.kind === 'hostedWeb' && /\.ppt[xm]$/i.test(filePath)}
             onOpenLatest={binding?.readOpenedEdition && originalBuiltinTab && originalBuiltinTabState ? () => {
                 context.details.callbacks.replaceTab?.(context.details.tab.key, originalBuiltinTab,
                     { intent: detailsTabIntent(originalBuiltinTabState) });

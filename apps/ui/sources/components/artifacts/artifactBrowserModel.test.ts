@@ -52,6 +52,18 @@ describe('artifactBrowserModel', () => {
         expect(projectArtifactBrowserRows(rows, { query: '', kind: 'all', sort: 'size_desc' }).map(row => row.key))
             .toEqual(['large', 'small', 'empty', 'unknown']);
     });
+    it('names a kept Word, PowerPoint or Excel file an Office document, and groups it with the files', () => {
+        const kept = (id: string, title: string, mime: string) => artifact(id, { title, mime }, {
+            body: { t: 'blob', v: 1, name: title, sizeBytes: 42, sha256: 'a'.repeat(64), blobId: id, mime } as DecryptedArtifact['body'] });
+        const files = [
+            kept('docx', 'Letter', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+            kept('pptx', 'b.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'),
+            kept('xlsx', 'Prices.xlsx', 'application/octet-stream'),
+        ];
+        expect(files.map(classifyArtifactViewKind)).toEqual(['office', 'office', 'office']);
+        expect(files.map(classifyArtifactBrowserKind)).toEqual(['file', 'file', 'file']);
+        expect(classifyArtifactViewKind(kept('zip', 'photos.zip', 'application/zip'))).toBe('file');
+    });
     it('names a Review as a Review, not a document (the Share sheet and the header say its kind)', () => {
         const review = artifact('review-1', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Code review' });
         expect(classifyArtifactViewKind(review)).toBe('review');

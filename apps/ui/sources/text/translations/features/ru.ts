@@ -7841,6 +7841,7 @@ const filesPaneTranslations = { ru: {
             connectedEditorFrom: "Из вашего редактора документов",
             connectedEditorSaveCopy: "Сохранить как копию",
             connectedEditorUseNewest: "Взять эту, отбросить мою",
+            previousPictureMayRemain: "Прежнее изображение, возможно, осталось в этом файле.",
             fromMachine: ({ machine }) => "с " + machine,
         },
         intelligence: {

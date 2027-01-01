@@ -3,6 +3,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactHtmlBundleV1Schema } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -135,6 +136,46 @@ it('refuses a changed workspace digest before writing and acknowledges the match
     const receipt = ArtifactActionOutputSchemasV1['artifact.publish_from_file'].parse(acknowledged);
     expect(fixture.boundary.readPlainBody(receipt.artifactId)).toBe(body);
     expect(fixture.boundary.read(receipt.artifactId)).toMatchObject(receipt.revision);
+});
+
+it('preserves the mounted deck warning in the reader details of the first Artifact revision for the exact workspace edition', async () => {
+    const bytes = Uint8Array.of(0x50, 0x4b, 0, 0);
+    fixture = await createPlainArtifactHomeFixture('https://workspace-publication-deck.test', {
+        handleRequest: async (path, init) => {
+            if (path !== ARTIFACT_UPLOAD_PATH_V1 || init?.method !== 'POST') return null;
+            const frame = new Uint8Array(await new Response(init.body).arrayBuffer());
+            const split = frame.indexOf(10);
+            const metadata = decodeArtifactUploadMetadataV1(frame.subarray(0, split));
+            if (metadata.kind !== 'create') throw new Error('Expected the new Artifact upload');
+            expect(frame.subarray(split + 1)).toEqual(bytes);
+            return fixture!.boundary.handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+                id: metadata.artifactId, kind: metadata.artifactKind, header: metadata.header, body: metadata.body,
+                dataEncryptionKey: metadata.dataEncryptionKey, provenance: metadata.provenance, provenanceDataEncryptionKey: metadata.provenanceDataEncryptionKey,
+            }) });
+        },
+    });
+    const captured = await captureLazyActionAccountContext(fixture.home.id);
+    account = captured;
+    getStorage().setState({ machineListByServerId: { [fixture.home.id]: [createMachineFixture({ id: 'source-machine' })] } });
+    const execute = createUiArtifactAction(captured, { workspaceDownload: async request => {
+        await request.destination.writeBytes(bytes);
+        return { ok: true, name: 'deck.pptx', sizeBytes: bytes.length };
+    } });
+    const edition = { previousPictureMayRemain: true as const };
+    const publish = (expectedSha256: string) => execute({
+        actionId: 'artifact.publish_from_file',
+        input: { path: 'deck.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            workspace: { machineId: 'source-machine', rootPath: '/repo' }, expectedSha256, ...edition },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: captured.serverId, runtimeAccountId: captured.accountId },
+    });
+    expect(await publish(computeSha256HexDigest(Uint8Array.of(0x50, 0x4b, 0, 1))))
+        .toMatchObject({ ok: false, errorCode: 'artifact_source_digest_mismatch' });
+    expect(fixture.boundary.list()).toHaveLength(0);
+
+    const receipt = ArtifactActionOutputSchemasV1['artifact.publish_from_file'].parse(await publish(computeSha256HexDigest(bytes)));
+    expect(receipt.revision.bodyVersion).toBe(1);
+    expect(await captured.readArtifact(receipt.artifactId)).toMatchObject({ provenance: edition });
 });
 
 it.each([

@@ -7,6 +7,7 @@ import { isArtifactHeaderOnlyUpdateV1 } from '@happier-dev/protocol/artifacts/ar
 import { TRIAGE_TASKS_COPY_JOB_ACTION_LOCAL_ID_V1 } from '@happier-dev/plugins-triage/manifest';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { ReviewGetHttpBodyV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { OFFICE_ACTION_REFS, OfficeInspectInputSchema, OfficeInspectResultSchema } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { isDiscussionPostActionIdV1, isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { isMountedScheduleChange } from '@happier-dev/protocol/actions/specs/workflows';
@@ -205,6 +206,7 @@ import {
 } from './openPluginSurface';
 import {
     createPluginSurfaceOpenableContentHandlers,
+    readMountedWorkspaceFileViewerLaunch,
     type PluginSurfaceOpenableContentBinding,
 } from './pluginSurfaceOpenableContent';
 import { createAttachOpenableContentToSessionHandler } from './attachOpenableContentToSession';
@@ -4106,9 +4108,9 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     }>;
     /** Exact selected workspace-file viewer binding; absent means no file custody. */
     openableContent?: PluginSurfaceOpenableContentBinding;
+    /** The mounted Office file as an edit names it: Keep on a copy of a kept letter returns to that letter, and an earlier picture is remembered. */
+    mountedOfficeFile?: NonNullable<ReturnType<typeof readMountedWorkspaceFileViewerLaunch>>['workspaceFile'];
     viewerMethods?: ReadonlySet<PluginUiHostApiRequestEnvelopeV1['method']>;
-    /** The mounted Word file as an edit names it; Keep on a copy of a kept letter returns to that letter. */
-    mountedWordFile?: Parameters<typeof import('@/components/artifacts/wordCopyReturn').createWordCopyReturn>[0]['file'];
     /** Exact mounted provenance for app-scope transient presentation. */
     interactionRequester?: InteractionTransientRequesterV1;
     /**
@@ -4317,17 +4319,40 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     const executeAction: PluginSurfaceHostApiMethodHandler = async (request, options) => {
         const execute = () => executeWithHostedTermsConsent(request, options, (next, nextOptions) => executeCurrentAction(next, nextOptions),
             requestHostedTermsAcceptance);
-        const { mountedWordFile: file, openableContent: content } = input;
+        const { mountedOfficeFile: file, openableContent: content } = input;
         if (!file || !content || !uploadLifetime?.isCurrent() || readForeignPage()) return execute();
-        const { createWordCopyReturn } = await import('@/components/artifacts/wordCopyReturn');
-        returnWordCopy ??= createWordCopyReturn({ file, content, scope: uploadLifetime.scope,
-            isCurrent: () => uploadLifetime.isCurrent() && input.isCurrent?.() !== false });
-        const cancellation = mergeAbortSignals([input.resourceLifetimeSignal, options?.signal]);
-        try {
-            return await returnWordCopy(request, cancellation.signal, execute);
-        } finally {
-            cancellation.dispose();
+        let result: Awaited<ReturnType<typeof execute>>;
+        if (file.path.toLowerCase().endsWith('.docx')) {
+            const { createWordCopyReturn } = await import('@/components/artifacts/wordCopyReturn');
+            returnWordCopy ??= createWordCopyReturn({ file, content, scope: uploadLifetime.scope,
+                isCurrent: () => uploadLifetime.isCurrent() && input.isCurrent?.() !== false });
+            const cancellation = mergeAbortSignals([input.resourceLifetimeSignal, options?.signal]);
+            try {
+                result = await returnWordCopy(request, cancellation.signal, execute);
+            } finally {
+                cancellation.dispose();
+            }
+        } else {
+            result = await execute();
         }
+        const { recordOpenedPictureNotice } = content;
+        if (!recordOpenedPictureNotice || !uploadLifetime.isCurrent()
+            || input.isCurrent?.() === false || options?.signal?.aborted || readForeignPage()) return result;
+        const payload = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
+        if (!payload.success) return result;
+        const { action } = payload.data;
+        if (typeof action === 'string' || action.pluginId !== OFFICE_ACTION_REFS.inspect.pluginId
+            || action.localId !== OFFICE_ACTION_REFS.inspect.localId) return result;
+        const operand = OfficeInspectInputSchema.safeParse(payload.data.input);
+        if (!operand.success || !('source' in operand.data) || !operand.data.observedSha256
+            || operand.data.source.kind !== 'workspaceFile' || operand.data.source.workspaceId !== file.workspaceId
+            || operand.data.source.machineId !== file.machineId || operand.data.source.path !== file.path) return result;
+        const inspection = OfficeInspectResultSchema.safeParse(result);
+        const facts = inspection.success && (inspection.data.kind === 'no_review'
+            || (inspection.data.kind === 'review' && inspection.data.state !== 'could_not_check'))
+            ? inspection.data : {};
+        recordOpenedPictureNotice(operand.data.observedSha256, facts);
+        return result;
     };
     const localHostHandlers = createPluginSurfaceLocalHostHandlers({
         surfaceContext: input.surfaceContext,

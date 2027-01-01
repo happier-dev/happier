@@ -725,6 +725,8 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         && isArtifactTextDocument(artifact) && (artifact.body === undefined || artifact.body === null || typeof artifact.body === 'string');
     const edit = () => opensStudio ? openStudio() : router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never);
     const openHistory = () => history(props.collaboration?.acceptedVersions);
+    const pictureWarning = downloads?.previousPictureMayRemain ? <Text variant="meta" style={styles.pictureWarning}
+        testID="artifact:download-picture-warning">{t('files.pane.page.previousPictureMayRemain')}</Text> : null;
     if (result) {
         const { earlier } = props;
         const review = props.review ?? null;
@@ -784,6 +786,7 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         </>;
         if (props.pinned) return <PagePinnedBar testID="artifact:foot" appearance={props.pinned === 'pane' ? 'embedded' : 'page'} style={props.pinned === 'pane' ? styles.paneFoot : undefined}>
             <View ref={anchorRef} collapsable={false} style={fix ? styles.phoneFix : null} testID="artifact:actions">
+                {pictureWarning ? <View style={styles.actions}>{pictureWarning}</View> : null}
                 {fix ? work : null}
                 <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform"><View style={styles.phoneRow}>
                     {fix ? <><View style={styles.phoneAsk}>{ask}</View>{acceptButton}</> : lead ? work : null}
@@ -797,6 +800,7 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
         </PagePinnedBar>;
         return <View ref={anchorRef} collapsable={false} style={[styles.resultActions, Platform.OS === 'web' && !phone ? styles.resultFoot : null]} testID="artifact:actions">
             {useAgain}{lead}{fix ? <>{work}{acceptButton}</> : <>{acceptButton}{work}</>}{fix && isPage && !phone ? page('secondary') : null}{ask}{rest}
+            {pictureWarning}
         </View>;
     }
     return (
@@ -857,6 +861,7 @@ export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
             ) : null}
             {menu.length > 0 ? <PageHeaderMenu testID="artifact:more" actions={menu} /> : null}
             {network.panel}
+            {pictureWarning}
         </View>
     );
 }
@@ -1046,6 +1051,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     withFoot: { flex: 1, minHeight: 0, minWidth: 0 },
     paneHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
     paneFacts: { flex: 1, minWidth: 0 },
+    pictureWarning: { flexBasis: '100%', color: theme.colors.text.secondary },
     resultActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s12 },
     // Straight under the work. Of a long letter they stay in reach at the pane's bottom edge until its end is on screen.
     // It reaches as far out as a finding's slip, so none shows beside it.

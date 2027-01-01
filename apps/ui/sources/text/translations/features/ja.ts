@@ -7766,6 +7766,7 @@ const filesPaneTranslations = { ja: {
             connectedEditorFrom: "文書エディターから",
             connectedEditorSaveCopy: "コピーとして保存",
             connectedEditorUseNewest: "これを使い、自分の版を破棄",
+            previousPictureMayRemain: "前の画像がこのファイルに残っている可能性があります。",
             fromMachine: ({ machine }) => machine + " から",
         },
         intelligence: {

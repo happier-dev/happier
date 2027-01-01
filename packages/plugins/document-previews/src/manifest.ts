@@ -1,4 +1,5 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { POWERPOINT_PRESENTATION_MIME } from './office/officeActionContract.js';
 import type { PluginUiViewV2Input } from '@happier-dev/plugin-sdk/ui';
 import english from './i18n/en.json' with { type: 'json' };
 import { DOCUMENT_PREVIEWS_PLUGIN_ID } from './office/officeActionIds.js';
@@ -6,7 +7,7 @@ import { officeActions, officeHostAccess } from './office/actions.js';
 import { betterOfficeAgentsVersion, betterOfficeDependencyId, betterOfficeVersion, betterOfficeWordReaderId } from './office/betterOffice.js';
 import { OFFICE_SELECTION_ATTACHMENT_LOCAL_ID, OFFICE_SELECTION_RENDERER_ID, officeSelectionAttachment } from './office/composer/officeSelectionAttachment.js';
 import { OFFICE_SELECTION_DRAG_SOURCE_ID, OfficeSelectionDragReferenceSchema } from './office/composer/officeSelectionDragSource.js';
-import { officeFileExtensions } from './office/page/readOfficeFile.js';
+import { isHostedOfficeFormat, officeFileExtensions } from './office/page/readOfficeFile.js';
 
 const formats = {
     docx: 'plugins.documentPreviews.word',
@@ -20,7 +21,7 @@ const translations = (['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru
 const officeMimeTypes: Readonly<Record<string, readonly string[]>> = {
     docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
     xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel.sheet.macroEnabled.12'],
-    pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    pptx: [POWERPOINT_PRESENTATION_MIME],
 };
 const officeHostMethods = ['context', 'watchContext', 'statOpenableContent', 'readOpenableContent', 'watchOpenableContent',
     'executeAction', 'activeComposer', 'readComposer', 'applyComposer', 'focusComposer', 'writeClipboard', 'updateEntityDragDrop',
@@ -28,7 +29,9 @@ const officeHostMethods = ['context', 'watchContext', 'statOpenableContent', 're
 const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
     (['project', 'session', 'app'] as const).flatMap(kind => {
         if (kind === 'app' && !Object.hasOwn(officeMimeTypes, format)) return [];
-        const hostedRenderer = kind !== 'app' && (format === 'docx' || format === 'xlsx') ? `office-${format}` : undefined;
+        const hostedRenderer = format === 'pptx' ? kind === 'app' ? 'office-pptx-kept' : 'office-pptx'
+            : format === 'docx' && kind === 'app' ? 'office-kept-word'
+            : kind !== 'app' && (format === 'docx' || format === 'xlsx') ? `office-${format}` : undefined;
         const detailsTab = {
             id: `${format}-${kind}-file`,
             title: { key: titleKey, fallback: english[titleKey] },
@@ -38,8 +41,7 @@ const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
             instancePolicy: 'singleton',
         } as const;
         const view: PluginUiViewV2Input = kind === 'app'
-            ? { ...detailsTab, ...(format === 'docx' ? { renderer: 'office-kept-word' } : {}),
-                    container: 'detailsTab', target: { kind: 'app' } }
+            ? { ...detailsTab, container: 'detailsTab', target: { kind: 'app' } }
             : kind === 'project'
                 ? { ...detailsTab, container: 'detailsTab', target: { kind: 'project' } }
                 : { ...detailsTab, container: 'detailsTab', target: { kind: 'session' } };
@@ -86,7 +88,7 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     }])),
     openableContentViewers: Object.fromEntries(viewFormats.map(({ format, view, app }) => [`${view.id}-viewer`, {
         destination: view.id,
-        extensions: format === 'xlsx' ? [...officeFileExtensions.xlsx] : ['.' + format],
+        extensions: isHostedOfficeFormat(format) ? [...officeFileExtensions[format]] : ['.' + format],
         ...(app ? { mimeTypes: [...officeMimeTypes[format]!] } : {}),
         contentClasses: ['binary'] as const,
         defaultForExtensions: true,
@@ -107,6 +109,14 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             id: 'office-kept-word', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'office-docx' }, mountedRender: true,
             requiredHostMethods: [...officeHostMethods.filter(method => method !== 'watchOpenableContent'),
                 'selectActionInput', 'attachOpenableContentToSession'],
+        }, {
+            id: 'office-pptx', kind: 'hostedWeb',
+            source: { kind: 'artifact', artifact: 'office-pptx' }, mountedRender: true,
+            requiredHostMethods: [...officeHostMethods, 'pickWorkspaceFile'],
+        }, {
+            id: 'office-pptx-kept', kind: 'hostedWeb',
+            source: { kind: 'artifact', artifact: 'office-pptx' }, mountedRender: true,
+            requiredHostMethods: officeHostMethods.filter(method => method !== 'watchOpenableContent'),
         }],
     },
 });

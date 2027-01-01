@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, LoadingState, formatHappierDataBytes, useSurfaceContext, type HappierSelectionActionBarAction, type PassiveDocumentProps } from '@happier-dev/plugin-ui';
 import { buildArtifactHtmlDocumentV1, HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type ComposerRefV1, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import type { OfficeSource } from '../../office/address.js';
 import { addOfficeSelectionToMessage } from '../../office/composer/addOfficeSelectionToMessage.js';
@@ -14,6 +14,12 @@ import { OfficeParagraphFrame } from './OfficeWord.js';
 import { OfficeParts } from './OfficeParts.js';
 import { OfficeSelectionBar } from './OfficeSelectionBar.js';
 import { OfficeTypingActions, OfficeTypingInPlace, OfficeTypingNotice, OfficeTypingSeat } from './OfficeTyping.js';
+import { OfficeSlides } from './OfficeSlides.js';
+import { OfficePictureBefore, OfficeSlideTextBefore } from './OfficeSlideBefore.js';
+import { OfficePictureChoice } from './OfficePictureChoice.js';
+import { OfficePictureWords } from './OfficePictureWords.js';
+import { pictureProblemWords } from './pictureProblemWords.js';
+import { useDeckPictures } from '../../office/page/useDeckPictures.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 import { officePlaceWords, paragraphWords } from './placeWords.js';
 import { useOfficeHead } from './useOfficeHead.js';
@@ -59,6 +65,11 @@ function selectedText({ place, cells }: OfficeSelection): string | null {
     return [...rows.values()].map(row => columns.map(column => row.get(column) ?? '').join('\t')).join('\n');
 }
 
+/** A phone's bar has room for a few words beside Add to message; the frame in the file shows the rest. */
+function briefly(place: OfficeSelection['place']): OfficeSelection['place'] {
+    return place.format === 'pptx' && place.text ? { ...place, text: undefined } : place;
+}
+
 function HostedOfficeQuickDocument({ bundle, title, testID }: PassiveDocumentProps) {
     const document = useMemo(() => buildArtifactHtmlDocumentV1(bundle, { networkOff: true }), [bundle]);
     return <iframe title={title} data-testid={testID} srcDoc={document} sandbox="" />;
@@ -77,8 +88,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     useEffect(() => {
         if (!container) return;
         const point = () => setDismissed(null);
-        container.addEventListener('click', point);
-        return () => container.removeEventListener('click', point);
+        // The deck's viewer lets no click out of the slide.
+        container.addEventListener('click', point, true);
+        return () => container.removeEventListener('click', point, true);
     }, [container]);
     const pointed = selection && JSON.stringify(selection.place) !== dismissed ? selection : null;
     const current = message && message.of === selection ? message : null;
@@ -126,11 +138,38 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         openedPlace.current = initialPlace;
         void goTo(initialPlace).catch(() => undefined);
     }, [goTo, initialPlace, ready]);
+    const deck = ready && file.format === 'pptx' ? parts : null;
+    const slideBefore = deck && delta?.place.format === 'pptx' && delta.place.slide === deck.current && typeof delta.before === 'string' ? delta.before : null;
+    const pictures = useDeckPictures({
+        host: context.hostApi, file, content, review, signal: context.signal, name: place => officePlaceWords(copy, place, 'picture'),
+    });
+    const [choosing, setChoosing] = useState<OfficeSelection | null>(null);
+    const closeChoice = useCallback(() => setChoosing(null), []);
+    const [wording, setWording] = useState<OfficeSelection | null>(null);
+    const pictureDelta = delta && (delta.part === 'picture' || delta.part === 'pictureDescription') ? delta : null;
+    const notices = review?.change?.notices ?? [];
+    const fromLayout = deck && pointed?.readOnlyReason ? copy('typing.whyLayout') : null;
+    const picturePointed = deck && pointed?.kind === 'picture' && !pointed.readOnlyReason ? pointed : null;
+    const pictureWaits = picturePointed !== null && pictures.waitsAt(picturePointed.place);
+    const pictureSaid = !picturePointed || !pictures.problem ? null : pictureWaits
+        ? copy('officePage.pictureWaits', { reason: 'words' in pictures.problem ? pictures.problem.words
+            : copy(pictures.problem.copy === 'typing.unreachable' ? 'officePage.noAnswer' : pictures.problem.copy) })
+        : pictureProblemWords(copy, pictures.problem);
+    const pictureActions: HappierSelectionActionBarAction[] = [];
+    if (pictureWaits) pictureActions.push({ id: 'again', label: copy('typing.tryAgain'), emphasis: 'primary', busy: pictures.busy, testID: 'office-picture-again',
+        renderIcon: () => null, onPress: () => { void pictures.again(); } });
+    // A phone's bar holds the sentence and the one press that helps.
+    if (!pictureWaits || !narrow) pictureActions.push(
+        { id: 'picture', label: copy('officePage.anotherPicture'), busy: pictures.busy, testID: 'office-another-picture',
+            renderIcon: (color, size) => <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) },
+        { id: 'words', label: copy('officePage.pictureShows'), testID: 'office-picture-describe',
+            renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />, onPress: () => setWording(picturePointed) });
     const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
 
     // A change that waits is answered first; until then nobody types over it.
     // A copy of a kept letter goes back whole, also with what was changed in it before this.
     const keptFrom = review?.change?.source.kind === 'workspaceFile' ? review.change.source.keptFrom : undefined;
+    const newSlideText = delta?.place.format === 'pptx' && !pictureDelta && review?.change?.changes.length === 1;
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const { computerAway } = office;
     const typeable = useOfficeTypingState(ready ? office.typing : null);
@@ -232,36 +271,45 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         // Neither the viewer nor the simple view shows this file, and nothing reads it any more.
         : viewer.status === 'failed' && content.status === 'ready' && !content.preview ? <ErrorState kind="unavailable" accessibilitySemantics="status"
             testID="office-viewer-failed" title={copy('unavailable')} description={copy('retryOrMenu')} onRetry={office.startViewer} /> : null;
-    return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}>
+    return <div className="office-page" data-testid="office-page" data-format={file.format} data-theme={colorScheme} data-viewer={viewer.status}
+        data-previous-picture-may-remain={office.previousPictureMayRemain}
+        style={parts?.shape ? { '--office-slide-shape': parts.shape } as CSSProperties : undefined}>
         <OfficeTypingNotice state={typed} />
-        {ready && (parts && parts.labels.length > 0 || localTyping) ? <div className="office-top">
-            {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
+        {ready && ((!deck && parts && parts.labels.length > 0) || localTyping) ? <div className="office-top">
+            {ready && !deck && parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
             {localTyping ? <OfficeTypingActions {...localTyping} narrow={narrow} /> : null}
         </div> : null}
         {findingWorkbook && find?.kind === 'workbook' && !editing
             ? <OfficeWorkbookFindBar key={content.status === 'ready' ? content.sha256 : undefined} find={find} onClose={() => setFindingWorkbook(false)} /> : null}
-        <div className="office-document">
+        <div className="office-document" data-slide={deck ? true : undefined}>
             {/* The viewer starts behind today's preview and takes its place in one step. */}
             <div ref={setContainer} className="office-viewer" data-ready={ready || undefined} aria-hidden={!ready} />
             {failure ?? (ready ? null : content.status !== 'ready' || !content.preview
                 ? <LoadingState title={copy('reading')} testID="document-preview-loading" />
                 : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
                     DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
-            {ready && file.format === 'docx' && framed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={framed.rects} /> : null}
+            {ready && file.format !== 'xlsx' && framed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={framed.rects} /> : null}
             <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
-                <OfficeSelectionBar
-                    place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place, undefined, pointed.paragraph) : null}
-                    adding={current?.adding ?? false}
-                    actions={typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
+                {choosing && choosing === picturePointed && !computerAway ? <OfficePictureChoice files={file.source?.kind === 'workspaceFile'} onClose={closeChoice}
+                    onDevice={picture => { closeChoice(); void pictures.fromDevice(choosing.place, picture); }}
+                    onFiles={() => { closeChoice(); void pictures.fromFiles(choosing.place); }} />
+                    : wording && wording === picturePointed && !review && !computerAway ? <OfficePictureWords read={() => pictures.description(wording.place)}
+                        onSave={text => pictures.describe(wording.place, text)} onClose={() => setWording(null)} /> : <OfficeSelectionBar place={ready && pointed && !editing ? officePlaceWords(copy, narrow ? briefly(pointed.place) : pointed.place, pointed.kind, pointed.paragraph) : null} adding={current?.adding ?? false}
+                    actions={picturePointed ? review || computerAway || file.readOnlySnapshot ? [] : pictureActions : typed && typing && pointed && !pointed.readOnlyReason ? [{ id: 'type', label: copy('typing.type'), testID: 'office-type', ...narrow && { presentation: 'glyph' },
                         renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />,
                         onPress: () => { void typing.begin(pointed.place, officePlaceWords(copy, pointed.place, undefined, pointed.paragraph)); } }] : []}
-                    status={current?.status} onAdd={computerAway || file.readOnlySnapshot ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
+                    status={fromLayout ?? pictureSaid ?? current?.status}
+                    onAdd={computerAway || fromLayout || file.readOnlySnapshot || pictureWaits && narrow ? undefined : () => { void add(); }} onCopy={copyable === null || !pointed ? undefined : () => {
                         void context.hostApi.writeClipboard(copyable).then(() => setMessage({ of: pointed, adding: false, status: copy('officePage.copied') }), () => undefined);
-                    }} onDismiss={dismiss} />
+                    }} onDismiss={dismiss} />}
             </div>
             {typed && typing && pointed && fieldInPlace ? <OfficeTypingInPlace key={editingKey}
                 typing={typing} state={typed} rect={pointed.look?.rect ?? around(pointed.rects)} look={pointed.look} onField={office.followField} /> : null}
         </div>
+        {slideBefore === null ? null : pictureDelta ? <OfficePictureBefore key={`before:${review?.change?.changeId}`} picture={pictures.before}
+            description={String(pictureDelta.after ?? '')} edited={pictureDelta.after !== pictureDelta.before}
+            readOnly={computerAway} onDescribe={text => pictures.describe(pictureDelta.place, text)} /> : <OfficeSlideTextBefore text={slideBefore} />}
+        {deck ? <OfficeSlides parts={deck} version={content.status === 'ready' ? content.sha256 : ''} onShow={index => { void office.showPart(index); }} /> : null}
         {viewer.status === 'failed' && !failure ? <div className="office-note"><ErrorState layout="line" kind="unavailable" accessibilitySemantics="status" testID="office-viewer-failed"
             title={copy(viewer.code === 'office_viewer_slow' ? 'officePage.viewerSlow' : 'officePage.quickView')} onRetry={office.startViewer} /></div>
             : fontSubstitutions.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{fontSubstitutions.length === 1
@@ -273,14 +321,21 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
         {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={narrow || !hostedHead} inPlace={file.format === 'docx'} /> : null}
         <div role="status" className="office-said">{said ? <p key={said.turn} className="office-done" data-testid={said.kept ? 'office-kept' : 'office-said'} data-kept={said.kept} data-stays={said.stays || undefined}
             onAnimationEnd={() => { if (!said.stays) setSaid(null); }}>{said.text}</p> : null}</div>
-        {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={review}
-            head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : undefined}
+        {/* A kept file's own page says it beside Download. */}
+        {office.previousPictureMayRemain && !pictureDelta && file.source?.kind !== 'artifact' ? <p className="office-note" data-testid="office-previous-picture">{copy('officePage.mayRemain')}</p> : null}
+        {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={pictures.busy ? { ...review, busy: 'picture' } : review}
             notes={paragraph ? [
-                ...review.change?.notices.includes('table_of_contents_present') ? [copy('word.contents')]
+                ...notices.includes('table_of_contents_present') ? [copy('word.contents')]
                     : review.change?.changes.length === 1 && !earlierInCopy ? [copy('officePage.restAsWas')] : [],
                 ...office.earlierVersionGone ? [copy('word.noUndo')] : [],
                 ...keptFrom ? [copy(earlierInCopy ? 'word.keepReturnsAll' : 'word.keepReturns')] : [],
-            ] : []}
+            ] : pictureDelta ? [
+                ...pictureDelta.part === 'picture' ? [copy('officePage.croppedSame')] : [],
+                ...office.previousPictureMayRemain ? [{ code: 'previousPictureMayRemain' as const, text: copy('officePage.mayRemain') }] : [],
+                ...notices.includes('pictureEffectsRemoved') ? [copy('officePage.effectsGone')] : [],
+            ] : newSlideText && !earlierInCopy ? [copy('officePage.otherSlidesAsWere')] : []}
+            head={paragraph ? paragraphNamed ? copy('officePage.paragraphNew', { paragraph: paragraphNamed }) : copy('officePage.newWords') : pictureDelta ? copy(pictureDelta.part === 'picture' ? 'officePage.anotherPicture' : 'officePage.pictureShows')
+                : newSlideText ? copy('officePage.textIsNew') : deck && delta?.place.format === 'pptx' ? copy('officePage.newText', { number: delta.place.slide + 1 }) : undefined}
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onChoose={index => { void office.showChange(index); }}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}

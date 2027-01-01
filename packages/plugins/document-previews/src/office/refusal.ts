@@ -22,6 +22,15 @@ const words: Readonly<Record<string, string>> = {
     office_invalid_workbook: unreadable,
     office_invalid_document: unreadable,
     UNSUPPORTED_FORMAT: unreadable,
+    unreadableFile: unreadable,
+    encryptedFile: 'This file has a password, so it can’t be read or changed here.',
+    macroFile: 'This presentation has macros, so the file stays as it was.',
+    placeNotFound: placeGone,
+    notAPicture: 'There is no picture at this place, so the file stays as it was.',
+    layoutOrMasterPicture: 'This picture belongs to the slide’s layout and can’t be changed here, so the file stays as it was.',
+    office_pptx_modify_protected: 'This presentation is protected against changes, so the file stays as it was.',
+    office_pptx_image_kind: 'Only a PNG, JPEG or GIF picture can go in here, so the file stays as it was.',
+    unsupportedImage: 'This picture can’t be used here, so the file stays as it was.',
     office_checkout_unavailable: 'This folder can’t be opened on the computer right now.',
     office_change_not_found: 'This change is no longer kept, so it can’t be taken back or made again.',
     office_engine_unavailable: 'The tool for Office files isn’t ready on this computer.',
@@ -32,6 +41,11 @@ const words: Readonly<Record<string, string>> = {
     VERIFY_FAILED: toolStopped,
     FAILED: toolStopped,
 };
+
+/** The person's page says these in the person's language, by their code. */
+export function isOfficeRefusal(code: string): boolean {
+    return Object.hasOwn(words, code);
+}
 
 /** The approval card and the Agent show an Action's own words; a bare code reads there as "No reason was recorded". */
 export function withRefusalWords<Input extends unknown[], Result>(run: (...input: Input) => Promise<Result>) {

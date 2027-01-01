@@ -1,5 +1,5 @@
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
-import { ArtifactWorkspaceSourceV1Schema } from './artifactBinaryV1.js';
+import { ArtifactWorkspaceSourceV1Schema, readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from './artifactBinaryV1.js';
 import { ArtifactHtmlBundleV1Schema } from './artifactHtmlV1.js';
 import { UiSurfaceCapabilityRequestV1Schema, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import { resolveHostedWebAssetContentTypeV1 } from '../plugins/ui/hostedWebAssetMime.js';
@@ -54,7 +54,10 @@ export function prepareArtifactWorkspaceFileV1(params: Readonly<{
     | { rootPath: string; sessionId?: never; runId?: never }
   )>;
   file: Readonly<{ bytes: Uint8Array; name: string; path: string; sha: string; bundle?: ArtifactHtmlBundleV1 }>;
-  input: Readonly<{ title?: string; mime?: string; kind?: string; requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string }>;
+  input: Readonly<{
+    title?: string; mime?: string; kind?: string; requestedCapabilities?: UiSurfaceCapabilityRequestV1; expectedSha256?: string;
+  }>;
+  openedEdition?: ArtifactBodyEditionFactsV1;
 }>) {
   const { file, input, caller } = params;
   const declaredMime = input.mime?.split(';', 1)[0].trim().toLowerCase();
@@ -111,5 +114,6 @@ export function prepareArtifactWorkspaceFileV1(params: Readonly<{
     return { header: { ...header, mime: ARTIFACT_HTML_BUNDLE_MIME_V1, sizeBytes: transformedBytes.length }, source,
       binary: { bytes: transformedBytes, mime: ARTIFACT_HTML_BUNDLE_MIME_V1 }, bundle };
   }
-  return body === undefined ? { header, source, binary: { bytes: file.bytes, mime }, bundle } : { header, source, body, bundle };
+  const edition = input.expectedSha256 === undefined ? {} : readArtifactBodyEditionFactsV1(params.openedEdition);
+  return body === undefined ? { header, source, binary: { bytes: file.bytes, mime, ...edition }, bundle } : { header, source, body, bundle };
 }

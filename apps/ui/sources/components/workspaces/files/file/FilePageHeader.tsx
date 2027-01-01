@@ -83,6 +83,8 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
     downloadBusy?: boolean;
     connectedEditors?: readonly FilePageConnectedEditorReview[];
     hostedHead?: HostedFileHeadControls;
+    /** Said under what takes the opened file away: Download, Save as Artifact, and Share on Android. */
+    takeAwayNote?: string;
 }> = {}): PageHeaderMenuAction[] {
     const background = extras.details?.background ?? null;
     const items = resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
@@ -94,7 +96,8 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
             category: item.group,
             ...(item.destructive ? { destructive: true } : {}),
             ...(item.id === 'wrap' && extras.wrapChecked !== undefined ? { checked: extras.wrapChecked } : {}),
-            ...(typeof item.state === 'object' ? { disabled: true, subtitle: item.state.disabledReason } : {}),
+            ...(typeof item.state === 'object' ? { disabled: true, subtitle: item.state.disabledReason }
+                : extras.takeAwayNote && ['download', 'shareFile', 'saveAsArtifact'].includes(item.id) ? { subtitle: extras.takeAwayNote } : {}),
             ...(item.id === 'download' && extras.downloadBusy ? { loading: true } : {}),
             ...(item.id === 'copyPath' && surface === 'page' && context.platform !== 'ios' && context.platform !== 'android'
                 ? { alternateTitle: t('files.pane.menu.copyAbsolutePath') } : {}),

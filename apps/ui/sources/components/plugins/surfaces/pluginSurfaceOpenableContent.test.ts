@@ -281,12 +281,26 @@ describe('plugin surface openable content', () => {
                 .resolves.toMatchObject({ status: 'ready' });
         };
         await read();
+        // The header drew its menu before the page asked about this edition.
+        const seen: unknown[] = [];
+        const stop = binding.watchOpenedEdition?.(() => { seen.push(binding.readOpenedEdition?.()?.previousPictureMayRemain); });
+        const edition = { previousPictureMayRemain: true as const };
+        binding.recordOpenedPictureNotice?.(revisionOf(second), edition);
+        binding.recordOpenedPictureNotice?.(revisionOf(first), edition);
+        expect(seen).toEqual([true]);
+        stop?.();
+        expect(binding.readOpenedEdition?.()).toMatchObject(edition);
         serve(second);
         await binding.stat();
         expect(binding.readOpenedEdition?.()).toMatchObject({ bytes: first, sha256: revisionOf(first) });
         expect(workspaceReadFileMock).toHaveBeenCalledTimes(1);
         await read();
         expect(binding.readOpenedEdition?.()).toMatchObject({ bytes: second, sha256: revisionOf(second) });
+        expect(binding.readOpenedEdition?.()).not.toHaveProperty('pictureInspectionSettled');
+        expect(binding.readOpenedEdition?.()).not.toHaveProperty('previousPictureMayRemain');
+        binding.recordOpenedPictureNotice?.(revisionOf(second), {});
+        expect(binding.readOpenedEdition?.()).toMatchObject({ sha256: revisionOf(second), pictureInspectionSettled: true });
+        expect(binding.readOpenedEdition?.()).not.toHaveProperty('previousPictureMayRemain');
     });
 
     it('changes the revision for an equal-size edit that preserved the modification time', async () => {

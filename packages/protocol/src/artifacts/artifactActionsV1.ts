@@ -188,6 +188,7 @@ export const ArtifactPublishFromFileInputV1Schema = lazyZodSchema(() => (<T exte
   checks: makerChecks, filing,
   requestedCapabilities: z.optional(UiSurfaceCapabilityRequestV1Schema),
   expectedSha256: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/u))),
+  previousPictureMayRemain: ArtifactRevisionProvenanceV1Schema.shape.previousPictureMayRemain,
 })));
 export const ArtifactRestoreInputV1Schema = (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, {
   bodyVersion: z.number().check(z.int(), z.positive()), expectedRevision: ArtifactRevisionV1Schema,

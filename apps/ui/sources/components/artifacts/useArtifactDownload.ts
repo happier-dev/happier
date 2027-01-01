@@ -17,7 +17,8 @@ export function useArtifactDownload(input: Readonly<{
     bodyVersion?: number;
     reference?: ArtifactBlobReferenceV1;
     fileName: string;
-}>): Readonly<{ download: () => void; downloading: boolean; failed: boolean }> {
+    previousPictureMayRemain?: true;
+}>): Readonly<{ download: () => void; downloading: boolean; failed: boolean; previousPictureMayRemain?: true }> {
     const [downloading, setDownloading] = React.useState(false);
     const [failed, setFailed] = React.useState(false);
     const controllerRef = React.useRef<AbortController | null>(null);
@@ -56,5 +57,5 @@ export function useArtifactDownload(input: Readonly<{
         }
     });
     const download = React.useCallback(() => { void run(); }, [run]);
-    return { download, downloading, failed };
+    return { download, downloading, failed, previousPictureMayRemain: input.previousPictureMayRemain };
 }

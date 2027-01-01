@@ -1,5 +1,5 @@
 import { ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactListItemV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1, artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ARTIFACT_SOURCE_OUTSIDE_FOLDER_ERROR_V1, artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1, readArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createHash } from 'node:crypto';
 import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { createActionExecuteFailureError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -185,7 +185,11 @@ export function createCliArtifactActions(params: Readonly<{
               signal?.throwIfAborted();
               handoff.prepared(prepared);
             }
-            if (artifact && result?.bytes) opened?.(artifact.artifactId, result.bytes);
+            if (artifact && result?.bytes && opened) {
+              const edition = readArtifactBodyEditionFactsV1(result.artifact.provenance);
+              if (edition.previousPictureMayRemain) opened(artifact.artifactId, result.bytes, edition);
+              else opened(artifact.artifactId, result.bytes);
+            }
             return { artifact };
           }
           const readOptions = { signal, ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) };

@@ -17,6 +17,7 @@ import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
 export function ArtifactVersionBody(props: Readonly<{
     artifact: Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'header' | 'rawHeader' | 'provenance'>;
     bodyVersion: number;
+    previousPictureMayRemain?: true;
     body: ArtifactBodyV1;
     readBytes: React.ComponentProps<typeof ArtifactBinaryBody>['readBytes'];
     scope: ServerAccountScope;
@@ -36,5 +37,6 @@ export function ArtifactVersionBody(props: Readonly<{
     </ArtifactReadOnlyPreview>;
     return <ArtifactBinaryBody artifactId={artifact.id} reference={body} bodyVersion={bodyVersion} name={artifact.title || t('artifacts.untitled')}
         officeWordReview={artifact.rawHeader?.officeWordReview}
+        previousPictureMayRemain={props.previousPictureMayRemain}
         readBytes={readBytes} scope={props.scope} onReadFailedForGood={props.onReadFailedForGood} />;
 }

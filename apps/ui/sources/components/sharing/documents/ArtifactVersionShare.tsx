@@ -116,13 +116,13 @@ function ArtifactVersionShareSheet(props: Readonly<{
         <ScrollView style={styles.preview} contentContainerStyle={styles.previewContent} testID="document-share:version-preview">
             <View pointerEvents="none">
                 <ArtifactVersionBody artifact={version.artifact} bodyVersion={version.bodyVersion} body={version.body}
-                    readBytes={readBytes} scope={scope} />
+                    readBytes={readBytes} scope={scope} previousPictureMayRemain={version.artifact.provenance?.previousPictureMayRemain} />
             </View>
         </ScrollView>
         <VersionCopyNote stage={stage} bodyVersion={version.bodyVersion} copyId={copyId} scope={scope} onRequestClose={props.onRequestClose} />
     </View>;
     return <ReviewedDocumentShareSheet testID="document-share-version" artifactId={copyId} kind={props.kind} scope={scope} presentation="full" onRequestClose={props.onRequestClose}
-        reviewedSelection={{ onSubmit, version: { shown } }} />;
+        previousPictureMayRemain={version.artifact.provenance?.previousPictureMayRemain} reviewedSelection={{ onSubmit, version: { shown } }} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

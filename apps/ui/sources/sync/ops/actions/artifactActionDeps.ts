@@ -37,7 +37,7 @@ import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prom
 import { DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptHostInputV1Schema, DocEditAcceptTransportInputV1Schema,
     DocEditDeclineTransportInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBodyEnvelopeV1StoredSchema, createArtifactBodyEnvelopeV1, readArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openSealedArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { readArtifactWorkspaceSourceSessionId } from './artifactWorkspaceSource';
@@ -535,10 +535,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
                     let body: Parameters<LazyActionAccountContext['createArtifactDocument']>[0]['body'];
                     if ('uploadHandle' in args) {
-                        const binary = context.artifactBinaryTransfer?.consume?.(args)
-                            ?? options?.hostedArtifactBinary?.consume(args.uploadHandle, args, { ...context, signal });
+                        const local = context.artifactBinaryTransfer?.consume?.(args);
+                        const binary = local ?? options?.hostedArtifactBinary?.consume(args.uploadHandle, args, { ...context, signal });
                         if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable', effectAttempted: false };
-                        body = { bytes: binary.bytes, mime: binary.mime };
+                        body = { bytes: binary.bytes, mime: binary.mime,
+                            ...readArtifactBodyEditionFactsV1(local) };
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : args.body;
                     }
@@ -621,7 +622,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     if ((capture || opened) && isAddressedArtifactReadAllowedV1(document)) {
                         const read = account.retainArtifactBinaryRead(artifact);
                         capture?.(artifact, read);
-                        if (opened && read) opened(document.artifactId, await account.readCapturedArtifactBinary(read, signal));
+                        if (opened && read) opened(document.artifactId, await account.readCapturedArtifactBinary(read, signal),
+                            readArtifactBodyEditionFactsV1(artifact.provenance));
                     }
                     const continuation = invocation.artifactContinuation;
                     continuation?.retain(input =>
@@ -671,7 +673,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         staged = local ? undefined : options?.hostedArtifactBinary?.consume(args.uploadHandle, args, { ...context, signal });
                         const binary = local ?? staged;
                         if (!binary) return { ok: false, errorCode: 'artifact_blob_stage_unavailable', error: 'artifact_blob_stage_unavailable', effectAttempted: false };
-                        body = { bytes: binary.bytes, mime: binary.mime };
+                        body = { bytes: binary.bytes, mime: binary.mime,
+                            ...readArtifactBodyEditionFactsV1(local) };
                     } else {
                         body = 'uploadPath' in args ? await readUpload(context, args, signal) : 'body' in args ? args.body : undefined;
                     }
@@ -721,7 +724,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         && context.authority === 'present_user' && context.actionCaller?.kind === 'host'
                         ? context.artifactBinaryTransfer?.readOpenedWorkspaceFile?.() : undefined;
                     const source = await readWorkspaceFile(context, args.path, signal, args.workspace, args.entrypoint, openedBytes);
-                    const content = prepareArtifactWorkspaceFileV1({ ...source, input: args });
+                    const content = prepareArtifactWorkspaceFileV1({ ...source, input: args,
+                        openedEdition: context.actionCaller?.kind === 'host' ? args : undefined });
                     return await createDocument({ header: content.header, body: content.binary ?? content.body, source: content.source, checks: args.checks, savedBy: artifactSavedByFromActionContextV1(attributionContext), signal });
                 }
                 case 'artifact.public_link.comments.list':

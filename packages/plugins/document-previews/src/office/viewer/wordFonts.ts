@@ -18,7 +18,7 @@ function compatibleFace(fonts: Fonts, wanted: string, bold: boolean, italic: boo
  * The viewer paints with its own copies of the typefaces, which the page's own words don't know. This names the stand-in
  * behind the wanted typeface and brings it to the page; `loaded` is called once it is there.
  */
-export function wordStandIns(fonts: Fonts, canRenderFont: (family: string) => boolean, loaded: () => void) {
+export function wordStandIns(fonts: Fonts, canRenderFont: (family: string) => boolean, loaded: () => void, office: 'word' | 'powerpoint' = 'word') {
     const asked = new Set<string>();
     const here = new Map<string, boolean>();
     return (families: string, bold: boolean, italic: boolean): string => {
@@ -26,7 +26,7 @@ export function wordStandIns(fonts: Fonts, canRenderFont: (family: string) => bo
         const wanted = first.trim().replace(/^["']|["']$/gu, '');
         if (wanted && !here.has(wanted)) here.set(wanted, canRenderFont(wanted));
         if (here.get(wanted) !== false) return families;
-        const face = compatibleFace(fonts, wanted, bold, italic) ?? fonts.resolveLastResortFace(wanted, bold, italic, 'word');
+        const face = compatibleFace(fonts, wanted, bold, italic) ?? fonts.resolveLastResortFace(wanted, bold, italic, office);
         const key = `${face.family}|${face.weight}|${face.style}`;
         if (!asked.has(key)) {
             asked.add(key);

@@ -247,6 +247,22 @@ describe('SVG File page preview dispatch', () => {
         await screen.pressByTestIdAsync(choiceTestId('openableContentViewer:com.external.viewer-01:text'));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('External viewer 01 mounted'));
     });
+    it('shows the file name above the selected plugin viewer', async () => {
+        transfer.setPayload(new TextEncoder().encode('plain notes\n'), 'notes.txt');
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [{ ...fixture.scope,
+            id: 'project:installed-viewers', label: null, createdAtMs: 1, lastOpenedAtMs: null }] });
+        const screen = await fixture.render(<ModalProvider>
+            <InstalledViewerFileHost projection={installedViewerProjection('web', 'notes.txt')}
+                platform="web" formFactor="tablet" />
+        </ModalProvider>);
+        try {
+            await vi.waitFor(() => {
+                expect(screen.getTextContent()).toContain('External viewer 01 mounted');
+                expect(screen.findHostByTestId('file-details-header.title')?.props.children).toBe('notes.txt');
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('selects, clears and refuses stale viewer preferences through the real Account Action CAS', async () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { WorkspaceFileViewerPreferencesV1Schema } = await import('@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1');

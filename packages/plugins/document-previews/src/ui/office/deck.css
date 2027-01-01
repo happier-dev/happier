@@ -1,0 +1,61 @@
+/* A deck: the slide, what was there under it, then every slide as a small picture. */
+/* Whatever stands below, a question too, the slide stays large enough to read. */
+.office-page[data-format=pptx] { overflow-y: auto; --office-slide-seat: min(max(100dvh - 240px, 200px), (100vw - 44px) / var(--office-slide-shape, 1.7778)); }
+.office-page[data-format=pptx] .office-document[data-slide] { flex: none; margin: 22px 22px 0; height: var(--office-slide-seat); }
+/* The viewer opens at the size it keeps, so nothing moves under the finger once the slide shows. */
+.office-page[data-format=pptx] .office-viewer { inset: 0 22px auto; height: var(--office-slide-seat); }
+.office-page[data-format=pptx] .office-document[data-slide] .office-viewer { inset: 0 0 auto; }
+/* The page draws what is around a slide; an empty place stays empty, as when it is shown to people. */
+.office-page[data-format=pptx] .office-viewer [role=application] { background: transparent !important; }
+.office-page[data-format=pptx] .office-viewer canvas { box-shadow: 0 0 0 1px var(--o-edge) !important; }
+.office-page[data-format=pptx] .office-viewer [data-testid=pptx-placeholder-guide] { display: none !important; }
+/* What is pointed at has one frame, tight around it; the keyboard's own ring returns when the frame is gone. */
+.office-page[data-format=pptx] .office-paragraph-frame { position: absolute; z-index: 7; box-sizing: content-box; margin: -2px; padding: 2px; border-radius: 4px; box-shadow: 0 0 0 2px #0a6cff; pointer-events: none; animation: office-fade .16s; }
+.office-page[data-format=pptx] .office-viewer:has(~ .office-paragraph-frame) [data-office-shape]:focus-visible { outline: none; }
+/* The answer stays at the bottom of the page while the slides scroll. */
+.office-page[data-format=pptx] .office-card { position: sticky; bottom: 14px; margin-top: auto; z-index: 9; }
+.office-slides { flex: none; display: flex; gap: 12px; padding: 16px 22px 14px; overflow-x: auto; scrollbar-width: none; }
+.office-slide { flex: 0 0 150px; padding: 0; border: 0; background: none; color: var(--o-quiet); font: inherit; cursor: pointer; }
+.office-slide-picture { display: block; aspect-ratio: var(--office-slide-shape, 16 / 9); border-radius: 6px; overflow: hidden; background: var(--o-control); box-shadow: 0 0 0 1px var(--o-edge); transition: box-shadow .16s var(--o-ease); }
+.office-slide-picture img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.office-slide:hover .office-slide-picture { box-shadow: 0 0 0 1px var(--o-muted); }
+.office-slide[aria-selected=true] { color: var(--o-text); }
+.office-slide[aria-selected=true] .office-slide-picture { box-shadow: 0 0 0 2px var(--o-canvas), 0 0 0 4px var(--o-text); }
+.office-slide:focus-visible { outline: none; }
+.office-slide:focus-visible .office-slide-picture { box-shadow: 0 0 0 2px var(--o-canvas), 0 0 0 5px var(--happier-plugin-color-focus); }
+.office-slide-number { display: block; margin-top: 8px; font-size: 12px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+
+.office-slide-before { flex: none; padding: 14px 22px 2px; animation: office-in .32s var(--o-ease); }
+.office-slide-before small { display: block; margin-bottom: 3px; font-size: 12px; line-height: 17px; color: var(--o-quiet); }
+.office-slide-before p { color: var(--o-quiet); font-size: 14px; line-height: 20px; white-space: pre-line; }
+.office-picture-before { display: flex; align-items: flex-end; gap: 14px; margin-top: 6px; }
+.office-picture-before img { flex: none; height: 68px; max-width: 120px; border-radius: 6px; object-fit: contain; box-shadow: 0 0 0 1px var(--o-edge); }
+.office-picture-words { flex: 0 1 440px; min-width: 0; }
+.office-picture-words label { display: block; margin-bottom: 6px; color: var(--o-quiet); }
+.office-picture-words label b { font-weight: 500; }
+.office-picture-words input { box-sizing: border-box; width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--o-edge); border-radius: 9px; background: var(--o-canvas); color: var(--o-text); font: inherit; }
+.office-picture-words input:focus-visible { outline: 2px solid var(--happier-plugin-color-focus); outline-offset: 1px; }
+
+.office-picture-choice { pointer-events: auto; box-sizing: border-box; width: 260px; padding: 6px; border-radius: 14px; background: var(--o-float); box-shadow: 0 0 0 1px var(--o-edge), 0 8px 24px rgb(0 0 0 / .12); animation: office-in .24s var(--o-ease); }
+.office-picture-choice small { display: block; padding: 6px 10px 4px; font-size: 12px; color: var(--o-quiet); }
+.office-picture-choice > button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 40px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: inherit; font: inherit; font-weight: 500; text-align: left; cursor: pointer; }
+.office-picture-choice > button:hover, .office-picture-choice > button:focus-visible { background: var(--o-control); outline: none; }
+
+@media (max-width: 480px) {
+    .office-page[data-format=pptx] { --office-slide-seat: min(max(100dvh - 220px, 170px), 100vw / var(--office-slide-shape, 1.7778)); }
+    .office-page[data-format=pptx] .office-document[data-slide] { margin: 0; }
+    .office-page[data-format=pptx] .office-viewer { inset: 0 0 auto; }
+    .office-picture-before img { height: 56px; max-width: 84px; }
+    .office-page[data-format=pptx] .office-selection-place:not([data-floating]) { position: fixed; }
+    .office-slides { gap: 10px; padding: 16px 13px 12px; }
+    .office-slide { flex-basis: 85px; }
+    .office-slide-before { padding: 12px 14px 0; }
+    .office-picture-words { flex: 1; }
+    .office-picture-words input { height: 44px; font-size: 16px; }
+    .office-picture-choice { width: 100%; }
+    .office-picture-choice > button { min-height: 48px; }
+}
+.office-picture-describe { width: min(380px, 100%); padding: 14px; }
+.office-picture-describe .office-card-answers { justify-content: flex-end; margin-top: 12px; }
+.office-picture-describe .office-card-answers button { width: auto; min-height: 0; }
+@media (max-width: 480px) { .office-picture-describe { width: 100%; } }

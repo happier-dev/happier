@@ -4166,6 +4166,17 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const restored = readCarrierMutation(mockPost.mock.calls[2]![1]);
     expect(open(restored.header, contentKey)).not.toHaveProperty('source');
     expect(await readDetails(restored.provenance, 3)).toEqual({ savedBy: restoredBy, source, restoredFromBodyVersion: 1 });
+    await expect(store.update({ artifactId: created.artifactId, expectedRevision: { headerVersion: 3, bodyVersion: 3 },
+      header: { title: 'Deck' }, binary: { bytes: Uint8Array.of(4, 5, 6), mime: 'application/octet-stream', previousPictureMayRemain: true },
+      savedBy })).resolves.toMatchObject({ ok: true });
+    const deck = readCarrierMutation(mockPost.mock.calls[3]![1]);
+    expect(open(deck.header, contentKey)).not.toHaveProperty('previousPictureMayRemain');
+    expect(open(deck.body, contentKey)).not.toHaveProperty('previousPictureMayRemain');
+    expect(await readDetails(deck.provenance, 4, contentKey)).toMatchObject({ previousPictureMayRemain: true });
+    await expect(store.readRevisionContent(created.artifactId, { bodyVersion: 4, openBinary: false })).resolves
+      .toMatchObject({ artifact: { provenance: { previousPictureMayRemain: true } } });
+    const earlier = await store.readRevisionContent(created.artifactId, { bodyVersion: 1, openBinary: false });
+    expect(earlier?.artifact.provenance).not.toHaveProperty('previousPictureMayRemain');
   });
 
   it.each([

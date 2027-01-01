@@ -1,4 +1,5 @@
 import type { ApprovalRequestPublicRead } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import type { ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactBodyEnvelopeV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import type { ArtifactAcceptedVersionsV1, ArtifactPublicAudienceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -16,7 +17,7 @@ import type { ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/review
 /** Authorized opened bytes for the opaque local frame. */
 export type ArtifactHtmlPreview = Readonly<{ bundle: ArtifactHtmlBundleV1 }>;
 
-export type ArtifactBodyInput = ArtifactBodyV1 | null | Readonly<{ bytes: Uint8Array; mime: string }>;
+export type ArtifactBodyInput = ArtifactBodyV1 | null | Readonly<{ bytes: Uint8Array; mime: string } & ArtifactBodyEditionFactsV1>;
 
 /**
  * Encrypted artifact from API

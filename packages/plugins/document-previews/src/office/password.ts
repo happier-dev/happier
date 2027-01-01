@@ -12,9 +12,13 @@ function contains(bytes: Uint8Array, name: readonly number[]) {
     return false;
 }
 
+export function isPasswordProtectedOffice(bytes: Uint8Array): boolean {
+    return oleSignature.every((byte, index) => byte === bytes[index])
+        && streamNames.every(name => contains(bytes, name));
+}
+
 export function rejectPassword(bytes: Uint8Array): void {
-    if (oleSignature.every((byte, index) => byte === bytes[index])
-        && streamNames.every(name => contains(bytes, name))) {
+    if (isPasswordProtectedOffice(bytes)) {
         throw new PluginError({ code: 'office_password' });
     }
 }

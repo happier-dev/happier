@@ -103,6 +103,8 @@ import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/
 import { hashArtifactBinaryContent, openArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { openArtifactPrivateRevisionMetadata, openArtifactReadDetails, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { hasArtifactManagerRevisionFactsV1, projectArtifactReaderRevisionFactsV1, writeArtifactVersionLocationV1, type ArtifactVersionLocationWriteV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { writeArtifactVersionPictureFactV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { recordArtifactVersionChecksV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ReturnedCheckV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { ArtifactHttpReadV1Schema, canWriteArtifactRevisionProvenanceV1, type ArtifactAccessRecipientCensusResponseV1, type ArtifactHttpReadV1, type ArtifactReadAudienceV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -498,6 +500,8 @@ type ArtifactProvenanceWrite = Readonly<{
 }>;
 
 async function prepareArtifactProvenanceWrite(params: Readonly<{
+    body?: ArtifactBodyInput;
+    restoredEdition?: ArtifactBodyEditionFactsV1;
     artifactId: string; bodyVersion: number; mode: 'plain' | 'e2ee'; provenance?: ArtifactRevisionProvenanceV1;
     encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
     credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal; serverId?: string;
@@ -508,6 +512,9 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
     /** The encrypted header the item keeps with this write. */
     storedHeader?: string;
 }>): Promise<ArtifactProvenanceWrite> {
+    const newEdition = params.restoredEdition ?? (!params.existingArtifact && params.body && typeof params.body === 'object' && 'bytes' in params.body
+        ? params.body : undefined);
+    if (newEdition) params = { ...params, provenance: writeArtifactVersionPictureFactV1(params.provenance, newEdition) };
     const provenance = params.provenance;
     if (!provenance) return { write: {} };
     const writeManagers = !params.existingArtifact || canWriteArtifactRevisionProvenanceV1({ owner: params.existingArtifact.owner, access: params.existingArtifact.access, canManageGrants: params.existingArtifact.canManageGrants });
@@ -2070,6 +2077,7 @@ export async function restoreArtifactBodyRevisionViaApi(params: ArtifactRevision
         provenance: artifactRevisionProvenance(params.credentials, params.savedBy, params.bodyVersion, selected.provenance?.source),
     }), current.provenance, {});
     const privateMetadata = await prepareArtifactProvenanceWrite({ ...params, mode, existingArtifact: current, storedHeader: header,
+        restoredEdition: readArtifactBodyEditionFactsV1(selected.provenance),
         bodyVersion: params.expectedRevision.bodyVersion + 1, provenance });
     const kind = tryDeriveArtifactStoredKindV1(rawHeader);
     const { revision, persisted } = await restoreArtifactRevision(params.credentials, { artifactId: current.id,
@@ -2386,7 +2394,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
         sessions: normalizedHeader.sessions,
         draft: normalizedHeader.draft,
         body,
-        provenance,
+        provenance: privateMetadata.opened,
         headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion,
         seq: artifact.seq,
@@ -2570,7 +2578,9 @@ export async function updateArtifactWithHeaderViaApi(params: ArtifactVersionLoca
         Object.assign(updateRequest, deriveApprovalArtifactQueryHintsV1(rawHeader));
     }
 
-    const storedProvenance = bodyWrite ? provenance : checkedProvenance;
+    const edition = params.body && typeof params.body === 'object' && 'bytes' in params.body
+        ? params.body : !bodyChanged ? currentProvenance : undefined;
+    const storedProvenance = bodyWrite ? writeArtifactVersionPictureFactV1(provenance, readArtifactBodyEditionFactsV1(edition)) : checkedProvenance;
     const writeAuthority = recoveredArtifact ?? currentArtifact;
     if (storedProvenance) {
         // Recover the private custody before a write; legacy rows initialize it in this same CAS.

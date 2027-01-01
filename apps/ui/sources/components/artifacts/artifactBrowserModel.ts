@@ -1,6 +1,6 @@
 import { artifactMimeAllowsTextV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import { compareArtifactStoredSizeV1, compareArtifactTitlesV1, type ArtifactListSortV1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
-import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { resolveFileViewerKind, type FileViewerClass } from '@/scm/utils/filePresentation';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
@@ -69,13 +69,18 @@ export type ArtifactBrowserArtifact = Readonly<{
 }>;
 
 /** Binary bodies and unopened binary MIME headers share the File viewer's existing presentation policy. */
-function readArtifactBinaryKind(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): 'pdf' | 'image' | 'file' | null {
+function readArtifactFileViewer(artifact: Pick<ArtifactBrowserArtifact, 'header' | 'rawHeader' | 'title' | 'body'>): FileViewerClass | null {
     const header = artifact.rawHeader ?? artifact.header;
     if (isArtifactHtmlHeaderV1(header) || typeof artifact.body === 'string') return null;
     const reference = artifact.body !== null && typeof artifact.body === 'object' ? artifact.body : null;
     const mime = reference?.mime ?? (typeof header?.mime === 'string' ? header.mime : undefined);
     if (!reference && artifactMimeAllowsTextV1(mime)) return null;
-    const viewer = resolveFileViewerKind({ path: artifact.title ?? '', mimeType: mime, isBinaryContent: true });
+    return resolveFileViewerKind({ path: artifact.title ?? '', mimeType: mime, isBinaryContent: true });
+}
+
+function readArtifactBinaryKind(artifact: Parameters<typeof readArtifactFileViewer>[0]): 'pdf' | 'image' | 'file' | null {
+    const viewer = readArtifactFileViewer(artifact);
+    if (!viewer) return null;
     return viewer.kind === 'pdf' ? 'pdf' : viewer.kind === 'image' || viewer.kind === 'svg' ? 'image' : 'file';
 }
 
@@ -92,7 +97,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
 }
 
 /** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
+export type ArtifactViewKind = ArtifactBrowserKind | 'page' | 'table' | 'office' | 'dashboard' | 'review' | 'design' | 'designSystem' | 'assetPack';
 
 /** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
@@ -106,6 +111,7 @@ const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBr
 export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact & Partial<Pick<DecryptedArtifact, 'provenance'>>): ArtifactViewKind {
     const header = artifact.rawHeader ?? artifact.header;
     const kind = VIEW_ONLY_KINDS.get(header?.kind) ?? classifyArtifactBrowserKind(artifact) ?? 'document';
+    if (kind === 'file' && readArtifactFileViewer(artifact)?.labelKey === 'files.kind.office') return 'office';
     if (kind !== 'document') return kind;
     return isArtifactHtmlHeaderV1(header) ? 'page' : isArtifactTable(artifact) ? 'table' : kind;
 }

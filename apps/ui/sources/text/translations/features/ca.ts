@@ -7809,6 +7809,7 @@ const filesPaneTranslations = { ca: {
             connectedEditorFrom: "Del teu editor de documents",
             connectedEditorSaveCopy: "Desa’n una còpia",
             connectedEditorUseNewest: "Fes servir aquesta i descarta la meva",
+            previousPictureMayRemain: "És possible que la imatge anterior encara sigui dins d’aquest fitxer.",
             fromMachine: ({ machine }) => "des de " + machine,
         },
         intelligence: {

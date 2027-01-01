@@ -7817,6 +7817,7 @@ const filesPaneTranslations = { it: {
             connectedEditorFrom: "Dal tuo editor di documenti",
             connectedEditorSaveCopy: "Salva una copia",
             connectedEditorUseNewest: "Usa questa, scarta la mia",
+            previousPictureMayRemain: "L’immagine precedente potrebbe essere ancora in questo file.",
             fromMachine: ({ machine }) => "da " + machine,
         },
         intelligence: {

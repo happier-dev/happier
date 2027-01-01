@@ -1,6 +1,6 @@
 import { OFFICE_ACTION_IDS } from './officeActionIds.js';
 import { betterOfficeDependencyId, betterOfficeWordReaderId } from './betterOffice.js';
-import { OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
+import { type OfficeChangeRecord, type OfficeEditResult, type OfficeInspectResult, OfficeEditInputSchema, OfficeEditResultSchema, OfficeInspectInputSchema, OfficeInspectResultSchema } from './contracts.js';
 import { editOffice, inspectOffice } from './engine.js';
 import { withRefusalWords } from './refusal.js';
 
@@ -8,6 +8,13 @@ export { OfficeChangeSchema, OfficeEditInputSchema, OfficeEditResultSchema, Offi
 export type { OfficeChange, OfficeEditInput, OfficeEditResult, OfficeInspectInput, OfficeInspectResult } from './contracts.js';
 
 export { OFFICE_ACTION_IDS, OFFICE_ACTION_REFS } from './officeActionIds.js';
+
+function publicOfficeResult<T extends OfficeInspectResult | OfficeEditResult>(result: T): T {
+    if (!('change' in result) || !result.change) return result;
+    const record: OfficeChangeRecord = result.change;
+    const { previousPictureParts: _localParts, ...change } = record;
+    return { ...result, change };
+}
 
 const readAccess = 'office-workspace-read';
 const writeAccess = 'office-workspace-write';
@@ -45,7 +52,7 @@ export const officeActions = {
         hostAccess: [readAccess, stagedAccess, processAccess],
         inputSchema: OfficeInspectInputSchema,
         resultSchema: OfficeInspectResultSchema,
-        run: withRefusalWords(inspectOffice),
+        run: withRefusalWords(async (...args: Parameters<typeof inspectOffice>) => publicOfficeResult(await inspectOffice(...args))),
     },
     [OFFICE_ACTION_IDS.edit]: {
         ...defaults,
@@ -66,11 +73,13 @@ export const officeActions = {
                 { path: 'operations.[].cells.[].value', title: { key: 'plugins.documentPreviews.office.approvalValue', fallback: 'New value' }, lead: true },
                 { path: 'operations.[].match', title: { key: 'plugins.documentPreviews.office.approvalReplaces', fallback: 'Replaces' }, lead: true },
                 { path: 'operations.[].text', title: { key: 'plugins.documentPreviews.office.approvalText', fallback: 'New words' }, lead: true },
+                { path: 'operations.[].image.path', title: { key: 'plugins.documentPreviews.office.approvalPicture', fallback: 'New picture' }, lead: true },
+                { path: 'operations.[].description', title: { key: 'plugins.documentPreviews.office.approvalDescription', fallback: 'Picture description' }, lead: true },
             ],
         },
         hostAccess: [writeAccess, stagedAccess, processAccess],
         inputSchema: OfficeEditInputSchema,
         resultSchema: OfficeEditResultSchema,
-        run: withRefusalWords(editOffice),
+        run: withRefusalWords(async (...args: Parameters<typeof editOffice>) => publicOfficeResult(await editOffice(...args))),
     },
 } as const;

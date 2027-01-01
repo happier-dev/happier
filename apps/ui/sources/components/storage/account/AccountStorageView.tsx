@@ -42,6 +42,7 @@ import {
   type DiscussionStorageMessage,
 } from '@/components/storage/discussion/discussionStorageMessages';
 import {
+  classifyArtifactViewKind,
   artifactViewRoute,
   opensInArtifactView,
   readArtifactCodeLanguage,
@@ -1247,7 +1248,7 @@ function artifactFallbackTitle(fallback: NonNullable<AccountStorageItem['artifac
 
 function itemKindLabel(item: AccountStorageItem): string {
   const row = item.row;
-  if (item.kind === 'artifacts' && row && row.artifact.isDecrypted !== false) return artifactKindFact(row.kind, readArtifactCodeLanguage(row.artifact)).label;
+  if (item.kind === 'artifacts' && row && row.artifact.isDecrypted !== false) return artifactKindFact(classifyArtifactViewKind(row.artifact), readArtifactCodeLanguage(row.artifact)).label;
   // One item is one of its kind: "Attachment", not the kind's plural name the chips use.
   return t(`artifacts.browser.storageView.kinds.itemNames.${item.kind}`);
 }
@@ -1259,7 +1260,7 @@ function itemKindSaid(item: AccountStorageItem, title = itemTitle(item)): boolea
 
 function itemIcon(item: AccountStorageItem): IconName {
   const row = item.row;
-  if (item.kind === 'artifacts' && row) return artifactKindFact(row.kind, readArtifactCodeLanguage(row.artifact)).icon;
+  if (item.kind === 'artifacts' && row) return artifactKindFact(classifyArtifactViewKind(row.artifact), readArtifactCodeLanguage(row.artifact)).icon;
   return KIND_ICONS[item.kind];
 }
 

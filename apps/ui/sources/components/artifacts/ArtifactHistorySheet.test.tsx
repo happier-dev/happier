@@ -37,6 +37,7 @@ import { sync } from '@/sync/sync';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 import { ArtifactReadOnlyPreview } from './ArtifactReadOnlyPreview';
+import { ArtifactVersionBody } from './ArtifactVersionBody';
 import { ArtifactEditProposal } from './ArtifactEditProposal';
 import { createArtifactActionsClient } from './artifactActionsClient';
 import { setActiveServer, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -120,6 +121,26 @@ const savedByDetails = (bodyVersion: number, savedBy: ArtifactSavedByV1) => enco
     buildPlainArtifactRevisionFrameV1({ artifactId: artifact.id, bodyVersion, provenance: { savedBy } }));
 
 describe('Artifact History continuity', () => {
+    it('passes the picture notice from the selected retained edition to its binary preview', async () => {
+        const reference = { blobId: 'dd983306-d7e5-4ce6-a09c-d33f1a4828a1',
+            mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', sizeBytes: 1, sha256: 'a'.repeat(64) };
+        const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
+            ...revisions, revisions: revisions.revisions.map(revision => revision.bodyVersion === 2 ? {
+                ...revision, body: encodePlainArtifactStoredContent({ body: reference }),
+                provenance: encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+                    artifactId: artifact.id, bodyVersion: revision.bodyVersion, provenance: { previousPictureMayRemain: true },
+                })),
+            } : revision),
+        }) : undefined);
+        try {
+            await waitForHomeGovernance(() => {
+                const preview = screen.findAllByType(ArtifactVersionBody)[0];
+                expect(preview?.props.bodyVersion).toBe(2);
+                expect(preview?.props.previousPictureMayRemain).toBe(true);
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('uses the Home writer for names and self, even when a note claims somebody else', async () => {
         const { screen } = await setup(request => request.path.endsWith('/revisions') ? Response.json({
             ...revisions, historyWriters: [{ bodyVersion: 3, displayName: null }, { bodyVersion: 2, displayName: 'Bob' }],

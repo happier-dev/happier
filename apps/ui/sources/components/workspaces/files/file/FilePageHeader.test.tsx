@@ -1324,3 +1324,14 @@ describe('hosted File header commands', () => {
     expect(press.mock.calls).toEqual([[{ press: 'menu', id: 'copy' }]]);
   });
 });
+
+describe('taking the opened file away', () => {
+  it('says the note under Download, and the reason instead while the computer cannot be reached', async () => {
+    const { buildFilePageMenuActions } = await import('./FilePageHeader');
+    const rows = (machineReachable: boolean) => buildFilePageMenuActions({
+      machineReachable, unavailableReason: 'offline', hasCachedContent: false, platform: 'web', copyPath: () => {}, download: () => {},
+    }, 'page', { takeAwayNote: 'note' }).map(({ id, subtitle }) => ({ id, subtitle }));
+    expect(rows(true)).toEqual([{ id: 'copyPath', subtitle: undefined }, { id: 'download', subtitle: 'note' }]);
+    expect(rows(false)).toContainEqual({ id: 'download', subtitle: 'offline' });
+  });
+});

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 
 import { deriveLegacyAccountContentKey, Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -546,6 +547,44 @@ describe('updateArtifactWithHeaderViaApi', () => {
       }, updateArtifact: row => updated.push(row) });
     expect(updated[0]?.body).toEqual(fileReference);
     expect(updated[0]?.bodyVersion).toBe(1);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('keeps the previous-picture fact on the exact %s edition', async mode => {
+    const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(9)) : null;
+    const dataKey = ArtifactEncryption.generateDataEncryptionKey();
+    const artifactDataKeys: ArtifactDataKeyCache = new Map(encryption
+      ? [['document', { envelope: 'cached-key', dataKey }]] : []);
+    let current: DecryptedArtifact = { id: 'document', title: 'Deck', header: { title: 'Deck' }, rawHeader: { title: 'Deck' },
+      body: fileReference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, storageMode: mode, isDecrypted: true,
+      ...(encryption && { storageIdentity: { contentKeyEnvelope: 'cached-key', provenanceKeyEnvelope: null } }) };
+    const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    const write = (previousPictureMayRemain?: true) => updateArtifactWithHeaderViaApi({
+      credentials: { token: 'token' }, artifactId: current.id, header: { title: 'Deck' },
+      body: { bytes: Uint8Array.of(current.bodyVersion!, 2, 3), mime: fileReference.mime, previousPictureMayRemain },
+      encryption, artifactDataKeys, getArtifact: () => current, updateArtifact: artifact => { current = artifact; },
+      request: async (path, init) => {
+        expect(path).toBe(ARTIFACT_UPLOAD_PATH_V1);
+        const upload = init?.body;
+        const frame = upload && typeof upload === 'object' && 'uri' in upload && typeof upload.uri === 'string'
+          ? await new (await import('expo-file-system')).File(upload.uri).bytes()
+          : new Uint8Array(await new Response(upload).arrayBuffer());
+        const wire = decodeArtifactUploadMetadataV1(frame.subarray(0, frame.indexOf(10)));
+        if (wire.kind !== 'update') throw new Error('Expected a binary update');
+        const envelope = encryption ? await new ArtifactEncryption(dataKey).decryptBody(wire.body)
+          : decodePlainArtifactStoredContent(wire.body);
+        expect(envelope).toHaveProperty('body.sha256', hashArtifactBinaryContent(Uint8Array.of(current.bodyVersion!, 2, 3)));
+        expect(envelope).not.toHaveProperty('previousPictureMayRemain');
+        const details = await openArtifactPrivateRevisionMetadata({ mode, artifactId: current.id, bodyVersion: current.bodyVersion! + 1,
+          provenance: wire.provenance, contentDataKey: dataKey });
+        expect(details?.previousPictureMayRemain).toBe(previousPictureMayRemain);
+        return Response.json({ success: true, headerVersion: current.headerVersion + Number(wire.header !== undefined),
+          bodyVersion: current.bodyVersion! + 1 });
+      },
+    });
+    await write(true);
+    expect(current.provenance?.previousPictureMayRemain).toBe(true);
+    await write();
+    expect(current.provenance?.previousPictureMayRemain).toBeUndefined();
   });
 
   it.each(['plain', 'e2ee'] as const)('preserves reference-only updates to a retained blob in %s', async (mode) => {

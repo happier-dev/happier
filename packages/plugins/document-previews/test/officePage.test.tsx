@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 import { createRoot } from 'react-dom/client';
 import { zipSync, strToU8, strFromU8, unzipSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
 import { useOfficeDocument, type OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
 import { PLUGIN_MANIFEST } from '../src/manifest.js';
@@ -88,10 +89,14 @@ it('reads a file that has no Project address through its reference', async () =>
 const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
 const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx' } as const;
 
-it('routes workbooks and Word to their hosted viewers and keeps the existing Artifact and quick previews', () => {
+it('routes workbooks, Word and PowerPoint to their hosted viewers and preserves the quick previews', () => {
     const workspaceFile = { workspaceId: source.workspaceId, machineId: source.machineId, path: 'Prices.XLSM' };
     expect(readOfficeFile({ launchInput: { ref: file.ref, workspaceFile } })).toEqual({
         ...file, source: { ...workspaceFile, kind: 'workspaceFile' },
+    });
+    const deck = { ...workspaceFile, path: 'Slides.PPTX' };
+    expect(readOfficeFile({ launchInput: { ref: file.ref, workspaceFile: deck } })).toEqual({
+        ref: file.ref, source: { ...deck, kind: 'workspaceFile' }, format: 'pptx',
     });
     const viewers = PLUGIN_MANIFEST.contributes.openableContentViewers;
     for (const kind of ['project', 'session', 'app']) {
@@ -100,13 +105,26 @@ it('routes workbooks and Word to their hosted viewers and keeps the existing Art
     for (const kind of ['project', 'session', 'app']) {
         for (const format of ['docx', 'pptx', 'xlsx']) {
             const view = PLUGIN_MANIFEST.contributes.ui?.views.find(candidate => candidate.id === `${format}-${kind}-file`);
-            const hosted = kind !== 'app' && (format === 'xlsx' || format === 'docx');
-            expect(view).toMatchObject(hosted ? { renderer: `office-${format}`, fallbackRenderers: [format] }
+            const hosted = format === 'pptx' ? kind === 'app' ? 'office-pptx-kept' : 'office-pptx'
+                : kind !== 'app' && (format === 'xlsx' || format === 'docx') ? `office-${format}` : undefined;
+            expect(view).toMatchObject(hosted ? { renderer: hosted, fallbackRenderers: [format] }
                 : { renderer: kind === 'app' && format === 'docx' ? 'office-kept-word' : format });
         }
     }
     expect(viewers?.find(viewer => viewer.id === 'xlsx-app-file-viewer')?.mimeTypes).toContain('application/vnd.ms-excel.sheet.macroEnabled.12');
 });
+it('carries the exact kept deck warning in the hosted launch', () => {
+    const ref = { kind: 'artifact', handle: 'opaque' };
+    const source = { kind: 'artifact', artifactId: 'slides', revision: '2' };
+    const launchInput = { ref, source, format: 'pptx', writable: true };
+    expect(readOfficeFile({ launchInput: { ...launchInput, previousPictureMayRemain: true } })).toEqual({
+        ref, source, format: 'pptx', inspectArtifactReview: true, previousPictureMayRemain: true,
+    });
+    expect(readOfficeFile({ launchInput: { ...launchInput, previousPictureMayRemain: false } })).toEqual({
+        ref, source, format: 'pptx', inspectArtifactReview: true,
+    });
+});
+
 const changeId = 'c0d0e0f0-1234-1234-1234-123456789012';
 const places = ['Prices', 'Other'].map(sheet => ({ format: 'xlsx' as const, sheet, range: 'B4' }));
 const sheetPart = 'xl/worksheets/sheet1.xml';
@@ -339,6 +357,120 @@ it('keeps the workbook cells readable in the hosted quick preview when the inter
     });
 });
 
+it('shows the picture before once while a change waits, and takes it away with the change', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    const source = { kind: 'workspaceFile', workspaceId: 'ws1', machineId: 'machine1', path: 'open-day.pptx' } as const;
+    const picture = { ...change, source, changes: [{ place: { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' },
+        label: 'Slide 1, the picture', part: 'picture' as const, before: 'A plate', after: 'A plate' }] };
+    let waiting = true;
+    page.action.mockImplementation(async (_ref, input) => input && typeof input === 'object' && 'pictureBefore' in input
+        ? null : waiting ? { kind: 'review', state: 'prepared', change: picture } : { kind: 'no_review' });
+    let changed: (() => void) | undefined;
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0 }); return () => {}; } });
+    };
+    await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source, format: 'pptx' },
+        watchFile: listener => { changed = listener; return () => {}; } })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    const shown = (id: string) => container.querySelectorAll(`[data-testid="${id}"]`).length;
+    await settle(() => expect([shown('office-slide-before'), shown('office-change-card')]).toEqual([1, 1]));
+
+    // While its computer is off, what the picture shows can be read and not changed.
+    const words = () => container.querySelector<HTMLInputElement>('[data-testid="office-picture-description"]');
+    expect(words()?.readOnly).toBe(false);
+    page.stat.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'machine_offline' });
+    await act(async () => { changed?.(); });
+    await settle(() => expect(words()?.readOnly).toBe(true));
+
+    waiting = false;
+    await act(async () => { changed?.(); });
+    await settle(() => expect(shown('office-change-card')).toBe(0));
+    expect(shown('office-slide-before')).toBe(0);
+});
+
+it('says that the text of a slide is new and the other slides are not, for one change', async () => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const source = { kind: 'workspaceFile', workspaceId: 'ws1', machineId: 'machine1', path: 'open-day.pptx' } as const;
+    const text = (slide: number) => ({ place: { format: 'pptx' as const, slide, shapeId: `slide:${slide}:256:shape:0` },
+        label: `Slide ${slide + 1}, the title`, before: 'Open day', after: 'Spring open day' });
+    const deck = page.loadAdapter;
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await deck();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One', 'Two'], current: 0 }); return () => {}; } });
+    };
+    const card = async (changes: ReturnType<typeof text>[]) => {
+        page.action.mockResolvedValue({ kind: 'review', state: 'prepared', change: { ...change, source, changes } });
+        const container = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(container);
+        mounted.push(root);
+        await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source, format: 'pptx' } })({
+            surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+            plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+            hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+        })));
+        await settle(() => expect(container.querySelector('[data-testid="office-change-place"]')).not.toBeNull());
+        return container.querySelector('[data-testid="office-change-place"]')!.textContent;
+    };
+    expect(await card([text(0)])).toBe('The text is newThe other slides are as they were.');
+    expect(await card([text(0), text(1)])).not.toContain('The other slides');
+});
+
+it.each([
+    ['a phone', true, 'machine_unavailable', 'This computer didn’t answer.'],
+    ['a wide page', false, 'interaction_disabled', 'The change couldn’t be sent yet.'],
+] as const)('keeps the chosen picture on %s when it is turned away, says why, and saves it with Try again', async (_where, narrow, reason, sentence) => {
+    const page = await setup();
+    window.matchMedia = vi.fn(() => ({ matches: narrow, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    mounted.push(root);
+    let answers = false;
+    const edits: unknown[] = [];
+    page.action.mockImplementation(async (_ref, input) => {
+        if (!input || typeof input !== 'object' || !('operations' in input)) return { kind: 'no_review' };
+        edits.push(input.operations);
+        if (!answers) throw new PluginError({ code: 'unavailable', diagnostics: [{ code: `plugin_surface_contributed_action_unavailable:${reason}`, severity: 'error' }] });
+        return { kind: 'edited', change };
+    });
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => {
+        const create = await page.loadAdapter();
+        return (...args) => ({ ...create(...args), onParts(listener) { listener({ labels: ['One'], current: 0 }); return () => {}; } });
+    };
+    await act(async () => root.render(officeSurface({ loadAdapter, file: { ...file, source: { ...source, path: 'open-day.pptx' }, format: 'pptx' } })({
+        surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'kiln' } }),
+        plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+        hostApi: { ...page.options.host, readResource: vi.fn<PluginUiHostApi['readResource']>() } as RenderContext['hostApi'],
+    })));
+    const control = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await settle(() => expect(control('office-page')?.dataset.viewer).toBe('ready'));
+    const place = { format: 'pptx' as const, slide: 0, shapeId: 'slide:0:256:shape:1' };
+    await page.select({ kind: 'picture', place, rects: [] });
+    await act(async () => { control('office-another-picture')!.click(); });
+    const input = control('office-picture-input') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true, value: [new File([await readFile(new URL('./office/fixtures/new.png', import.meta.url))], 'new.png')] });
+    await act(async () => { input.dispatchEvent(new window.Event('change', { bubbles: true })); });
+    await settle(() => expect(control('office-selection-status')?.textContent).toBe(`${sentence} Your picture is still here.`));
+    expect(control('office-picture-input')).toBeNull();
+    // A phone's bar holds the sentence and the one press that helps.
+    expect([control('office-add-to-message') === null, control('office-another-picture') === null]).toEqual([narrow, narrow]);
+
+    answers = true;
+    await act(async () => { control('office-picture-again')!.click(); });
+    await settle(() => expect(control('office-picture-again')).toBeNull());
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toEqual(edits[0]);
+    expect(container.textContent).not.toContain('still here');
+});
+
 it('copies the pointed cells as rows and columns, an empty cell included', async () => {
     const page = await setup();
     window.matchMedia = vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
@@ -476,7 +608,12 @@ it('puts a copy of a kept letter beside the message when only a colleague\'s com
     // The viewer names the place anew when it moves on the screen; only pointing at it again brings the bar back.
     await page.select({ kind: 'paragraph', place, rects: [], cells: [] });
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).toBeNull();
-    await act(async () => { wide.querySelector<HTMLElement>('.office-viewer')!.click(); });
+    // A deck's viewer keeps every click to itself.
+    const viewer = wide.querySelector<HTMLElement>('.office-viewer')!;
+    const part = viewer.appendChild(document.createElement('i'));
+    viewer.addEventListener('click', event => event.stopPropagation(), { capture: true, once: true });
+    await act(async () => { part.click(); });
+    part.remove();
     expect(wide.querySelector('[data-testid="office-add-to-message"]')).not.toBeNull();
     // On a phone the message field takes the bar's room; the place keeps its frame until the message is sent.
     window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
@@ -1242,10 +1379,12 @@ it('offers Undo again by itself, without the old refusal, once the computer that
     await settle(() => expect(page.view().review).toBeNull());
 });
 
-it('keeps the ready Word viewer visible until the newer edition is drawn', async () => {
+it.each([
+    ['docx', 'word-section-marks.docx'], ['pptx', 'a.pptx'],
+] as const)('keeps the ready %s viewer visible until the newer edition is drawn', async (format, fixture) => {
     const page = await setup();
-    page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx' };
-    page.setBytes(await readFile(new URL('./office/fixtures/word-section-marks.docx', import.meta.url)));
+    page.options.file = { ...file, source: { ...source, path: fixture }, format };
+    page.setBytes(await readFile(new URL(`./office/fixtures/${fixture}`, import.meta.url)));
     await page.mount();
     await settle(() => expect(page.view().viewer.status).toBe('ready'));
 

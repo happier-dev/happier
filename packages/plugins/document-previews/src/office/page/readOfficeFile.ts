@@ -8,15 +8,30 @@ import type { OfficeDocumentOptions } from './useOfficeDocument.js';
 export const officeFileExtensions = {
     xlsx: ['.xlsx', '.xlsm'],
     docx: ['.docx'],
+    pptx: ['.pptx'],
 } as const;
 
 export type HostedOfficeFormat = keyof typeof officeFileExtensions;
+
+export function isHostedOfficeFormat(format: string): format is HostedOfficeFormat {
+    return Object.hasOwn(officeFileExtensions, format);
+}
 
 /** Reads the opaque ref and exact checkout operand from the mounted Files launch. */
 export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput'>, pageFormat?: HostedOfficeFormat): OfficeDocumentOptions['file'] | null {
     if (!launchInput || typeof launchInput !== 'object' || !('ref' in launchInput)) return null;
     const ref = OpenableContentRefV1Schema.safeParse(launchInput.ref);
     if (!ref.success) return null;
+    if (ref.data.kind === 'artifact' && 'source' in launchInput && 'format' in launchInput && launchInput.format === 'pptx') {
+        const source = OfficeSourceSchema.safeParse(launchInput.source);
+        if (!source.success || source.data.kind !== 'artifact') return null;
+        return {
+            ref: ref.data, source: source.data, format: 'pptx' as const,
+            ...('writable' in launchInput && launchInput.writable === true ? { inspectArtifactReview: true as const } : {}),
+            ...('previousPictureMayRemain' in launchInput && launchInput.previousPictureMayRemain === true
+                ? { previousPictureMayRemain: true as const } : {}),
+        };
+    }
     const authorName = 'authorName' in launchInput && typeof launchInput.authorName === 'string'
         ? launchInput.authorName.trim() : '';
     const author = authorName ? { authorName } : {};
@@ -46,8 +61,8 @@ export function readOfficeFile({ launchInput }: Pick<RenderContext, 'launchInput
     const source = OfficeSourceSchema.safeParse({ ...workspace, kind: 'workspaceFile' });
     if (!source.success || source.data.kind !== 'workspaceFile') return null;
     const path = source.data.path.toLowerCase();
-    const format = (Object.keys(officeFileExtensions) as HostedOfficeFormat[])
-        .find(candidate => officeFileExtensions[candidate].some(extension => path.endsWith(extension)));
+    const format = Object.keys(officeFileExtensions).filter(isHostedOfficeFormat)
+        .find(kind => officeFileExtensions[kind].some(extension => path.endsWith(extension)));
     if (!format) return null;
     return { ref: ref.data, source: source.data, format, ...author,
         ...readOnly };

@@ -46,7 +46,7 @@ vi.mock('@/sync/runtime/files/saveFileBytes', () => ({
 }));
 
 const account = createProviderSettingsAccountHarness();
-const formats = ['docx', 'xlsx'] as const;
+const formats = ['docx', 'xlsx', 'pptx'] as const;
 
 beforeAll(async () => {
     // The page loads this host on demand; loading its code isn't part of opening a file.
@@ -182,6 +182,8 @@ const officeFixtures = {
         editions: storedWordEditions.map(encoded => Buffer.from(encoded, 'base64')) },
     xlsx: { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         files: ['fixtures/office/workbook-review-before.xlsx', 'fixtures/office/workbook-review-after.xlsx'] },
+    pptx: { mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        files: ['office/fixtures/several-paragraphs.pptx', 'office/fixtures/a.pptx'] },
 };
 
 it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ format, mode }))))(

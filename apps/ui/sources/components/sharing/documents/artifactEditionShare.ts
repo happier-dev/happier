@@ -10,6 +10,7 @@ import {
 import type { ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { ArtifactAccessErrorCodeV1Schema, ArtifactAccessGrantMutationResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import type { ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -76,8 +77,13 @@ export function createArtifactEditionShare(edition: Readonly<{
         try {
             if (!copied) {
                 let bytes: Uint8Array | undefined;
+                let edition: ArtifactBodyEditionFactsV1 | undefined;
                 const selected = await execute('artifact.get', { artifactId, revision: { bodyVersion } }, {
-                    ...context, artifactBinaryTransfer: { opened: (id, value) => { if (id === artifactId) bytes = value; } },
+                    ...context, artifactBinaryTransfer: { opened: (id, value, facts) => {
+                        if (id !== artifactId) return;
+                        bytes = value;
+                        edition = facts;
+                    } },
                 });
                 const unread = stopped(selected);
                 if (unread) return unread;
@@ -87,7 +93,8 @@ export function createArtifactEditionShare(edition: Readonly<{
                 if (!readArtifactAccessCapabilities(artifact).canShare) return refuse('artifact_access_forbidden');
                 const { kind, mime } = shown.rawHeader ?? shown.header ?? {};
                 const body = typeof artifact.body === 'string' ? artifact.body
-                    : artifact.body && bytes ? { bytes, mime: artifact.body.mime } : null;
+                    : artifact.body && bytes ? { bytes, mime: artifact.body.mime,
+                        ...edition } : null;
                 if (body === null) return refuse('artifact_content_unavailable');
                 // Its own words or bytes, and nothing of where the document came from.
                 const header = { ...(shown.title ? { title: shown.title } : {}),

@@ -1706,6 +1706,17 @@ async function runSdkStreamUntilEof() {
       // The fixture command is one JSON line. Native dispatch can append live-work context.
       const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
       const request = JSON.parse(commandLine);
+      if (request.useOfficeSelection === true) {
+        // An attachment reaches the Agent as one quoted reference line.
+        const context = /^context=("Slide .+")$/mu.exec(promptText);
+        const match = context && /^Office address: (.+)$/mu.exec(JSON.parse(context[1]));
+        if (!match) throw new Error('The Office selection address did not reach the Agent');
+        const address = JSON.parse(match[1]);
+        request.input = {
+          address,
+          operations: [{ kind: 'replaceText', place: address.place, text: request.input.text }],
+        };
+      }
       await executeRecordedSessionAction(request, { native: request.native === true });
       if (request.holdStartingRun === true) await waitForRuntimeContinuityReleaseFile();
       const answer = request.native === true

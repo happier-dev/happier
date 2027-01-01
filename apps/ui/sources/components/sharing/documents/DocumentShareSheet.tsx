@@ -62,6 +62,8 @@ export type DocumentShareSheetProps = Readonly<{
     reviewedSelection?: ReviewedDocumentShareSelection;
     /** The revision being shared: a Design Work publishes its frozen guest preview at exactly this one. */
     revision?: ArtifactRevisionV1;
+    previousPictureMayRemain?: true;
+    readPictureWarning?: (signal: AbortSignal) => Promise<boolean>;
     /** The sharer's own Project the document is linked to: a new shared folder starts there. */
     projectKey?: string;
     /** The item is end-to-end encrypted (its stored data key says so): the summary says it is sealed to each person. */
@@ -197,8 +199,19 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const anonymousKind = workPreview ? DESIGN_PREVIEW_ARTIFACT_KIND_V1 : props.kind;
     const publicLinkAllowed = publicLinkEnabled && getArtifactKindPolicyV1(anonymousKind).publicLinkAllowed;
     const signedInLinkAllowed = sharingPolicy.signedInLinkAllowed;
+    const { readPictureWarning } = props;
+    const [pictureWarning, setPictureWarning] = React.useState<boolean>();
+    React.useEffect(() => {
+        if (!readPictureWarning) return;
+        const request = new AbortController();
+        const settle = (warning: boolean) => { if (!request.signal.aborted) setPictureWarning(warning); };
+        void readPictureWarning(request.signal).then(settle, () => settle(false));
+        return () => request.abort();
+    }, [readPictureWarning]);
+    const pictureNote = props.previousPictureMayRemain || pictureWarning ? t('files.pane.page.previousPictureMayRemain') : undefined;
+    const loading = controller.loading || (readPictureWarning !== undefined && pictureWarning === undefined);
     const canManageLinks = controller.model.owner !== null && controller.model.editable
-        && !controller.loading && !controller.issue && !controller.model.stale;
+        && !loading && !controller.issue && !controller.model.stale;
     const note = canManageLinks ? props.ownerNote ?? (workPreview ? t('shareSheet.documents.notes.builtPictures') : undefined) : undefined;
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
     const signedInRow = signedInLinkAllowed && canManageLinks;
@@ -256,14 +269,14 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         kind: props.kind,
         readersComment: props.readersComment,
         photoSet: album !== undefined,
-        description: note ? [props.description, note].filter(Boolean).join('\n') : props.description,
+        description: [props.description, note, pictureNote].filter(Boolean).join('\n') || undefined,
         grants: controller.grants,
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
         ...(linkedDocuments.offer ? { linkedDocuments: linkedDocuments.offer } : {}),
         ...(props.linkPath && !joinLinkUnknown ? { linkPath: homeShareLinkPath(props.linkPath, props.scope.serverId) } : {}),
         ...(props.onSendCopy ? { sendCopy: props.onSendCopy } : {}),
-        loading: controller.loading,
+        loading,
         ...(controller.issue ? { issue: controller.issue } : {}),
         ...(controller.notice ? { notice: controller.notice } : {}),
         readOnly: !controller.loading && !controller.issue && !controller.model.editable,
@@ -345,6 +358,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
                 ...(album ? [{ icon: 'eye' as const, text: describeDesignAlbum(album, { comments: true, name: onlyPerson }) }] : []),
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
                 ...(note ? [{ icon: props.ownerNote ? 'info' as const : 'image' as const, text: note }] : []),
+                ...(pictureNote ? [{ icon: 'info' as const, text: pictureNote }] : []),
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
                 ...(settled && accessFact ? [{ icon: 'users' as const, text: accessFact }] : []),
             ],

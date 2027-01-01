@@ -11,6 +11,7 @@ export const ARTIFACT_KIND_ICONS: Readonly<Record<ArtifactViewKind, IconName>> =
     pdf: 'file-text',
     image: 'image',
     file: 'file',
+    office: 'file-text',
     prompt: 'books',
     memory: 'bookmark',
     board: 'squares-four',
@@ -34,6 +35,7 @@ export function artifactKindLabel(kind: ArtifactViewKind): string {
         case 'pdf': return t('files.kind.pdf');
         case 'image': return t('files.kind.image');
         case 'file': return t('files.kind.binary');
+        case 'office': return t('files.kind.office');
         case 'prompt': return t('artifacts.browser.kindOne.prompt');
         case 'memory': return t('artifacts.browser.kindOne.memory');
         case 'board': return t('artifacts.browser.kindOne.board');
@@ -55,6 +57,7 @@ export function artifactOpenFailedTitle(kind: ArtifactViewKind | null): string {
         case 'page': return t('sessionWork.cameBack.couldNotOpen.page');
         case 'image': return t('sessionWork.cameBack.couldNotOpen.picture');
         case 'document':
+        case 'office':
         case 'pdf': return t('sessionWork.cameBack.couldNotOpen.document');
         case 'file': return t('sessionWork.cameBack.couldNotOpen.file');
         default: return t('sessionWork.cameBack.couldNotOpen.other');

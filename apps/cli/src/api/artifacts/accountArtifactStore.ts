@@ -113,6 +113,8 @@ import {
   hasArtifactManagerRevisionFactsV1, openArtifactPrivateRevisionMetadata, openArtifactReadDetailsV1, sealArtifactPrivateRevisionMetadata, type ArtifactReadDetailsV1,
   openArtifactManagerRevisionPartV1, projectArtifactReaderRevisionFactsV1,
 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { writeArtifactVersionPictureFactV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { ArtifactBodyV1Schema, ArtifactBodyEnvelopeV1StoredSchema, recordArtifactVersionChecksV1, artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1, ArtifactBlobReferenceV1Schema, ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { openResourceBinaryContent, sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
 import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -584,7 +586,7 @@ function decodeBody(codec: Codec, value: string): ArtifactBodyV1 | null {
 }
 
 export type ArtifactWriteContent = Readonly<{ body: ArtifactBodyV1; binary?: never } | {
-  binary: Readonly<{ bytes: Uint8Array; mime: string }>; body?: never;
+  binary: Readonly<{ bytes: Uint8Array; mime: string } & ArtifactBodyEditionFactsV1>; body?: never;
 }>;
 
 type UpdateInput = ArtifactVersionLocationWriteV1 & Readonly<{
@@ -1369,6 +1371,7 @@ export function createAccountArtifactStore(params: Readonly<{
   const readStoredDetails = async (contentCodec: Codec, stored: StoredArtifact, history?: ResourceDataKeyHistory) =>
     openReadDetails(contentCodec, stored, cannotOpenAuthorNoteOf(stored) ? null : await openProvenanceCodec(stored, history));
   type RevisionDetailsSealInput = Readonly<{
+    edition?: ArtifactBodyEditionFactsV1;
     artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; signal?: AbortSignal;
     mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
     readOwnerSealRecipient?: () => ReturnType<typeof readOwnerSealRecipient>; sealedFor?: ArtifactSealedForV1 | null;
@@ -1380,6 +1383,7 @@ export function createAccountArtifactStore(params: Readonly<{
       provenanceDataKey?: Uint8Array;
       prepareRecipients?: (savedHeader: string) => Promise<void>;
     }>> => {
+    if (input.edition) provenance = writeArtifactVersionPictureFactV1(provenance, input.edition);
     if (!provenance) return { wire: {} };
     const writeManagers = managerAvailable && (!stored || canWriteArtifactRevisionProvenanceV1({ owner: stored.owner,
       access: stored.access, canManageGrants: stored.canManageGrants }));
@@ -2190,6 +2194,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const source = cannotOpenAuthorNote ? undefined : (await readProvenance(codec, provenanceCodec, stored.provenance, stored.id, stored.bodyVersion))?.source;
       const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: input.expectedRevision.bodyVersion + 1,
         savedBy: input.savedBy, checks: input.checks, filing: input.filing, returned: input.returned, source, sealedFor: current.sealedFor, signal: input.signal,
+        edition: readArtifactBodyEditionFactsV1(input.binary),
         restoredFromBodyVersion: readArtifactUpdateRestoreSourceV1(currentHeader.data.kind, nextHeader.kind, input.restoredFromBodyVersion),
         mutationAuthorizationHeaders: input.mutationAuthorizationHeaders, authorizationHeaders: input.authorizationHeaders }, stored, codec, provenanceCodec);
       const approval = approvalArtifactBodyMatchesHeaderV1(nextHeader, typeof content.body === 'string' ? content.body : null);
@@ -2583,6 +2588,7 @@ export function createAccountArtifactStore(params: Readonly<{
     const kind = await requestWithoutFileBytes(() => writeKind(nextHeader));
     const body = codec.encode(createArtifactBodyEnvelopeV1(content.body));
     const privateMetadata = await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, checks: input.checks, filing: input.filing, returned: input.returned, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders,
+      edition: readArtifactBodyEditionFactsV1(input.binary),
       readOwnerSealRecipient: readCreateOwnerSealRecipient }, undefined, codec);
     const provenance = privateMetadata.wire;
     let recipientKeyEnvelopes: Awaited<ReturnType<typeof sealArtifactRecipientKeyEnvelopesV1>> | undefined;
@@ -3328,6 +3334,7 @@ export function createAccountArtifactStore(params: Readonly<{
             shared: (await sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, signal, retained.body))?.shared });
           signal?.throwIfAborted();
           const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: stored.bodyVersion + 1,
+            edition: readArtifactBodyEditionFactsV1(retained.provenance),
             savedBy: input.savedBy, source: retained.provenance?.source, restoredFromBodyVersion: input.bodyVersion, sealedFor, signal }, stored, codec, provenanceCodec);
           const kind = await writeKind(nextHeader, stored.kindHint);
           await assertOwnerAccountMode(stored, undefined, { signal });

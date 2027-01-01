@@ -142,6 +142,7 @@ import {
 } from './openPluginConnectedAccounts';
 import { createPluginContextualResourceReadClient, type PluginSurfaceResourceReadTransport } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, type PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
+import { OFFICE_ACTION_REFS } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { readMountedDatabaseWorkbenchOpenableTarget, readMountedWorkspaceFileViewerLaunch, type PluginSurfaceOpenableContentBinding, type PluginSurfaceOpenableWorkspaceFile } from './pluginSurfaceOpenableContent';
 import {
     createPluginActionInputSelectionHostApiHandler,
@@ -2011,8 +2012,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         });
     };
     let machineApiBindings = createMachineApiBindings();
-    const mountedWordFile = surfaceContext.pluginId === 'happier.document-previews'
-        && opaqueOpenableContent?.workspaceFile?.path.toLowerCase().endsWith('.docx')
+    const mountedOfficeFile = surfaceContext.pluginId === OFFICE_ACTION_REFS.inspect.pluginId && opaqueOpenableContent
         ? readMountedWorkspaceFileViewerLaunch({ target: input.facts.surfaceTarget, account: accountLifetime?.scope,
             file: opaqueOpenableContent.workspaceFile, allowNestedRoot: true })?.workspaceFile : undefined;
     const hostApi = createPluginSurfaceActionHostApi({
@@ -2083,7 +2083,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             : {}),
         ...(clientAction ? { clientAction } : {}),
         ...(opaqueOpenableContent ? { openableContent: opaqueOpenableContent, viewerMethods } : {}),
-        ...(mountedWordFile ? { mountedWordFile } : {}),
+        ...(mountedOfficeFile ? { mountedOfficeFile } : {}),
         ...(binding?.openSurface ? { openSurface: binding.openSurface } : {}),
         ...(binding?.resourceNavigation ? { resourceNavigation: binding.resourceNavigation } : {}),
         readMountedHostApiHandlers: () => ({ ...readHostApiMountedHandlers(),

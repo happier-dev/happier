@@ -113,7 +113,8 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
     const profile = useShareViewerProfile(props.scope);
     // A version goes out as a copy of the person's own, so who can't open it is known before anybody gets it.
     const readiness = useShareRecipientReadiness(props.scope, version ? selected : NOBODY);
-    const baseAdapter = createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description,
+    const baseAdapter = createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind,
+            description: [props.description, props.previousPictureMayRemain ? t('files.pane.page.previousPictureMayRemain') : undefined].filter(Boolean).join('\n') || undefined,
             grants: owned ? audience.grants : EMPTY_GRANTS, loading: audience.loading, ...(audience.issue && !unreleased ? { issue: audience.issue } : {}),
             ...(notice ? { notice } : {}),
             readOnly: !audience.loading && !audience.issue && !owned, retryContent: audience.retryContent });

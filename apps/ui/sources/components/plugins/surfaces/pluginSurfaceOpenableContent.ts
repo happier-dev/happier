@@ -21,7 +21,7 @@ import {
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
-import { ArtifactBlobReferenceV1Schema, type ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { ArtifactBlobReferenceV1Schema, readArtifactBodyEditionFactsV1, type ArtifactBlobReferenceV1, type ArtifactBodyEditionFactsV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
@@ -86,14 +86,16 @@ export type PluginSurfaceOpenableContentBinding = OpenableContentEditionBinding 
     knownSize?: Readonly<{ read: () => number | null; subscribe: (listener: () => void) => () => void }>;
     readOpenedEdition?: () => OpenedWorkspaceFileEdition | null;
     watchOpenedEdition?: (listener: () => void) => () => void;
+    recordOpenedPictureNotice?: (sha256: string, inspection: ArtifactBodyEditionFactsV1) => void;
     watch?: (listener: () => void) => () => void;
     resolveEdition?: (ref: OpenableContentRefV1) => OpenableContentEditionBinding | undefined;
 }>;
 
-export type OpenedWorkspaceFileEdition = Readonly<{
+export type OpenedWorkspaceFileEdition = Readonly<ArtifactBodyEditionFactsV1 & {
     bytes: Uint8Array;
     sha256: string;
     mimeType: string;
+    pictureInspectionSettled?: true;
 }>;
 
 export type PluginSurfaceOpenableWorkspaceFile = Readonly<{ target: WorkspaceFileSystemTarget; path: string }>;
@@ -643,10 +645,13 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
     };
     let openedEdition: OpenedWorkspaceFileEdition | null = null;
     const editionListeners = new Set<() => void>();
+    const publishOpenedEdition = (next: OpenedWorkspaceFileEdition) => {
+        openedEdition = next;
+        for (const listener of editionListeners) listener();
+    };
     const holdOpenedEdition = (bytes: Uint8Array, digest: string, mimeType: string): void => {
         if (!input.retainOpenedEdition || openedEdition?.sha256 === digest) return;
-        openedEdition = { bytes, sha256: digest, mimeType };
-        for (const listener of editionListeners) listener();
+        publishOpenedEdition({ bytes, sha256: digest, mimeType });
     };
 
     const stat = async (options?: PluginSurfaceHostApiRequestOptions): Promise<OpenableContentStatResultV1> => {
@@ -749,6 +754,12 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             watchOpenedEdition: (listener: () => void) => {
                 editionListeners.add(listener);
                 return () => { editionListeners.delete(listener); };
+            },
+            recordOpenedPictureNotice: (digest: string, inspection: ArtifactBodyEditionFactsV1) => {
+                if (openedEdition?.sha256 !== digest) return;
+                const { bytes, sha256, mimeType } = openedEdition;
+                publishOpenedEdition({ bytes, sha256, mimeType, pictureInspectionSettled: true,
+                    ...readArtifactBodyEditionFactsV1(inspection) });
             },
         } : {}),
         ...(input.writable === false ? {} : { save }),

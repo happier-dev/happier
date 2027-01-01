@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '../storage/artifactStoredContent.js';
 import { preservedBoundedNfcString } from '../strings/preservedBoundedNfcString.js';
 import { z } from '../zodRuntimePolicy.js';
+import { ArtifactRevisionProvenanceV1Schema, readArtifactBodyEditionFactsV1, type ArtifactBodyEditionFactsV1 } from './artifactBinaryV1.js';
 import { ArtifactWorkspaceSourceV1Schema, type ArtifactRevisionProvenanceV1 } from './artifactBinaryV1.js';
 import { ArtifactReaderSavedByV1Schema, type ArtifactSavedByV1 } from './artifactSavedByV1.js';
 import type { ArtifactOwnerV1 } from './artifactOwnerV1.js';
@@ -52,6 +53,7 @@ const readerFacts = lazyZodSchema(() => z.strictObject({
   ...filingFields,
   savedBy: z.optional(ArtifactReaderSavedByV1Schema),
   skillCreator: z.optional(ArtifactReaderSavedByV1Schema),
+  previousPictureMayRemain: ArtifactRevisionProvenanceV1Schema.shape.previousPictureMayRemain,
   restoredFromBodyVersion: z.optional(z.int().check(z.positive())),
   checks: z.optional(z.strictObject({
     by: ArtifactReaderSavedByV1Schema,
@@ -143,6 +145,7 @@ function splitDetails(provenance: ArtifactRevisionProvenanceV1) {
     ...(projectSourceId === undefined || publicSource ? {} : { projectSourceId }),
   };
   const readers = {
+    ...readArtifactBodyEditionFactsV1(provenance),
     ...(savedBy ? { savedBy: withoutSession(savedBy) } : {}),
     ...(skillCreator ? { skillCreator: withoutSession(skillCreator) } : {}),
     ...(checks ? { checks: { ...checks, by: withoutSession(checks.by) } } : {}),
@@ -155,6 +158,17 @@ function splitDetails(provenance: ArtifactRevisionProvenanceV1) {
     managers: Object.keys(managers).length ? managers : undefined,
     readers: Object.keys(readers).length ? readers : undefined,
   };
+}
+
+/** Record the fact for newly written bytes, or carry the selected edition's fact on restore. */
+export function writeArtifactVersionPictureFactV1(
+  provenance: ArtifactRevisionProvenanceV1 | undefined,
+  edition: ArtifactBodyEditionFactsV1,
+): ArtifactRevisionProvenanceV1 | undefined {
+  if (edition.previousPictureMayRemain) return { ...provenance, previousPictureMayRemain: true };
+  if (!provenance?.previousPictureMayRemain) return provenance;
+  const { previousPictureMayRemain: _previousPictureMayRemain, ...remaining } = provenance;
+  return remaining;
 }
 
 export function hasArtifactManagerRevisionFactsV1(provenance: ArtifactRevisionProvenanceV1): boolean {

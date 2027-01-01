@@ -8,6 +8,9 @@ import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifa
 import { approvalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { POWERPOINT_PRESENTATION_MIME } from '@happier-dev/plugins-document-previews/office-action-contract';
+import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -88,16 +91,28 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         expect(canRemoveArtifact({ ...teamDoc, canDelete: true })).toBe(true);
     });
 
-    it('opens Share against the Artifact Home and its Account', async () => {
-        const { home, artifact } = await setup();
+    it('opens Share against the Artifact Home and shows the warning on a cold PowerPoint row', async () => {
+        const { home, artifact, source } = await setup();
+        const row = { ...artifact, header: { ...artifact.header, mime: POWERPOINT_PRESENTATION_MIME }, body: undefined };
+        const stored = createPlainArtifactHttpFixture(row, 'source-owner');
+        source.replaceStoredRow({ ...stored, body: encodePlainArtifactStoredContent({
+            body: { blobId: '11111111-1111-4111-8111-111111111111', mime: POWERPOINT_PRESENTATION_MIME,
+                sizeBytes: 4, sha256: '0'.repeat(64) },
+        }), provenance: encodeArtifactRevisionDetailsFrameV1('plain', buildPlainArtifactRevisionFrameV1({
+            artifactId: stored.id, bodyVersion: stored.bodyVersion!, provenance: { previousPictureMayRemain: true },
+        })) });
         const screen = await renderScreen(<ModalProvider />);
-        const hook = await renderOperations(artifact);
+        const hook = await renderOperations(row);
         await act(async () => { hook.getCurrent().share(); });
         await vi.waitFor(() => expect(home.requests.some(request => request.path.endsWith('/grants'))).toBe(true));
         expect(home.requests.filter(request => request.path.endsWith('/grants')).map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
         expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props)
             .toMatchObject({ linkPath: `/artifacts/${artifact.id}`, scope: { accountId: 'source-owner' } });
+        await vi.waitFor(() => expect(screen.tree.root.findAllByProps({
+            children: 'files.pane.page.previousPictureMayRemain',
+        }).length).toBeGreaterThan(0));
+        expect(home.requests.some(request => request.path.includes('/blobs/'))).toBe(false);
         await screen.unmount();
     });
 

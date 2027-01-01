@@ -24,6 +24,7 @@ import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary, proje
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { hashArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { sealArtifactHeader } from '@/sync/domains/artifacts/artifactSealedHeader';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -114,7 +115,12 @@ it.each([
         const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
         const body = binary ? { blobId, mime: 'application/pdf', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : `Edition ${version}`;
         if (binary) blobs.set(`${sourceId}/${blobId}`, await sealArtifactBinaryContent(bytes, mode, codec));
-        return { body, bytes, blobId, stored: codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body }) };
+        const envelope = { body };
+        const provenance = binary && version === 2 ? await sealArtifactPrivateRevisionMetadata({
+            mode, artifactId: sourceId, bodyVersion: version, contentDataKey: dataKey, writeManagers: false,
+            provenance: { previousPictureMayRemain: true },
+        }) : null;
+        return { body, bytes, blobId, provenance, stored: codec ? await codec.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope) };
     }));
     const [selected, head] = editions;
     const title = scenario === 'return with a long title' ? 'Release notes '.repeat(24).trimEnd() : 'Release notes';
@@ -160,7 +166,7 @@ it.each([
     function projectRecipientRead(artifact: Artifact, envelope: ArtifactRecipientKeyEnvelopeCommitInputV1['recipientKeyEnvelopes'][number]) {
         return { ...artifact, access: 'view' as const, dataEncryptionKey: envelope.encryptedDataKey,
             provenanceDataEncryptionKey: envelope.encryptedProvenanceDataKey ?? null,
-            provenance: envelope.encryptedProvenanceDataKey ? artifact.provenance : null };
+            provenance: artifact.provenance };
     }
     const returning = scenario !== 'share' && scenario !== 'approval' && scenario !== 'post' && scenario !== 'message to one person';
     // The Discussion a message to one person starts, and who was given its key.
@@ -405,7 +411,7 @@ it.each([
         if (id && row && readable(id)) {
             const envelope = envelopes.get(id);
             if (id === sourceId && suffix === '/revisions/2') return Response.json({ bodyVersion: 2, body: selected!.stored,
-                createdAt: 2, sizeBytes: decodeBase64(selected!.stored).length });
+                provenance: selected!.provenance, createdAt: 2, sizeBytes: decodeBase64(selected!.stored).length });
             if (suffix?.startsWith('/blobs/')) {
                 const blobId = suffix.slice('/blobs/'.length);
                 if (id === sourceId) openedSourceBlobs.push(blobId);
@@ -440,6 +446,18 @@ it.each([
     });
 
     const actionContext = (accountId: string) => ({ surface: 'ui', authority: 'present_user', serverId: home.id, expectedAccountId: accountId } as const);
+    if (binary) {
+        const execute = createFrontDoorActionExecute();
+        let openedHead: { bytes: Uint8Array; warning: true | undefined } | undefined;
+        const latest = await execute('artifact.get', { artifactId: sourceId }, {
+            ...actionContext(owner), artifactBinaryTransfer: { opened: (_id, bytes, facts) => {
+                openedHead = { bytes, warning: facts?.previousPictureMayRemain };
+            } },
+        });
+        expect(latest).toMatchObject({ ok: true });
+        expect(openedHead).toEqual({ bytes: head!.bytes, warning: undefined });
+        expect(openedSourceBlobs.splice(0)).toEqual([head!.blobId]);
+    }
     const edition = { artifactId: sourceId, bodyVersion: 2, shown: { title: header.title, header } };
     const scope = { serverId: homeId, accountId: owner };
     const recipients = [{ kind: 'account', accountId: reader }] as const;
@@ -722,15 +740,19 @@ it.each([
             ? `${title.slice(0, MENTION_BOUNDS.maxLabelChars - 1)}…` : title });
     }
     let openedBytes: Uint8Array | undefined;
+    let previousPictureMayRemain: true | undefined;
     const opened = await execute('artifact.get', { artifactId: openedId, revision: { bodyVersion: 1 } }, {
-        ...actionContext(reader), artifactBinaryTransfer: { opened: (_id, bytes) => { openedBytes = bytes; } },
+        ...actionContext(reader), artifactBinaryTransfer: { opened: (_id, bytes, facts) => { openedBytes = bytes; previousPictureMayRemain = facts?.previousPictureMayRemain; } },
     });
     expect(opened, JSON.stringify({ opened, requests })).toMatchObject({ ok: true, result: { artifact: { access: 'view', ownerAccountId: owner } } });
     const copied = ArtifactActionOutputSchemasV1['artifact.get'].parse(opened.ok && opened.result).artifact;
     expect(copied?.header).not.toHaveProperty('sourcePath');
     expect(copied?.header.title).toBe(title);
     expect(copied?.body).toEqual(binary ? { ...selected!.body as object, blobId: uploadIds[0] } : selected!.body);
-    if (binary) expect(openedBytes).toEqual(selected!.bytes);
+    if (binary) {
+        expect(openedBytes).toEqual(selected!.bytes);
+        expect(previousPictureMayRemain).toBe(true);
+    }
     expect(await execute('artifact.get', { artifactId: sourceId, revision: { bodyVersion: 2 } }, actionContext(reader)))
         .toMatchObject({ ok: false, errorCode: 'not_found' });
 });

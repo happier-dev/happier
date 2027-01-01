@@ -7842,6 +7842,7 @@ const filesPaneTranslations = { fr: {
             connectedEditorFrom: "Depuis votre éditeur de documents",
             connectedEditorSaveCopy: "Enregistrer une copie",
             connectedEditorUseNewest: "Garder celle-ci, supprimer la mienne",
+            previousPictureMayRemain: "L’image précédente est peut-être encore dans ce fichier.",
             fromMachine: ({ machine }) => "depuis " + machine,
         },
         intelligence: {

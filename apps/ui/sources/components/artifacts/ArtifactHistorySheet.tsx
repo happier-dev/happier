@@ -411,6 +411,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
                         : <ArtifactVersionBody artifact={{ id: artifactId, title: artifact?.title ?? null, headerVersion: artifact?.headerVersion ?? 0,
                             header: artifact?.header, rawHeader: artifact?.rawHeader }}
                             bodyVersion={showsNow ? current : chosen.bodyVersion} body={shownBody} readBytes={readBinary} scope={client.scope}
+                            previousPictureMayRemain={(showsNow ? currentProvenance : chosen.provenance)?.previousPictureMayRemain}
                             onReadFailedForGood={showsNow ? undefined : () => setUnreadableBodyVersion(chosen.bodyVersion)} />}
             </ScrollView>
         </View>

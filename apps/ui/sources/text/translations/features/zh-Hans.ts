@@ -7706,6 +7706,7 @@ const filesPaneTranslations = { 'zh-Hans': {
             connectedEditorFrom: "来自你的文档编辑器",
             connectedEditorSaveCopy: "另存为副本",
             connectedEditorUseNewest: "使用此版本，放弃我的",
+            previousPictureMayRemain: "之前的图片可能仍在此文件中。",
             fromMachine: ({ machine }) => "来自 " + machine,
         },
         intelligence: {

@@ -59,6 +59,8 @@ export type OfficeTypedEdit =
 export type OfficeParts = Readonly<{
     labels: readonly string[];
     current: number;
+    /** Slides only: width by height, so the slide gets a seat of its own shape. */
+    shape?: number;
     /** Slides only: draws the small picture of one part. */
     thumbnail?: (index: number, width: number) => Promise<Blob>;
 }>;

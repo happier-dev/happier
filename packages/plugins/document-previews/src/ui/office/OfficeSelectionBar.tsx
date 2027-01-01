@@ -6,12 +6,14 @@ import { useDocumentPreviewCopy } from '../copy.js';
 import { OfficeGlyph, useNarrowOfficePage } from './officeUi.js';
 
 const placeTestID = 'office-selection-place';
+const statusTestID = 'office-selection-status';
 
 const host: HappierSelectionActionBarHost = {
     // The place is said quietly beside what can be done with it.
     Text: ({ children, style: { fontWeight, ...style }, ...props }) => props.testID === placeTestID
         ? <HappierText {...props} style={{ fontSize: style.fontSize, lineHeight: style.lineHeight }} variant="meta" tone="secondary">{children}</HappierText>
-        : <HappierText {...props} style={style} variant="meta"
+        // Why something can't be done is a sentence, and a phone shows all of it.
+        : <HappierText {...props} {...props.testID === statusTestID ? { numberOfLines: undefined, style: { ...style, flexShrink: 1 } } : { style }} variant="meta"
         emphasis={fontWeight === '600' ? 'semiBold' : fontWeight === '500' ? 'medium' : 'regular'}>{children}</HappierText>,
     renderGlyph: (glyph, color, size) => glyph === 'dismiss' ? <OfficeGlyph name="close" color={color} size={size} />
         : glyph === 'more' ? <OfficeGlyph name="more" color={color} size={size} /> : null,
@@ -64,8 +66,8 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
     // A phone's bar has no room for the place and a word about it; the frame in the file still shows the place.
     const said = narrow && status ? status : null;
     return <div className="office-selection-seat" data-shown={place !== null || undefined}>
-        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : narrow ? undefined : placeTestID}
-            status={said ? null : status} statusTestID="office-selection-status" host={host} accessibilityLabel={copy('officePage.selection')}
+        <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? statusTestID : narrow ? undefined : placeTestID}
+            status={said ? null : status} statusTestID={statusTestID} host={host} accessibilityLabel={copy('officePage.selection')}
             colors={{ foreground: colors.text, background: colorScheme === 'dark' ? colors.elevatedSurface : colors.surface, primary: { background: colors.text, foreground: colors.canvas } }}
             // A phone's bar has room for one small verb beside the main one, and none for a line between them and the place.
             divided={!narrow}

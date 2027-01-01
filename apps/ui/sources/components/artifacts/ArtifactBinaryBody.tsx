@@ -12,7 +12,7 @@ import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/componen
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
 import { createArtifactActionsClient, createMountedArtifactActionExecute, type ArtifactActionsClient } from './artifactActionsClient';
 import { useArtifactDownload } from './useArtifactDownload';
-import { useArtifactWorkHeight } from './useArtifactWorkHeight';
+import { useArtifactFrame, useArtifactWorkHeight } from './useArtifactWorkHeight';
 import { artifactOpenFailedTitle } from './artifactKindPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
@@ -86,8 +86,10 @@ function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, autho
     const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
     const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source,
         ...launch, ...reviewLaunch, ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, launch, reviewLaunch, authorName]);
+    const frame = useArtifactFrame(maxHeight);
     if (!binding) return fallback;
-    return <View style={{ maxHeight }}>
+    // A hosted page fills its frame and has no height of its own; a native viewer grows to its content.
+    return <View {...(host.placement.renderer.kind === 'hostedWeb' ? { ref: frame.ref, onLayout: frame.onLayout, style: { height: frame.height } } : { style: { maxHeight } })}>
         <PluginSurfacePlacementHost {...host} optionalContent={fallback} binding={binding}
             launchInput={launchInput} />
     </View>;
@@ -99,6 +101,7 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     bodyVersion?: number;
     writableRevision?: ArtifactRevisionV1;
     officeWordReview?: unknown;
+    previousPictureMayRemain?: true;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
     /** Bytes opened by the parent view's completed finite Account operation. */
     initialBytes?: Uint8Array;
@@ -125,15 +128,16 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         if (!projection || !scope || props.bodyVersion === undefined) return null;
         return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
             name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
-            scope, projection, platform, formFactor, writableRevision: props.writableRevision, officeWordReview: props.officeWordReview });
+            scope, projection, platform, formFactor, writableRevision: props.writableRevision, officeWordReview: props.officeWordReview,
+            previousPictureMayRemain: props.previousPictureMayRemain });
     }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
-        props.initialBytes, reference, platform, formFactor, props.officeWordReview]);
+        props.initialBytes, reference, platform, formFactor, props.officeWordReview, props.previousPictureMayRemain]);
     const wordAuthor = useShareViewerProfile(pluginViewer?.keptWord ? scope : null);
     const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
-    const { download, downloading, failed: downloadFailed } = useArtifactDownload({ actions, artifactId: props.artifactId,
-        bodyVersion: props.bodyVersion, reference, fileName: props.name });
+    const { download, downloading, failed: downloadFailed, previousPictureMayRemain } = useArtifactDownload({ actions, artifactId: props.artifactId,
+        bodyVersion: props.bodyVersion, reference, fileName: props.name, previousPictureMayRemain: props.previousPictureMayRemain });
     const [stage, setStage] = React.useState<FileViewerStageHandle | null>(null);
     const [pdfZoom, setPdfZoom] = React.useState<PdfZoom>('fit-width');
     const [pdfPages, setPdfPages] = React.useState<Readonly<{ key: string; total: number }> | null>(null);
@@ -182,8 +186,8 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     // Download reads the same bytes, so it is not offered once the read has failed for good.
     const hasBodyActions = (previewable || pluginViewer !== null) && !readFailedForGood;
     const bodyActions = React.useMemo((): ArtifactBodyActions | null => hasBodyActions ? {
-        facts: previewable ? facts : undefined, openFullScreen, download, downloading,
-    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading]);
+        facts: previewable ? facts : undefined, openFullScreen, download, downloading, previousPictureMayRemain,
+    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading, previousPictureMayRemain]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
     const scrollingWellHeight = useArtifactWorkHeight();
@@ -228,6 +232,9 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
             {stage ? <RoundButton testID="artifact:fullScreen" title={t('files.viewer.viewFullScreen')} size="small" display="secondary" onPress={stage.open} /> : null}
             <RoundButton testID="artifact:download" title={t('files.repositoryTree.actions.download')} size="small" display="secondary" loading={downloading} onPress={download} />
+            {previousPictureMayRemain ? <Text variant="meta" testID="artifact:download-picture-warning">
+                {t('files.pane.page.previousPictureMayRemain')}
+            </Text> : null}
         </View>}
         {downloadFailed ? <Text accessibilityRole="alert" testID="artifact:downloadFailed">{t('artifacts.browser.loadFailedBody')}</Text> : null}
     </View>;

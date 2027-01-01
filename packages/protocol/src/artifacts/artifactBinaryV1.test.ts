@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { artifactSavedByFromActionContextV1, artifactWriteAttributionFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1, ArtifactBlobStoredContentV1Schema, ArtifactBlobUploadInitV1Schema, ArtifactBodyEnvelopeV1Schema, ArtifactBodyEnvelopeV1StoredSchema } from './artifactBinaryV1';
 import { createArtifactBodyEnvelopeV1 } from './artifactBinaryV1';
+import {
+    openArtifactPrivateRevisionMetadata, readPlainArtifactDetailsV1, sealArtifactPrivateRevisionMetadata,
+} from './artifactRevisionDetailsV1';
 import { readArtifactRevisionDisplayAuthorV1 } from './artifactSavedByV1';
 import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 
@@ -133,4 +136,20 @@ describe('Artifact binary upload content', () => {
         expect(ArtifactBlobStoredContentV1Schema.parse({ t: 'plain', v: 'AB==' })).toEqual({ t: 'plain', v: 'AB==' });
         expect(ArtifactBlobStoredContentV1Schema.safeParse({ t: 'plain', v: 'AAAA\n' }).success).toBe(false);
     });
+});
+
+it('round-trips the picture notice for plain and encrypted version readers without manager details', async () => {
+    const binding = { artifactId: 'deck', bodyVersion: 2 };
+    const source = { machineId: 'machine', path: 'deck.pptx', sha: 'a'.repeat(64), rootPath: '/files' };
+    const previousPictureMayRemain = true as const;
+    const provenance = { source, previousPictureMayRemain };
+    const plain = await sealArtifactPrivateRevisionMetadata({ ...binding, mode: 'plain', provenance, writeManagers: false });
+    expect.soft(readPlainArtifactDetailsV1({ ...binding, provenance: plain }).provenance).toEqual({ previousPictureMayRemain });
+
+    const encrypted = await sealArtifactPrivateRevisionMetadata({
+        ...binding, mode: 'e2ee', provenance, sealManagers: JSON.stringify, sealReaders: JSON.stringify,
+    });
+    expect(await openArtifactPrivateRevisionMetadata({
+        ...binding, mode: 'e2ee', provenance: encrypted, openReaders: JSON.parse,
+    })).toEqual({ previousPictureMayRemain });
 });

@@ -70,3 +70,19 @@ it('shows version 2, writes nothing before Share, and goes on with the same copy
     expect(String(navigation.push.mock.calls[0]?.[0])).toContain(copies[0]!);
     await screen.unmount();
 });
+
+it('says before Share that the previous picture may still be inside, only for the version it is true of', async () => {
+    const home = fixture = await createPlainArtifactHomeFixture('https://version-picture.test', { handleRequest: async path =>
+        path.startsWith('/v1/artifact-signed-in-links?') ? Response.json({ publicShares: [] }) : null });
+    const text = async (previousPictureMayRemain?: true) => {
+        const screen = await renderScreen(<ArtifactVersionShareChoice kind="markdown" scope={{ serverId: home.home.id, accountId }} onRequestClose={() => {}}
+            onSubjectChange={() => {}} version={{ artifact: { id: 'deck', title: 'Deck', headerVersion: 1, header: { title: 'Deck', kind: 'markdown' },
+                ...(previousPictureMayRemain ? { provenance: { previousPictureMayRemain } } : {}) }, bodyVersion: 2, body: 'Slides', latest: false }}>{null}</ArtifactVersionShareChoice>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-submit')).toBeTruthy());
+        const shown = screen.getTextContent();
+        await screen.unmount();
+        return shown;
+    };
+    expect(await text(true)).toContain(t('files.pane.page.previousPictureMayRemain'));
+    expect(await text()).not.toContain(t('files.pane.page.previousPictureMayRemain'));
+});

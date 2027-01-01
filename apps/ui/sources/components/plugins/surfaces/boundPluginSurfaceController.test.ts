@@ -4675,10 +4675,10 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
     const officeHostedViews = (documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer))
         .flatMap(renderer => renderer.kind === 'hostedWeb'
             ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
-                view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
+                view: view.id, renderer: renderer.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
                 requiredHostMethods: renderer.requiredHostMethods ?? null,
             })) : []);
-    async function mountOfficePage({ kind, requiredHostMethods }: Omit<typeof officeHostedViews[number], 'view'>) {
+    async function mountOfficePage({ kind, requiredHostMethods }: Omit<typeof officeHostedViews[number], 'view' | 'renderer'>) {
         const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
         const viewer = createBoundPluginSurfaceController({
             facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: requiredHostMethods },
@@ -4720,9 +4720,12 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(called).toEqual(expect.arrayContaining(['statOpenableContent', 'saveOpenableContent', 'watchComposer']));
 
         const { admissionMethods } = await mountOfficePage(page);
-        // Only a kept result is handed to a Session, after its computer was chosen.
-        const keptOnly = page.kind === 'artifact' ? [] : ['selectActionInput', 'attachOpenableContentToSession'];
-        expect(called.filter(method => !admissionMethods.includes(method) && !keptOnly.includes(method))).toEqual([]);
+        // Only a kept letter is handed to a Session, after its computer was chosen.
+        const keptOnly = page.renderer === 'office-kept-word' ? [] : ['selectActionInput', 'attachOpenableContentToSession'];
+        // Another picture comes from the Project's files, so only a deck opened in a Project asks for one.
+        const deckOnly = page.renderer === 'office-pptx' ? [] : ['pickWorkspaceFile'];
+        expect(called.filter(method => !admissionMethods.includes(method)
+            && !keptOnly.includes(method) && !deckOnly.includes(method))).toEqual([]);
     });
 
     it('keeps a file viewer supplied by another person within its existing read scope', async () => {
