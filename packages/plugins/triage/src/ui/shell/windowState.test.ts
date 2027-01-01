@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MAX_TRIAGE_LIST_SOURCE_BATCH_V1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListWindowV1 } from '../../projection/listWindow.js';
@@ -356,7 +356,10 @@ describe('resolveTriageListShellState', () => {
   });
 
   it('pairs each paced connection with its own reset', () => {
-    const now = Date.now();
+    // Noon: shortly before midnight the later reset also names its day.
+    const now = new Date(2027, 0, 1, 12).getTime();
+    vi.useFakeTimers({ now, toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
     const first = now + 120_000;
     const second = now + 300_000;
     const time = (at: number) => new Intl.DateTimeFormat('en-GB', { hour: 'numeric', minute: '2-digit' }).format(at);
