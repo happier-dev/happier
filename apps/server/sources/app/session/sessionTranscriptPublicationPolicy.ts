@@ -937,6 +937,7 @@ export type SessionTranscriptPublicationPendingProjection = Readonly<{
     pendingVersion: number;
     pendingCount: number;
     pendingBlockedCount?: number;
+    pendingDeliveringInputAt?: number | null;
     recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
     changedByAccountId?: string;
     meaningfulActivityAt?: Date | number;

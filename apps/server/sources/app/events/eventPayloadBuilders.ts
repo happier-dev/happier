@@ -455,6 +455,7 @@ export function buildPendingChangedUpdate(
         remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         pendingCount: number;
         pendingBlockedCount?: number;
+        pendingDeliveringInputAt?: number | null;
         recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
         /** Queued Session messages by other Accounts; owner recipient only. */
         pendingFromOthersCount?: number;
@@ -483,6 +484,7 @@ export function buildPendingChangedUpdate(
         pendingCount: data.pendingCount,
     };
     if (typeof data.pendingBlockedCount === "number") body.pendingBlockedCount = data.pendingBlockedCount;
+    if (data.pendingDeliveringInputAt !== undefined) body.pendingDeliveringInputAt = data.pendingDeliveringInputAt;
     if (typeof data.pendingFromOthersCount === "number") body.pendingFromOthersCount = data.pendingFromOthersCount;
     if (data.recipient) body.recipient = data.recipient;
     if (data.remainingNativeRequestCountsV1) body.remainingNativeRequestCountsV1 = data.remainingNativeRequestCountsV1;

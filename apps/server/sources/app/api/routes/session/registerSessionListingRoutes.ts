@@ -24,7 +24,7 @@ import { readSessionEmbedRecipientEnvelopeInTx } from '@/app/session/encryption/
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SESSION_EMBED_KEY_PENDING_ERROR } from '@happier-dev/protocol/auth/accountApiTokens';
 import { auth } from '@/app/auth/auth';
-import { activePendingMessageSql } from '@/app/session/pending/pendingQueueVisibility';
+import { activePendingMessageSql, primaryDeliveringInputPostgresSql, readPrimaryDeliveringInputAtInTx } from '@/app/session/pending/pendingQueueVisibility';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -378,6 +378,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     thinkingAt: Date | string | null;
     pendingCount: number | bigint;
     pendingBlockedCount: number | bigint;
+    pending_delivering_input_at: Date | string | null;
     pendingVersion: number | bigint;
     pendingActivationRequestId: string | null;
     pendingActivationRequestedAt: Date | string | null;
@@ -501,6 +502,11 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     s."thinkingAt",
     s."pendingCount",
     s."pendingBlockedCount",
+    CASE WHEN NOT $9::boolean AND s."pendingCount" > 0 THEN (
+        SELECT MAX(pm."updatedAt")
+        FROM "SessionPendingMessage" pm
+        WHERE pm."sessionId" = s."id" AND ${primaryDeliveringInputPostgresSql('pm')}
+    ) END AS "pending_delivering_input_at",
     s."pendingVersion",
     s."pendingActivationRequestId",
     s."pendingActivationRequestedAt",
@@ -1114,7 +1120,11 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 ? (({ manager: _omitted, ...rest }) => rest)(baseRecord as typeof baseRecord & { manager?: unknown })
                 : baseRecord;
             const payload = {
-                session: assembleProjectedSessionRecord(normalizedBaseRecord),
+                session: assembleProjectedSessionRecord({
+                    ...normalizedBaseRecord,
+                    ...(mapped.pendingCount === undefined ? {}
+                        : { pendingDeliveringInputAt: toPgNullableDate(raw.pending_delivering_input_at)?.getTime() ?? null }),
+                }),
             };
             result.set(session.id, { kind: 'found', session: payload.session, observationCursor });
         } catch (error) {
@@ -1408,6 +1418,9 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 });
                 const continuations = omitViewer ? undefined
                     : await readSessionReplacementContinuationsInTx(tx, userId, candidates);
+                const deliveringInputs = await readPrimaryDeliveringInputAtInTx(tx, omitViewer ? [] : projected
+                    .filter(session => (session.pendingCount ?? 0) > 0)
+                    .map(session => session.id));
                 for (const session of projected) {
                     try {
                         const binding = bindings.get(session.id);
@@ -1422,9 +1435,13 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                             && access.access.capabilities.submitAgentInput
                             ? await readPeerWakeInTx(tx, { session: wakeCandidate, ownerAccountMode: ownerModes.get(wakeCandidate.accountId) })
                             : undefined;
-                        const detail = peerWake || computerMachineBinding
-                            ? { ...session, ...(computerMachineBinding ? { computerMachineBinding } : {}), ...(peerWake ? { peerWake } : {}) }
-                            : session;
+                        const detail = {
+                            ...session,
+                            ...(computerMachineBinding ? { computerMachineBinding } : {}),
+                            ...(peerWake ? { peerWake } : {}),
+                            ...(!omitViewer && session.pendingCount !== undefined
+                                ? { pendingDeliveringInputAt: deliveringInputs.get(session.id) ?? null } : {}),
+                        };
                         const offlineManager = input.finishedPerson && !omitViewer && owners.has(session.id)
                             && await readSessionManagerFinishedPersonRouteInTx(tx, session.id) === 'offline';
                         // A runtime credential's record is admitted by its own subtree schema; every

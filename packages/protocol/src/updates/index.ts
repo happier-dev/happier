@@ -137,6 +137,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     remainingNativeRequestCountsV1: z.optional(RemainingNativeRequestCountsV1Schema),
     pendingCount: z.number().check(z.int(), z.minimum(0)),
     pendingBlockedCount: z.optional(z.number().check(z.int(), z.minimum(0))),
+    /** Latest claimed primary user input at this Pending version. Null means no delivering input. */
+    pendingDeliveringInputAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     /** Owner recipient only: queued Session messages by other Accounts. */
     pendingFromOthersCount: z.optional(z.number().check(z.int(), z.minimum(0))),
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),

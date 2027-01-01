@@ -1424,6 +1424,13 @@ not decrement counts or increment versions. The existing projection owner also
 rejects older snapshots and hints, so a delayed empty response cannot hide a
 newer pending row. Execution Run inputs retain their separate admission owner.
 
+In 0.3 development, live Pending updates and exact Session reads can also
+carry the latest primary user input claim time at that Pending version.
+An explicit null clears the delivery fact. Compact Session lists and older
+Homes omit it. Awareness uses the claim while an attached host has yet to
+publish a Turn. The Session page can also use its own Pending row. A claim
+clears the wake authorization and the Turn still records Agent acceptance.
+
 The session client owns pending-input wake subscriptions. A transient socket
 disconnect does not end those subscriptions: idle and active-turn consumers must
 still observe later eligibility updates. Caller cancellation and client close

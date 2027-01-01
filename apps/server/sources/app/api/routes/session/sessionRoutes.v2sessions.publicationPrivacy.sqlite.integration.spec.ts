@@ -1,5 +1,8 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { eventRouter } from '@/app/events/eventRouter';
+import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
+import { UpdateBodySchema } from '@happier-dev/protocol/updates';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 
 import { db } from "@/storage/db";
@@ -61,6 +64,57 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
                 expect((await app.inject({ method, url })).statusCode).toBe(404);
             }
         });
+    });
+
+    it('recovers the same primary input delivery from a live Pending update and an exact Session read', async () => {
+        const owner = await db.account.create({ data: {
+            publicKey: crypto.randomUUID(), encryptionMode: 'plain',
+        } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: 'primary-delivery', encryptionMode: 'plain',
+            metadata: SHARED_METADATA, metadataLayoutVersion: 1, ownerMetadata: PLAIN_OWNER_METADATA,
+            active: true, lastActiveAt: new Date(500), pendingCount: 1, pendingVersion: 2,
+        } });
+        await db.sessionPendingMessage.createMany({ data: [
+            { localId: 'primary', targetExecutionRunId: null, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' }, updatedAt: new Date(1000), position: 0 },
+            { localId: 'helper', targetExecutionRunId: 'helper-run', messageRole: 'user',
+                requestedAction: { v: 1, kind: 'enqueue' }, updatedAt: new Date(2000), position: 1 },
+            { localId: 'native', targetExecutionRunId: null, messageRole: 'user',
+                requestedAction: { v: 1, kind: 'respond_to_agent' }, updatedAt: new Date(3000), position: 2 },
+            { localId: 'non-user', targetExecutionRunId: null, messageRole: 'assistant',
+                requestedAction: { v: 1, kind: 'enqueue' }, updatedAt: new Date(4000), position: 3 },
+        ].map(row => ({ ...row, sessionId: session.id, content: { t: 'plain', v: {} }, deliveryState: 'delivering' })) });
+        const emit = vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(() => undefined);
+        try {
+            await withApp(async app => {
+                const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+                const assertProjection = async (version: number, pendingDeliveringInputAt: number | null) => {
+                    await emitPendingChanged({ sessionId: session.id, changedByAccountId: owner.id, pendingCount: 1, pendingVersion: version,
+                        recipientCursors: [{ accountId: owner.id, cursor: version }] });
+                    expect.soft(UpdateBodySchema.parse(emit.mock.calls.at(-1)?.[0].payload.body))
+                        .toMatchObject({ t: 'pending-changed', pendingVersion: version, pendingDeliveringInputAt });
+                    const detail = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}`, headers });
+                    expect(detail.statusCode, detail.body).toBe(200);
+                    expect.soft(V2SessionByIdResponseSchema.parse(detail.json()).session).toMatchObject({ pendingDeliveringInputAt });
+                };
+                await assertProjection(2, 1000);
+                await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id, localId: 'primary' },
+                    data: { deliveryState: 'blocked' } });
+                await db.session.update({ where: { id: session.id }, data: { pendingVersion: 3 } });
+                await assertProjection(3, null);
+                await emitPendingChanged({ sessionId: session.id, changedByAccountId: owner.id, pendingCount: 1, pendingVersion: 2,
+                    recipientCursors: [{ accountId: owner.id, cursor: 4 }] });
+                const stale = UpdateBodySchema.parse(emit.mock.calls.at(-1)?.[0].payload.body);
+                expect(stale).toMatchObject({ t: 'pending-changed', pendingVersion: 2 });
+                expect(stale).not.toHaveProperty('pendingDeliveringInputAt');
+                const compact = await app.inject({ method: 'GET', url: '/v2/sessions', headers });
+                expect(compact.statusCode, compact.body).toBe(200);
+                expect(compact.json().sessions[0]).not.toHaveProperty('pendingDeliveringInputAt');
+            });
+        } finally {
+            emit.mockRestore();
+        }
     });
 
     it('pages tied machine-only Sessions in SQLite ID order', async () => {

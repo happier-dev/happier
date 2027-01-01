@@ -3,12 +3,13 @@ import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '@happie
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 
 export type PendingChangedSessionPatch = Pick<Session, 'pendingCount' | 'pendingVersion'>
-    & Pick<Partial<Session>, 'pendingBlockedCount' | 'pendingFromOthersCount' | 'meaningfulActivityAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>;
+    & Pick<Partial<Session>, 'pendingBlockedCount' | 'pendingDeliveringInputAt' | 'pendingFromOthersCount' | 'meaningfulActivityAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>;
 
 export function buildPendingChangedSessionPatch(body: Readonly<{
     pendingCount: number;
     pendingVersion: number;
     pendingBlockedCount?: unknown;
+    pendingDeliveringInputAt?: number | null;
     pendingFromOthersCount?: unknown;
     meaningfulActivityAt?: unknown;
     pendingActivationAuthorization?: Session['pendingActivationAuthorization'];
@@ -27,6 +28,7 @@ export function buildPendingChangedSessionPatch(body: Readonly<{
         pendingCount: body.pendingCount,
         pendingVersion: body.pendingVersion,
         ...(pendingBlockedCount === undefined ? {} : { pendingBlockedCount }),
+        ...(body.pendingDeliveringInputAt === undefined ? {} : { pendingDeliveringInputAt: body.pendingDeliveringInputAt }),
         ...(pendingFromOthersCount === undefined ? {} : { pendingFromOthersCount }),
         ...(meaningfulActivityAt === undefined ? {} : { meaningfulActivityAt }),
         ...(Object.prototype.hasOwnProperty.call(body, 'pendingActivationAuthorization')

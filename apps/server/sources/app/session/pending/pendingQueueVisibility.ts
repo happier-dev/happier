@@ -28,6 +28,34 @@ export function ordinaryPendingMessageSql(row: string, provider = getDbProviderF
     return `COALESCE(${column} ->> '${path}', '') <> '${PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind}'`;
 }
 
+export const primaryDeliveringInputWhere = {
+    deliveryState: 'delivering',
+    targetExecutionRunId: null,
+    messageRole: 'user',
+} as const;
+
+/** Exact detail and live Pending publication share the queue's delivery predicate. */
+export async function readPrimaryDeliveringInputAtInTx(tx: Tx, sessionIds: readonly string[]): Promise<Map<string, number>> {
+    if (sessionIds.length === 0) return new Map();
+    const groups = await tx.sessionPendingMessage.groupBy({
+        by: ['sessionId'],
+        where: { sessionId: { in: [...sessionIds] }, status: 'queued', ...primaryDeliveringInputWhere, AND: ordinaryPendingMessageWhere() },
+        _max: { updatedAt: true },
+    });
+    const result = new Map<string, number>();
+    for (const group of groups) {
+        if (group._max.updatedAt) result.set(group.sessionId, group._max.updatedAt.getTime());
+    }
+    return result;
+}
+
+/** The PostgreSQL exact-detail fast path uses the same predicate in its snapshot statement. */
+export function primaryDeliveringInputPostgresSql(row: string): string {
+    return Object.entries({ status: 'queued', ...primaryDeliveringInputWhere }).map(([field, value]) => value === null
+        ? `${row}."${field}" IS NULL`
+        : `${row}."${field}" = '${value}'`).concat(ordinaryPendingMessageSql(row, 'postgres')).join(' AND ');
+}
+
 /** Queue attention excludes settled refusals; history and custody reads keep them. */
 export function activePendingMessageWhere() {
     return { status: 'queued' as const, AND: [

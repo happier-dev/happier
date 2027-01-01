@@ -7,7 +7,7 @@ export const sessionLifecycleProjectionFields = [
     'serverId', 'seq', 'updatedAt', 'meaningfulActivityAt', 'lastTurnCompletedAt',
     'active', 'activeAt', 'thinking', 'thinkingAt',
     'latestTurnId', 'latestTurnStatus', 'latestTurnStatusObservedAt', 'lifecycleStateReason',
-    'pendingVersion', 'pendingCount', 'pendingBlockedCount', 'pendingFromOthersCount', 'pendingActivationAuthorization', 'pendingActivationFailureDetails',
+    'pendingVersion', 'pendingCount', 'pendingBlockedCount', 'pendingDeliveringInputAt', 'pendingFromOthersCount', 'pendingActivationAuthorization', 'pendingActivationFailureDetails',
     'latestReadyEventSeq', 'latestReadyEventAt',
     'runtimeActivityState', 'runtimeActivityActiveCount', 'runtimeActivityScheduledWake', 'runtimeActivityObservedAt', 'runtimeActivityRevision',
 ] as const satisfies readonly (keyof Session)[];
@@ -126,9 +126,13 @@ export function reconcileSessionLifecycleProjection<T extends SessionLifecyclePr
     if (isOlder(incoming.pendingVersion, previous.pendingVersion)) {
         applyPatch({ pendingVersion: previous.pendingVersion, pendingCount: previous.pendingCount,
             pendingBlockedCount: previous.pendingBlockedCount,
+            pendingDeliveringInputAt: previous.pendingDeliveringInputAt,
             pendingFromOthersCount: previous.pendingFromOthersCount,
             pendingActivationAuthorization: previous.pendingActivationAuthorization,
             pendingActivationFailureDetails: previous.pendingActivationFailureDetails });
+    } else if (incoming.pendingVersion === previous.pendingVersion && incoming.pendingDeliveringInputAt === undefined) {
+        // Compact reads omit this fact. They can retain it only at the same Pending version.
+        applyPatch({ pendingDeliveringInputAt: previous.pendingDeliveringInputAt });
     }
     const previousAuthorization = previous.pendingActivationAuthorization;
     const incomingAuthorization = next.pendingActivationAuthorization;

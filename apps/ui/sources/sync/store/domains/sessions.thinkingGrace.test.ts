@@ -39,6 +39,52 @@ function createHarness(_createSessionsDomain: unknown, createReducer: typeof imp
 }
 
 describe('sessions domain: thinking grace', () => {
+    it('shows Working to another device after the Home claim and clears it on a blocked update', async () => {
+        const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const { UpdateBodySchema } = await import('@happier-dev/protocol/updates');
+        const { buildPendingChangedSessionPatch } = await import('@/sync/engine/socket/pendingChangedSessionPatch');
+        const now = Date.now();
+        const session = createSessionFixture({ id: 's1', serverId: 'home', active: true, presence: 'online',
+            activeAt: now - 5_000, pendingCount: 1, pendingVersion: 1,
+            latestTurnStatus: 'completed', latestTurnId: 'earlier', latestTurnStatusObservedAt: now - 6_000,
+            metadataLayoutVersion: 1, ownerMetadataView: {
+                path: '/workspace', host: 'qa', lifecycleState: 'running', lifecycleStateSince: now - 20_000,
+            } });
+        const apply = storage.getState().applySessions;
+        apply([session]);
+        const publish = (pendingVersion: number, pendingDeliveringInputAt: number | null, pendingBlockedCount = 0) => {
+            const update = UpdateBodySchema.parse({ t: 'pending-changed', sid: 's1', pendingCount: 1,
+                pendingVersion, pendingDeliveringInputAt, pendingBlockedCount });
+            if (update.t !== 'pending-changed') throw new Error('Expected Pending update');
+            apply([{ ...session, ...buildPendingChangedSessionPatch(update) }]);
+        };
+        const currentStatus = () => getSessionStatus(storage.getState().sessions.s1, now);
+        const status = () => currentStatus().state;
+        expect(status()).toBe('ready');
+        publish(2, now - 3_000);
+        expect.soft(status()).toBe('thinking');
+        expect.soft(currentStatus().awareness.startingInput).toBeUndefined();
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { readSessionWorkStatusFacts } = await import('@/components/work/status/sessionWorkStatusFacts');
+        const { readSessionSwitcherRows } = await import('@/components/navigation/mobile/chrome/lateralSwipe/sessionSwitcherRows');
+        const row = buildSessionListRenderableFromSession(storage.getState().sessions.s1);
+        expect.soft(getSessionStatus(row, now).state).toBe('thinking');
+        expect.soft(readSessionWorkStatusFacts(row, now).statusLabelKey).toBe('status.working');
+        const [phoneRow] = readSessionSwitcherRows({
+            entries: [{ key: row.id, section: 'openTabs', sessionKey: row.id, tabId: null }],
+            state: { sessions: { [row.id]: storage.getState().sessions.s1 } },
+            addressByKey: new Map([[row.id, { sessionId: row.id, serverId: 'home' }]]),
+            tabsById: new Map(), draftScope: null, nowMs: now,
+        });
+        expect.soft(phoneRow?.status?.tone).toBe('working');
+        apply([{ ...session, pendingVersion: 2 }]);
+        expect.soft(status()).toBe('thinking');
+        publish(3, null, 1);
+        expect(status()).toBe('action_required');
+        publish(2, now - 3_000);
+        expect(status()).toBe('action_required');
+    });
+
     it.each(['completed', 'cancelled', 'timeout'] as const)(
         'keeps a send working across the previous turn echo until %s',
         async (end) => {

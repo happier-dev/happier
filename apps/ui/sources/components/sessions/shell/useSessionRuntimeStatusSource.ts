@@ -72,7 +72,8 @@ function selectSessionRuntimeStatusFields(
         activeAt: session.activeAt,
         pendingActivationAuthorization: activation,
         pendingInputWakeRequestedAt: activation?.status === 'waiting' ? activation.requestedAt : null,
-        pendingDeliveringInputAt,
+        pendingDeliveringInputAt: session.pendingDeliveringInputAt === undefined
+            ? pendingDeliveringInputAt : session.pendingDeliveringInputAt,
         archivedAt: session.archivedAt,
         viewer: session.viewer,
         presence: session.presence,

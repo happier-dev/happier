@@ -112,8 +112,10 @@ export function createUiSessionAwarenessInput(
         ? source ? source.metadataFromRow ? source.row.forkV1 : readSessionListPresentationOwnerMetadataField(source, 'forkV1')
             : hydrated ? presentationMetadata?.forkV1 : session.forkV1
         : undefined;
+    const activation = source ? source.lifecycle.pendingActivationAuthorization : session.pendingActivationAuthorization;
     const components = toAwarenessRuntimeInput({
         ...(source ? readSessionListPresentationRuntime(source) : session),
+        pendingInputWakeRequestedAt: activation?.status === 'waiting' ? activation.requestedAt : null,
         hasPendingPermissionRequests,
         hasPendingUserActionRequests,
         hasPendingUserMessages: options.hasPendingUserMessages ?? (source?.lifecycle.pendingCount ?? session.pendingCount ?? 0) > 0,

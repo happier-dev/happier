@@ -162,6 +162,7 @@ export type UpdateEvent = {
     pendingVersion: number;
     pendingCount: number;
     pendingBlockedCount?: number;
+    pendingDeliveringInputAt?: number | null;
     pendingFromOthersCount?: number;
     recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
     pendingExecutionRunIds?: string[];

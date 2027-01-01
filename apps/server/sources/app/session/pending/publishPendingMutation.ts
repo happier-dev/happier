@@ -20,7 +20,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
+import { ordinaryPendingMessageWhere, primaryDeliveringInputWhere } from './pendingQueueVisibility';
 
 export function buildPendingActivationRequestHint(
     activationTarget: PendingActivationTarget | undefined,
@@ -123,7 +123,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
         ...(params.pendingCount > 0 ? { queuedPending: true } : {}),
     });
     if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
-    // Capture publication facts, activation state, and queued Execution Run targets in one
+    // Capture publication facts, activation, primary delivery, and queued Execution Run targets in one
     // single-statement read without pinning a second interactive transaction on the common
     // non-waiting path. Only a waiting activation opens a repeatable read snapshot to pair
     // the Session row with its admitted target.
@@ -132,15 +132,22 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
         select: withSessionContentSelect({
             ...SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT,
             id: true,
+            pendingVersion: true,
             pendingActivationRequestId: true,
             pendingActivationRequestedAt: true,
             pendingActivationStatus: true,
             pendingActivationFailureCode: true,
             pendingActivationManagedTarget: true,
             pendingMessages: {
-                where: { status: 'queued', AND: ordinaryPendingMessageWhere(), OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
+                where: {
+                    status: 'queued', AND: ordinaryPendingMessageWhere(),
+                    OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }, primaryDeliveringInputWhere],
+                },
                 orderBy: [{ position: 'asc' }],
-                select: { targetExecutionRunId: true, authorAccountId: true, deliveryState: true, deliveryBlockedReason: true },
+                select: {
+                    targetExecutionRunId: true, authorAccountId: true, deliveryState: true, deliveryBlockedReason: true,
+                    messageRole: true, updatedAt: true,
+                },
             },
         }),
     }).then(decodeSessionStoredContent), {
@@ -158,7 +165,13 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
     const seenRunIds = new Set<string>();
     const pendingExecutionRunIds: string[] = [];
     let pendingFromOthersCount = 0;
+    let pendingDeliveringInputAt: number | null = null;
+    const pendingVersionMatches = session.pendingVersion === params.pendingVersion;
     for (const row of session.pendingMessages ?? []) {
+        if (pendingVersionMatches && row.targetExecutionRunId === primaryDeliveringInputWhere.targetExecutionRunId
+            && row.deliveryState === primaryDeliveringInputWhere.deliveryState && row.messageRole === primaryDeliveringInputWhere.messageRole) {
+            pendingDeliveringInputAt = Math.max(pendingDeliveringInputAt ?? 0, row.updatedAt.getTime());
+        }
         if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId
             && !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)) pendingFromOthersCount += 1;
         const parsed = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);
@@ -168,6 +181,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
     }
     const rawProjection = {
         pendingCount: params.pendingCount,
+        ...(pendingVersionMatches ? { pendingDeliveringInputAt } : {}),
         ...(typeof params.pendingBlockedCount === 'number' ? { pendingBlockedCount: params.pendingBlockedCount } : {}),
         ...(params.recipient ? { recipient: params.recipient } : {}),
         pendingVersion: params.pendingVersion,

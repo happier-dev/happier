@@ -434,6 +434,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     pendingRequestObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     pendingCount: z.optional(z.number().check(z.int(), z.minimum(0))),
     pendingBlockedCount: z.optional(z.number().check(z.int(), z.minimum(0))),
+    /** Latest claimed primary user input at this Pending version. Null means no delivering input. */
+    pendingDeliveringInputAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     /** Owner only: queued Session messages by other Accounts. Absent on Homes that don't count them. */
     pendingFromOthersCount: z.optional(z.number().check(z.int(), z.minimum(0))),
     pendingVersion: z.optional(z.number().check(z.int(), z.minimum(0))),
