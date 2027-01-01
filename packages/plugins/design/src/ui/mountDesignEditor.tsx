@@ -64,7 +64,7 @@ import { designParameterBatchUpdatesWork, fillDesignFrames, planDesignPlacementP
 import type { DesignStudioVisitorImprovement } from './designStudioRoutes.js';
 import { designImproveSetup, designPanelEngineList, type ReadDesignSessionEngine } from './designImproveResults.js';
 import { designImageResolver } from './designPanelCard.js';
-import { createDesignLayerHistory, designHistoryOverlaps, designHistoryRequiresWorkRevision, designHistorySteps, reconcileObservedDesignSaves, type DesignHistoryDirection, type DesignLayerHistoryEntry } from './editor/designLayerHistory.js';
+import { createDesignLayerHistory, designHistoryOverlaps, designHistoryRequiresWorkRevision, designHistorySteps, reconcileObservedDesignSaves, type DesignHistoryDirection, type DesignLayerHistoryEntry, type DesignLayerHistoryStep } from './editor/designLayerHistory.js';
 import type { DesignAppearanceSource } from './designAppearance.js';
 import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLayerCommands.js';
 import {
@@ -3743,9 +3743,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (artifact && designHistoryRequiresWorkRevision(entry)
         && readRevision(result).bodyVersion !== artifact.revision.bodyVersion) return;
     // Undoing a lock change or taking back a locked copy has to pass the lock.
-    const accepted = !entry.group && !entry.allowLocked
-      && designLayerInversePassesLock(entry.inverse, committed?.frames[entry.frameId]?.layerTree)
-      ? { ...entry, allowLocked: true } : entry;
+    const withLockAllowance = <Step extends DesignLayerHistoryStep,>(step: Step) =>
+      !step.allowLocked && designLayerInversePassesLock(step.inverse, committed?.frames[step.frameId]?.layerTree)
+        ? { ...step, allowLocked: true } : step;
+    const accepted = entry.group ? { ...entry, group: entry.group.map(withLockAllowance) } : withLockAllowance(entry);
     if (replacing) layerHistory.replace(replacing, accepted);
     else layerHistory.record(accepted, replaying);
     return accepted;
@@ -5055,7 +5056,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       const result = await input.executeAction(DESIGN_ACTION_IDS.edit, {
         ...mutationBasis(), mutationId: globalThis.crypto.randomUUID(),
-        edits: steps.map(step => ({ frameId: step.frameId, operations: step.inverse as unknown as JsonValue })),
+        edits: steps.map(step => ({ frameId: step.frameId, operations: step.inverse as unknown as JsonValue,
+          ...(step.allowLocked ? { allowLocked: true } : {}) })),
       }, options);
       if (awaitingApproval(result, 'edit', refuse)) return;
       return { result, inverse: readLayerHistorySteps(result), entry };

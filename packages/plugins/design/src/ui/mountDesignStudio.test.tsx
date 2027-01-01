@@ -5009,10 +5009,11 @@ it('fills one repository design and undoes the saved frame edits', async () => {
   expect((await fixture.open()).work.parameters).toEqual(before.work.parameters);
 });
 
-it('undoes and redoes two Single fills across frames and defaults without taking out a peer edit', async () => {
+it.each(['unlocked content', 'locked content'] as const)('undoes and redoes two Single fills across frames and defaults with %s', async scenario => {
+  const locked = scenario === 'locked content';
   const fixture = await mountCheckoutFill(false, work => {
     work.frames.checkout!.layerTree = importDesignHtml(
-      '<h2 data-node-id="headline" data-design-param="headline">Original</h2>'
+      `<h2 data-node-id="headline" data-design-param="headline"${locked ? ' data-design-lock="content"' : ''}>Original</h2>`
         + '<p data-node-id="peer">Team plan</p>',
       { repo: { issue: () => {}, frameStyles: () => {} } },
     );
@@ -5028,6 +5029,8 @@ it('undoes and redoes two Single fills across frames and defaults without taking
     await act(async () => vi.waitFor(async () => {
       const { work } = await fixture.open();
       expect([filledHeadline(work), filledHeadline(work, 'checkout')]).toEqual([headline, headline]);
+      const layer = work.frames.checkout!.layerTree.nodes.headline;
+      expect(layer?.kind === 'element' && layer.attributes['data-design-lock']).toBe(locked ? 'content' : undefined);
       expect(work.parameters).toEqual([{ ...repoBulkWork().parameters![0], defaultValue: headline }]);
     }));
   };

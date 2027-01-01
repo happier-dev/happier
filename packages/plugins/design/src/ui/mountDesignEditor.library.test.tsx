@@ -1161,7 +1161,7 @@ describe('Studio component library', () => {
     expect(layers.nodes).toEqual(opened.work.frames[frameId]!.layerTree.nodes);
   });
 
-  it.each(['single placement', 'grouped placements', 'competing save', 'group conflict', 'reopening Undo', 'reopening Redo'] as const)(
+  it.each(['single placement', 'grouped placements', 'locked placements', 'competing save', 'group conflict', 'reopening Undo', 'reopening Redo'] as const)(
     'preserves separate Hide and Library Update history for %s', async scenario => {
       const library = 'acme';
       const otherFrame = 'checkout';
@@ -1169,6 +1169,7 @@ describe('Studio component library', () => {
       const server = versionedHome(createPricingWork(), {
         [library]: [{ title: 'Card', html: `<section data-name="${layerName}">Library one</section>`, revision: 1 }],
       });
+      const locked = scenario === 'locked placements';
       const grouped = scenario !== 'single placement' && scenario !== 'competing save';
       const frames = grouped ? [frameId, otherFrame] : [frameId];
       for (const target of frames) {
@@ -1180,7 +1181,7 @@ describe('Studio component library', () => {
       const placedNode = layerIdByName(opened.work, frameId, layerName);
       await server.execute(DESIGN_BLOCK_ACTION_IDS.put, {
         ref: home(library), expectedRevision: server.head(library), blockId: 'cta', title: 'Card',
-        layerTree: importDesignHtml(`<section data-name="${layerName}">Library two</section>`),
+        layerTree: importDesignHtml(`<section data-name="${layerName}"${locked ? ' data-design-lock="full"' : ''}>Library two</section>`),
       });
 
       const peerStylesheet = '.peer { color: red; }';
@@ -1211,13 +1212,16 @@ describe('Studio component library', () => {
           const node = work.frames[target]!.layerTree.nodes[layerIdByName(work, target, layerName)];
           expect(readDesignBlockProvenance(node)?.revision).toBe(version);
           expect(node?.kind === 'element' && node.styles.visibility === 'hidden').toBe(target === frameId && hidden);
+          if (locked) expect(node?.kind === 'element' && node.attributes['data-design-lock']).toBe(version === 2 ? 'full' : undefined);
         }
       };
       await vi.waitFor(() => expect(host.querySelector('[aria-label="Library update available"]')).not.toBeNull());
-      const layerRow = host.querySelector(`button[aria-label="Actions for ${layerName}"]`)!.closest('[role=treeitem]')!;
-      await act(async () => layerRow.querySelector<HTMLButtonElement>('button[aria-label="Hide layer"]')!.click());
-      await expectSaved(1, 1, true);
-      expect(historyButton('Undo').disabled).toBe(false);
+      if (!locked) {
+        const layerRow = host.querySelector(`button[aria-label="Actions for ${layerName}"]`)!.closest('[role=treeitem]')!;
+        await act(async () => layerRow.querySelector<HTMLButtonElement>('button[aria-label="Hide layer"]')!.click());
+        await expectSaved(1, 1, true);
+        expect(historyButton('Undo').disabled).toBe(false);
+      }
 
       if (grouped) {
         await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="2 updates from your libraries"]')!.click());
@@ -1227,6 +1231,21 @@ describe('Studio component library', () => {
         const update = button(host, 'Update')!;
         expect(update.disabled).toBe(false);
         await act(async () => update.click());
+      }
+      if (locked) {
+        await expectSaved(1, 2, false);
+        const saved = await server.reopen();
+        await expect(server.execute(DESIGN_ACTION_IDS.edit, {
+          ref: home('work'), expectedRevision: saved.revision, mutationId: 'delete-locked-placements',
+          edits: frames.map(frameId => ({
+            frameId, operations: [{ op: 'delete', nodeId: layerIdByName(saved.work, frameId, layerName) }],
+          })),
+        })).rejects.toMatchObject({ code: 'design_layer_locked' });
+        await press('Undo');
+        await expectSaved(2, 1, false);
+        await press('Redo');
+        await expectSaved(3, 2, false);
+        return;
       }
       if (scenario === 'competing save') {
         await expectSaved(3, 2, true);

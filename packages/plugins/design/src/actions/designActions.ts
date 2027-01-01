@@ -77,7 +77,7 @@ export const designCodeFrameAddress = { ...frameAddress, revision: z.optional(re
     viewportId: z.optional(designId), modeId: z.optional(designId), nodeId: z.optional(designId) };
 const frameMutation = { ...mutation, frameId: designId, expectedFrameRevision: positive };
 const layerEditGroup = { mutationId: designId, edits: z.array(z.strictObject({
-    frameId: designId, operations: DesignLayerEditBatchV1Schema,
+    frameId: designId, operations: DesignLayerEditBatchV1Schema, allowLocked: z.boolean().optional(),
 })).min(1) };
 const settingsKey = 'design-preferences';
 const accountStorageId = 'design-account-storage';
@@ -1080,9 +1080,7 @@ export const designActions = {
             if (first && !pluginJsonValuesEqual(work.parameters, saved.work.parameters)) {
                 first.inverse.push({ op: 'set_parameters', parameters: work.parameters ?? [] });
             }
-            // Grouped layer replay uses the ordinary lock rules.
-            const reversible = history && first && (history.length === 1 || history.every(step => !step.allowLocked));
-            return { ...saved, ...(reversible ? { history: { frames: history }, historyBefore: checkoutHistoryBefore(basis) } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
+            return { ...saved, ...(first && history ? { history: { frames: history }, historyBefore: checkoutHistoryBefore(basis) } : {}), works: [{ ref: basis.ref, title: title ?? basis.title, frames: result.frames.map(frame => ({ ...frame,
                 frameRevision: saved.frameRevisions[frame.frameId] ?? frame.frameRevision })) }] };
         }
         const results = fill(work);
@@ -1207,8 +1205,8 @@ export const designActions = {
             let work = basis.work;
             const writeRevision = nextWorkRevision(basis);
             const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
-            for (const { frameId, operations } of input.edits) {
-                const next = editLinkedDesignLayers(work, linkedTokenModes(basis), frameId, operations, writeRevision);
+            for (const { frameId, operations, allowLocked } of input.edits) {
+                const next = editLinkedDesignLayers(work, linkedTokenModes(basis), frameId, operations, writeRevision, { allowLocked });
                 work = next.work;
                 inverses.push({ frameId, inverse: next.inverse });
             }
