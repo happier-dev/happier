@@ -1,13 +1,13 @@
 import { createHash, randomBytes } from "node:crypto";
 import { signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { deriveMlDsa65PublicKeySync } from "@happier-dev/protocol/crypto/accountMlDsa65Sync";
+import { deriveMlDsa65PublicKey } from "@happier-dev/protocol/crypto/mlDsa65";
 import type { HomeLoginAssertionV1 } from "@happier-dev/protocol/auth/accountDirectory";
 import { canonicalHomeLoginAssertionBytes } from "./accountDirectorySigner";
 
 /** Another Account Service's signing key, as a linked Home pins it. */
 export function createTestIssuerKey(seedByte?: number) {
     const seed = seedByte === undefined ? new Uint8Array(randomBytes(32)) : new Uint8Array(32).fill(seedByte);
-    const publicKey = new Uint8Array(deriveMlDsa65PublicKeySync(seed));
+    const publicKey = new Uint8Array(deriveMlDsa65PublicKey(seed));
     return { seed, publicKey, keyId: createHash("sha256").update(publicKey).digest("hex") };
 }
 

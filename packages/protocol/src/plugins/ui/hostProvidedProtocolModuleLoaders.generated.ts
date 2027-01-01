@@ -1269,7 +1269,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/crypto/accountKeyProofV1': () => require('@happier-dev/protocol/crypto/accountKeyProofV1'),
     '@happier-dev/protocol/crypto/accountKvCipher': () => require('@happier-dev/protocol/crypto/accountKvCipher'),
     '@happier-dev/protocol/crypto/accountMlDsa65': () => require('@happier-dev/protocol/crypto/accountMlDsa65'),
-    '@happier-dev/protocol/crypto/accountMlDsa65Sync': () => require('@happier-dev/protocol/crypto/accountMlDsa65Sync'),
     '@happier-dev/protocol/crypto/accountMlDsa65WireSizes': () => require('@happier-dev/protocol/crypto/accountMlDsa65WireSizes'),
     '@happier-dev/protocol/crypto/accountPqCurrentBinding': () => require('@happier-dev/protocol/crypto/accountPqCurrentBinding'),
     '@happier-dev/protocol/crypto/accountPqCurrentBindingSchema': () => require('@happier-dev/protocol/crypto/accountPqCurrentBindingSchema'),

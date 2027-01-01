@@ -1268,7 +1268,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/crypto/accountKeyProofV1',
     '@happier-dev/protocol/crypto/accountKvCipher',
     '@happier-dev/protocol/crypto/accountMlDsa65',
-    '@happier-dev/protocol/crypto/accountMlDsa65Sync',
     '@happier-dev/protocol/crypto/accountMlDsa65WireSizes',
     '@happier-dev/protocol/crypto/accountPqCurrentBinding',
     '@happier-dev/protocol/crypto/accountPqCurrentBindingSchema',

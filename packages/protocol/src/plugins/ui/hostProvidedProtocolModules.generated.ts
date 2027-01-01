@@ -1267,7 +1267,6 @@ import * as m1262 from '../../crypto/accountKeyProofCreationV1.js';
 import * as m1263 from '../../crypto/accountKeyProofV1.js';
 import * as m1264 from '../../crypto/accountKvCipher.js';
 import * as m1265 from '../../crypto/accountMlDsa65.js';
-import * as m1266 from '../../crypto/accountMlDsa65Sync.js';
 import * as m1267 from '../../crypto/accountMlDsa65WireSizes.js';
 import * as m1268 from '../../crypto/accountPqCurrentBinding.js';
 import * as m1269 from '../../crypto/accountPqCurrentBindingSchema.js';
@@ -5339,7 +5338,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/crypto/accountKeyProofV1': async () => m1263,
     '@happier-dev/protocol/crypto/accountKvCipher': async () => m1264,
     '@happier-dev/protocol/crypto/accountMlDsa65': async () => m1265,
-    '@happier-dev/protocol/crypto/accountMlDsa65Sync': async () => m1266,
     '@happier-dev/protocol/crypto/accountMlDsa65WireSizes': async () => m1267,
     '@happier-dev/protocol/crypto/accountPqCurrentBinding': async () => m1268,
     '@happier-dev/protocol/crypto/accountPqCurrentBindingSchema': async () => m1269,

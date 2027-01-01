@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS, ACCOUNT_DIRECTORY_ASSERTION_SIGNING_DOMAIN_V2, createHomeLoginAssertionSigningBytesV1, HomeLoginAssertionV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { signAccountMlDsa65, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { deriveMlDsa65PublicKeySync } from '@happier-dev/protocol/crypto/accountMlDsa65Sync';
+import { deriveMlDsa65PublicKey } from '@happier-dev/protocol/crypto/mlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { readLegacyServerMasterSecret } from "@/modules/serverKeyring";
@@ -37,7 +37,7 @@ function resolveCachedAccountDirectorySigningKeyEntry(env: NodeJS.ProcessEnv = p
         return cached;
     }
     const seed = deriveSigningSeed(masterSecret, ACCOUNT_DIRECTORY_SIGNING_DOMAIN);
-    const publicKey = deriveMlDsa65PublicKeySync(seed);
+    const publicKey = deriveMlDsa65PublicKey(seed);
     const entry: CachedSigningKeyEntry = {
         seed,
         metadata: Object.freeze({
