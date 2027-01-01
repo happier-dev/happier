@@ -38,8 +38,11 @@ export async function executeMachineAccessHttpAction(params: Readonly<{
     // carries the code of a failed request; a change keeps the transport's own, which proves it was not sent.
     const transportFailure = (error: unknown) => error instanceof ServerScopedTransportUnavailableError
         ? new MachineAccessApiError(isRead ? 'machine_access_request_failed' : error.code) : error;
+    // Home saves a change before the owner's record follows. Leaving the page must not stop it in between.
+    const isChange = !isRead && actionId !== 'machines.access.prepareKeys';
+    if (isChange && params.signal?.aborted) throw new MachineAccessApiError('cancelled');
     return runWithServerAccountScopeRequestGuard({
-        scope: params.scope, isCurrent: params.isCurrent, signal: params.signal,
+        scope: params.scope, isCurrent: params.isCurrent, signal: isChange ? undefined : params.signal,
         staleError: () => new MachineAccessApiError('machine_access_stale_scope'),
     }, async ({ check, signal, isCurrent }) => {
         check();
