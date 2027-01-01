@@ -38,8 +38,9 @@ export function TranscriptStickyFoot(props: Readonly<{
             setClearance(box.height > 0 && box.top < edge && rest < CORNER_BAND_PX ? Math.round(box.height + rest) : 0);
         };
         measureRef.current = measure;
-        // The browser says when the foot enters at the edge, and when it crosses the corner control's place above it.
-        const observers = [0, CORNER_BAND_PX].map(line => new IntersectionObserver(measure,
+        // The browser says when the foot enters, leaves or reaches the edge (1 px tells standing at it from resting
+        // above it), and when it crosses the corner control's place, in two lines so that no part of it goes unseen.
+        const observers = [1, CORNER_BAND_PX / 2, CORNER_BAND_PX].map(line => new IntersectionObserver(measure,
             { root, rootMargin: `0px 0px ${-line}px 0px`, threshold: FOOT_PARTS }));
         for (const observer of observers) observer.observe(foot);
         return () => {

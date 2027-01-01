@@ -124,6 +124,12 @@ it.each([
         expect(resting.start.receivesPointerAtEdges).toEqual({ left: true, right: true, top: true, bottom: true });
     }
 
+    // Scrolled back up slowly, the last steps before the foot stands at the edge again count too.
+    for (const rest of [14, 7, 0]) {
+        const returning = await scrollTo(end + rest, `back${rest}`);
+        expect(returning.foot.top - returning.jump.bottom, `${rest} px above the edge`).toBeCloseTo(12, 0);
+    }
+
     const past = await scrollTo(end + 120, 'past');
     expect(height - past.jump.bottom, 'its own place again').toBeCloseTo(12, 0);
 });
