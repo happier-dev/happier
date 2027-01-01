@@ -129,7 +129,6 @@ describe('local voice engine stop', () => {
         const { getVoiceActionFunctionTools } = await import('@happier-dev/protocol/voice/actions');
         expect(getVoiceActionFunctionTools().some(tool => tool.name === 'endVoiceCall')).toBe(true);
         voiceEndReply = 'pending';
-        await lifecycle.bargeIn(VOICE_AGENT_GLOBAL_SESSION_ID);
         expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
         const stoppedBeforeEnd = speechRecStop.mock.calls.length;
         emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: "That's all, bye.", confidence: 0.9 }] });
@@ -1078,7 +1077,8 @@ describe('local voice engine stop', () => {
           expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' });
           expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
           // Only a new explicit mic action may admit fresh hands-free input.
-          await lifecycle.bargeIn(target.sessionId);
+          const { toggleLocalVoiceTurn } = await import('./localVoiceEngine');
+          await toggleLocalVoiceTurn(target.sessionId);
           expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
         } finally {
           acknowledgeEnqueue.resolve();

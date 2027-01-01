@@ -3529,6 +3529,117 @@ describe('local voice engine agent behavior', () => {
         }
     });
 
+    it('reopens the microphone on Interrupt while the reply and binding save are pending', async () => {
+        const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+        const { voiceSessionBindingManager } = await import('@/voice/binding/voiceConversationBindingRuntime');
+        const { expoSpeechStop } = await import('./localVoiceEngine.testHarness');
+        const { sync } = await import('@/sync/sync');
+        const warm = await import('@/voice/runtime/daemonInference/warmDaemonVoiceInferenceOnVoiceHomeAttach');
+        const storage = await getStorage();
+        const { settings } = storage.getState();
+        const voice = settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        storage.__setState({ settings: { ...settings, voice: {
+            ...voice, providerId: 'local_conversation', spokenReplies: 'always',
+            welcome: { ...voice.welcome, enabled: false },
+            providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
+                ...local, conversationMode: 'agent',
+                stt: { ...local.stt, provider: 'happier.voice.openai-compat/stt', baseUrl: 'http://localhost:8000' },
+                handsFree: { ...local.handsFree, enabled: false },
+                tts: { ...local.tts, provider: 'device', autoSpeakReplies: true, bargeInEnabled: true },
+                streaming: { ...local.streaming, enabled: true, ttsEnabled: true },
+            } } },
+        } } });
+        const adapter = createLocalConversationVoiceAdapter();
+        const control = VOICE_AGENT_GLOBAL_SESSION_ID;
+        const bind = vi.spyOn(voiceSessionBindingManager, 'ensureBound');
+        const warmSpeech = vi.spyOn(warm, 'warmDaemonVoiceInferenceOnVoiceHomeAttach');
+        const ensureAgent = vi.spyOn(voiceAgentSessions, 'ensureRunning');
+        let bindingSaveEntered = false;
+        const releaseBindingSave = createDeferred<void>();
+        let streamTailEntered = false;
+        const streamTail = createDeferred<VoiceAgentTurnStreamReadResult>();
+        let playbackStarted = false;
+        let finishPlayback = () => {};
+        const streamId = 'interrupted-recorded-reply';
+        const text = 'The Agent started replying while its work is still in progress.';
+        let turn: Promise<void> | undefined;
+        let interruption: Promise<void> | undefined;
+        let persistence: Promise<void> | undefined;
+        try {
+            await adapter.start({ sessionId: control, requestedTargetSessionAddress: null });
+            expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(1);
+            const binding = await bind.mock.results[0]?.value;
+            if (!binding) throw new Error('Expected the admitted Voice binding');
+            expoSpeechSpeak.mockImplementationOnce((_text, options) => {
+                finishPlayback = () => options.onDone?.();
+                options.onStart?.();
+                playbackStarted = true;
+            });
+            startTurnRpc.mockResolvedValueOnce({ streamId });
+            readTurnRpc.mockResolvedValueOnce(ExecutionRunTurnStreamReadResponseSchema.parse({
+                streamId, events: [{ t: 'voice_output', output: {
+                    v: 1, kind: 'speech_segment', turnId: streamId, seq: 0, segmentId: `${streamId}:0`, text,
+                } }], nextCursor: 1, done: false,
+            })).mockImplementationOnce(() => {
+                streamTailEntered = true;
+                return streamTail.promise;
+            });
+            localVoiceSpeechTranscription.mockResolvedValueOnce('Keep working.');
+            turn = localVoiceEngine.commitLocalVoiceInput(control);
+            await vi.waitFor(() => {
+                expect(playbackStarted, 'the first reply audio started').toBe(true);
+                expect(streamTailEntered, 'the old turn reached the held stream read').toBe(true);
+            });
+            expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'speaking' });
+            await sync.patchSessionMetadataWithRetry(binding.conversationSessionId, metadata => {
+                const { voiceConversationBindingV1: _, ...rest } = metadata;
+                return rest;
+            }, { serverId: binding.conversationSessionAddress.serverId });
+            setLocalVoiceHttpResponder(async request => {
+                if (request.method === 'PATCH' && request.path === `/v2/sessions/${binding.conversationSessionId}`) {
+                    bindingSaveEntered = true;
+                    await releaseBindingSave.promise;
+                }
+                return undefined;
+            });
+            persistence = (await voiceSessionBindingManager.ensureBound({
+                adapterId: adapter.id, controlSessionId: control, requestedTargetSessionId: null, deferPersistence: true,
+            }))?.persistence;
+            expect(persistence).toBeDefined();
+            await vi.waitFor(() => expect(bindingSaveEntered, 'the binding save reached HTTP').toBe(true));
+
+            const bindCount = bind.mock.calls.length;
+            const warmCount = warmSpeech.mock.calls.length;
+            const agentCount = ensureAgent.mock.calls.length;
+
+            const speechStopCount = expoSpeechStop.mock.calls.length;
+            interruption = adapter.bargeIn!({ sessionId: control });
+            await vi.waitFor(() => expect(adapter.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' }));
+            expect(localVoiceSpeechOutputBoundary.fileRecording.start).toHaveBeenCalledTimes(2);
+            expect(expoSpeechStop).toHaveBeenCalledTimes(speechStopCount + 1);
+            expect(bind).toHaveBeenCalledTimes(bindCount);
+            expect(warmSpeech).toHaveBeenCalledTimes(warmCount);
+            expect(ensureAgent).toHaveBeenCalledTimes(agentCount);
+            await interruption;
+        } finally {
+            releaseBindingSave.resolve();
+            streamTail.resolve(ExecutionRunTurnStreamReadResponseSchema.parse({
+                streamId, events: [{ t: 'voice_output', output: {
+                    v: 1, kind: 'turn_final', turnId: streamId, seq: 1, text,
+                } }], nextCursor: 2, done: true,
+            }));
+            finishPlayback();
+            await Promise.all([persistence, turn, interruption]);
+            setLocalVoiceHttpResponder(null);
+            bind.mockRestore();
+            warmSpeech.mockRestore();
+            ensureAgent.mockRestore();
+        }
+        await adapter.stop({ sessionId: control });
+        expect(adapter.getSnapshot()).toMatchObject({ status: 'disconnected' });
+    });
+
     it('Say discards duplex input and suppresses old live output without cancelling the Agent or Current UI', async () => {
         const storage = await getStorage();
         const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
