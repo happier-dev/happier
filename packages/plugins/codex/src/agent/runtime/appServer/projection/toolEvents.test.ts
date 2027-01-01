@@ -102,6 +102,129 @@ describe('projectCodexAppServerToolEventsFromNotification', () => {
     expect(result?.isError === true).toBe(scriptError);
   });
 
+  describe('Script commands during concurrent cells', () => {
+    const relayCode = 'const result = await tools.exec_command({cmd:"pwd"}); text(result.output);';
+    const groupCode = 'for (let i = 0; i < 3; i++) await tools.exec_command({cmd:"pwd"});';
+    const backgroundCode = 'await tools.exec_command({cmd:"sleep 1"}); text("background done");';
+    const setup = () => {
+      const projector = createCodexAppServerToolEventProjector();
+      const project = (method: string, item?: Record<string, unknown>) => projector.project({
+        method, scopeId: 'turn', notificationParams: { item },
+      });
+      const raw = (item: Record<string, unknown>) => project('rawResponseItem/completed', item);
+      return {
+        start: (call_id: string, input: string) => raw({ type: 'custom_tool_call', call_id, name: 'exec', input }),
+        answer: (call_id: string, output: string) => raw({ type: 'custom_tool_call_output', call_id, output }),
+        wait: (call_id: string, cell_id: string) => raw({
+          type: 'function_call', call_id, name: 'wait', arguments: JSON.stringify({ cell_id }),
+        }),
+        waitAnswer: (call_id: string, output: string) => raw({ type: 'function_call_output', call_id, output }),
+        command: (id: string) => {
+          const item = { id, type: 'commandExecution', command: 'pwd' };
+          return [
+            ...project('item/started', { ...item, status: 'inProgress' }),
+            ...project('item/completed', { ...item, status: 'completed', exitCode: 0 }),
+          ];
+        },
+        finish: () => project('turn/completed'),
+      };
+    };
+
+    it.each([
+      { code: relayCode, commands: ['command-1'], names: ['Bash'], parent: null },
+      { code: groupCode, commands: ['command-1', 'command-2', 'command-3'], names: ['Script'], parent: 'foreground' },
+    ])('groups $commands while an earlier Script is yielded', ({ code, commands, names, parent }) => {
+      const { start, answer, wait, waitAnswer, command, finish } = setup();
+      start('background', backgroundCode);
+      const yielded = answer('background', 'Script running with cell ID 3');
+      start('foreground', code);
+      const foreground = [...commands.flatMap(command), ...answer('foreground', 'Script completed')];
+      const calls = foreground.filter(event => event.type === 'tool-call');
+      expect(calls.filter(event => event.sidechainId === null).map(event => event.name)).toEqual(names);
+      expect(calls.filter(event => event.name === 'Bash').map(event => [event.callId, event.sidechainId]))
+        .toEqual(commands.map(id => [id, parent]));
+      expect(foreground.filter(event => event.type === 'tool-result' && commands.includes(event.callId))
+        .map(event => [event.callId, event.sidechainId])).toEqual(commands.map(id => [id, parent]));
+
+      wait('background-wait', '3');
+      const later = [...waitAnswer('background-wait', 'Script completed\nbackground done'), ...finish()];
+      expect([...yielded, ...later]).toMatchObject([
+        { type: 'tool-call', callId: 'background', name: 'Script' },
+        { type: 'tool-result', callId: 'background', output: { output: 'Script completed\nbackground done' } },
+      ]);
+    });
+
+    it('links commands to the Script being waited on and releases it after another yield', () => {
+      const { start, answer, wait, waitAnswer, command } = setup();
+      start('first', backgroundCode);
+      answer('first', 'Script running with cell ID 3');
+      start('second', backgroundCode);
+      answer('second', 'Script running with cell ID 4');
+
+      wait('wait-1', '3');
+      expect(command('during-wait')).toMatchObject([
+        { type: 'tool-call', callId: 'during-wait', sidechainId: 'first' },
+        { type: 'tool-result', callId: 'during-wait', sidechainId: 'first' },
+      ]);
+      waitAnswer('wait-1', 'Script running with cell ID 3');
+      expect(command('between-waits')).toMatchObject([
+        { type: 'tool-call', callId: 'between-waits', sidechainId: null },
+        { type: 'tool-result', callId: 'between-waits', sidechainId: null },
+      ]);
+    });
+
+    it('links a command between waits to the only unfinished Script', () => {
+      const { start, answer, wait, waitAnswer, command } = setup();
+      start('background', backgroundCode);
+      answer('background', 'Script running with cell ID 3');
+      wait('wait-1', '3');
+      waitAnswer('wait-1', 'Script running with cell ID 3');
+
+      expect(command('between-waits')).toMatchObject([
+        { type: 'tool-call', callId: 'between-waits', sidechainId: 'background' },
+        { type: 'tool-result', callId: 'between-waits', sidechainId: 'background' },
+      ]);
+      wait('wait-2', '3');
+      expect(waitAnswer('wait-2', 'Script completed')).toMatchObject([
+        { type: 'tool-result', callId: 'background' },
+      ]);
+    });
+
+    it.each(['Script completed', 'Script failed: example', 'Script terminated'])(
+      'leaves a command unlinked after %s',
+      (output) => {
+        const { start, answer, wait, waitAnswer, command } = setup();
+        start('background', backgroundCode);
+        answer('background', 'Script running with cell ID 3');
+        wait('wait-1', '3');
+        waitAnswer('wait-1', output);
+
+        expect(command('after-end')).toMatchObject([
+          { type: 'tool-call', callId: 'after-end', sidechainId: null },
+          { type: 'tool-result', callId: 'after-end', sidechainId: null },
+        ]);
+      },
+    );
+
+    it('leaves every command visible and unlinked when two Scripts are active', () => {
+      const { start, answer, wait, waitAnswer, command, finish } = setup();
+      start('first', backgroundCode);
+      answer('first', 'Script running with cell ID 3');
+      wait('wait-1', '3');
+      start('second', groupCode);
+
+      expect([...command('one'), ...command('two')]).toMatchObject([
+        { type: 'tool-call', callId: 'one', sidechainId: null },
+        { type: 'tool-result', callId: 'one', sidechainId: null },
+        { type: 'tool-call', callId: 'two', sidechainId: null },
+        { type: 'tool-result', callId: 'two', sidechainId: null },
+      ]);
+      waitAnswer('wait-1', 'Script completed');
+      answer('second', 'Script completed');
+      expect(finish()).toEqual([]);
+    });
+  });
+
   it('settles a yielded Script with its wait output and nested native calls', () => {
     const projector = createCodexAppServerToolEventProjector();
     const project = (method: string, item?: Record<string, unknown>) => projector.project({

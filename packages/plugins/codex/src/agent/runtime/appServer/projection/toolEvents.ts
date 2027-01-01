@@ -485,6 +485,7 @@ type ScriptCell = {
   output: unknown[];
   result?: ToolResult;
   childCount: number;
+  pendingWaits: number;
   childOutcome?: 'declined' | 'failed';
   nativeCommandChildId?: string;
   nativeCommandResult?: ToolResult;
@@ -547,7 +548,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
   const lateResultCallIdsByScope = new Map<string, Set<string>>();
   const scopes = new Map<string, {
     scripts: Map<string, ScriptCell>;
-    open: Set<ScriptCell>;
+    active: Set<ScriptCell>;
     cells: Map<string, ScriptCell>;
     waits: Map<string, ScriptCell>;
     children: Map<string, ScriptCell>;
@@ -737,16 +738,16 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       const id = item ? trimStringValue(item.call_id) : null;
       if (!params.lateResultOnly && id && item) {
         if (item.type === 'custom_tool_call' && item.name === 'exec' && typeof item.input === 'string' && !item.namespace) {
-          const active = scope ?? { scripts: new Map(), open: new Set(), cells: new Map(), waits: new Map(), children: new Map() };
-          if (!active.scripts.has(id) && !publishedByScope.get(scopeId)?.has(localKey('tool-call', id))) {
+          const scriptScope = scope ?? { scripts: new Map(), active: new Set(), cells: new Map(), waits: new Map(), children: new Map() };
+          if (!scriptScope.scripts.has(id) && !publishedByScope.get(scopeId)?.has(localKey('tool-call', id))) {
             const script: ScriptCell = {
               call: { type: 'tool-call', callId: id, name: 'exec', input: item.input, sidechainId: null },
-              output: [], childCount: 0, deferred: [], published: false,
+              output: [], childCount: 0, pendingWaits: 0, deferred: [], published: false,
               commandOutputRelay: COMMAND_OUTPUT_RELAY.test(item.input),
             };
-            active.scripts.set(id, script);
-            active.open.add(script);
-            scopes.set(scopeId, active);
+            scriptScope.scripts.set(id, script);
+            scriptScope.active.add(script);
+            scopes.set(scopeId, scriptScope);
           }
           return [];
         }
@@ -757,7 +758,11 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
           }
           const script = cellId ? scope.cells.get(cellId) : undefined;
           if (script) {
-            scope.waits.set(id, script);
+            if (!scope.waits.has(id)) {
+              scope.waits.set(id, script);
+              script.pendingWaits += 1;
+              if (!script.finished) scope.active.add(script);
+            }
             return [];
           }
         }
@@ -765,6 +770,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
           : item.type === 'function_call_output' ? scope?.waits.get(id) : undefined;
         if (scope && script && !publishedByScope.get(scopeId)?.has(localKey('script-output', id))) {
           getOrCreateScopePublished(scopeId).add(localKey('script-output', id));
+          if (item.type === 'function_call_output') script.pendingWaits -= 1;
           const status = readScriptStatus(item.output);
           // Codex reports a declined child again as a generic Script failure. Keep the
           // raw output for inspection and let the child's typed result carry the refusal.
@@ -776,11 +782,12 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
           if (cellId) {
             script.cellId = cellId;
             scope.cells.set(cellId, script);
+            if (script.pendingWaits === 0) scope.active.delete(script);
             // Keep yielded output if the host reported more than a status header.
             if (Array.isArray(item.output) ? item.output.length > 1 : status !== item.output) script.output.push(item.output);
             if (!script.commandOutputRelay || script.output.length) publishScript(script, projected);
           } else {
-            scope.open.delete(script);
+            scope.active.delete(script);
             script.output.push(item.output);
             finishScript(script, projected);
           }
@@ -804,17 +811,27 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
           continue;
         }
         let script = scope?.children.get(event.callId);
-        if (event.type === 'tool-call') {
+        if (event.type === 'tool-call' && scope) {
           if (script) continue;
-          if (scope?.open.size === 1) {
-            script = scope.open.values().next().value;
-            if (script) {
-              scope.children.set(event.callId, script);
-              script.childCount += 1;
-              if (script.commandOutputRelay && script.childCount === 1 && !script.published
-                && !raw && readNormalizedProviderEventItemType(params.notificationParams) === 'commandexecution') {
-                script.nativeCommandChildId = event.callId;
+          // Without a parent ID, a command from a yielded Script may appear under the sole active Script.
+          if (scope.active.size === 1) {
+            script = scope.active.values().next().value;
+          } else if (scope.active.size === 0) {
+            for (const candidate of scope.scripts.values()) {
+              if (candidate.finished) continue;
+              if (script) {
+                script = undefined;
+                break;
               }
+              script = candidate;
+            }
+          }
+          if (script) {
+            scope.children.set(event.callId, script);
+            script.childCount += 1;
+            if (script.commandOutputRelay && script.childCount === 1 && !script.published
+              && !raw && readNormalizedProviderEventItemType(params.notificationParams) === 'commandexecution') {
+              script.nativeCommandChildId = event.callId;
             }
           }
         }
