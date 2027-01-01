@@ -33,8 +33,10 @@ describe('happier session delegate start (integration)', () => {
     expect(parsed.data?.results?.[0]?.key).toBe('agent:happier.agent.codex/codex');
     expect(parsed.data?.results?.[0]?.ok, JSON.stringify(parsed)).toBe(true);
     expect(home.calls.map(({ params }) => params)).toEqual([expect.objectContaining({
-      intent: 'delegate', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, permissionMode: 'read_only',
-      intentInput: expect.objectContaining({ backendTargetKey: 'agent:happier.agent.codex/codex' }),
+      intent: 'delegate',
+      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      permissionMode: 'read_only',
+      instructions: 'Delegate.',
     })]);
   });
 });
