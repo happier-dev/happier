@@ -524,10 +524,12 @@ describe('switchSessionConnectedServiceAuth', () => {
     const chooseAccount = () => switchSessionConnectedServiceAuth({ core: switchCore, getChildren: () => [tracked],
             api: {
                 listConnectedServiceProfiles: async () => ({
+                    serviceId,
                     profiles: ['a', 'b', 'e'].map(profileId => ({ profileId, status: 'connected' as const })),
                 }),
                 getConnectedServiceAuthGroup: async ({ groupId: requestedGroupId }) => {
                     const profileId = requestedGroupId === otherGroupId ? 'e' : pool.activeProfileId;
+                    if (profileId === null) throw new Error('Expected the pool account');
                     return group({ groupId: requestedGroupId, activeProfileId: profileId, members: [
                         { ...group().members[0], groupId: requestedGroupId, profileId },
                     ] });

@@ -11855,9 +11855,11 @@ describe('startDaemonSessionControlRuntime', () => {
                     requires: vi.fn(() => true),
                     supports: vi.fn(() => true),
                     async resolveForDispatch({ withRequesterAccount, ...input }: ResolveAttachmentInput) {
-                        return await withRequesterAccount!((requesterAccount) =>
-                            resolveForDispatch({ ...input, requesterAccount }),
-                        );
+                        if (!withRequesterAccount) throw new Error('Expected Composer requester custody');
+                        return await withRequesterAccount((requesterAccount) => {
+                            if (!requesterAccount) throw new Error('Expected the Composer requester Account');
+                            return resolveForDispatch({ ...input, requesterAccount });
+                        });
                     },
                     afterMessageAccepted,
                 },
@@ -23117,7 +23119,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     spawnSession: async () => { throw new Error('The Action must reach the running Session'); },
                     stopSession: async () => false, requestShutdown() {},
                 } });
-                const deps = createCliControlActionDeps({ token: fixtureCredentials.token, sessionId }, {
+                const deps = createCliControlActionDeps({ token: fixtureCredentials.token, sessionId, mode: 'plain', ctx: null }, {
                     callMachineAction: ({ machineId, method, request }) => machine.handleRequest({
                         method: `${machineId}:${method}`, params: request,
                         authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },

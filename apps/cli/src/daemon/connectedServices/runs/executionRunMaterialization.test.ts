@@ -863,6 +863,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
                 recovery: { activationId: resumed.activationId, nativeResumeId: 'native-checkpoint' },
             });
             if (refused.ok) throw new Error('Expected a pool refusal');
+            if (refused.errorMessage === undefined) throw new Error('Expected a pool refusal message');
             // What the computer answers is what the refused Run stores, for everybody who can read it.
             expect(projectExecutionRunError(new ExecutionRunConnectedServicesError(refused.errorMessage, refused.errorCode)))
                 .toMatchObject({ code: 'no_eligible_member', message: 'This pool has no account that can be used. Add or reconnect an account in it, then try again.' });
