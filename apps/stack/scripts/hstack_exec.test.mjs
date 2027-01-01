@@ -14,7 +14,7 @@ const launcher = fileURLToPath(new URL('../bin/hstack-exec', import.meta.url));
 const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
 const skip = process.platform !== 'linux' && 'uses flock and /proc';
 
-function checkout(t) {
+function checkout(t, { separateWorkerHomes = false } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'hx-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, 'repo');
@@ -47,7 +47,8 @@ function checkout(t) {
 printf '%s\\n' "$*" >>${join(base, 'ssh-args')}
 while [ $# -gt 0 ]; do case "$1" in -F|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done
 echo "$1" >>${join(base, 'asked')}
-shift; export HOME="${worker}" PATH="${join(base, 'worker-bin')}:$PATH"; cd; bash -c "$*"; status=$?
+worker_home="${worker}${separateWorkerHomes ? '/$1' : ''}"
+shift; export HOME="$worker_home" PATH="${join(base, 'worker-bin')}:$PATH"; cd; bash -c "$*"; status=$?
 [ ! -e lost ] || exit 255
 exit $status
 `);
@@ -697,11 +698,12 @@ case "$*" in *MemAvailable*/proc/meminfo) cat ${join(base, 'free')} ;; *) PATH="
 test('a worker uses the pnpm set up for it, and one without pnpm says so before anything is copied', {
   skip: skip || (existsSync('/usr/bin/pnpm') && 'this host has a system pnpm'),
 }, t => {
-  const { base, repo, worker, run } = checkout(t);
+  const { base, worker, run } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
+  symlinkSync(process.execPath, join(base, 'worker-bin/node'));
   symlinkSync('../nowhere/pnpm.js', join(base, 'worker-bin/pnpm'));
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['w'] },
-    targets: [{ name: 'w', ssh: 'w', places: 1, remotePath: [join(base, 'worker-bin'), dirname(process.execPath)] }] }));
+    targets: [{ name: 'w', ssh: 'w', places: 1, remotePath: [join(base, 'worker-bin')] }] }));
   const missing = run('--target=w', '--', 'node', '-p', '"ran"');
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /worker has no pnpm/);
@@ -770,17 +772,18 @@ test('runs on a worker share the empty databases they make, for a day', { skip }
 });
 
 test('of several workers that fit, the one with the most free memory is taken', { skip }, t => {
-  const { base, run } = checkout(t);
+  const { base, run, worker } = checkout(t, { separateWorkerHomes: true });
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
   const fake = (name, freeGb, dockerStatus, type) => {
     const bin = join(base, name);
     mkdirSync(bin);
+    mkdirSync(join(worker, name));
     symlinkSync(pnpm, join(bin, 'pnpm'));
     writeFileSync(join(bin, 'awk'), `#!/bin/sh\ncase "$*" in *MemAvailable*|*memory.max*) echo ${freeGb} ;; *) exec ${awk} "$@" ;; esac\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexit ${dockerStatus}\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'sysctl'), `#!/bin/sh\necho ${dockerStatus}\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'uname'), `#!/bin/sh\n[ "$1" != -m ] || { echo ${type}; exit; }\nexec /usr/bin/uname "$@"\n`, { mode: 0o755 });
-    return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), join(base, 'bin'), dirname(process.execPath)] };
+    return { name, ssh: name, places: 1, remotePath: [bin, join(base, 'worker-bin'), join(base, 'bin'), dirname(process.execPath)] };
   };
   const launch = (names, command = [], options = []) => {
     writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
