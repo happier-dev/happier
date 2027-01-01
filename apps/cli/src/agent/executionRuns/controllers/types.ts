@@ -42,6 +42,8 @@ export type ExecutionRunLiveIntervention = Readonly<{
   message: string;
   structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
   delivery: ExecutionRunSendDelivery;
+  localInputId?: string;
+  resultContract?: import('@happier-dev/protocol').ExecutionRunResultContractV1;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   effectiveCallerPermissionMode?: string;

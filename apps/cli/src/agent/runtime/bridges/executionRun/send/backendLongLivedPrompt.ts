@@ -72,6 +72,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   ensureForInput?: () => Promise<ExecutionRunEnsureResult>;
+  readRetainedInputRefusal?: (inputId: string | undefined) => Extract<ExecutionRunSendResult, { ok: false }> | undefined;
   settleInputRefusal?: (
     controller: ExecutionRunBackendController,
     error: ReturnType<typeof projectExecutionRunError>,
@@ -216,8 +217,10 @@ export async function sendBackendLongLivedRun(args: Readonly<{
       if (retired) return retired;
       continue;
     }
-    const exactRefusal = readExactInFlightRunInputRefusal(args.params);
-    if (exactRefusal) return exactRefusal;
+    if (args.params.delivery !== 'prompt') {
+      const exactRefusal = readExactInFlightRunInputRefusal(args.params);
+      if (exactRefusal) return exactRefusal;
+    }
     if (ctrl2.turnCancelReason === 'outcome_unknown') return busy;
     const activeEpoch = ctrl2.turnEpoch;
     const admission = ctrl2.directTurnAdmission;
@@ -319,6 +322,11 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     settleInputAdmission();
     if (transportSignal?.aborted) return cancelled;
     return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Turn limit exceeded' };
+  }
+
+  if (args.params.delivery === 'prompt') {
+    const retained = args.readRetainedInputRefusal?.(args.params.localInputId);
+    if (retained) return retained;
   }
 
   const thisEpoch = ctrl2.turnEpoch + 1;

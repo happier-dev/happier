@@ -990,6 +990,218 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       } });
   });
 
+  it.each(['wait', 'replace daemon', 'stop', 'one task'] as const)('handles an exact send to a busy helper (%s)', async mode => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const nativeInputs: AgentSessionSendRequest[] = [];
+        let finishFirstTurn: (() => void) | undefined;
+        fixture.nativeDetachedOpen.mockImplementation(async () => {
+          let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() {} }; },
+            async send(input) {
+              nativeInputs.push(input);
+              const { turnId } = input.delivery;
+              publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+              const complete = (text: string) => {
+                publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
+                publish?.({ kind: 'turn-complete', turnId });
+              };
+              if (nativeInputs.length === 1) finishFirstTurn = () => complete('First answer.');
+              else complete('{"answer":"ready"}');
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        });
+        const requester = fixture.requesterWorkAttributionV1;
+        const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
+          context: { cwd: fixture.directory, sessionId: null, serverId: requester.serverId,
+            serverUrl: fixture.serverHttpBaseUrl, readPromptCredentials: () => fixture.credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy(),
+        });
+        const caller = { surface: 'rpc', authority: 'present_user',
+          authenticatedLocalRootCustody: { serverIdentityId: requester.serverId, accountId: requester.accountId,
+            machineId: requester.machineId, installationId: requester.installationId },
+        } as const;
+        const started = await actions.execute('execution.run.start', {
+          sessionId: null, intent: 'agent', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+          instructions: 'Give a first answer.', permissionMode: 'read_only',
+          ...(mode === 'one task' ? { retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }
+            : { retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' }),
+        }, caller);
+        if (!started.ok) throw new Error(JSON.stringify(started));
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        try {
+          await vi.waitFor(() => {
+            expect(nativeInputs, JSON.stringify(bridge.getPublic(runId))).toHaveLength(1);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: true });
+          });
+          const localInputId = 'waiting-exact-input';
+          const resultContract = { kind: 'json', schema: { type: 'object',
+            properties: { answer: { type: 'string' } }, required: ['answer'] } };
+          const sendExact = (delivery: 'prompt' | 'steer') => actions.execute('execution.run.send', {
+            sessionId: null, runId, message: 'Return the answer as JSON.', delivery, localInputId, resultContract,
+          }, caller);
+          const exactRefusal = { ok: false, errorCode: 'execution_run_not_allowed',
+            error: 'Exact per-turn results require a new ordinary prompt turn' };
+          if (mode === 'one task') {
+            await expect(sendExact('prompt')).resolves.toMatchObject(exactRefusal);
+            expect(nativeInputs).toHaveLength(1);
+            return;
+          }
+          const waiting = sendExact('prompt');
+          const intervention = Symbol('intervention refused');
+          const refused = sendExact('steer').then(outcome => {
+            expect(outcome).toMatchObject(exactRefusal);
+            return intervention;
+          });
+          const beforeEnd = await Promise.race([waiting, refused]);
+          expect(beforeEnd, JSON.stringify(beforeEnd)).toBe(intervention);
+          if (mode === 'replace daemon') await fixture.restartDaemon();
+          expect(nativeInputs).toHaveLength(1);
+          if (mode === 'stop') {
+            await expect(actions.execute('execution.run.stop', { sessionId: null, runId }, caller)).resolves.toMatchObject({ ok: true });
+            await expect(waiting).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+            expect(nativeInputs).toHaveLength(1);
+            return;
+          }
+          finishFirstTurn!();
+          const sent = await waiting;
+          expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+          await vi.waitFor(async () => {
+            const read = await actions.execute('execution.run.get', { sessionId: null, runId }, caller);
+            if (!read.ok) throw new Error(JSON.stringify(read));
+            const { run } = ExecutionRunGetResponseSchema.parse(read.result);
+            expect(run.inputTurns?.last).toMatchObject({ state: 'completed', inputIds: [localInputId],
+              result: { kind: 'json', value: { answer: 'ready' } } });
+          });
+          expect(nativeInputs).toHaveLength(2);
+          expect(nativeInputs[1]).toMatchObject({ inputIds: [localInputId], delivery: { kind: 'newTurn' } });
+          expect(nativeInputs[1]?.delivery.turnId).not.toBe(nativeInputs[0]?.delivery.turnId);
+        } finally {
+          await bridge.stop(runId);
+        }
+      },
+    });
+  });
+
+  it.each([
+    { scope: 'detached', runClass: 'long_lived' },
+    { scope: 'session', runClass: 'long_lived' },
+    { scope: 'detached', runClass: 'bounded' },
+    { scope: 'session', runClass: 'bounded' },
+  ] as const)('takes a repeated Wait input once ($scope, $runClass)', async ({ scope, runClass }) => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const detachedInputs: AgentSessionSendRequest[] = [];
+        let finishDetached: ((text: string) => void) | undefined;
+        fixture.nativeDetachedOpen.mockImplementation(async () => {
+          let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() {} }; },
+            async send(input) {
+              detachedInputs.push(input);
+              const { turnId } = input.delivery;
+              publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+              finishDetached = text => {
+                publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
+                publish?.({ kind: 'turn-complete', turnId });
+              };
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        });
+        const inputs = scope === 'session' ? native.inputs : detachedInputs;
+        const finish = (text: string) => scope === 'session' ? native.complete(text) : finishDetached!(text);
+        const requester = fixture.requesterWorkAttributionV1;
+        const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
+          context: { cwd: fixture.directory, sessionId: null, serverId: requester.serverId,
+            serverUrl: fixture.serverHttpBaseUrl, readPromptCredentials: () => fixture.credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy(),
+        });
+        const caller = { surface: 'rpc', authority: 'present_user',
+          authenticatedLocalRootCustody: { serverIdentityId: requester.serverId, accountId: requester.accountId,
+            machineId: requester.machineId, installationId: requester.installationId },
+        } as const;
+        const { runId } = await fixture.start({
+          ...(scope === 'detached' ? { sessionId: null } : {}),
+          intent: 'agent', instructions: scope === 'session' && runClass === 'long_lived' ? '' : 'Give a first answer.',
+          requesterWorkAttributionV1: requester,
+          retentionPolicy: 'resumable', runClass, ioMode: runClass === 'bounded' ? 'request_response' : 'streaming',
+        });
+        try {
+          if (scope === 'session' && runClass === 'long_lived') {
+            await native.waitForOpens(1);
+            await expect(bridge.send(runId, { message: 'Give a first answer.', localInputId: 'first-input' }))
+              .resolves.toMatchObject({ ok: true });
+          }
+          await vi.waitFor(() => {
+            expect(inputs).toHaveLength(1);
+            expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: true });
+          });
+          const localInputId = 'waiting-exact-input';
+          const resultContract = { kind: 'json' as const, schema: { type: 'object' as const,
+            properties: { answer: { type: 'string' as const } }, required: ['answer'] } };
+          const sendExact = (delivery: 'prompt' | 'steer', id = localInputId, resume = false) => {
+            const input = { message: 'Return the answer as JSON.', delivery, localInputId: id, resultContract, resume };
+            // Ordinary attached action input enters via Home Pending. Exercise the
+            // direct host entry for attached Runs without opening a second public route.
+            return scope === 'session' ? bridge.send(runId, input)
+              : actions.execute('execution.run.send', { sessionId: null, runId, ...input }, caller);
+          };
+          const first = sendExact('prompt');
+          const replay = sendExact('prompt');
+          const strict = sendExact('steer', 'strict-input').then(outcome => {
+            expect(outcome).toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+            return 'steer refused';
+          });
+          const beforeEnd = await Promise.race([first, replay, strict]);
+          expect(beforeEnd, JSON.stringify(beforeEnd)).toBe('steer refused');
+          expect(inputs).toHaveLength(1);
+          finish('First answer.');
+          await vi.waitFor(() => expect(inputs).toHaveLength(2));
+          const retainedInput = { ok: false, errorCode: 'execution_run_invalid_action_input' };
+          await expect(sendExact('prompt')).resolves.toMatchObject(retainedInput);
+          expect(inputs[1]).toMatchObject({ inputIds: [localInputId], delivery: { kind: 'newTurn' } });
+          expect(inputs[1]?.delivery.turnId).not.toBe(inputs[0]?.delivery.turnId);
+          expect(inputs[1]?.input.text).toContain('"answer"');
+          finish('{"answer":"ready"}');
+
+          let settled: Awaited<ReturnType<typeof sendExact>>[] | undefined;
+          void Promise.all([first, replay]).then(outcomes => { settled = outcomes; });
+          await vi.waitFor(() => {
+            expect(inputs).toHaveLength(2);
+            expect(settled).toEqual(expect.arrayContaining([expect.objectContaining({ ok: true }), expect.objectContaining(retainedInput)]));
+          });
+          await vi.waitFor(() => expect(bridge.getPublic(runId)?.inputTurns?.last)
+            .toMatchObject({ state: 'completed', inputIds: [localInputId], result: { kind: 'json', value: { answer: 'ready' } } }));
+          await expect(sendExact('prompt')).resolves.toMatchObject(retainedInput);
+          expect(inputs).toHaveLength(2);
+        } finally {
+          await bridge.stop(runId);
+        }
+      },
+    });
+  });
+
   it.each(['interrupt', 'repair', 'one-off', 'length-stop', 'unavailable-approval'] as const)('settles a detached bounded Run through the registered host (%s)', async mode => {
     await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
       machineRunAgentIsolation: requester => ({

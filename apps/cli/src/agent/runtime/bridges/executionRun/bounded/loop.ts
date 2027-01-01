@@ -46,7 +46,8 @@ import { readExecutionRunWorkflowReviewContext, writesOwnReviewResult } from '..
 import { dispatchExecutionRunInput } from '../takeExecutionRunInput';
 import type { ExecutionRunHostInputResult, ExecutionRunNativeInputContext } from '../executionRunHostRuntime';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
-import { readUnfinishedExecutionRunTurnResult, buildExecutionRunTurnResult } from '../turnResult';
+import { readExecutionRunTurnResult, readUnfinishedExecutionRunTurnResult, buildExecutionRunTurnResult } from '../turnResult';
+import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createExecutionRunSidechainStreamText } from '../sidechainStreamText';
 import { stopExecutionRunTurnForReplacement, waitForPublishedExecutionRunTurn } from '../pending/retainedExecutionRunInputDelivery';
@@ -128,6 +129,22 @@ export async function executeBoundedBackendRun(args: Readonly<{
     args.initialInputAdmission?.reject(error);
   };
 
+  function publishExactInputTurns(): void {
+    const run = args.runs?.get(runId);
+    const { inputTurnOccurrenceId, currentInputTurn, lastInputTurn } = backendCtrl;
+    if (run && inputTurnOccurrenceId) {
+      args.runs!.set(runId, {
+        ...run,
+        inputTurns: {
+          occurrenceId: inputTurnOccurrenceId,
+          ...(currentInputTurn ? { current: projectExecutionRunInputTurn(currentInputTurn) } : {}),
+          ...(lastInputTurn ? { last: projectExecutionRunInputTurn(lastInputTurn) } : {}),
+        },
+      });
+    }
+    args.onPublicStateUpdated?.(runId);
+  }
+
   try {
     if (!backendCtrl.runtimeId) {
       throw new Error('Execution-run session not ready');
@@ -172,6 +189,15 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     const dispatchTarget = { runs: args.runs, runId, backend: backendCtrl.backend };
+
+    function beginExactInputTurn(localInputId: string, turnId: string, interruptedInputIds: readonly string[] = []): void {
+      backendCtrl.currentInputTurn = {
+        turnId,
+        inputIds: [...new Set([...interruptedInputIds, localInputId])],
+        state: 'active',
+      };
+      publishExactInputTurns();
+    }
 
     async function sendTurnPrompt(
       input: AgentSessionInput,
@@ -229,7 +255,20 @@ export async function executeBoundedBackendRun(args: Readonly<{
         replacement?.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
         throw error;
       }
-      return await waitForPublishedExecutionRunTurn(backendCtrl, 'bounded');
+      const notice = await waitForPublishedExecutionRunTurn(backendCtrl, 'bounded');
+      if (replacement?.localInputId) {
+        // The attached observer records that the turn ended; this loop owns its exact result.
+        const turn = backendCtrl.currentInputTurn ?? backendCtrl.lastInputTurn;
+        if (!backendCtrl.cancelled && turn?.inputIds.includes(replacement.localInputId)
+          && (turn.state === 'active' || turn.state === 'completed')) {
+          const answer = readExecutionRunTurnResult(backendCtrl.buffer.trim(), backendCtrl.turnResultContract);
+          backendCtrl.lastInputTurn = { ...turn, state: answer.error || notice ? 'failed' : 'completed',
+            ...(notice ? { error: notice } : {}), ...answer };
+          backendCtrl.currentInputTurn = undefined;
+          publishExactInputTurns();
+        }
+      }
+      return notice;
     }
 
     const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
@@ -554,9 +593,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
         interventions.splice(interventions.indexOf(next), 1);
         waitingFollowUps.delete(next);
         backendCtrl.activeLiveIntervention = next;
-        const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode } = next;
-        const inputContext = causalPermissionAuthority || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined
-          ? { ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+        const { causalPermissionAuthority, actionRequestAttributionV1, effectiveCallerPermissionMode,
+          localInputId, resultContract } = next;
+        const inputContext: ExecutionRunNativeInputContext | undefined = causalPermissionAuthority
+          || actionRequestAttributionV1 || effectiveCallerPermissionMode !== undefined || localInputId || resultContract
+          ? { ...(localInputId ? { localId: localInputId } : {}),
+              ...(resultContract ? { resultContract } : {}),
+              ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
               ...(effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode } : {}) }
           : undefined;
@@ -644,8 +687,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
             }
           }
           const keepAnswerUntilAdmission = completed && !drainSessionInput && delivery !== 'steer' && backendCtrl.finishedAnswer !== undefined;
+          const resultPrompt = buildExecutionRunResultContractPrompt(resultContract);
           const prepared = await prepareNextTurn({
-            text: next.message,
+            text: resultPrompt ? [next.message, resultPrompt].join('\n\n') : next.message,
             ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
           }, !completed, keepAnswerUntilAdmission);
           if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
@@ -653,6 +697,19 @@ export async function executeBoundedBackendRun(args: Readonly<{
             return { turnEpoch, held: false };
           }
 
+          const sendFollowUpPrompt = async () => {
+            if (!localInputId) return await sendTurnPrompt(prepared, inputContext);
+            const occurrenceId = backendCtrl.inputTurnOccurrenceId ??= backendCtrl.controllerOccurrenceId;
+            const turnId = `${occurrenceId}-turn-${backendCtrl.turnEpoch + 1}`;
+            const previousInputTurn = backendCtrl.currentInputTurn;
+            beginExactInputTurn(localInputId, turnId);
+            const result = await sendTurnPrompt(prepared, { ...inputContext, turnId });
+            if (result.status !== 'admitted' && backendCtrl.currentInputTurn?.turnId === turnId) {
+              backendCtrl.currentInputTurn = previousInputTurn;
+              publishExactInputTurns();
+            }
+            return result;
+          };
           if (keepAnswerUntilAdmission) {
             // The Agent can start emitting before admission returns. Stage the new turn and keep the
             // completed one until there is a definite outcome for this input.
@@ -660,7 +717,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
               buffer, sidechainStreamBuffer, sidechainStreamKey, turnCount,
               turnEpoch: finishedEpoch, turnInFlight, turnResultContract,
             } = backendCtrl;
-            const result = await waitForTurnAdmission(sendTurnPrompt(prepared, inputContext), next);
+            const result = await waitForTurnAdmission(sendFollowUpPrompt(), next);
             if (result.status !== 'admitted') {
               Object.assign(backendCtrl, {
                 buffer, sidechainStreamBuffer, sidechainStreamKey, turnCount,
@@ -675,7 +732,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
             dropFinishedAnswer();
             completionPromise = waitForTurnComplete(undefined, next);
           } else {
-            completionPromise = waitForTurnComplete(sendTurnPrompt(prepared, inputContext), next);
+            completionPromise = waitForTurnComplete(sendFollowUpPrompt(), next);
           }
           turnEpoch = backendCtrl.turnEpoch;
         } catch (error) {
@@ -694,27 +751,11 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const occurrenceId = params.localInputId ? (backendCtrl.inputTurnOccurrenceId ??= backendCtrl.controllerOccurrenceId) : null;
     const exactTurnId = occurrenceId ? `${occurrenceId}-turn-${backendCtrl.turnEpoch + 1}` : null;
     if (params.localInputId && occurrenceId && exactTurnId) {
-      backendCtrl.currentInputTurn = {
-        turnId: exactTurnId,
-        inputIds: [...new Set([...(args.interruptedInputIds ?? []), params.localInputId])],
-        state: 'active',
-      };
       const permissionBinding = backendCtrl.currentInputPermissionRequestStore;
       if (permissionBinding) {
         backendCtrl.currentInputPermissionRequestStore = { ...permissionBinding, turnId: exactTurnId };
       }
-      const run = args.runs?.get(runId);
-      if (run) {
-        args.runs!.set(runId, {
-          ...run,
-          inputTurns: {
-            occurrenceId,
-            current: projectExecutionRunInputTurn(backendCtrl.currentInputTurn),
-            ...(backendCtrl.lastInputTurn ? { last: projectExecutionRunInputTurn(backendCtrl.lastInputTurn) } : {}),
-          },
-        });
-      }
-      args.onPublicStateUpdated?.(runId);
+      beginExactInputTurn(params.localInputId, exactTurnId, args.interruptedInputIds);
     }
     if (allowsFollowUp) {
       backendCtrl.boundedInput = { prepareNextTurn, keepFinishedAnswer };
@@ -939,7 +980,9 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
     await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
 
-    if (params.localInputId && exactTurnId && repliedTurnId !== exactTurnId) {
+    const latestInputTurn = backendCtrl.currentInputTurn ?? backendCtrl.lastInputTurn;
+    if (params.localInputId && exactTurnId && repliedTurnId !== exactTurnId
+      && (!latestInputTurn || latestInputTurn.turnId === exactTurnId)) {
       const output = completion.toolResultOutput;
       const result: ExecutionRunTurnResultV1 | null = completion.status !== 'succeeded'
         ? null
@@ -947,21 +990,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
       backendCtrl.lastInputTurn = {
         turnId: exactTurnId,
         // A message steered into this same turn shares its result.
-        inputIds: [backendCtrl.currentInputTurn, backendCtrl.lastInputTurn]
-          .find(turn => turn?.turnId === exactTurnId)?.inputIds ?? [params.localInputId],
+        inputIds: latestInputTurn?.inputIds ?? [params.localInputId],
         state: completion.status === 'succeeded' ? 'completed' : 'failed',
         ...(completionError ? { error: completionError } : {}),
         ...(result ? { result } : readUnfinishedExecutionRunTurnResult(resultText)),
       };
       backendCtrl.currentInputTurn = undefined;
-      const run = args.runs?.get(runId);
-      if (run && backendCtrl.inputTurnOccurrenceId) {
-        args.runs!.set(runId, {
-          ...run,
-          inputTurns: { occurrenceId: backendCtrl.inputTurnOccurrenceId, last: projectExecutionRunInputTurn(backendCtrl.lastInputTurn) },
-        });
-      }
-      args.onPublicStateUpdated?.(runId);
+      publishExactInputTurns();
     }
 
     if (answeredTurnId && publishReply) {
@@ -1004,7 +1039,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     terminalFailure = Object.assign(createExecutionRunCodedError(error.code, error.message), error);
     rejectInitialInputAdmission(terminalFailure);
     if (backendCtrl.cancelled) return;
-    if (params.localInputId && backendCtrl.currentInputTurn) {
+    if (backendCtrl.currentInputTurn && (params.localInputId || !backendCtrl.boundedInput?.attachment)) {
       backendCtrl.lastInputTurn = {
         ...backendCtrl.currentInputTurn,
         state: 'failed',
@@ -1012,14 +1047,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         ...readUnfinishedExecutionRunTurnResult(backendCtrl.buffer),
       };
       backendCtrl.currentInputTurn = undefined;
-      const run = args.runs?.get(runId);
-      if (run && backendCtrl.inputTurnOccurrenceId) {
-        args.runs!.set(runId, {
-          ...run,
-          inputTurns: { occurrenceId: backendCtrl.inputTurnOccurrenceId, last: projectExecutionRunInputTurn(backendCtrl.lastInputTurn) },
-        });
-      }
-      args.onPublicStateUpdated?.(runId);
+      publishExactInputTurns();
     }
     const failedInputTurn = backendCtrl.lastInputTurn;
     if (failedInputTurn?.state === 'failed') {

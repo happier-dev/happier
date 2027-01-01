@@ -198,8 +198,9 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
         controller.initialInputPending = false;
         activeTurnId = turnId;
         if (autonomous) controller.currentInputTurn = { turnId, inputIds: [], state: 'active' };
-        // A bounded command can be admitted before the Agent emits its first event.
-        if (options.prepareNextBoundedTurn && controller.turnInFlight) return;
+        // A direct prompt can reserve its turn before the Agent emits its first event.
+        const directEpoch = controller.directTurnAdmission?.epoch ?? controller.directTurnCompletion?.epoch;
+        if (controller.turnInFlight && (options.prepareNextBoundedTurn || (!autonomous && directEpoch === controller.turnEpoch))) return;
         beginExecutionRunTurn(controller, options.takeResultContract?.());
     };
     /** Reads the finished turn's answer in the form that was asked for; until then the turn counts as working. */

@@ -6155,12 +6155,20 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     let result: Awaited<ReturnType<typeof sendBackendLongLivedRun>>;
 
     const localInputId = params.localInputId;
-    if (params.resume === true && localInputId) {
-      const inputTurns = this.projectInputTurns(run, this.controllers.get(runId));
-      if ([inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(localInputId))) {
-        return { ok: false, errorCode: 'execution_run_invalid_action_input',
+    const readRetainedInputRefusal = (inputId: string | undefined) => {
+      const exactId = inputId?.trim();
+      const current = this.runs.get(runId);
+      if (!exactId || !current) return undefined;
+      const inputTurns = this.projectInputTurns(current, this.controllers.get(runId));
+      if ([inputTurns?.current, inputTurns?.last].some(turn => turn?.inputIds.includes(exactId))) {
+        return { ok: false as const, errorCode: 'execution_run_invalid_action_input',
           error: 'This Run already has this input; new work requires a fresh localInputId' };
       }
+      return undefined;
+    };
+    if (params.resume === true || params.delivery === 'prompt') {
+      const retained = readRetainedInputRefusal(localInputId);
+      if (retained) return retained;
     }
     if (params.resume === true && run.runClass === 'bounded') {
       const lifecycle = resolveExecutionRunLifecycle(run, this.controllers.get(runId) ?? null);
@@ -6383,8 +6391,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       }
       if (ctrl.cancelled) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
       if (!ctrl.turnInFlight) return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not in flight' };
-      const exactRefusal = readExactInFlightRunInputRefusal(params);
-      if (exactRefusal) return exactRefusal;
+      const delivery = normalizeExecutionRunSendDelivery(params.delivery);
+      const exactPrompt = delivery === 'prompt' && run.retentionPolicy === 'resumable' && ctrl.boundedInput !== undefined;
+      if (!exactPrompt) {
+        const exactRefusal = readExactInFlightRunInputRefusal(params);
+        if (exactRefusal) return exactRefusal;
+      }
       if (
         ctrl.turnCancelReason === 'outcome_unknown'
         && ctrl.turnCancelEpoch === ctrl.turnEpoch
@@ -6392,7 +6404,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
       }
 
-      const delivery = normalizeExecutionRunSendDelivery(params.delivery);
       if (params.signal?.aborted) {
         return { ok: false, errorCode: 'cancelled', error: 'Execution run send cancelled' };
       }
@@ -6410,6 +6421,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           message: params.message,
           ...(params.structuredInput ? { structuredInput: params.structuredInput } : {}),
           delivery,
+          ...(exactPrompt ? {
+            localInputId: localInputId?.trim() || (params.resultContract ? randomUUID() : undefined),
+            resultContract: params.resultContract,
+          } : {}),
           ...(params.causalPermissionAuthority
             ? { causalPermissionAuthority: params.causalPermissionAuthority }
             : {}),
@@ -6417,6 +6432,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ...(params.effectiveCallerPermissionMode !== undefined
             ? { effectiveCallerPermissionMode: params.effectiveCallerPermissionMode } : {}),
           authorizeProviderEffect: async () => {
+            if (exactPrompt) {
+              const retained = readRetainedInputRefusal(localInputId);
+              if (retained) throw createExecutionRunCodedError(retained.errorCode, retained.error);
+            }
             const admission = await this.authorizeRunProviderEffect(runId);
             if (!admission.ok) {
               throw createExecutionRunCodedError(
@@ -6506,6 +6525,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
       profileCatalog: this.executionRunProfileCatalog,
       authorizeProviderEffect: () => this.authorizeRunProviderEffect(runId),
+      readRetainedInputRefusal,
       ...(run.launch?.teamCredentialModel?.deliveryMode === 'direct'
         ? { readAccessWithdrawal: () => this.readRunAccessWithdrawal(runId) } : {}),
       ...turnInteraction,
