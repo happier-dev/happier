@@ -871,7 +871,7 @@ describe('Discussion posts of a Session on a colleague\'s computer', () => {
 
     it('starts nothing for a place its person reserved for another computer', async () => {
         const answers = vi.fn();
-        await expect(withColleaguesComputer('plain, for a Discussion', answers, { reservedFor: 'another-computer' })).rejects.toThrow('The Home refused the start: 403');
+        await expect(withColleaguesComputer('plain, for a Discussion', answers, { reservedFor: 'another-computer' })).rejects.toThrow('credential_scope_denied');
         expect(answers).not.toHaveBeenCalled();
     });
 
