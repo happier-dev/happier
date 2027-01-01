@@ -160,7 +160,7 @@ export const SessionMessageReplyProgressV1Schema = lazyZodSchema(() => z.strictO
   humanOrigin: z.optional(SessionInputHumanReplyOriginV1Schema),
   discussion: z.optional(DiscussionAddressingV1Schema),
   workflow: z.optional(SessionInputWorkflowV2Schema),
-  actionRequestAttributionV1: z.optional(exactAnswerPart(z.lazy(() => ActionRequestAttributionV1Schema))),
+  actionRequestAttributionV1: z.optional(z.lazy(() => ActionRequestAttributionV1Schema)),
   acceptedTurnId: z.optional(TurnIdSchema),
   outcome: z.optional(SessionMessageReplyOutcomeV1Schema),
   returnPublication: z.optional(SessionMessageReplyPublicationV1Schema),

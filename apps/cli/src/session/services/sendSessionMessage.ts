@@ -786,6 +786,16 @@ export function refuseFinishedExecutionRunInput(localId: string, errorCode: Exec
   } }) };
 }
 
+export class InvalidSessionMessageReplyError extends Error {
+  constructor() {
+    super('Home returned an invalid Session reply');
+  }
+}
+
+function isTerminalReplyReadError(error: unknown): boolean {
+  return error instanceof InvalidSessionMessageReplyError || readReplyWaitAuthorizationRefusal(error) !== undefined;
+}
+
 function readReplyWaitAuthorizationRefusal(error: unknown): 'not_authenticated' | 'credential_scope_denied' | undefined {
   if (readAuthenticationStatus(error) === 401) return 'not_authenticated';
   if (readHttpStatus(error) === 403 && readAxiosResponseErrorCode(error) === 'credential_scope_denied') {
@@ -845,7 +855,7 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
     } catch (error) {
       // Unavailable custody is not completion; the original input remains observable.
       params.signal?.throwIfAborted();
-      if (readReplyWaitAuthorizationRefusal(error)) throw error;
+      if (isTerminalReplyReadError(error)) throw error;
     }
     return undefined;
   };
@@ -1229,7 +1239,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
             finalAssistantMessageId: outcome.finalAssistantMessageId, ...(outcome.usage ? { usage: outcome.usage } : {}) } : outcome;
         }
       } catch (error) {
-        if (params.reply && readReplyWaitAuthorizationRefusal(error)) throw error;
+        if (params.reply && isTerminalReplyReadError(error)) throw error;
         // An unavailable transcript is not completion. Reobserve on change or reconnect.
       }
       if (!(await events.waitForChange(revision, params))) break;

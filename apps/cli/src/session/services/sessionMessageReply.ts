@@ -3,8 +3,8 @@ import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/session
 import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, readSessionInputAuthority, readSessionInputRequest,
   type SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema,
-  SessionMessageReplyWaitResultV1Schema, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
+import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Reader,
+  SessionMessageReplyWaitResultV1Reader, SESSION_MESSAGE_REPLY_WAIT_SETTLED_QUERY_V1, SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1, isSessionMessageReplyReadSettledV1,
   SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1,
   type SessionMessageReplyWaitResultV1, type SessionMessageReplyKnownPendingRequestsV1,
   encodeSessionMessageReplyKnownPendingRequestsV1,
@@ -34,7 +34,7 @@ import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
-import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
+import { InvalidSessionMessageReplyError, sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 import { deriveQuestionReplyLocalId } from './questionReplyLocalId';
 
 export { deriveQuestionReplyLocalId } from './questionReplyLocalId';
@@ -123,6 +123,12 @@ export async function readSessionMessageReplyCapability(input: Omit<ReplyAddress
 }
 
 /** Current original-input custody only; this grants no access to the source transcript. */
+function parseSessionMessageReplyAnswer(value: unknown) {
+  const reply = SessionMessageReplyReadResultV1Reader.safeParse(value);
+  if (!reply.success) throw new InvalidSessionMessageReplyError();
+  return reply.data;
+}
+
 export async function readSessionMessageReply(input: ReplyAddress & Readonly<{ includePublicationFacts?: boolean; observePublisherLoss?: boolean }>) {
   const query = new URLSearchParams();
   if (input.includePublicationFacts) query.set('include', SESSION_MESSAGE_REPLY_PUBLICATION_QUERY_V1);
@@ -130,7 +136,7 @@ export async function readSessionMessageReply(input: ReplyAddress & Readonly<{ i
   const path = `${replyPath(input)}${query.size ? `?${query}` : ''}`;
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
-  return answerReader(SessionMessageReplyReadResultV1Schema).parse(response.data);
+  return parseSessionMessageReplyAnswer(response.data);
 }
 
 /**
@@ -147,9 +153,9 @@ export async function waitForSessionMessageReplySettled(input: ReplyAddress & Re
     + (input.observePublisherLoss ? `&observe=${SESSION_MESSAGE_REPLY_OBSERVE_PUBLISHER_LOSS_QUERY_V1}` : '');
   const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, requestOptions(input, { method: 'GET', path }));
   if (response.status !== 200) throw new Error('Session reply custody unavailable');
-  const held = answerReader(SessionMessageReplyWaitResultV1Schema).safeParse(response.data);
+  const held = SessionMessageReplyWaitResultV1Reader.safeParse(response.data);
   if (held.success) return held.data;
-  const reply = answerReader(SessionMessageReplyReadResultV1Schema).parse(response.data);
+  const reply = parseSessionMessageReplyAnswer(response.data);
   return isSessionMessageReplyReadSettledV1(reply) ? { v: 1, settled: 'reply', reply } : 'unsupported';
 }
 

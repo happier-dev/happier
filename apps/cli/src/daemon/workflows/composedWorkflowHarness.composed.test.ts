@@ -655,19 +655,21 @@ it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches t
 });
 
 it.each([
-  ['ordinary', 'plain', 'owner'],
-  ['ordinary', 'plain', 'guest'],
-  ['claim-lost-during-startup', 'plain', 'owner'],
-  ['restart-before-birth', 'plain', 'owner'],
-  ['restart-before-input', 'plain', 'owner'],
-  ['restart-after-input', 'plain', 'owner'],
-  ['restart-before-birth', 'e2ee', 'owner'],
-  ['restart-before-input', 'e2ee', 'owner'],
-  ['restart-after-input', 'e2ee', 'owner'],
-  ['restart-before-birth', 'plain', 'guest'],
-  ['restart-before-input', 'plain', 'guest'],
-  ['restart-after-input', 'plain', 'guest'],
-] as const)('delivers a three-step Test through Session spawn, Machine admission and exact-turn observation (%s, %s, %s)', async (mode, accountMode, requester) => {
+  ['ordinary', 'plain', 'owner', 'known'],
+  ['ordinary', 'plain', 'owner', 'extended'],
+  ['ordinary', 'plain', 'owner', 'invalid'],
+  ['ordinary', 'plain', 'guest', 'absent'],
+  ['claim-lost-during-startup', 'plain', 'owner', 'absent'],
+  ['restart-before-birth', 'plain', 'owner', 'absent'],
+  ['restart-before-input', 'plain', 'owner', 'absent'],
+  ['restart-after-input', 'plain', 'owner', 'absent'],
+  ['restart-before-birth', 'e2ee', 'owner', 'absent'],
+  ['restart-before-input', 'e2ee', 'owner', 'absent'],
+  ['restart-after-input', 'e2ee', 'owner', 'extended'],
+  ['restart-before-birth', 'plain', 'guest', 'absent'],
+  ['restart-before-input', 'plain', 'guest', 'absent'],
+  ['restart-after-input', 'plain', 'guest', 'absent'],
+] as const)('delivers a three-step Test through Session spawn, Machine admission and exact-turn observation (%s, %s, %s, %s attribution)', async (mode, accountMode, requester, replyAttribution) => {
   const channel = await createRequesterCurrentnessSocketHarness();
   onTestFinished(() => channel.close());
   const runId = '44444444-4444-4444-8444-444444444444';
@@ -735,11 +737,33 @@ it.each([
     }
     if (parsed.pathname.endsWith(`/v1/sessions/${childId}/turns`)) return { status: 200,
       data: SessionTurnsProjectionV1Schema.parse(buildSessionTurnsProjectionV1({ sessionId: childId, updatedAt: Date.now(), turns })) };
-    if (parsed.pathname.endsWith('/reply')) return await readSessionReadiness(String(url));
+    if (parsed.pathname.endsWith('/reply')) {
+      const localId = decodeURIComponent(parsed.pathname.split('/').at(-2)!);
+      const input = transcripts.find(row => row.localId === localId);
+      const turn = turns.find(row => row.transcriptAnchors?.startUserMessageSeq === input?.seq);
+      const answer = transcripts.find(row => row.seq === turn?.transcriptAnchors?.finalAssistantMessageSeq);
+      if (replyAttribution === 'absent' || !answer || !turn) return await readSessionReadiness(String(url));
+      const extension = replyAttribution === 'extended' ? { futureField: true } : {};
+      const reply = { v: 1, status: 'available', progress: {
+        v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: turn.turnId,
+        outcome: { kind: 'answer', result: { sessionId: childId, messageId: answer.id } },
+        actionRequestAttributionV1: {
+          requestRef: localId, origin: null, ...extension,
+          requester: { serverId: 'server-1', accountId: replyAttribution === 'invalid' ? null : requesterId, ...extension },
+          persona: { serverId: 'server-1', sessionId: childId, ...extension },
+        },
+      } };
+      return { status: 200, data: parsed.searchParams.has('wait') ? { v: 1, settled: 'reply', reply } : reply };
+    }
     if (parsed.pathname.includes('/messages/by-local-id/')) return { status: 200, data: { message:
       transcripts.find(row => row.localId === decodeURIComponent(parsed.pathname.split('/').at(-1)!)) } };
-    if (parsed.pathname.endsWith(`/v1/sessions/${childId}/messages`)) return { status: 200, data: {
-      hasMore: false, messages: transcripts.filter(row => row.seq > Number(parsed.searchParams.get('afterSeq') ?? 0)) satisfies TranscriptRow[] } };
+    if (parsed.pathname.endsWith(`/v1/sessions/${childId}/messages`)) {
+      const messageId = parsed.searchParams.get('messageId');
+      const messages = messageId === null
+        ? transcripts.filter(row => row.seq > Number(parsed.searchParams.get('afterSeq') ?? 0))
+        : transcripts.filter(row => row.id === messageId);
+      return { status: 200, data: { hasMore: false, messages: messages satisfies TranscriptRow[] } };
+    }
     return await readSessionReadiness(String(url));
   });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
@@ -901,6 +925,14 @@ it.each([
       expect(openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto)).toMatchObject({ reason: { code: 'workflow_startup_owner_absent' } });
       expect(launches).toBe(1);
       expect(prompts).toEqual([]);
+      return;
+    }
+    if (replyAttribution === 'invalid') {
+      expect(result).toMatchObject({ state: 'interrupted', reason: 'result_read_failed' });
+      expect(kit.run()).toMatchObject({ state: 'interrupted' });
+      expect(openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto))
+        .toMatchObject({ reason: { code: 'result_read_failed' } });
+      expect(prompts).toHaveLength(1);
       return;
     }
     expect(result, JSON.stringify(kit.rows().map(row => openRowProgress(kit, row.index, runCrypto)))).toMatchObject({ state: 'succeeded' });
