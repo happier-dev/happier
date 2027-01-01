@@ -14,7 +14,7 @@ import { DesignPanelTargetSchema } from './designPanelResultActions.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { DEFAULT_DESIGN_EXPLORATION_MODE, DesignExplorationModeSchema, DesignPanelImproveEngineLabelsSchema, DesignPanelImproveInputSchema, DesignPanelPreviousSchema } from '../workflows/designPanelResults.js';
 import { designPanelExploreDirections, designPanelPublication, DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from '../workflows/designPanel.js';
-import { createDesignWork, defineDesignAccountAction, openWork } from './designActions.js';
+import { createDesignWork, defineDesignAccountAction, openDesignArtifactRef, openWork } from './designActions.js';
 import { starterWork } from '../artifacts/designWorkCreation.js';
 import { DesignViewportV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
@@ -118,15 +118,26 @@ function readImprovementBrief(accepted: Record<string, unknown>): string | undef
 
 /** What the next round takes from an improved design: its brief, reference system and engines, and the design as it is saved now. */
 async function readImprovedDesignInput(context: PluginAccountActionContext, accepted: Record<string, unknown>,
-    { ref, frameId }: z.output<typeof DesignPanelImproveInputSchema>, designs: number): Promise<ReturnType<typeof readDesignPanelAcceptedInput>> {
-    const { work, artifact } = await openWork(context, { kind: 'artifact', ...ref }, { includeAssets: false });
-    const frame = work.frames[frameId];
-    if (!frame) throw new PluginError({ code: 'design_frame_not_found', message: 'The selected frame is unavailable.' });
+    { ref, frameId }: z.output<typeof DesignPanelImproveInputSchema>, designs: number,
+    explicit: Pick<z.output<typeof input>, 'brief' | 'target'>): Promise<ReturnType<typeof readDesignPanelAcceptedInput>> {
+    let brief = explicit.brief || readImprovementBrief(accepted)?.trim();
+    let target = explicit.target;
+    if (!target) {
+        const { work, artifact } = await openWork(context, { kind: 'artifact', ...ref }, { includeAssets: false });
+        const frame = work.frames[frameId];
+        if (!frame) throw new PluginError({ code: 'design_frame_not_found', message: 'The selected frame is unavailable.' });
+        target = { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] };
+        if (!brief && typeof artifact.header.title === 'string') brief = artifact.header.title;
+    } else if (!brief) {
+        if ('title' in target) brief = target.title;
+        else {
+            const { artifact } = await openDesignArtifactRef(context, { kind: 'artifact', ...target.ref }, target.revision);
+            if (typeof artifact.header.title === 'string') brief = artifact.header.title;
+        }
+    }
     // One engine improved it. A new round draws several designs with that engine.
     const [engine] = Array.isArray(accepted.engines) ? accepted.engines : [];
-    const brief = readImprovementBrief(accepted)?.trim();
-    return { brief: brief || (typeof artifact.header.title === 'string' ? artifact.header.title : ''),
-        target: { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] },
+    return { brief: brief ?? '', target,
         ...(accepted.system == null ? {} : { system: accepted.system }),
         engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine,
         visitorTest: readDesignPanelVisitorTest(accepted) };
@@ -217,7 +228,9 @@ export const designPanelStartAction = {
                 previousInputs = observation.acceptedContext.inputs;
                 const improved = DesignPanelImproveInputSchema.safeParse(previousInputs.improve).data;
                 const { previous: _priorRound, keep: _keptParts, note: _priorNote, ...defaults } = improved
-                    ? await readImprovedDesignInput(context, observation.acceptedContext.inputs, improved, designs ?? 3)
+                    ? await readImprovedDesignInput(context, observation.acceptedContext.inputs, improved, designs ?? 3, {
+                        target: explicit.target, brief: explicit.brief ?? (previous.editBrief ? note : undefined),
+                    })
                     : readDesignPanelAcceptedInput(observation.acceptedContext.inputs);
                 const inherited = Array.isArray(defaults.engines) && defaults.engines.length ? defaults.engines : undefined;
                 const engines = explicit.engines ?? (inherited && designs !== undefined

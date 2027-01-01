@@ -371,6 +371,8 @@ it.each([
     const improve = { ref: { serverId: session.serverId, artifactId: centered.artifactId }, revision: centered.revision, frameId: 'f1' };
     const improved = { headerVersion: 3, bodyVersion: 5 };
     let accepted: Record<string, unknown> | undefined;
+    const replacement = { ref: { serverId: session.serverId, artifactId: split.artifactId },
+        revision: split.revision, frames: [{ frameId: 'f1', frameRevision: work.frames.f1!.frameRevision }] };
     const context = {
         plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
         sessionTargetsV1: { targets: [session] }, accountScope: { serverId: session.serverId, accountId: 'account-a' },
@@ -433,6 +435,14 @@ it.each([
     // Keep improving a design of that round still follows its note.
     await start({ previous, improve, engines: [engine], judgeEngine: judge });
     expect(accepted).toMatchObject({ request: [expectedBrief, note].filter(Boolean).join('\n\n') });
+
+    const withMissingFrame = { ...originalImprovement, improve: { ...improve, frameId: 'removed-frame' } };
+    accepted = withMissingFrame;
+    await start({ previous, brief: 'A new comparison', target: replacement });
+    expect(accepted).toMatchObject({ request: { brief: 'A new comparison' }, target: replacement,
+        engines: [engine, engine, engine], judgeSelection: [judge] });
+    accepted = withMissingFrame;
+    await expect(start({ previous, brief: 'A new comparison' })).rejects.toMatchObject({ code: 'design_frame_not_found' });
 });
 
 it('carries Styles into the admitted request and retains it when exploring again', async () => {
