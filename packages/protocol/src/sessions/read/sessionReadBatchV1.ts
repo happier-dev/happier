@@ -28,6 +28,8 @@ export type SessionReadBatchRequestV1 = {
   underSessionId?: string;
   includeSnapshot: boolean;
   includeTurns?: boolean;
+  /** Optional targeted turnIds when reading snapshot turns without full history. */
+  turnIds?: string[];
   includeMessages: boolean;
   latestMessageOnly?: true;
   /** Positional forward frontier for each Session in a messages-only batch. */
@@ -42,6 +44,7 @@ export const SessionReadBatchRequestV1Schema: z.ZodMiniType<SessionReadBatchRequ
   includeSnapshot: z._default(z.boolean(), true),
   /** Omission keeps the full snapshot contract; context-only readers explicitly omit turns. */
   includeTurns: z.optional(z.boolean()),
+  turnIds: z.optional(z.array(z.string().check(z.trim(), z.minLength(1))).check(z.minLength(1))),
   includeMessages: z._default(z.boolean(), false),
   latestMessageOnly: z.optional(z.literal(true)),
   messageAfterSeqs: z.optional(z.array(z.number().check(z.int(), z.minimum(0)))),
@@ -49,6 +52,8 @@ export const SessionReadBatchRequestV1Schema: z.ZodMiniType<SessionReadBatchRequ
   message: 'At least one Session read part is required',
 })).check(z.refine(value => value.includeTurns !== true || value.includeSnapshot, {
   message: 'Session turns require a snapshot demand',
+})).check(z.refine(value => value.turnIds === undefined || (value.includeSnapshot && value.includeTurns !== false), {
+  message: 'Targeted turn demand requires snapshot turns',
 })).check(z.refine(value => !value.latestMessageOnly || (value.includeMessages && !value.includeSnapshot), {
   message: 'Latest-message demand requires a messages-only batch',
 })).check(z.refine(value => value.messageAfterSeqs === undefined || (value.includeMessages && !value.includeSnapshot

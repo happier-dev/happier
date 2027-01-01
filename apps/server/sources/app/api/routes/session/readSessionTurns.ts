@@ -4,7 +4,7 @@ import { canReadSessionConnectedAccountReferences, type SessionAccessAuthenticat
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
 import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { parseStoredSessionTurns, parseStoredSessionTurnUsageWaits, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
+import { parseStoredSessionTurns, parseStoredSessionTurnTranscriptAnchors, parseStoredSessionTurnUsageWaits, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -20,39 +20,49 @@ export type SessionTurnsReadResponse = {
 type TranscriptRows = ReadonlyMap<string, SessionTranscriptHeader>;
 type TranscriptRow = Awaited<ReturnType<typeof readSessionTranscriptRowsInTx>>['rows'] extends ReadonlyMap<string, infer Row> ? Row : never;
 
-/**
- * Turns for Sessions whose rows the caller already read in this snapshot. The caller's
- * row read may serve other components; the `readTranscript` decision is this component's own.
- */
-export async function readSessionTurnsForRowsInTx(tx: Tx, input: TurnsInput & Readonly<{
+type ReadSessionTurnsForRowsInput = TurnsInput & Readonly<{
     sessionIds: readonly string[];
-    rows: ReadonlyMap<string, TranscriptRow>;
-    decisions?: ReadonlyMap<string, SessionAccessOperationDecision>;
     exactTurns?: readonly { sessionId: string; turnId: string }[];
     updatedAfter?: number;
     seqRangeBySessionId?: ReadonlyMap<string, SessionTurnsSeqRange>;
     turnIds?: readonly string[];
-}>): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
-    const rows = input.sessionIds.flatMap(id => { const row = input.rows.get(id); return row ? [row] : []; });
+    includeActiveLatestTurn?: boolean;
+}> & (
+    Readonly<{ rows: ReadonlyMap<string, TranscriptRow>; decisions?: undefined }>
+    | Readonly<{ rows: ReadonlyMap<string, SessionTranscriptHeader>; decisions: ReadonlyMap<string, SessionAccessOperationDecision> }>
+);
+
+/**
+ * Turns for Sessions whose rows the caller already read in this snapshot. The caller's
+ * row read may serve other components; the `readTranscript` decision is this component's own.
+ */
+export async function readSessionTurnsForRowsInTx(tx: Tx, input: ReadSessionTurnsForRowsInput): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
+    const uniqueSessionIds = [...new Set(input.sessionIds)];
+    const rows = uniqueSessionIds.flatMap(id => { const row = input.rows.get(id); return row ? [row] : []; });
     const decisions = input.decisions ?? await resolveSessionAccessForRowsInTx(tx, {
         accountId: input.userId, authentication: input.authentication, capability: 'readTranscript',
-    }, rows);
+    }, rows as TranscriptRow[]);
     const access = { rows: new Map(rows.map(row => [row.id, row])), decisions };
-    const bySession = await readTurnRowsInTx(tx, {
+    const { bySession, totalCountBySession } = await readTurnRowsInTx(tx, {
         access,
-        sessionIds: input.sessionIds,
+        sessionIds: uniqueSessionIds,
         exactTurns: input.exactTurns,
         updatedAfter: input.updatedAfter,
         seqRangeBySessionId: input.seqRangeBySessionId,
         turnIds: input.turnIds,
+        includeActiveLatestTurn: input.includeActiveLatestTurn,
     });
     const isPartial = input.exactTurns !== undefined || input.updatedAfter !== undefined
         || input.seqRangeBySessionId !== undefined || input.turnIds !== undefined;
     const turnNumbersBySession = isPartial
-        ? await resolvePartialTurnNumbersInTx(tx, input.sessionIds, access, bySession,
-            input.turnIds ? new Set(input.turnIds) : undefined)
+        ? await resolvePartialTurnNumbersInTx(tx, uniqueSessionIds, access, bySession, {
+            explicitTurnIds: input.turnIds ? new Set(input.turnIds) : undefined,
+            seqRangeBySessionId: input.seqRangeBySessionId,
+            updatedAfter: input.updatedAfter,
+            totalCountBySession,
+        })
         : undefined;
-    return projectTurns(input.sessionIds, access,
+    return projectTurns(uniqueSessionIds, access,
         canReadSessionConnectedAccountReferences(input.authentication),
         bySession, undefined, undefined, turnNumbersBySession);
 }
@@ -72,6 +82,9 @@ const SESSION_TURN_READ_SELECT = {
     terminalAt: true,
     lastRuntimeIssueJson: true,
     transcriptAnchorsJson: true,
+    transcriptAnchorProjectionVersion: true,
+    transcriptAnchorMinSeq: true,
+    transcriptAnchorMaxSeq: true,
     usageWaitsJson: true,
     rollbackState: true,
     rollbackReason: true,
@@ -94,8 +107,46 @@ type ReadTurnRowsInput = Readonly<{
     updatedAfter?: number;
     seqRangeBySessionId?: ReadonlyMap<string, SessionTurnsSeqRange>;
     turnIds?: readonly string[];
+    includeActiveLatestTurn?: boolean;
     exactTurns?: readonly { sessionId: string; turnId: string }[];
 }>;
+
+function doesLegacyTurnOverlapSeqRange(
+    row: Readonly<{ transcriptAnchorsJson?: string | null }>,
+    seqRange: SessionTurnsSeqRange,
+): boolean {
+    const anchors = parseStoredSessionTurnTranscriptAnchors(row.transcriptAnchorsJson);
+    if (!anchors) return true;
+    const seqs = [
+        anchors.startUserMessageSeq,
+        ...(anchors.userMessageSeqs ?? []),
+        anchors.startSeqInclusive,
+        anchors.endSeqInclusive,
+        anchors.finalAssistantMessageSeq,
+    ].filter((value): value is number => typeof value === 'number');
+    if (seqs.length === 0) return true;
+    const minSeq = Math.min(...seqs);
+    const maxSeq = Math.max(...seqs);
+    return minSeq <= seqRange.maxSeq && maxSeq >= seqRange.minSeq;
+}
+
+function isRowInSeqRange(
+    row: Readonly<{
+        transcriptAnchorProjectionVersion?: number;
+        transcriptAnchorMinSeq?: number | null;
+        transcriptAnchorMaxSeq?: number | null;
+        transcriptAnchorsJson?: string | null;
+    }>,
+    seqRange: SessionTurnsSeqRange,
+): boolean {
+    if (row.transcriptAnchorProjectionVersion === 1) {
+        return typeof row.transcriptAnchorMinSeq === 'number'
+            && typeof row.transcriptAnchorMaxSeq === 'number'
+            && row.transcriptAnchorMinSeq <= seqRange.maxSeq
+            && row.transcriptAnchorMaxSeq >= seqRange.minSeq;
+    }
+    return doesLegacyTurnOverlapSeqRange(row, seqRange);
+}
 
 async function readTurnRowsInTx(tx: Tx, input: ReadTurnRowsInput) {
     const allowedIds = input.sessionIds.filter(id => input.access.decisions.get(id)?.status === 'allowed');
@@ -118,6 +169,7 @@ async function readTurnRowsInTx(tx: Tx, input: ReadTurnRowsInput) {
             turns.push(row);
         }
     };
+    let totalCountBySession: Map<string, number> | undefined;
     if (allowedIds.length) {
         if (input.exactTurns !== undefined) {
             const exact = input.exactTurns.filter(({ sessionId }) => input.access.decisions.get(sessionId)?.status === 'allowed');
@@ -126,44 +178,93 @@ async function readTurnRowsInTx(tx: Tx, input: ReadTurnRowsInput) {
             }
         }
         else if (input.updatedAfter !== undefined || input.seqRangeBySessionId !== undefined) {
-            const explicitTurnIds = new Set(input.turnIds ?? []);
+            const explicitTurnIds = [...new Set(input.turnIds ?? [])];
+            const explicitSet = new Set(explicitTurnIds);
+            const sessionClauses: Array<Record<string, unknown>> = [];
             for (const sessionId of allowedIds) {
                 const sessionRow = input.access.rows?.get(sessionId);
-                const perSessionTurnIds = new Set(explicitTurnIds);
-                if (sessionRow?.latestTurnId) perSessionTurnIds.add(sessionRow.latestTurnId);
-                const baseOrClauses: Array<Record<string, unknown>> = [
+                const latestTurnId = sessionRow?.latestTurnId ?? null;
+                const orClauses: Array<Record<string, unknown>> = [
                     { status: { in: ['in_progress', 'waiting'] } },
                 ];
                 if (input.updatedAfter !== undefined) {
-                    baseOrClauses.push({ updatedAt: { gte: BigInt(input.updatedAfter) } });
+                    orClauses.push({ updatedAt: { gte: BigInt(input.updatedAfter) } });
                 }
                 const seqRange = input.seqRangeBySessionId?.get(sessionId);
                 if (seqRange) {
-                    baseOrClauses.push({
+                    orClauses.push({
                         transcriptAnchorProjectionVersion: 1,
                         transcriptAnchorMinSeq: { lte: seqRange.maxSeq },
                         transcriptAnchorMaxSeq: { gte: seqRange.minSeq },
                     });
+                    // Preserve unbackfilled version=0 rows; filtered in memory below.
+                    orClauses.push({ transcriptAnchorProjectionVersion: 0 });
                 }
-                const turnIdList = [...perSessionTurnIds];
-                const chunks = turnIdList.length > 0
-                    ? portableQueryChunks({ values: turnIdList, bindingsPerValue: 1, fixedBindings: 8 })
-                    : [];
-                const firstOrClauses = chunks.length > 0
-                    ? [...baseOrClauses, { turnId: { in: [...chunks[0]!] } }]
-                    : baseOrClauses;
+                if (latestTurnId) {
+                    orClauses.push({ turnId: latestTurnId });
+                }
+                sessionClauses.push({ sessionId, OR: orClauses });
+            }
+            const inlineExplicit = explicitTurnIds.length > 0
+                && allowedIds.length <= SESSION_ACCESS_SESSION_BATCH_SIZE
+                && sessionClauses.length * 10 + allowedIds.length + explicitTurnIds.length <= 900;
+            if (inlineExplicit) {
                 pushRows(await tx.sessionTurn.findMany({
-                    where: { sessionId, OR: firstOrClauses },
+                    where: { OR: [...sessionClauses, { sessionId: { in: allowedIds }, turnId: { in: explicitTurnIds } }] },
                     orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
                     select,
                 }));
-                for (let chunkIndex = 1; chunkIndex < chunks.length; chunkIndex++) {
+            } else {
+                for (const chunk of portableQueryChunks({ values: sessionClauses, bindingsPerValue: 10, fixedBindings: 0 })) {
                     pushRows(await tx.sessionTurn.findMany({
-                        where: { sessionId, turnId: { in: [...chunks[chunkIndex]!] } },
+                        where: { OR: [...chunk] },
                         orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
                         select,
                     }));
                 }
+                if (explicitTurnIds.length > 0) {
+                    for (let offset = 0; offset < allowedIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                        const sessionChunk = allowedIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                        for (const turnChunk of portableQueryChunks({ values: explicitTurnIds, bindingsPerValue: 1, fixedBindings: sessionChunk.length })) {
+                            pushRows(await tx.sessionTurn.findMany({
+                                where: { sessionId: { in: sessionChunk }, turnId: { in: [...turnChunk] } },
+                                orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                                select,
+                            }));
+                        }
+                    }
+                }
+            }
+            if (input.seqRangeBySessionId) {
+                // One batched count per batch lets partial reads skip turnNumber subqueries
+                // whenever all turns of a Session are already loaded (and keeps SQL O(1) across N Sessions).
+                totalCountBySession = new Map<string, number>();
+                for (const chunk of portableQueryChunks({ values: allowedIds, ...ordinaryTurnReadBindings })) {
+                    const grouped = await tx.sessionTurn.groupBy({
+                        by: ['sessionId'],
+                        where: { sessionId: { in: [...chunk] } },
+                        _count: { _all: true },
+                    });
+                    for (const entry of grouped) {
+                        totalCountBySession.set(entry.sessionId, entry._count._all);
+                    }
+                }
+                // Filter version=0 legacy turns that were only fetched by the legacy fallback clause.
+                const kept: typeof turns = [];
+                for (const row of turns) {
+                    const seqRange = input.seqRangeBySessionId.get(row.sessionId);
+                    const sessionRow = input.access.rows?.get(row.sessionId);
+                    const alwaysKeep = row.status === 'in_progress'
+                        || row.status === 'waiting'
+                        || row.turnId === sessionRow?.latestTurnId
+                        || explicitSet.has(row.turnId)
+                        || (input.updatedAfter !== undefined && toTurnStartBigInt(row.updatedAt) >= BigInt(input.updatedAfter));
+                    if (alwaysKeep || !seqRange || row.transcriptAnchorProjectionVersion !== 0 || doesLegacyTurnOverlapSeqRange(row, seqRange)) {
+                        kept.push(row);
+                    }
+                }
+                turns.length = 0;
+                turns.push(...kept);
             }
             turns.sort((left, right) => {
                 const leftUpdated = toTurnStartBigInt(left.updatedAt);
@@ -173,12 +274,68 @@ async function readTurnRowsInTx(tx: Tx, input: ReadTurnRowsInput) {
             });
         }
         else if (input.turnIds !== undefined) {
-            for (const chunk of portableQueryChunks({ values: [...new Set(input.turnIds)], bindingsPerValue: 1, fixedBindings: allowedIds.length })) {
-                pushRows(await tx.sessionTurn.findMany({
-                    where: { sessionId: { in: allowedIds }, turnId: { in: [...chunk] } },
-                    orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
-                    select,
-                }));
+            const uniqueTurnIds = [...new Set(input.turnIds)];
+            if (input.includeActiveLatestTurn) {
+                const activeLatestClauses: Array<Record<string, unknown>> = [];
+                for (const sessionId of allowedIds) {
+                    const latestTurnId = input.access.rows?.get(sessionId)?.latestTurnId ?? null;
+                    if (latestTurnId) {
+                        activeLatestClauses.push({ sessionId, turnId: latestTurnId, status: 'in_progress' });
+                    }
+                }
+                const canCombineSingleQuery = allowedIds.length <= SESSION_ACCESS_SESSION_BATCH_SIZE
+                    && activeLatestClauses.length <= 100
+                    && allowedIds.length + uniqueTurnIds.length + activeLatestClauses.length * 3 <= 900;
+                if (canCombineSingleQuery) {
+                    const orClauses: Array<Record<string, unknown>> = [
+                        ...(uniqueTurnIds.length > 0 ? [{ sessionId: { in: allowedIds }, turnId: { in: uniqueTurnIds } }] : []),
+                        ...activeLatestClauses,
+                    ];
+                    if (orClauses.length > 0) {
+                        pushRows(await tx.sessionTurn.findMany({
+                            where: { OR: orClauses },
+                            orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                            select,
+                        }));
+                    }
+                } else {
+                    if (uniqueTurnIds.length > 0) {
+                        for (let offset = 0; offset < allowedIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                            const sessionChunk = allowedIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                            for (const turnChunk of portableQueryChunks({ values: uniqueTurnIds, bindingsPerValue: 1, fixedBindings: sessionChunk.length })) {
+                                pushRows(await tx.sessionTurn.findMany({
+                                    where: { sessionId: { in: sessionChunk }, turnId: { in: [...turnChunk] } },
+                                    orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                                    select,
+                                }));
+                            }
+                        }
+                    }
+                    for (const chunk of portableQueryChunks({ values: activeLatestClauses, bindingsPerValue: 3, fixedBindings: 0 })) {
+                        pushRows(await tx.sessionTurn.findMany({
+                            where: { OR: [...chunk] },
+                            orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                            select,
+                        }));
+                    }
+                }
+                turns.sort((left, right) => {
+                    const leftUpdated = toTurnStartBigInt(left.updatedAt);
+                    const rightUpdated = toTurnStartBigInt(right.updatedAt);
+                    if (leftUpdated !== rightUpdated) return leftUpdated < rightUpdated ? -1 : 1;
+                    return left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0;
+                });
+            } else {
+                for (let offset = 0; offset < allowedIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                    const sessionChunk = allowedIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                    for (const turnChunk of portableQueryChunks({ values: uniqueTurnIds, bindingsPerValue: 1, fixedBindings: sessionChunk.length })) {
+                        pushRows(await tx.sessionTurn.findMany({
+                            where: { sessionId: { in: sessionChunk }, turnId: { in: [...turnChunk] } },
+                            orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
+                            select,
+                        }));
+                    }
+                }
             }
         }
         else if (input.recentCommittedTurns === undefined) {
@@ -212,7 +369,7 @@ async function readTurnRowsInTx(tx: Tx, input: ReadTurnRowsInput) {
         rows.push(turn);
         bySession.set(turn.sessionId, rows);
     }
-    return bySession;
+    return { bySession, totalCountBySession };
 }
 
 function toTurnStartBigInt(value: bigint | number | string | null | undefined): bigint {
@@ -232,14 +389,33 @@ function compareTurnStartOrder(
     return left.turnId < right.turnId ? -1 : left.turnId > right.turnId ? 1 : 0;
 }
 
+type PartialTurnNumberRow = SessionTurnStoredRow & Readonly<{
+    transcriptAnchorProjectionVersion?: number;
+    transcriptAnchorMinSeq?: number | null;
+    transcriptAnchorMaxSeq?: number | null;
+}>;
+
 async function resolvePartialTurnNumbersInTx(
     tx: Tx,
     sessionIds: readonly string[],
     access: Readonly<{ rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision> }>,
-    bySession: ReadonlyMap<string, readonly SessionTurnStoredRow[]>,
-    explicitTurnIds?: ReadonlySet<string>,
+    bySession: ReadonlyMap<string, readonly PartialTurnNumberRow[]>,
+    options?: Readonly<{
+        explicitTurnIds?: ReadonlySet<string>;
+        seqRangeBySessionId?: ReadonlyMap<string, SessionTurnsSeqRange>;
+        updatedAfter?: number;
+        totalCountBySession?: ReadonlyMap<string, number>;
+    }>,
 ): Promise<ReadonlyMap<string, ReadonlyMap<string, number>>> {
     const numbersBySession = new Map<string, ReadonlyMap<string, number>>();
+    const clusterTargets: Array<Readonly<{
+        sessionId: string;
+        clusterMinStartedAt: bigint;
+        clusterMaxStartedAt: bigint;
+        neededTurnIds: ReadonlySet<string>;
+        map: Map<string, number>;
+    }>> = [];
+
     for (const sessionId of sessionIds) {
         const session = access.rows.get(sessionId);
         const decision = access.decisions.get(sessionId);
@@ -252,7 +428,15 @@ async function resolvePartialTurnNumbersInTx(
             numbersBySession.set(sessionId, new Map());
             continue;
         }
+        // Fast path: when all turns of the Session are already loaded, rank in memory (0 SQL).
+        const knownTotal = options?.totalCountBySession?.get(sessionId);
+        if (knownTotal !== undefined && rows.length >= knownTotal) {
+            const sorted = [...rows].sort(compareTurnStartOrder);
+            numbersBySession.set(sessionId, new Map(sorted.map((row, idx) => [row.turnId, idx + 1] as const)));
+            continue;
+        }
         const map = new Map<string, number>();
+        numbersBySession.set(sessionId, map);
         const countBefore = async (startedAt: bigint, turnId: string) => {
             const strictlyBefore = await tx.sessionTurn.count({
                 where: { sessionId, startedAt: { lt: startedAt } },
@@ -275,37 +459,90 @@ async function resolvePartialTurnNumbersInTx(
             for (const row of rows) {
                 map.set(row.turnId, await countBefore(toTurnStartBigInt(row.startedAt), row.turnId));
             }
-        } else {
-            const sorted = [...rows].sort(compareTurnStartOrder);
-            const firstWindowIndex = explicitTurnIds
-                ? sorted.findIndex(row => !explicitTurnIds.has(row.turnId))
-                : 0;
-            const clusterIndex = firstWindowIndex >= 0 ? firstWindowIndex : sorted.length;
-            for (let i = 0; i < clusterIndex; i++) {
-                const row = sorted[i]!;
-                map.set(row.turnId, await countBefore(toTurnStartBigInt(row.startedAt), row.turnId));
+            continue;
+        }
+        const seqRange = options?.seqRangeBySessionId?.get(sessionId);
+        const updatedAfterBig = options?.updatedAfter !== undefined ? BigInt(options.updatedAfter) : undefined;
+        const isContiguousWindowRow = (row: PartialTurnNumberRow): boolean => {
+            if (seqRange) return isRowInSeqRange(row, seqRange);
+            if (updatedAfterBig !== undefined) return toTurnStartBigInt(row.updatedAt) >= updatedAfterBig;
+            return !options?.explicitTurnIds?.has(row.turnId);
+        };
+        const sorted = [...rows].sort(compareTurnStartOrder);
+        const windowRows: PartialTurnNumberRow[] = [];
+        const outlierRows: PartialTurnNumberRow[] = [];
+        for (const row of sorted) {
+            if (isContiguousWindowRow(row)) windowRows.push(row);
+            else outlierRows.push(row);
+        }
+        // Any non-window row that still falls inside [windowMin, windowMax] can share the bounded tail query.
+        if (windowRows.length > 0) {
+            const clusterMinStartedAt = toTurnStartBigInt(windowRows[0]!.startedAt);
+            const clusterMaxStartedAt = toTurnStartBigInt(windowRows[windowRows.length - 1]!.startedAt);
+            const needed = new Set(windowRows.map(row => row.turnId));
+            for (const outlier of outlierRows) {
+                const startedAt = toTurnStartBigInt(outlier.startedAt);
+                if (startedAt >= clusterMinStartedAt && startedAt <= clusterMaxStartedAt) {
+                    needed.add(outlier.turnId);
+                } else {
+                    map.set(outlier.turnId, await countBefore(startedAt, outlier.turnId));
+                }
             }
-            if (clusterIndex < sorted.length) {
-                const clusterMinStartedAt = toTurnStartBigInt(sorted[clusterIndex]!.startedAt);
-                const baseCount = await tx.sessionTurn.count({
-                    where: { sessionId, startedAt: { lt: clusterMinStartedAt } },
-                });
-                const tailRows = await tx.sessionTurn.findMany({
-                    where: { sessionId, startedAt: { gte: clusterMinStartedAt } },
-                    select: { turnId: true, startedAt: true },
-                });
-                tailRows.sort(compareTurnStartOrder);
-                const needed = new Set(sorted.slice(clusterIndex).map(row => row.turnId));
-                for (let idx = 0; idx < tailRows.length; idx++) {
-                    const tail = tailRows[idx]!;
-                    if (needed.has(tail.turnId)) {
-                        map.set(tail.turnId, baseCount + idx + 1);
-                    }
+            clusterTargets.push({ sessionId, clusterMinStartedAt, clusterMaxStartedAt, neededTurnIds: needed, map });
+        } else {
+            for (const outlier of outlierRows) {
+                map.set(outlier.turnId, await countBefore(toTurnStartBigInt(outlier.startedAt), outlier.turnId));
+            }
+        }
+    }
+
+    if (clusterTargets.length > 0) {
+        const beforeBySession = new Map<string, number>();
+        for (const chunk of portableQueryChunks({ values: clusterTargets, bindingsPerValue: 2, fixedBindings: 0 })) {
+            const grouped = await tx.sessionTurn.groupBy({
+                by: ['sessionId'],
+                where: {
+                    OR: chunk.map(target => ({
+                        sessionId: target.sessionId,
+                        startedAt: { lt: target.clusterMinStartedAt },
+                    })),
+                },
+                _count: { _all: true },
+            });
+            for (const entry of grouped) {
+                beforeBySession.set(entry.sessionId, entry._count._all);
+            }
+        }
+        const tailBySession = new Map<string, Array<{ turnId: string; startedAt: bigint }>>();
+        for (const chunk of portableQueryChunks({ values: clusterTargets, bindingsPerValue: 3, fixedBindings: 0 })) {
+            const tailRows = await tx.sessionTurn.findMany({
+                where: {
+                    OR: chunk.map(target => ({
+                        sessionId: target.sessionId,
+                        startedAt: { gte: target.clusterMinStartedAt, lte: target.clusterMaxStartedAt },
+                    })),
+                },
+                select: { sessionId: true, turnId: true, startedAt: true },
+            });
+            for (const tail of tailRows) {
+                const list = tailBySession.get(tail.sessionId) ?? [];
+                list.push({ turnId: tail.turnId, startedAt: tail.startedAt });
+                tailBySession.set(tail.sessionId, list);
+            }
+        }
+        for (const target of clusterTargets) {
+            const baseCount = beforeBySession.get(target.sessionId) ?? 0;
+            const tailRows = tailBySession.get(target.sessionId) ?? [];
+            tailRows.sort(compareTurnStartOrder);
+            for (let idx = 0; idx < tailRows.length; idx++) {
+                const tail = tailRows[idx]!;
+                if (target.neededTurnIds.has(tail.turnId)) {
+                    target.map.set(tail.turnId, baseCount + idx + 1);
                 }
             }
         }
-        numbersBySession.set(sessionId, map);
     }
+
     return numbersBySession;
 }
 
@@ -347,7 +584,7 @@ export function projectSessionTurnsBody(
 
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
     rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision>;
-}>, canReadConnectedAccountReferences: boolean, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number,
+}>, canReadConnectedAccountReferences: boolean, bySession: ReadonlyMap<string, readonly SessionTurnStoredRow[]>, recentCommittedTurns?: number,
     usageWaitSessionIds?: ReadonlySet<string>, turnNumbersBySession?: ReadonlyMap<string, ReadonlyMap<string, number>>) {
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
@@ -426,7 +663,7 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                     });
                 }
                 const seqRangeBySessionId = input.seqRange ? new Map([[batch[0]!, input.seqRange]]) : undefined;
-                const bySession = await readTurnRowsInTx(tx, {
+                const { bySession, totalCountBySession } = await readTurnRowsInTx(tx, {
                     access,
                     sessionIds: batch,
                     recentCommittedTurns: input.recentCommittedTurns,
@@ -435,8 +672,12 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                     turnIds: input.turnIds,
                 });
                 const turnNumbersBySession = isPartial
-                    ? await resolvePartialTurnNumbersInTx(tx, batch, access, bySession,
-                        input.turnIds ? new Set(input.turnIds) : undefined)
+                    ? await resolvePartialTurnNumbersInTx(tx, batch, access, bySession, {
+                        explicitTurnIds: input.turnIds ? new Set(input.turnIds) : undefined,
+                        seqRangeBySessionId,
+                        updatedAfter: input.updatedAfter,
+                        totalCountBySession,
+                    })
                     : undefined;
                 return { access, bySession, turnNumbersBySession };
             }, { singleStatementRead });

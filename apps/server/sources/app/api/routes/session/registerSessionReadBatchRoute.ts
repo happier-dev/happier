@@ -25,7 +25,7 @@ import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCata
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readSessionDetails, tryReadSessionBatchPostgresSingleStatement } from './registerSessionListingRoutes';
 import { readSessionMessagePages, type SessionTranscriptAccessWitness } from './readSessionMessagePages';
-import type { SessionTurnsReadResponse } from './readSessionTurns';
+import { readSessionTurnsForRowsInTx, type SessionTurnsReadResponse, type SessionTurnsSeqRange } from './readSessionTurns';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from '@/app/session/personal/readState';
 import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
@@ -82,13 +82,15 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             }
         };
         // Detail and turns share one read of the Session rows; each decides its own permission.
-        const sharedTurnResults = request.body.includeSnapshot && request.body.includeTurns !== false
-            ? new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>() : undefined;
+        const wantsTurns = request.body.includeSnapshot && request.body.includeTurns !== false;
         // Older Homes ignore this representation preference and return the ordinary snapshot.
-        const includeInitialTranscript = sharedTurnResults !== undefined && request.query.initialTranscript === 'main'
+        const includeInitialTranscript = wantsTurns && request.query.initialTranscript === 'main'
             && !request.body.includeMessages && request.body.underSessionId === undefined
             && authentication.authority === 'present_user' && !authentication.contentDisclosureSessionId
             && !request.apiTokenPrincipal && !request.externalActionExecutionAuthorized;
+        const scopedTurns = wantsTurns && (includeInitialTranscript || request.body.turnIds !== undefined);
+        const sharedTurnResults = wantsTurns && !scopedTurns
+            ? new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>() : undefined;
         const includeQuestionCorrections = request.query.projection === SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION
             && request.body.includeSnapshot && request.body.includeTurns === false
             && !request.body.includeMessages && request.body.underSessionId === undefined
@@ -101,20 +103,19 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
             ownerMetadataOnly,
         };
-        const fast = request.body.includeSnapshot && !request.body.includeMessages && !includeInitialTranscript && !includeQuestionCorrections
+        const fast = request.body.includeSnapshot && !request.body.includeMessages && !includeInitialTranscript && !includeQuestionCorrections && !scopedTurns
             ? await readComponent(() => tryReadSessionBatchPostgresSingleStatement({
                 ...detailInput, includeTurns: sharedTurnResults !== undefined,
             }))
             : null;
         const captured = fast ?? (request.body.sessionIds.length ? await readComponent(() => inReadSnapshot(async tx => {
-            const transcriptAccess = request.body.includeSnapshot && (request.body.includeMessages || includeInitialTranscript || includeQuestionCorrections)
+            const transcriptAccess = request.body.includeSnapshot && (request.body.includeMessages || includeInitialTranscript || includeQuestionCorrections || scopedTurns)
                 ? new Map<string, SessionTranscriptAccessWitness>() : undefined;
             const details = request.body.includeSnapshot ? await readComponent(() => readSessionDetails({
                 ...detailInput,
                 includePrivateRuleProjection: false,
                 ...(sharedTurnResults ? { turnResults: sharedTurnResults } : {}),
             }, { tx, transcriptAccess })) : undefined;
-            const turnResults = sharedTurnResults && details && 'status' in details ? details : sharedTurnResults;
             const initialTranscriptIds = includeInitialTranscript && details && !('status' in details)
                 ? [...details].flatMap(([id, result]) => result.status === 'fulfilled' && result.value.status === 200
                     && transcriptAccess?.get(id) ? [id] : [])
@@ -129,6 +130,51 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                     messageAfterSeqBySessionId: request.body.messageAfterSeqs === undefined ? undefined
                         : new Map(request.body.sessionIds.map((id, index) => [id, request.body.messageAfterSeqs![index]!])),
                 }, { tx, transcriptAccess })) : undefined;
+            const turnResults = scopedTurns
+                ? (details && 'status' in details
+                    ? details
+                    : await readComponent(async () => {
+                        const rows = new Map<string, NonNullable<SessionTranscriptAccessWitness>['row']>();
+                        const decisions = new Map<string, NonNullable<SessionTranscriptAccessWitness>['decision']>();
+                        if (transcriptAccess) {
+                            for (const [id, witness] of transcriptAccess) {
+                                if (!witness) continue;
+                                rows.set(id, witness.row);
+                                decisions.set(id, witness.decision);
+                            }
+                        }
+                        const seqRangeBySessionId = includeInitialTranscript ? new Map<string, SessionTurnsSeqRange>() : undefined;
+                        if (seqRangeBySessionId && messageResults && !('status' in messageResults)) {
+                            for (const [id, pageResult] of messageResults) {
+                                if (pageResult.status !== 'fulfilled' || pageResult.value.status !== 200) continue;
+                                const messages = pageResult.value.body.messages;
+                                if (messages.length === 0) continue;
+                                let minSeq = messages[0]!.seq;
+                                let maxSeq = messages[0]!.seq;
+                                for (let i = 1; i < messages.length; i++) {
+                                    const seq = messages[i]!.seq;
+                                    if (seq < minSeq) minSeq = seq;
+                                    if (seq > maxSeq) maxSeq = seq;
+                                }
+                                seqRangeBySessionId.set(id, { minSeq, maxSeq });
+                            }
+                        }
+                        const turnSessionIds = [...new Set(request.body.sessionIds)].filter(id => {
+                            if (!details || 'status' in details) return true;
+                            const detail = details.get(id);
+                            return detail?.status === 'fulfilled' && detail.value.status === 200;
+                        });
+                        return await readSessionTurnsForRowsInTx(tx, {
+                            userId: request.userId,
+                            authentication,
+                            sessionIds: turnSessionIds,
+                            rows,
+                            decisions,
+                            ...(seqRangeBySessionId ? { seqRangeBySessionId } : { includeActiveLatestTurn: true }),
+                            ...(request.body.turnIds ? { turnIds: request.body.turnIds } : {}),
+                        });
+                    }))
+                : (sharedTurnResults && details && 'status' in details ? details : sharedTurnResults);
             // Only admitted Account details yield private Follow rule facts.
             const admittedIds = details && !('status' in details) ? [...details].flatMap(([id, detail]) =>
                 detail.status === 'fulfilled' && detail.value.status === 200 && detail.value.body.session.viewer ? [id] : []) : [];
