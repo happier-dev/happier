@@ -184,6 +184,11 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document' | 'design', de
     return { served, head, row, bytes, reference, artifacts };
 }
 
+/** What a screen reader finds as the page's own first-level heading. */
+function pageTitles(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    return screen.findAll(node => typeof node.type === 'string' && node.props['aria-level'] === 1 && !node.props['aria-hidden']).map(node => screen.getTextContent(node));
+}
+
 async function serveReviewHome(route: (request: ServedHomeRequest) => Response | Promise<Response | undefined> | undefined) {
     const served = await serveActionHomes({
         homes: [{ key: 'owner', serverUrl: 'https://review-view.test', accountId: 'owner' }],
@@ -2008,6 +2013,54 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).toContain('Nightly stock list');
             expect(screen.getTextContent()).not.toContain('docs/note.txt');
             expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['Saved', '# Saved\n\nOne cedar tree.', false], ['Saved', '# Garden\n\nOne cedar tree.', true],
+        ['saved.py', '# saved.py\nprint(1)', true],
+    ] as const)('shows the title of a saved Document once (%s, %j)', async (title, body, inHead) => {
+        const { row } = await setup('document');
+        const artifact: DecryptedArtifact = { ...row, title, header: { ...row.header, title }, body };
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="page" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:body')).not.toBeNull());
+            expect(pageTitles(screen)).toEqual(inHead ? [title] : []);
+            expect(screen.findByTestId('artifact:edit')).not.toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['# Saved\n\nOne cedar tree.', '# Saved\n\nOne cedar tree.', []],
+        ['The garden.', 'The garden.', ['Saved']],
+        [undefined, '# Saved\n\nOne cedar tree.', []],
+    ] as const)('never shows a title that leaves once the text is there (excerpt %j)', async (excerpt, body, titles) => {
+        const pending = createDeferred<Response>();
+        const { head, row } = await setup('document', undefined, false,
+            request => request.path === '/v1/artifacts/document' ? pending.promise.then(response => response.clone()) : undefined, true);
+        await act(async () => { getStorage().getState().addArtifact({ ...row, header: { ...row.header, title: 'Saved', ...(excerpt ? { excerpt } : {}) } }); });
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            expect(screen.findByTestId('artifact:bodyLoading')).not.toBeNull();
+            expect(pageTitles(screen)).toEqual(titles);
+            expect(screen.findByTestId('page-header-title-pending') !== null).toBe(excerpt === undefined);
+            await act(async () => { pending.resolve(Response.json({ ...head, body: encodePlainArtifactStoredContent({ body }) })); });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(body));
+            expect(pageTitles(screen)).toEqual(titles);
+        } finally {
+            pending.resolve(Response.json(head));
+            await screen.unmount();
+        }
+    });
+
+    it('names a Document whose text could not be opened', async () => {
+        const { row } = await setup('document', undefined, false,
+            request => request.path === '/v1/artifacts/document' ? Response.json({ error: 'internal' }, { status: 500 }) : undefined, true);
+        await act(async () => { getStorage().getState().addArtifact({ ...row, header: { ...row.header, title: 'Saved', excerpt: '# Saved' } }); });
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('artifact:bodyFailed')).not.toBeNull());
+            expect(pageTitles(screen)).toEqual(['Saved']);
         } finally { await screen.unmount(); }
     });
 

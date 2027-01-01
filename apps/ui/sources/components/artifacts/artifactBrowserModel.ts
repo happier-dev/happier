@@ -389,16 +389,29 @@ export function readArtifactBodyText(artifact: Pick<DecryptedArtifact, 'header' 
 const STORED_JSON_TEXT = /^\s*(?:\{\s*"|\[\s*["{[])/;
 const EMPTY_JSON_TEXT = /^\s*(?:\{\s*\}|\[\s*\])\s*$/;
 
-/**
- * A document that opens on its own title (a Prompt's "# Happier guide") would show that title twice on its card: in
- * the band and under it. The card's title is the one that stays; the band starts with what follows.
- */
-function withoutTitleHeading(text: string, title: string | null | undefined): string {
+/** The heading a text opens on when it says the title's own words (a Prompt's "# Happier guide"): its level, and where it ends. */
+function readTitleHeading(text: string, title: string | null | undefined): Readonly<{ level: number; end: number }> | null {
     const wanted = title?.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-    if (!wanted) return text;
-    const match = /^\s*#{1,6}[ \t]+([^\n]*)(?:\n|$)/.exec(text);
-    if (!match || match[1]!.trim().replace(/\s+/g, ' ').toLocaleLowerCase() !== wanted) return text;
-    return text.slice(match[0].length).replace(/^\s*\n/, '');
+    if (!wanted) return null;
+    const match = /^\s*(#{1,6})[ \t]+([^\n]*)(?:\n|$)/.exec(text);
+    if (!match || match[2]!.trim().replace(/\s+/g, ' ').toLocaleLowerCase() !== wanted) return null;
+    return { level: match[1]!.length, end: match[0].length };
+}
+
+/** A card would show that title twice, in the band and under it. Its own title stays; the band starts with what follows. */
+function withoutTitleHeading(text: string, title: string | null | undefined): string {
+    const heading = readTitleHeading(text, title);
+    return heading ? text.slice(heading.end).replace(/^\s*\n/, '') : text;
+}
+
+/**
+ * Whether an opened document names itself: its text begins with its title as the page's first-level heading, so its page
+ * needs no second one. `null` while neither the text nor the excerpt its row carries is there to tell.
+ */
+export function artifactTextNamesItself(artifact: DecryptedArtifact): boolean | null {
+    if (!isArtifactProseDocument(artifact)) return false;
+    const stored = artifact.body === undefined ? nonEmptyString(artifact.header?.excerpt) : typeof artifact.body === 'string' ? artifact.body : '';
+    return stored === null ? null : readTitleHeading(readArtifactBodyText(artifact, stored), artifact.title)?.level === 1;
 }
 
 function markdownPreview(text: string, title: string | null | undefined): ArtifactPreview {

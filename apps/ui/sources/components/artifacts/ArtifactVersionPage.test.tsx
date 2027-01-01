@@ -330,6 +330,26 @@ describe('An Artifact opened at the version its link names', () => {
         await screen.unmount();
     });
 
+    it.each([
+        ['a Document that begins with its title', '# Customer  Update\n\nTwo customers replied.', false, 1440],
+        ['a Document that begins with its title, on a phone', '# Customer update\n\nTwo customers replied.', false, 390],
+        ['a Document that begins with other words', '# Replies\n\nTwo customers replied.', true, 1440],
+        ['a Document without a heading', 'Customer update\n\nTwo customers replied.', true, 1440],
+        ['a Document whose title is a smaller heading', '## Customer update\n\nTwo customers replied.', true, 1440],
+    ] as const)('shows the title of %s once, and hands its text on whole', async (_what, v2, inHead, width) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const { screen, titles } = await openVersion({ v2, v3: 'Nine customers replied.', ownTitle: width === 1440,
+            returns: { earlier: 'maker', later: 'maker' } });
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(v2));
+            const headings = screen.findAll(node => typeof node.type === 'string' && node.props['aria-level'] === 1);
+            expect(headings.map(node => screen.getTextContent(node))).toEqual(inHead ? ['Customer update'] : []);
+            expect(screen.findByTestId('artifact:version') !== null).toBe(width === 1440);
+            // The tab, or a phone's bar, keeps the name.
+            expect(titles.at(-1)).toBe('Customer update');
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
     it('shows the version chosen in its head in the same place', async () => {
         const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', ownTitle: true });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));

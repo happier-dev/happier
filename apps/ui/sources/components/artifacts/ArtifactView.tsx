@@ -51,6 +51,7 @@ import {
     readArtifactCodeLanguage,
     readArtifactMakerSessionId,
     readArtifactProvenance,
+    artifactTextNamesItself,
     isArtifactReaderRoute,
     opensInArtifactView,
     resolveArtifactOpenRoute,
@@ -61,7 +62,7 @@ import { ArtifactFileProvenance, ArtifactProvenanceLabel, isSharedReader, readAr
 import { useArtifactAudience } from './useArtifactAudience';
 import { readArtifactOperationCapabilities, useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
-import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
+import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody, type ArtifactBodyState } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
 import type { ArtifactFilePosition } from './artifactDetailsTab';
@@ -517,7 +518,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     return withFoot(
         <ItemList testID="artifact:page" ref={scroller} pageColumn={docColumn ? 'wide' : 'reading'}
             onScroll={onScroll} scrollEventThrottle={64} onContentSizeChange={onContentSizeChange}>
-            <ArtifactPageHeader {...facts} result={openedVersion !== undefined} openThreadList={openThreadList}
+            <ArtifactPageHeader {...facts} result={openedVersion !== undefined} bodyState={body.state} openThreadList={openThreadList}
                 versionChoice={versionChoice} />
             <ItemGroup surface="none">
                 {result ? <BareSectionContent>{result}</BareSectionContent> : <>
@@ -665,16 +666,23 @@ function ArtifactMadeBy({ task, ...props }: ArtifactFactsProps & Readonly<{ task
     </View>;
 }
 
-function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadList: () => void; versionChoice: React.ReactNode }>) {
+function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadList: () => void; versionChoice: React.ReactNode;
+    bodyState: ArtifactBodyState }>) {
+    // A text that begins with its own title is the page's heading; the head still names the tab and a phone's bar.
+    // Without that text, the head says what couldn't be opened.
+    const namesItself = props.bodyState !== 'failed' && artifactTextNamesItself(props.artifact);
     return (
         <PageHeader
             testID="artifact:header"
             title={props.artifact.title || t('artifacts.untitled')}
             // A phone names an opened result in its bar, beside Back, so the work itself comes first.
-            alwaysShowTitle={props.result !== true}
+            alwaysShowTitle={props.result !== true && namesItself !== true}
+            alwaysShowBack={props.result !== true}
+            titleControl={namesItself ? <View /> : undefined}
+            titlePending={namesItself === null && props.bodyState === 'loading'}
             meta={props.result ? undefined : readFacts(props.artifact, props.collaboration, { versionShown: props.versionChoice !== null, openThreadList: props.openThreadList, fileFacts: props.fileFacts })}
             navigationTrailing={props.versionChoice ?? undefined}
-            {...(props.result || props.versionChoice === null ? {} : { actionsLayout: 'inline' as const })}
+            {...(props.versionChoice === null || props.result && !namesItself ? {} : { actionsLayout: 'inline' as const })}
             details={props.result || !showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (
                 <View style={stylesheet.headerDetails}>
                     <ArtifactProvenanceChip {...props} />
