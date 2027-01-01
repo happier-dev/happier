@@ -34,6 +34,8 @@ import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuth
 import { daemonPost } from '@/daemon/controlHttp';
 import { stopDaemonSession } from '@/daemon/controlClient';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
+import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { openSessionStoredContent, sealSessionStoredContent, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView }
@@ -87,6 +89,7 @@ const gateSettleMs = Number(process.env.HAPPIER_SESSION_HOST_GATE_SETTLE_MS ?? 0
 const gateInstallHome = process.env.HAPPIER_SESSION_HOST_GATE_INSTALL?.trim() || null;
 const gateInstallVersions = [process.env.HAPPIER_SESSION_HOST_GATE_VERSION_A, process.env.HAPPIER_SESSION_HOST_GATE_VERSION_B];
 const gatePhases = new Set((process.env.HAPPIER_SESSION_HOST_GATE_PHASES ?? 'open,crash,crash-exit,update').split(',').map(phase => phase.trim()));
+const failedLaunchPhase = gatePhases.has('failed-first-launch');
 const firstMessagePhase = gatePhases.has('protected-first-message');
 const gateCases = firstMessagePhase ? ['fresh E2EE', 'fresh Plain'] : [''];
 const detachedBaseline = gatePhases.has('detached-baseline');
@@ -196,7 +199,8 @@ if (role) {
 }
 
 it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
-  firstMessagePhase ? 'protected Session accepts and replies to two inputs on %s'
+  failedLaunchPhase ? 'an accepted first input gets a typed refusal when the Session host loader exits'
+    : firstMessagePhase ? 'protected Session accepts and replies to two inputs on %s'
     : 'session host gate: host USS and open time at N=1/3/10, soak lag, host crash and host update mid-turn',
   async accountCase => {
   const freshEncryptedAccount = firstMessagePhase ? accountCase === 'fresh E2EE' : gatePhases.has('first-session-e2ee');
@@ -209,7 +213,25 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
   const lagDir = join(gateDir, 'lag');
   await mkdir(lagDir, { recursive: true });
   const lagPreload = join(directory, 'lag-sampler.mjs');
-  await writeFile(lagPreload, lagSamplerSource(lagDir));
+  const loaderEntered = join(directory, 'loader-entered');
+  const releaseLoader = join(directory, 'release-loader');
+  const invalidDependency = join(directory, 'incomplete-module.mjs');
+  const loadFailure = join(directory, 'host-load-failure.mjs');
+  if (failedLaunchPhase) {
+    await writeFile(invalidDependency, 'export const present = true;');
+    await writeFile(loadFailure, "import { missing } from './incomplete-module.mjs'; export { missing };");
+  }
+  await writeFile(lagPreload, lagSamplerSource(lagDir) + (failedLaunchPhase ? `
+if (process.argv.includes('session-host')) {
+  const { writeFile, access } = await import('node:fs/promises');
+  await writeFile(${JSON.stringify(loaderEntered)}, String(process.pid));
+  for (;;) {
+    try { await access(${JSON.stringify(releaseLoader)}); break; }
+    catch { await new Promise(resolve => setTimeout(resolve, 20)); }
+  }
+  await import(${JSON.stringify(pathToFileURL(loadFailure).href)});
+}
+` : ''));
   const environment = createEnvKeyScope([...Object.keys(process.env).filter(key => key.startsWith('HAPPIER_')),
     'DEBUG', CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV, PROCESS_OWNER_ENV_KEY,
     // The scope patches only declared keys: declare every key this gate sets.
@@ -227,6 +249,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
   const ownedPids = new Set<number>();
   onTestFinished(async () => {
     lifetime.abort();
+    if (failedLaunchPhase) await writeFile(releaseLoader, '');
     try {
       const state = await readDaemonState();
       if (state && daemons.some(({ child }) => child.pid === state.pid && child.exitCode === null)) {
@@ -327,7 +350,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
   // Source mode keeps the `apps/cli/src/index.ts` shape the daemon recognizes as a Session runner
   // (`classifyHappyProcess`); installed versions run the bundle, which `…/cli/dist/index.mjs` matches.
   const oldCliDir = join(oldVersionRoot, bundleEntry ? 'cli' : 'apps/cli');
-  if (!detachedPhaseOnly) {
+  if (!detachedPhaseOnly && !failedLaunchPhase) {
     await mkdir(dirname(oldCliDir), { recursive: true });
     await symlink(join(repository, 'apps/cli'), oldCliDir);
   }
@@ -370,7 +393,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
     console.info('[shgate] daemon', label, daemon.pid, 'ready ms', Math.round(performance.now() - started));
     return { child: daemon, closed };
   };
-  const daemonA = (detachedPhaseOnly || freshEncryptedAccount || firstMessagePhase) && !gateInstallHome
+  const daemonA = (detachedPhaseOnly || freshEncryptedAccount || firstMessagePhase || failedLaunchPhase) && !gateInstallHome
     ? await startGateDaemon('a-current', realEntry)
     : await startGateDaemon('a-old-version', oldEntry);
   // A source daemon refuses spawns until its Machine snapshot arrives (P03-Q6-PREFLIGHT: ~90 s); opt-in settle.
@@ -592,6 +615,52 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
     return JSON.stringify({ turns, disconnects: boundHome.readSessionDisconnects(sessionId),
       pendingDelivery, nativePrompts });
   };
+  if (failedLaunchPhase) {
+    const creationKey = randomUUID();
+    const text = 'Fix the two startup findings.';
+    const birth = await execute('session.spawn_new', {
+      ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
+        creationKey, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: workspace },
+        organizationPlacement: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: agentIdentity },
+        connectedServices: { v: 2, bindingsByServiceId: {} }, initialInput: { text },
+      })),
+      observeSessionCommit: true,
+    }, workspace);
+    if (!birth?.ok) throw new Error(`Session birth refused: ${birth?.errorCode}`);
+    const receipt = SessionSpawnNewActionResultV1Schema.parse(birth.result);
+    expect(receipt).toMatchObject({ type: 'pending', outcome: 'accepted', sessionId: expect.any(String) });
+    if (receipt.type !== 'pending' || !receipt.operation || !receipt.sessionId) throw new Error('Missing committed Session receipt');
+    const hostPid = Number(await waitFor(() => readFile(loaderEntered, 'utf8').catch(() => null), 'the host loader'));
+    expect(isAlive(hostPid)).toBe(true);
+    await recordPid(hostPid, 'failing-host');
+    const settlement = callExactMachineRpc({
+      credentials: { token: boundHome.token, encryption }, serverUrl: boundHome.baseUrl, expectedEncryptionMode: 'plain',
+      machineId, method: ACTION_OPERATION_RPC_METHODS_V2.get,
+      request: { operationId: receipt.operation.operationId, waitForTerminal: true }, timeoutMs: null, signal: lifetime.signal,
+    });
+    try {
+      await Promise.race([
+        settlement.then(() => { throw new Error('The operation returned while its accepted Session was still starting'); }),
+        waitFor(async () => {
+          const files = await readdir(configuration.logsDir);
+          const paths = [...daemons.map(daemon => daemon.logPath),
+            ...files.filter(name => name.endsWith('-daemon.log')).map(name => join(configuration.logsDir, name))];
+          for (const path of paths) {
+            const log = await readFile(path, 'utf8');
+            if (log.split('\n').some(line => line.includes('[RPC] Request admitted') && line.includes(ACTION_OPERATION_RPC_METHODS_V2.get))) return true;
+          }
+          return null;
+        }, 'the App-style operation wait to reach the daemon'),
+      ]);
+    } finally { await writeFile(releaseLoader, ''); }
+    expect(await waitForProcessExit(hostPid, { timeoutMs: 30_000 })).toBe(true);
+    expect(await settlement).toMatchObject({ kind: 'found', operation: {
+      state: 'failed', result: { type: 'error', retryable: true, sessionId: receipt.sessionId, launchError: { kind: 'launch_error' } },
+    } });
+    completed = true;
+    return;
+  }
+
   if (firstMessagePhase) {
     expect((await boundHome.readWorkflowSessionEffects()).sessions).toEqual([]);
     const first = await openSession();

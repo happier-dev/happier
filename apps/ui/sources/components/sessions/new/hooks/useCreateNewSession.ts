@@ -3601,6 +3601,7 @@ export function useCreateNewSession(params: Readonly<{
                             sessionId: receipt.sessionId,
                             localId: firstTurnLocalId,
                             text: firstTurnText,
+                            authorScope: executionAccountScope,
                             fallbackAgentId: current.agentType,
                             fallbackPermissionMode: current.permissionMode,
                             fallbackModelMode: current.modelMode,

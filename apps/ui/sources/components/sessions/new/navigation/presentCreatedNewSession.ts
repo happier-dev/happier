@@ -216,6 +216,9 @@ export function settleNewSessionFirstTurnLaunch(params: Readonly<{
     const previous = row.pendingLaunch.state === 'starting' ? undefined : row.pendingLaunch;
     storage.getState().upsertPendingMessage(params.sessionId, {
         ...row,
+        ...(params.settlement.state === 'failed' && params.settlement.failure?.retryable === true
+            ? { sendState: 'failed' as const }
+            : {}),
         pendingLaunch: {
             ...(previous?.homePictures ? { homePictures: previous.homePictures } : {}),
             ...(previous?.sourceKey === undefined ? {} : { sourceKey: previous.sourceKey }),

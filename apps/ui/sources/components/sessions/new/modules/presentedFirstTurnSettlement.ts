@@ -71,9 +71,8 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
             if (settled || !presented?.firstTurnLocalId) return;
             const observedResult = lastResult?.ok ? lastResult.result : null;
             const operation = !observedResult || observedResult.type === 'pending' ? params.readCanonicalOperation() : null;
-            // A successful Action can contain a refused spawn. Recovered observers must consume
-            // that typed result just as the direct response does, rather than invent uncertainty.
-            const recovered = operation?.state === 'succeeded'
+            // The terminal operation can carry the typed spawn refusal in its result.
+            const recovered = operation?.state === 'succeeded' || operation?.state === 'failed'
                 ? SessionSpawnNewActionResultV1Schema.safeParse(operation.result) : null;
             const result = recovered?.success ? recovered.data : observedResult;
             const succeeded = result?.type === 'success';

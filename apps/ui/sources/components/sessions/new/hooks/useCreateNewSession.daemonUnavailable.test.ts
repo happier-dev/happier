@@ -3427,6 +3427,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     { outcome: 'accepted', surface: 'page' },
     { outcome: 'refused', surface: 'page' },
     { outcome: 'accepted', surface: 'docked handoff' },
+    { outcome: 'runner exited', surface: 'docked handoff' },
   ] as const)('opens the committed Session in the $surface while its first turn settles as $outcome', async ({ outcome, surface }) => {
     const context = await setupTaskHarness();
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -3436,7 +3437,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const { resolveSessionSpawnNewResultFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
     const sessionId = 'spawnui-committed-session';
     const draftId = 'spawnui-draft';
-    const prompt = 'Start here';
+    const runnerExited = outcome === 'runner exited';
+    const prompt = runnerExited ? 'Fix the two startup findings.' : 'Start here';
     writeNewSessionDraft({ scope: context.scope, draftId, patch: { text: prompt }, materializationIntent: 'userEdit' });
     context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
     const address = { serverId: context.scope.serverId, machineId: 'm1', operationId: 'spawnui-operation' };
@@ -3493,14 +3495,19 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       // The destination replaces the New Session screen: the launch completes without its launcher.
       await hook.unmount();
 
-      const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
-        launchError: { kind: 'launch_error' as const, code: 'provider_model_not_found', message: 'provider_model_not_found' } };
+      const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: runnerExited,
+        ...(runnerExited ? { sessionId } : {}),
+        launchError: { kind: 'launch_error' as const,
+          ...(runnerExited ? { code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: 'Session host exited before startup' }
+            : { code: 'provider_model_not_found', message: 'provider_model_not_found' }) } };
       const settled = outcome === 'accepted'
         ? { ...spawnSuccess(sessionId), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' },
           initialInput: { status: 'accepted' as const, localId: firstTurnLocalId } }
         : refusal;
       terminal.resolve({ kind: 'found', operation: { version: 1, operationId: address.operationId, revision: 3,
-        actionId: 'session.spawn_new', state: 'succeeded', scope: { accountId: context.scope.accountId, machineId: 'm1' },
+        actionId: 'session.spawn_new', state: runnerExited ? 'failed' : 'succeeded',
+        ...(runnerExited ? { error: { errorCode: refusal.code, error: refusal.code } } : {}),
+        scope: { accountId: context.scope.accountId, machineId: 'm1' },
         requestId: 'spawnui-request', title: 'Create session', createdAt: 1, startedAt: 2, settledAt: 3,
         cancellation: 'supported', result: projectSessionSpawnNewActionResultV1(settled) } });
       await act(async () => { await createPromise; });
@@ -3519,7 +3526,16 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         expect(firstMessage()).toMatchObject({ localId: firstTurnLocalId, text: prompt,
           pendingLaunch: { state: 'failed', message: resolveSessionSpawnNewResultFailureMessage(refusal), draftId } });
         expect(storage.getState().markSessionOptimisticThinking).not.toHaveBeenCalled();
-        // The row carries the typed reason; a non-retryable refusal offers no Retry anywhere.
+        const message = firstMessage()!;
+        const { getPendingMessageVisualState, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn }
+          = await import('@/components/sessions/pending/pendingMessageVisualState');
+        const visual = getPendingMessageVisualState(message);
+        expect(visual.kind).toBe(runnerExited ? 'send_failed' : 'launch_failed');
+        expect(isRetryableNewSessionFirstTurn(message)).toBe(runnerExited);
+        expect(isAnotherAccountsUnsentMessage(message, context.scope)).toBe(false);
+        if (runnerExited) {
+          expect(isAnotherAccountsUnsentMessage(message, { ...context.scope, accountId: 'other-account' })).toBe(true);
+        }
         expect(context.modalAlertSpy).not.toHaveBeenCalled();
         expect(readDraftComposerText(getSessionDraftSnapshot(context.scope, { kind: 'newSession', draftId }))).toBe(prompt);
       }
