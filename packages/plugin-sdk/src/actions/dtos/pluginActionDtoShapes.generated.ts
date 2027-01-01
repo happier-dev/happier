@@ -15131,9 +15131,6 @@ export type ActionDtoShape_37957b8785432cd6 = [
 export type ActionDtoShape_379880717a31dc06 = [
     undefined | ActionDtoShape_a385cef22f545573 | ActionDtoShape_f343a5e261dbc8b2 | ActionDtoShape_b5c8845b69b69988 | ActionDtoShape_04cc910c539c6508 | ActionDtoShape_c7338eda053d3fd2 | ActionDtoShape_0c3149f4ddd94352 | ActionDtoShape_f62130cd652fdc9a
 ][0];
-export type ActionDtoShape_379df86c086a1c7b = [
-    null | ActionDtoShape_4c764fd613bf594b
-][0];
 export type ActionDtoShape_37a9c657ef9bbc80 = [
     {
         argsExample?: string | undefined;
@@ -20942,19 +20939,6 @@ export type ActionDtoShape_4c728c881aebaf0a = [
     {
         name: null | string;
         username?: null | string | undefined;
-    }
-][0];
-export type ActionDtoShape_4c764fd613bf594b = [
-    {
-        runId: string;
-        state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
-        workflowCustodyState: 'pending' | 'settled' | null;
-        attentionRequired: boolean;
-        failureUnseen: boolean;
-        invocationAttentionRequired: boolean;
-        createdAt: string;
-        startedAt: string;
-        finishedAt: null | string;
     }
 ][0];
 export type ActionDtoShape_4c795e139c245d4d = [
@@ -29810,16 +29794,6 @@ export type ActionDtoShape_6cff178c334a62eb = [
         sealedAnswer: string;
     }
 ][0];
-export type ActionDtoShape_6cffe3b0fe7aa35f = [
-    {
-        sourceArtifactId: string;
-        lastRun: ActionDtoShape_379df86c086a1c7b;
-        recent: ActionDtoShape_1e810c5ba36568cd[];
-        needsYouCount: number;
-        needsYouRunId: null | string;
-        lastSuccessfulRunId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_6d01a5cbe9d1ef2a = [
     {
         kind: 'softwareRecipe';
@@ -32792,6 +32766,16 @@ export type ActionDtoShape_780597485915d2d1 = [
         triggerId: string;
     }
 ][0];
+export type ActionDtoShape_780b3c17bf3798b0 = [
+    {
+        sourceArtifactId: string;
+        lastRun: ActionDtoShape_7895adf38e6aee0a;
+        recent: ActionDtoShape_1e810c5ba36568cd[];
+        needsYouCount: number;
+        needsYouRunId: null | string;
+        lastSuccessfulRunId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_780c8cab850f2b89 = [
     {
         artifactId: string;
@@ -32943,6 +32927,9 @@ export type ActionDtoShape_7890ff589f603453 = [
 ][0];
 export type ActionDtoShape_7892341a16cb4673 = [
     ActionDtoShape_12b202bddb1b2e52 | ActionDtoShape_f3b39655adacbe3f | ActionDtoShape_703cd4a078851dd8
+][0];
+export type ActionDtoShape_7895adf38e6aee0a = [
+    null | ActionDtoShape_b15c2aa419e65ae2
 ][0];
 export type ActionDtoShape_789647c8ba21276a = [
     {
@@ -48389,6 +48376,20 @@ export type ActionDtoShape_b15c10e747e74a78 = [
     {
         v: 2;
         bindingsByServiceId: Record<string, ActionDtoShape_6cc0e0125e56036b>;
+    }
+][0];
+export type ActionDtoShape_b15c2aa419e65ae2 = [
+    {
+        runId: string;
+        state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
+        workflowCustodyState: 'pending' | 'settled' | null;
+        attentionRequired: boolean;
+        failureUnseen: boolean;
+        invocationAttentionRequired: boolean;
+        canEdit: boolean;
+        createdAt: string;
+        startedAt: string;
+        finishedAt: null | string;
     }
 ][0];
 export type ActionDtoShape_b15d1d042bd4e15a = [
