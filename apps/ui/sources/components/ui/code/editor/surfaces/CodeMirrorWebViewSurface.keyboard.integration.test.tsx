@@ -19,7 +19,12 @@ import type { CodeEditorHandle } from '../codeEditorTypes';
 const boundary = vi.hoisted(() => ({ props: null as null | { source: { html: string }; onMessage: (event: { nativeEvent: { data: string } }) => void } }));
 const nativeFocus = vi.hoisted(() => ({ releaseFocusForward: vi.fn(), host: { nativeTag: 71 } }));
 vi.mock('../bridge/codemirrorWebViewBundle.generated', async (importOriginal) => ({
-    ...await importOriginal<Record<string, unknown>>(), CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed engine modules */' }));
+    ...await importOriginal<Record<string, unknown>>(),
+    requireCodeMirrorWebViewBundleAsset: () => 'codemirror-runtime-asset',
+}));
+vi.mock('expo-asset', () => ({
+    Asset: { fromModule: (asset: string) => ({ localUri: `file:///app/assets/${asset}`, downloadAsync: async () => {} }) },
+}));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock({ Platform: { OS: 'android', select: (options: Record<string, unknown>) => options.android ?? options.default }, PixelRatio: { getFontScale: () => 1 },
@@ -43,7 +48,12 @@ describe('native editor keyboard leaves the statement the way the web editor doe
     let cleanupListeners = () => {};
     let restoreGeometry = () => {};
     let restoreNativeModule = () => {};
-    beforeEach(() => {
+    beforeEach(async () => {
+        const { File } = await import('expo-file-system');
+        const runtime = new File('file:///app/assets/codemirror-runtime-asset');
+        if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* installed engine modules */'));
+        const { loadCodeMirrorWebViewRuntime } = await import('../bridge/codemirrorWebViewRuntime');
+        await loadCodeMirrorWebViewRuntime();
         nativeFocus.releaseFocusForward.mockClear();
         restoreNativeModule = installOptionalNativeModuleForTests('HappierHardwareKeyboardShortcuts', { releaseFocusForward: nativeFocus.releaseFocusForward });
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });

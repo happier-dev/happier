@@ -31,15 +31,15 @@ describe('buildCodeMirrorWebViewBundle', () => {
         });
 
         const generated = await fs.readFile(result.outFile, 'utf8');
+        const assetJs = await fs.readFile(result.assetFile, 'utf8');
 
-        const encodedChunks = generated.match(/const CODEMIRROR_WEBVIEW_BUNDLE_CHUNKS = (\[[\s\S]*?\n\]);/);
-        expect(encodedChunks).not.toBeNull();
+        expect(generated).not.toContain('CODEMIRROR_WEBVIEW_BUNDLE_CHUNKS');
+        expect(generated).not.toContain('CODEMIRROR_WEBVIEW_BUNDLE_JS');
+        expect(generated).toContain('requireCodeMirrorWebViewBundleAsset');
+        expect(Buffer.byteLength(assetJs, 'utf8')).toBe(result.bundleBytes);
         // Generated JavaScript is the WebView system boundary; inspect its real ABI, not minifier spelling.
-        // The generator emits a JavaScript array (including its trailing comma), not JSON.
-        const chunks: unknown = new Function(`return (${encodedChunks![1]});`)();
-        if (!Array.isArray(chunks) || chunks.some(chunk => typeof chunk !== 'string')) throw new Error('Invalid generated bundle chunks');
         const bundleTarget: Record<string, unknown> = {};
-        new Function('globalThis', chunks.join(''))(bundleTarget);
+        new Function('globalThis', assetJs)(bundleTarget);
         const abi = bundleTarget.HAPPIER_CODEMIRROR_WEBVIEW;
         for (const primitive of ['HighlightStyle', 'tags', 'SearchQuery', 'setSearchQuery', 'openSearchPanel', 'createCodeMirrorDecorations', 'createCodeMirrorLanguageIntelligence',
             'StateField', 'StateEffect', 'RangeSet', 'RangeSetBuilder', 'RangeValue', 'MapMode', 'Decoration', 'gutter', 'GutterMarker', 'ViewPlugin', 'undoDepth', 'placeholder']) {
@@ -61,6 +61,10 @@ describe('buildCodeMirrorWebViewBundle', () => {
         await expect(buildCodeMirrorWebViewBundle({ expoAppDir: tempDir, repoRootDir: path.resolve(tempDir, '..'), check: true }))
             .rejects.toThrow(/out of date/i);
         expect(await fs.readFile(result.outFile, 'utf8')).toBe('outdated bundle');
+        await buildCodeMirrorWebViewBundle({ expoAppDir: tempDir, repoRootDir: path.resolve(tempDir, '..') });
+        await fs.writeFile(result.assetFile, 'outdated asset');
+        await expect(buildCodeMirrorWebViewBundle({ expoAppDir: tempDir, repoRootDir: path.resolve(tempDir, '..'), check: true }))
+            .rejects.toThrow(/out of date/i);
     });
 
     it('checks the repository bundle against the current editor sources', async () => {

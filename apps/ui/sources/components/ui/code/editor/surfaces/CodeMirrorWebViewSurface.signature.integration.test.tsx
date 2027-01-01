@@ -28,7 +28,10 @@ const boundary = vi.hoisted(() => ({
 }));
 vi.mock('../bridge/codemirrorWebViewBundle.generated', async (importOriginal) => ({
     ...await importOriginal<Record<string, unknown>>(),
-  CODEMIRROR_WEBVIEW_BUNDLE_JS: '/* installed engine modules */',
+  requireCodeMirrorWebViewBundleAsset: () => 'codemirror-runtime-asset',
+}));
+vi.mock('expo-asset', () => ({
+  Asset: { fromModule: (asset: string) => ({ localUri: `file:///app/assets/${asset}`, downloadAsync: async () => {} }) },
 }));
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -93,7 +96,12 @@ describe('native language-intelligence chrome over the real bridge', () => {
   let editor: view.EditorView | null = null;
   let cleanupListeners = () => {};
   let restoreGeometry = () => {};
-  beforeEach(() => {
+  beforeEach(async () => {
+    const { File } = await import('expo-file-system');
+    const runtime = new File('file:///app/assets/codemirror-runtime-asset');
+    if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* installed engine modules */'));
+    const { loadCodeMirrorWebViewRuntime } = await import('../bridge/codemirrorWebViewRuntime');
+    await loadCodeMirrorWebViewRuntime();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     document.body.innerHTML = '<div id="root"></div>';

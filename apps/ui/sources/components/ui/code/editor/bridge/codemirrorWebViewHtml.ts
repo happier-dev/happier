@@ -1,6 +1,6 @@
 import { CODE_EDITOR_TAB_SIZE, CODE_GUTTER_METRICS, resolveCodeEditorFontMetrics } from '../codeEditorFontMetrics';
 import { formatCodeEditorBlameMarkCss, formatCodeEditorChangeMarkCss, formatCodeEditorDiagnosticCss, formatCodeEditorNextEditCss, type CodeEditorTheme } from '../editorTheme';
-import { CODEMIRROR_DOCUMENT_HELPERS_JS, CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS, CODEMIRROR_WEBVIEW_BUNDLE_JS } from './codemirrorWebViewBundle.generated';
+import { CODEMIRROR_DOCUMENT_HELPERS_JS, CODEMIRROR_INLINE_SUGGESTIONS_FACTORY_JS } from './codemirrorWebViewBundle.generated';
 
 export type CodeMirrorWebViewTheme = Omit<CodeEditorTheme, 'monacoThemeName'>;
 
@@ -20,6 +20,8 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
     contentPaddingVertical?: number;
     /** Shown while the document is empty. */
     placeholder?: string;
+    /** Offline CodeMirror runtime loaded from its packaged asset; empty falls back to CDN ESM. */
+    embeddedBundle?: string;
 }>): string {
     const themeJson = JSON.stringify(params.theme);
     const wrapLines = params.wrapLines ? 'true' : 'false';
@@ -40,8 +42,8 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
     const insetVertical = Math.max(0, params.contentPaddingVertical ?? 0);
     const markerLane = CODE_GUTTER_METRICS.numberPaddingRight / 3;
 
-    const embeddedBundle = typeof CODEMIRROR_WEBVIEW_BUNDLE_JS === 'string'
-        ? CODEMIRROR_WEBVIEW_BUNDLE_JS.trim()
+    const embeddedBundle = typeof params.embeddedBundle === 'string'
+        ? params.embeddedBundle.trim()
         : '';
     const hasEmbeddedBundle = embeddedBundle.length > 0;
 

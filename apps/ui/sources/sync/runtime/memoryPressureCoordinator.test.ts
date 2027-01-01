@@ -75,6 +75,7 @@ describe('W55-B H4: unified native memory-pressure owner (native only, preserves
         const visibility = await import('@/sync/domains/session/sessionSurfaceVisibility');
         const mermaid = await import('@/components/markdown/mermaidWebViewRuntime');
         const pdfjs = await import('@/components/ui/media/pdf/pdfjsWebViewRuntime');
+        const codemirror = await import('@/components/ui/code/editor/bridge/codemirrorWebViewRuntime');
 
         // Seed user state that MUST remain 100% intact across memoryWarning and background transitions.
         const userState = {
@@ -122,11 +123,13 @@ describe('W55-B H4: unified native memory-pressure owner (native only, preserves
         // 2) memoryWarning: sheds expo-image + all derived items + mermaid & pdfjs runtimes + plugin RN artifacts.
         const clearMermaidSpy = vi.spyOn(mermaid, 'clearLoadedMermaidWebViewRuntime');
         const clearPdfjsSpy = vi.spyOn(pdfjs, 'clearLoadedPdfjsWebViewRuntime');
+        const clearCodeMirrorSpy = vi.spyOn(codemirror, 'clearLoadedCodeMirrorWebViewRuntime');
         harness.emit('memoryWarning');
         await vi.waitFor(() => {
             expect(harness.clearMemoryCacheMock).toHaveBeenCalledTimes(2);
             expect(clearMermaidSpy).toHaveBeenCalledTimes(1);
             expect(clearPdfjsSpy).toHaveBeenCalledTimes(1);
+            expect(clearCodeMirrorSpy).toHaveBeenCalledTimes(1);
             expect(derivedItems.readTranscriptDerivedItemsCacheEntry('s-active', 16).linearItemsCache).toBeNull();
         });
         expect(pluginArtifactRelease).toHaveBeenCalledTimes(1);
