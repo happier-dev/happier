@@ -2231,11 +2231,15 @@ describe('MachineStorageTab', () => {
         });
     });
 
-    it('collects an in-use row without asking for permission to remove it', async () => {
+    it('collects an in-use row from page two without asking for permission to remove it', async () => {
         const inUse = { ...item('pw', 'Playwright 1.56', 0.6 * GB, 'keep', 'in_use'), loses: [{ code: 'in_use' as const }] };
         const writes: unknown[] = [];
         const { screen } = await mount({ id: 'storage', page: 'category', categoryId: 'caches' }, {}, ({ method, payload }) => {
-            if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { ...CACHES, items: [inUse, ...CACHES.items.slice(1)] };
+            if (method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) {
+                if (payload?.categoryId !== 'caches') return undefined;
+                if (payload.cursor) return { ...CACHES, items: [inUse] };
+                return { ...CACHES, items: CACHES.items.slice(1), nextCursor: 'second-page' };
+            }
             if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
             if (method === RPC_METHODS.DAEMON_STORAGE_PILE_SET) {
                 writes.push(payload?.add);
@@ -2244,7 +2248,7 @@ describe('MachineStorageTab', () => {
             }
             return undefined;
         });
-        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-item-pnpm')).not.toBeNull(); });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-item-pw')).not.toBeNull(); });
         expect(screen.findAllHostsByTestId('machine-storage-item-pnpm-collect')).not.toHaveLength(0);
         expect(screen.findAllHostsByTestId('machine-storage-item-pw-collect')).not.toHaveLength(0);
         expect(screen.findAllHostsByTestId('machine-storage-item-sys-collect')).toHaveLength(0);

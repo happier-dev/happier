@@ -300,8 +300,9 @@ export const MachineStorageCategoryListInputV1Schema = lazyZodSchema(() => z.str
   ...target(), storageOpen: z.optional(z.literal(true)), categoryId: HappierStorageCategoryIdV1Schema, cursor: z.optional(z.string().check(z.minLength(1))),
 }));
 export type MachineStorageCategoryListInputV1 = z.infer<typeof MachineStorageCategoryListInputV1Schema>;
+export const STORAGE_CATEGORY_GROUP_ORDER = ['stopped', 'old', 'recent'] as const;
 export const StorageCategoryGroupV1Schema = lazyZodSchema(() => z.strictObject({
-  id: z.enum(['stopped', 'recent', 'old']), itemIds: z.array(z.string().check(z.minLength(1))), olderThanDays: z.optional(z.number().check(z.int(), z.positive())),
+  id: z.enum(STORAGE_CATEGORY_GROUP_ORDER), itemIds: z.array(z.string().check(z.minLength(1))), olderThanDays: z.optional(z.number().check(z.int(), z.positive())),
 }));
 export type StorageCategoryGroupV1 = z.infer<typeof StorageCategoryGroupV1Schema>;
 export const MachineStorageCategoryListResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -470,3 +471,59 @@ export const MachineStoragePolicyPatchV1Schema = lazyZodSchema(() => z.strictObj
   suggestUnusedAfterDays: z.optional(MachineStoragePolicyV1Schema.shape.suggestUnusedAfterDays._zod.def.innerType),
 }));
 export type MachineStoragePolicyPatchV1 = z.infer<typeof MachineStoragePolicyPatchV1Schema>;
+
+type StorageCategoryPage = MachineStorageCategoryListResultV1;
+type PageRead<Failure> = { ok: true; value: StorageCategoryPage } | Failure;
+
+/** Assemble an observed inventory. A later page may observe a newer measurement. */
+export async function collectStorageCategoryPages<Failure extends { ok: false }>(
+    categoryId: StorageCategoryPage['categoryId'],
+    read: (cursor?: string) => Promise<PageRead<Failure>>,
+    invalidResponse: Failure,
+): Promise<PageRead<Failure>> {
+    const first = await read();
+    if (!first.ok) return first;
+    const head = first.value;
+    if (head.categoryId !== categoryId) return invalidResponse;
+    if (!head.nextCursor) return first;
+
+    const items = new Map<string, StorageCategoryPage['items'][number]>();
+    const trashEntries = head.trashEntries === undefined ? undefined : new Map<string, NonNullable<StorageCategoryPage['trashEntries']>[number]>();
+    const groups = new Map<StorageCategoryGroupV1['id'], StorageCategoryGroupV1>();
+    const incomplete = new Map<string, NonNullable<StorageCategoryPage['incomplete']>[number]>();
+    const cursors = new Set<string>();
+    let page = head;
+    while (true) {
+        const newItems = new Set<string>();
+        for (const item of page.items) {
+            if (items.has(item.itemId)) continue;
+            items.set(item.itemId, item);
+            newItems.add(item.itemId);
+        }
+        for (const entry of page.trashEntries ?? []) {
+            if (!trashEntries?.has(entry.entryId)) trashEntries?.set(entry.entryId, entry);
+        }
+        for (const group of page.groups ?? []) {
+            const combined = groups.get(group.id) ?? { ...group, itemIds: [] };
+            for (const id of group.itemIds) if (newItems.delete(id)) combined.itemIds.push(id);
+            if (combined.itemIds.length) groups.set(group.id, combined);
+        }
+        for (const issue of page.incomplete ?? []) incomplete.set(issue.categoryId, issue);
+
+        const cursor = page.nextCursor;
+        if (!cursor) break;
+        if (cursors.has(cursor)) return invalidResponse;
+        cursors.add(cursor);
+        const next = await read(cursor);
+        if (!next.ok) return next;
+        page = next.value;
+        if (page.categoryId !== categoryId || (page.trashEntries === undefined) !== (trashEntries === undefined)) return invalidResponse;
+    }
+
+    return { ok: true, value: {
+        categoryId, revision: head.revision, sizedAt: head.sizedAt, items: [...items.values()],
+        ...(trashEntries === undefined ? {} : { trashEntries: [...trashEntries.values()] }),
+        ...(incomplete.size ? { incomplete: [...incomplete.values()] } : {}),
+        ...(groups.size ? { groups: STORAGE_CATEGORY_GROUP_ORDER.flatMap(id => groups.get(id) ?? []) } : {}),
+    } };
+}

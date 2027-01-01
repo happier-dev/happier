@@ -18,10 +18,11 @@ import { createStorageProtectedFolders } from './protection/storageProtectedFold
 import type { StorageScanRunner } from './scan/scanRunner';
 import type { StorageScanIndex, TrustedDiskNode } from './scan/scanIndex';
 import type { MachineStorageScanStartInputV1, MachineStorageScanGetInputV1,
-    MachineStorageScanCancelInputV1, MachineStorageScanSkipInputV1, StorageItemRefV1, StorageCategoryGroupV1 } from '@happier-dev/protocol/storage/storageV1';
+    MachineStorageScanCancelInputV1, MachineStorageScanSkipInputV1, StorageItemRefV1 } from '@happier-dev/protocol/storage/storageV1';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { createStorageMaintenance, type StorageMaintenanceDeps } from './maintenance/storageMaintenance';
-import { createFormerAccessProjection, withFormerAccess, type FormerAccessSources } from './formerAccess';
+import { createFormerAccessProjection, formerAccessProjectionBytes, withFormerAccess, type FormerAccessSources } from './formerAccess';
+import { packStorageCategoryPage, readStorageCategoryOffset } from './categoryPage';
 import { storagePathContains } from './storagePath';
 import type { SizedStorageCategoryItem, StoragePathUse } from './categories/types';
 import { logger } from '@/ui/logger';
@@ -743,7 +744,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             actor?: StorageOperationActor; signal?: AbortSignal; cursor?: string; sessionIds?: ReadonlySet<string>;
             assertCurrent?: () => Promise<void>;
         }> = {}): Promise<MachineStorageCategoryListResultV1> {
-            if (options.cursor) throw Object.assign(new Error('Unknown storage cursor'), { code: 'invalid_storage_cursor' });
+            const offset = readStorageCategoryOffset(categoryId, options.cursor);
             if (categoryId === 'trash') {
                 assertActive(options.signal);
                 // The Trash owner already measured each manifest when it moved
@@ -755,11 +756,14 @@ export function createStorageService(deps: StorageServiceDeps) {
                 assertActive(options.signal);
                 if (!options.actor) await options.assertCurrent?.();
                 assertActive(options.signal);
-                return { categoryId, revision, sizedAt: now(),
-                    ...(incomplete.length ? { incomplete } : {}),
-                    trashEntries, items: trashEntries.map(entry => ({ itemId: entry.entryId, kind: 'category-item', categoryId: 'trash',
-                        path: entry.originalPath, title: entry.title, size: entry.size, lastChangedAt: entry.movedAt,
-                        evidence: ['trash_entry'], verdict: 'safe', reason: { code: 'old' }, collectable: false })) };
+                trashEntries.sort((left, right) => left.entryId.localeCompare(right.entryId));
+                return packStorageCategoryPage({ categoryId, revision, sizedAt: now(), ...(incomplete.length ? { incomplete } : {}) },
+                    offset, trashEntries.length, index => {
+                        const entry = trashEntries[index]!;
+                        return { trashEntry: entry, item: { itemId: entry.entryId, kind: 'category-item', categoryId: 'trash',
+                            path: entry.originalPath, title: entry.title, size: entry.size, lastChangedAt: entry.movedAt,
+                            evidence: ['trash_entry'], verdict: 'safe', reason: { code: 'old' }, collectable: false } };
+                    });
             }
             // Capture the measurement and its service revision together after the
             // caller lifetime check. Category detail has no scan or capacity view.
@@ -767,19 +771,19 @@ export function createStorageService(deps: StorageServiceDeps) {
             assertActive(options.signal);
             requirePolicy();
             const current = { revision, sizedAt: cached?.sizedAt ?? 0, incomplete: cached?.incomplete };
-            const visible = items.filter(item => item.categoryId === categoryId && isListedStorageItem(item, options.actor ?? options));
-            const groups = new Map<StorageCategoryGroupV1['id'], StorageCategoryGroupV1>();
-            for (const item of visible) {
-                if (!item.categoryGroup) continue;
-                const group = groups.get(item.categoryGroup.id) ?? { ...item.categoryGroup, itemIds: [] };
-                group.itemIds.push(item.itemId); groups.set(group.id, group);
-            }
-            const order: StorageCategoryGroupV1['id'][] = ['stopped', 'old', 'recent'];
+            const measured = items;
+            const scope = options.actor ?? options;
+            const sources: SizedStorageCategoryItem[] = [];
             const incomplete = current.incomplete?.filter(issue => issue.categoryId === categoryId);
-            return { categoryId, revision: current.revision, sizedAt: current.sizedAt,
-                ...(incomplete?.length ? { incomplete } : {}),
-                items: withFormerAccess(visible.map(publicStorageItem), await formerAccess(visible, visible, options.actor, options.signal)),
-                ...(groups.size ? { groups: [...groups.values()].sort((left, right) => order.indexOf(left.id) - order.indexOf(right.id)) } : {}) };
+            const page = packStorageCategoryPage({ categoryId, revision: current.revision, sizedAt: current.sizedAt,
+                ...(incomplete?.length ? { incomplete } : {}) }, offset, measured.length, index => {
+                const item = measured[index]!;
+                if (item.categoryId !== categoryId || !isListedStorageItem(item, scope)) return undefined;
+                sources.push(item);
+                return { item: publicStorageItem(item), group: item.categoryGroup, extraItemBytes: formerAccessProjectionBytes(item) };
+            });
+            const retained = await formerAccess(page.items, sources.slice(0, page.items.length), options.actor, options.signal);
+            return { ...page, items: withFormerAccess(page.items, retained) };
         },
         async refresh(options: Readonly<{ categoryId?: HappierStorageCategoryIdV1; signal?: AbortSignal; actor?: StorageOperationActor; context?: ActionExecutorContext }> = {}) {
             assertActive(options.signal);

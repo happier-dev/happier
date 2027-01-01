@@ -12,7 +12,7 @@ export type MachineStorageCategoryHookResult = MachineStorageCategoryState & Rea
 
 export function useMachineStorageCategory(input: MachineStorageCategoryHookInput): MachineStorageCategoryHookResult {
     const { key, enabled, offline } = useMachineStorageTarget(input);
-    const categoryKey = React.useMemo(() => ({ ...key, categoryId: input.categoryId, ...(input.cursor ? { cursor: input.cursor } : {}) }), [key, input.categoryId, input.cursor]);
+    const categoryKey = React.useMemo(() => ({ ...key, categoryId: input.categoryId }), [key, input.categoryId]);
     const subscribe = React.useCallback((listener: () => void) => machineStorageStore.observeCategory(categoryKey, listener), [categoryKey]);
     const getSnapshot = React.useCallback(() => machineStorageStore.getCategory(categoryKey), [categoryKey]);
     const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);

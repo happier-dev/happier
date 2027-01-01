@@ -48,12 +48,11 @@ const EMPTY_SCAN: MachineStorageScanState = { status: 'loading', page: null };
 const EMPTY_ITEMS: MachineStorageItemsState = { status: 'loading', page: null };
 
 function machineKey(input: MachineStorageKey): string { return JSON.stringify([input.serverId ?? null, input.expectedAccountId ?? null, input.machineId]); }
-type CategoryReadInput = MachineStorageCategoryInput & Readonly<{ allPages?: true }>;
+type CategoryReadInput = Omit<MachineStorageCategoryInput, 'cursor'>;
 function categoryKey(input: CategoryReadInput): string {
-    const page = [machineKey(input), input.categoryId, input.cursor ?? null];
-    return JSON.stringify(input.allPages ? [...page, 'all-pages'] : page);
+    return JSON.stringify([machineKey(input), input.categoryId]);
 }
-const trashInventoryInput = (input: MachineStorageKey): CategoryReadInput => ({ ...input, categoryId: 'trash', allPages: true });
+const trashInventoryInput = (input: MachineStorageKey): CategoryReadInput => ({ ...input, categoryId: 'trash' });
 function scanKey(input: MachineStorageScanInput): string { return JSON.stringify([machineKey(input), input.scanId ?? null, input.view ?? null]); }
 function itemsKey(input: MachineStorageItemsInput): string {
     return JSON.stringify([machineKey(input), input.list, input.projectId ?? null, input.filter ?? null, input.group ?? null, input.quickestForVolume ?? null]);
@@ -268,15 +267,13 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
         normalizeInput: input => ({ ...input, serverId: input.serverId ?? null, expectedAccountId: input.expectedAccountId ?? null }),
         storeKey: categoryKey, defaultSnapshotClient: clients.categoryClient, retainState: true,
         refresh: async ({ input, state, snapshotClient, signal }): Promise<MachineStorageCategoryState> => {
-            const { allPages, ...request } = input;
-            const result = await readStorageCategoryPages({ ...request, ...storagePageRead(input), signal }, snapshotClient, allPages === true);
+            const result = await readStorageCategoryPages({ ...input, ...storagePageRead(input), signal }, snapshotClient);
             if (signal?.aborted) return state;
             const current = categories.getState(input);
             if (!result.ok) {
                 const { kind: status, ...failure } = failureUpdate(result);
                 return retainDeep(current, { status, page: current.page, ...failure });
             }
-            if (result.value.categoryId !== input.categoryId) return retainDeep(current, { ...current, status: 'error' });
             const page = reconcileCategory(current.page, result.value);
             return retainDeep(current, { status: 'ready', page });
         },
@@ -551,7 +548,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
                 if (summaries.getState(input).summary?.agentSessionsAvailable) summaries.renewWatch(input);
             };
         },
-        demandCategory(input: MachineStorageCategoryInput, listener: () => void = () => {}) {
+        demandCategory(input: CategoryReadInput, listener: () => void = () => {}) {
             const releaseSummary = summaries.subscribe(input, () => {});
             const releaseCategory = demandCategoryRead(input, listener);
             return () => { releaseCategory(); releaseSummary(); };
@@ -711,7 +708,7 @@ export function createMachineStorageStore(clients: MachineStorageClients) {
             return effect(rest, async value => protect ? (await rpc()).addMachineStorageProtectedFolderViaAction(value) : (await rpc()).removeMachineStorageProtectedFolderViaAction(value));
         },
         retry(input: MachineStorageKey) { summaries.invalidate(input); },
-        retryCategory(input: MachineStorageCategoryInput) { categories.invalidate(input); summaries.invalidate(input); },
+        retryCategory(input: CategoryReadInput) { categories.invalidate(input); summaries.invalidate(input); },
         async sizeAgain(input: MachineStorageRefreshInput): Promise<MachineStorageState> {
             const previous = summaries.getState(input).summary;
             const result = await clients.refreshClient(input);

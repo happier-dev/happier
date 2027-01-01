@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
 import { STORAGE_OPERATION_INPUT_FIELDS } from './storageInputHints.js';
-import { MACHINE_STORAGE_ACTION_IDS, MACHINE_STORAGE_OPERATION_ACTION_IDS } from './storageActionIdsV1.js';
+import { MACHINE_STORAGE_ACTION_IDS, MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID, MACHINE_STORAGE_OPERATION_ACTION_IDS } from './storageActionIdsV1.js';
 export { MACHINE_STORAGE_ACTION_IDS } from './storageActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -31,7 +31,7 @@ export const MACHINE_STORAGE_ACTION_INPUT_SCHEMAS = {
   ...LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1,
   'machines.storage.summary.get': MachineStorageSummaryGetInputV1Schema,
   'machines.storage.path.capacity.get': MachineStoragePathCapacityGetInputV1Schema,
-  'machines.storage.category.list': MachineStorageCategoryListInputV1Schema,
+  [MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID]: MachineStorageCategoryListInputV1Schema,
   'machines.storage.size.refresh': MachineStorageSizeRefreshInputV1Schema,
   'machines.storage.pile.get': MachineStoragePileGetInputV1Schema,
   'machines.storage.pile.set': MachineStoragePileSetInputV1Schema,
@@ -56,7 +56,7 @@ export const MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS = {
   ...LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1,
   'machines.storage.summary.get': HappierStorageSummaryV1Schema,
   'machines.storage.path.capacity.get': StoragePathCapacityV1Schema,
-  'machines.storage.category.list': MachineStorageCategoryListResultV1Schema,
+  [MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID]: MachineStorageCategoryListResultV1Schema,
   'machines.storage.size.refresh': HappierStorageSummaryV1Schema,
   'machines.storage.pile.get': MachineStoragePileResultV1Schema,
   'machines.storage.pile.set': MachineStoragePileResultV1Schema,
@@ -196,13 +196,13 @@ function createMachineStorageActionSpecs() {
   ...cleanupSpecs,
   ...LOCAL_HISTORY_ACTION_SPECS,
   {
-    ...base, id: 'machines.storage.category.list', approval: {result: 'required'}, title: 'Read a storage category',
+    ...base, id: MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID, approval: {result: 'required'}, title: 'Read a storage category',
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Read the named category, following its cursor for more items. Use categoryId trash for current Trash entries; report in-Trash bytes separately from freed bytes.' },
     description: 'The items in one kind of Happier storage, with their sizes.',
     bindings: { rpcMethod: RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, mcpToolName: 'machines_storage_category_list', voiceClientToolName: 'listMachineStorageCategory' },
-    inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.category.list'], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS['machines.storage.category.list'],
-    invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS['machines.storage.category.list'], input => input.serverId),
+    inputSchema: MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID], outputSchema: MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS[MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID],
+    invocationServerIdForInput: actionInputServerId(MACHINE_STORAGE_ACTION_INPUT_SCHEMAS[MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID], input => input.serverId),
     cli: { acceptsServerId: true as const, commands: [{ path: ['machines', 'storage', 'category', 'list'], visibility: 'canonical' }] },
     inputHints: { description: 'The items in one kind of Happier storage, with their sizes.', fields: [...fields, { path: 'categoryId', title: 'Category', widget: 'text', required: true }, { path: 'cursor', title: 'Next page', widget: 'text' }] },
   },

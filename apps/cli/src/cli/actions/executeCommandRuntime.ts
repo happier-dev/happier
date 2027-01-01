@@ -9,6 +9,7 @@ import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
 import { WaitActionInputV1Schema } from '@happier-dev/protocol/actions/specs/wait';
 import { projectUnsupportedWaitObservationV1 } from '@happier-dev/protocol/actions/executor/waitAction';
 import { SESSION_LIST_AWARENESS_VIEW_V1 } from '@happier-dev/protocol/sessions/awareness/action';
@@ -382,6 +383,10 @@ export async function runParsedActionCliCommand(params: Readonly<{
       result = command.binding.observation === 'changes'
         ? { ok: true, result: projectUnsupportedWaitObservationV1(WaitActionInputV1Schema.parse(input), requestSignal) }
         : await execute(command.actionId, input);
+      if (command.actionId === MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID) {
+        const { collectCliStorageCategoryOutput } = await import('./adapters/storageCategoryOutput');
+        result = await collectCliStorageCategoryOutput(input, result, page => execute(MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID, page));
+      }
     } catch (error) {
       if (error instanceof SavedSecretsInputReadApproval) {
         await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
@@ -747,6 +752,12 @@ export async function runParsedActionCliCommand(params: Readonly<{
         }),
       } : {}),
     });
+    if (command.actionId === MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID) {
+      const { collectCliStorageCategoryOutput } = await import('./adapters/storageCategoryOutput');
+      const executePage = followUpExecute;
+      result = await collectCliStorageCategoryOutput(input, result,
+        page => executePage(MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID, page, requestSignal));
+    }
     if (!result.ok && requestTimedOut(requestSignal)) result = REQUEST_TIMEOUT_FAILURE;
     if (!result.ok) result = await tryLocalSessionControl(result.errorCode, result.effectAttempted) ?? result;
   } catch (error) {

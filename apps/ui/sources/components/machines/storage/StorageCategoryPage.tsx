@@ -8,7 +8,6 @@ import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPr
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useStoragePageCursors } from '@/sync/domains/machines/storage/useStoragePageCursors';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { useMachineStorageCategory } from '@/sync/domains/machines/storage/useMachineStorageCategory';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
@@ -26,7 +25,6 @@ import { useMachineTabFacts } from '@/components/machines/page/useMachineTabFact
 import { useMachineStorageCleanup } from '@/sync/domains/machines/storage/useMachineStorageCleanup';
 import { useStorageCollect, type StorageCollectController } from './StorageCollectToggle';
 import { StorageSayLine } from '@/components/storage/StorageSayLine';
-import { StoragePageMore } from './StoragePageMore';
 import { StorageTrashEmptyButton } from './StorageTrashEmptyButton';
 import { StoragePageHead } from './StoragePageHead';
 import { StorageRestoreRecovery, useTrackedRestoreRefusals } from './StorageRestoreRecovery';
@@ -56,27 +54,24 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
     const rowActions = React.useMemo((): CategoryRowActions => ({ collect: offline ? null : collect,
         putBack: offline ? null : (entryId: string) => { void cleanup.restore({ entryIds: [entryId] }); } }), [cleanup, collect, offline]);
     const layout = useMachineTabCompactLayout();
-    const first = useMachineStorageCategory({ machineId: props.machineId, serverId: props.serverId, categoryId: props.categoryId });
-    const refusals = useTrackedRestoreRefusals(cleanup.restoreOutcomes, { entries: first.page?.trashEntries ?? [] });
+    const category = useMachineStorageCategory({ machineId: props.machineId, serverId: props.serverId, categoryId: props.categoryId });
+    const refusals = useTrackedRestoreRefusals(cleanup.restoreOutcomes, { entries: category.page?.trashEntries ?? [] });
     const policy = useMachineResourcesPolicy({ serverId: props.serverId, machineId: props.machineId }).policy?.storage ?? null;
     const trashEmptiesAt = summary.summary?.trash.emptiesNextAt ?? null;
     const title = storageCategoryTitle(props.categoryId);
-    const { cursors, append } = useStoragePageCursors(JSON.stringify([props.serverId, props.machineId, props.categoryId]));
-    const next = first.page?.nextCursor;
-    const largest = React.useMemo(() => readPageLargest(first.page), [first.page]);
+    const largest = React.useMemo(() => readPageLargest(category.page), [category.page]);
 
     return (
         <View testID={`machine-storage-page-${props.categoryId}`} onLayout={layout.onLayout}>
             <StoragePageHead title={title} onBack={props.onBack}>
-                {first.category ? <CategorySentence category={first.category} policy={policy} trashEmptiesAt={trashEmptiesAt} /> : null}
+                {category.category ? <CategorySentence category={category.category} policy={policy} trashEmptiesAt={trashEmptiesAt} /> : null}
             </StoragePageHead>
-            <StorageReadNotice issues={first.page?.incomplete} onRetry={first.retry} onOpenRemedy={props.onOpenAdminAccess} />
-            {/* The machine groups a whole list in one answer; a paged list keeps its one biggest-first run. */}
-            {first.page?.groups?.length && !first.page.nextCursor && props.categoryId !== 'trash' ? (
-                <CategoryPageGroups page={first.page} largest={largest} homeDir={homeDir} compact={layout.compact} actions={rowActions} />
-            ) : first.page ? (
+            <StorageReadNotice issues={category.page?.incomplete} onRetry={category.retry} onOpenRemedy={props.onOpenAdminAccess} />
+            {category.page?.groups?.length && props.categoryId !== 'trash' ? (
+                <CategoryPageGroups page={category.page} largest={largest} homeDir={homeDir} compact={layout.compact} actions={rowActions} />
+            ) : category.page ? (
                 <ItemGroup
-                    action={props.categoryId === 'trash' && !offline && (first.page.trashEntries?.length ?? 0) > 0
+                    action={props.categoryId === 'trash' && !offline && (category.page.trashEntries?.length ?? 0) > 0
                         // The page is the Trash: its one Empty now, and the last move's Undo while it can still be undone
                         // (the dock leaves the Trash summary to this page).
                         ? <View style={styles.trashActions}>
@@ -85,41 +80,33 @@ export const StorageCategoryPage = React.memo(function StorageCategoryPage(props
                                     onPress={() => cleanup.undo()} />
                             ) : null}
                             <StorageTrashEmptyButton testID="machine-storage-trash-empty-all"
-                                onEmpty={() => cleanup.empty({ entryIds: first.page?.trashEntries?.map(entry => entry.entryId) ?? [] })} />
+                                onEmpty={() => cleanup.empty({ entryIds: category.page?.trashEntries?.map(entry => entry.entryId) ?? [] })} />
                         </View>
                         : undefined}>
                     {props.categoryId === 'trash' && refusals.ids.length > 0 ? (
                         <StorageRestoreRecovery placement="list" ids={refusals.ids} entries={refusals.entries} outcomes={cleanup.restoreOutcomes}
                             homeDir={homeDir} compact={layout.compact} onPutBackBeside={offline ? null : cleanup.putBackBeside} onDone={refusals.dismiss} />
                     ) : null}
-                    <CategoryPageRows page={first.page} largest={largest} homeDir={homeDir} compact={layout.compact} last={cursors.length === 0} actions={rowActions} />
-                    {cursors.map((cursor, index) => (
-                        <CategoryPageChunk key={cursor} serverId={props.serverId} machineId={props.machineId} categoryId={props.categoryId}
-                            cursor={cursor} largest={largest} homeDir={homeDir} compact={layout.compact} last={index === cursors.length - 1} actions={rowActions}
-                            onMore={append} />
-                    ))}
-                    {cursors.length === 0 && next ? (
-                        <StoragePageMore onPress={() => append(next)} />
-                    ) : null}
-                    {first.page.items.length === 0 && (first.page.trashEntries?.length ?? 0) === 0 ? (
+                    <CategoryPageRows page={category.page} largest={largest} homeDir={homeDir} compact={layout.compact} actions={rowActions} />
+                    {category.page.items.length === 0 && (category.page.trashEntries?.length ?? 0) === 0 ? (
                         <SurfaceStateCard testID="machine-storage-page-empty" kind="empty" size="line" title={t('machineStorage.page.empty')} />
                     ) : null}
                 </ItemGroup>
-            ) : first.offline ? (
+            ) : category.offline ? (
                 // Offline wins over a failed or unreported read: the machine is away, nothing to retry yet.
                 <ItemGroup>
                     <SurfaceStateCard testID="machine-storage-page-offline" kind="unavailable" size="line"
                         title={t('machineStorage.states.offlineTitle', { machine: props.machineName })}
               reason={t('machineStorage.states.offlineReason')} />
                 </ItemGroup>
-            ) : first.status === 'policy_unavailable' ? (
-                <StoragePolicyNotice onRetry={first.retry} />
-            ) : first.status === 'error' || first.status === 'not_reported' ? (
+            ) : category.status === 'policy_unavailable' ? (
+                <StoragePolicyNotice onRetry={category.retry} />
+            ) : category.status === 'error' || category.status === 'not_reported' ? (
                 <ItemGroup>
-                    <SurfaceStateCard testID="machine-storage-page-error" kind={first.status === 'error' ? 'error' : 'unavailable'} size="line"
-                        title={first.status === 'error' ? t('machineStorage.page.error') : t('machineStorage.states.notReported', { machine: props.machineName })}
-                        {...describeStorageFailure(first.failure)}
-                        action={first.status === 'error' && !first.offline ? { label: t('machineStorage.tryAgain'), onPress: first.retry, testID: 'machine-storage-page-retry' } : undefined} />
+                    <SurfaceStateCard testID="machine-storage-page-error" kind={category.status === 'error' ? 'error' : 'unavailable'} size="line"
+                        title={category.status === 'error' ? t('machineStorage.page.error') : t('machineStorage.states.notReported', { machine: props.machineName })}
+                        {...describeStorageFailure(category.failure)}
+                        action={category.status === 'error' && !category.offline ? { label: t('machineStorage.tryAgain'), onPress: category.retry, testID: 'machine-storage-page-retry' } : undefined} />
                 </ItemGroup>
             ) : (
                 <CategoryPageLoading />
@@ -183,13 +170,12 @@ function describeTrashEvidence(entry: TrashEntryV1, homeDir: string | undefined)
     return formatPathRelativeToHome(entry.originalPath, homeDir);
 }
 
-/** One read's rows, biggest first (the daemon pages in its own order; a page is sorted where it lands). */
+/** Category rows in display order, biggest category. */
 function CategoryPageRows(props: Readonly<{
     page: MachineStorageCategoryListResultV1;
     largest: number;
     homeDir: string | undefined;
     compact: boolean;
-    last: boolean;
     actions: CategoryRowActions;
 }>) {
     const { collect, putBack } = props.actions;
@@ -203,14 +189,14 @@ function CategoryPageRows(props: Readonly<{
             {showEntries ? entries.map((entry, index) => (
                 <StorageItemRow key={entry.entryId} testID={`machine-storage-trash-${entry.entryId}`} title={entry.title}
                     evidence={describeTrashEvidence(entry, props.homeDir)} bytes={entry.size.allocatedBytes} atLeast={entry.size.atLeast}
-                    largest={props.largest} hatched chip={null} compact={props.compact} showDivider={!props.last || index < count - 1}
+                    largest={props.largest} hatched chip={null} compact={props.compact} showDivider={index < count - 1}
                     trailing={putBack && entry.restorable ? <TextLinkButton testID={`machine-storage-trash-${entry.entryId}-put-back`} label={t('machineStorage.page.putBack')}
                         tone="strong" onPress={() => putBack(entry.entryId)} /> : undefined} />
             )) : items.map((item, index) => (
                 <StorageItemRow key={item.itemId} testID={`machine-storage-item-${item.itemId}`} title={item.title}
                     evidence={describeItemEvidence(item, props.homeDir)} bytes={item.size.allocatedBytes} atLeast={item.size.atLeast}
                     largest={props.largest} hatched={props.page.categoryId === 'trash'} chip={describeStorageVerdict(item)}
-                    compact={props.compact} showDivider={!props.last || index < count - 1}
+                    compact={props.compact} showDivider={index < count - 1}
                     freesBytes={item.size.freesBytes}
                     collect={collect && props.page.categoryId !== 'trash' ? collect.rowProps(item, items) : undefined} />
             ))}
@@ -265,33 +251,6 @@ function CategoryPageGroups(props: Readonly<{
                     ))}
                 </ItemGroup>
             ))}
-        </>
-    );
-}
-
-function CategoryPageChunk(props: Readonly<{
-    serverId: string;
-    machineId: string;
-    categoryId: HappierStorageCategoryIdV1;
-    cursor: string;
-    largest: number;
-    homeDir: string | undefined;
-    compact: boolean;
-    last: boolean;
-    actions: CategoryRowActions;
-    onMore: (cursor: string) => void;
-}>) {
-    const chunk = useMachineStorageCategory({ machineId: props.machineId, serverId: props.serverId, categoryId: props.categoryId, cursor: props.cursor });
-    if (!chunk.page) {
-        return chunk.status === 'error'
-            ? <SurfaceStateCard kind="error" size="line" title={t('machineStorage.page.error')} {...describeStorageFailure(chunk.failure)} action={{ label: t('machineStorage.tryAgain'), onPress: chunk.retry }} />
-            : <SurfaceStateCard kind="loading" size="line" title={t('machineStorage.page.loading')} />;
-    }
-    const next = chunk.page.nextCursor;
-    return (
-        <>
-            <CategoryPageRows page={chunk.page} largest={props.largest} homeDir={props.homeDir} compact={props.compact} last={props.last} actions={props.actions} />
-            {props.last && next ? <StoragePageMore onPress={() => props.onMore(next)} /> : null}
         </>
     );
 }

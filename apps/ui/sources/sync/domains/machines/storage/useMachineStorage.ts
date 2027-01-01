@@ -54,4 +54,4 @@ export function useAgentSessionsStorageDemand(input: MachineStorageHookInput): v
 }
 
 export type MachineStorageSummary = HappierStorageSummaryV1;
-export type MachineStorageCategoryHookInput = MachineStorageHookInput & Readonly<{ categoryId: HappierStorageCategoryIdV1; cursor?: string }>;
+export type MachineStorageCategoryHookInput = MachineStorageHookInput & Readonly<{ categoryId: HappierStorageCategoryIdV1 }>;

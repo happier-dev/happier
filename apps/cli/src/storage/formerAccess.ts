@@ -45,6 +45,13 @@ export function createFormerAccessProjection({ formerAccess, machineId, custodia
     };
 }
 
+const formerAccessField = { retainedFor: 'former_access' } as const;
+
+export function formerAccessProjectionBytes(item: SizedStorageCategoryItem): number {
+    // Count the field and its comma without the surrounding braces when adding the field to a row.
+    return item.allocationPlacement ? Buffer.byteLength(JSON.stringify(formerAccessField)) - 1 : 0;
+}
+
 export function withFormerAccess(rows: StorageItemV1[], retained: ReadonlySet<string>): StorageItemV1[] {
-    return retained.size ? rows.map(item => retained.has(item.itemId) ? { ...item, retainedFor: 'former_access' } : item) : rows;
+    return retained.size ? rows.map(item => retained.has(item.itemId) ? { ...item, ...formerAccessField } : item) : rows;
 }

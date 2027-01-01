@@ -45,7 +45,7 @@ const summary = (revision = 1): HappierStorageSummaryV1 => HappierStorageSummary
         { categoryId: 'caches', size: { allocatedBytes: 30, freesBytes: 30, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false }, canGoBytes: 30, count: 1, detailFacts: {} },
     ], suggestionsTop: [], pile: { count: 0, freesBytes: 0, droppedSinceLastView: [] }, trash: { count: 0, allocatedBytes: 0 }, wholeDisk: { enabled: false, scans: [] },
 });
-const category = (revision = 1): MachineStorageCategoryListResultV1 => MachineStorageCategoryListResultV1Schema.parse({ revision, sizedAt: 100, categoryId: 'logs', items: [], nextCursor: 'next-page' });
+const category = (revision = 1): MachineStorageCategoryListResultV1 => MachineStorageCategoryListResultV1Schema.parse({ revision, sizedAt: 100, categoryId: 'logs', items: [] });
 const success = (result: unknown) => ({ ok: true, result });
 const unavailable = { ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, error: 'Method not found' };
 const failed = { ok: false, errorCode: 'request_failed', error: 'Request failed' };
@@ -758,11 +758,11 @@ describe('machine storage subscription owner', () => {
         const releaseSummary = h.store.demand(key);
         const releaseCategory = h.store.demandCategory({ ...key, categoryId: 'logs' });
         await vi.waitFor(() => {
-            expect(h.store.getCategory({ ...key, categoryId: 'logs' })).toMatchObject({ status: 'ready', page: { nextCursor: 'next-page' } });
+            expect(h.store.getCategory({ ...key, categoryId: 'logs' })).toMatchObject({ status: 'ready', page: { revision: 1 } });
             expect(h.watches).toHaveLength(1);
         });
         expect(h.store.getState(key).summary?.revision).toBe(1);
-        expect(h.store.getCategory({ ...key, categoryId: 'logs' })).toMatchObject({ status: 'ready', page: { nextCursor: 'next-page' } });
+        expect(h.store.getCategory({ ...key, categoryId: 'logs' })).toMatchObject({ status: 'ready', page: { revision: 1 } });
         expect(h.watches).toHaveLength(1);
         const before = h.store.getState(key).summary!;
         const publications = vi.fn();
@@ -777,7 +777,7 @@ describe('machine storage subscription owner', () => {
         }
         h.responses.category.mockResolvedValueOnce(success(category(2)));
         h.watches[0].answer.resolve({ changed: true, summary: next });
-        await vi.waitFor(() => expect(h.store.getCategory({ ...key, categoryId: 'logs' }).page).toMatchObject({ revision: 2, nextCursor: 'next-page' }));
+        await vi.waitFor(() => expect(h.store.getCategory({ ...key, categoryId: 'logs' }).page).toMatchObject({ revision: 2 }));
         const after = h.store.getState(key).summary!;
         expect(publications).toHaveBeenCalledTimes(1);
         expect(after.revision).toBe(2);
@@ -787,7 +787,7 @@ describe('machine storage subscription owner', () => {
         expect(after.suggestionsSafeTop?.[1].size.allocatedBytes).toBe(25);
         expect(after.categories[1]).toBe(before.categories[1]);
         expect(after.pile).toBe(before.pile);
-        expect(h.store.getCategory({ ...key, categoryId: 'logs' }).page).toMatchObject({ revision: 2, nextCursor: 'next-page' });
+        expect(h.store.getCategory({ ...key, categoryId: 'logs' }).page).toMatchObject({ revision: 2 });
         expect(vi.getTimerCount()).toBe(0);
         releaseSummary(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(false);
         releaseCategory(); await Promise.resolve(); expect(h.watches.at(-1)?.input.signal?.aborted).toBe(true);

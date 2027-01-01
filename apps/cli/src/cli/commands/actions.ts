@@ -1,3 +1,4 @@
+import { MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/storageActionIdsV1';
 import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
@@ -827,6 +828,11 @@ async function execute(
       }
     }
     executed ??= await executeAction(invocation.actionId, resolvedInput, invocationOptions);
+    if (invocation.actionId === MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID) {
+      const { collectCliStorageCategoryOutput } = await import('@/cli/actions/adapters/storageCategoryOutput');
+      executed = await collectCliStorageCategoryOutput(resolvedInput, executed, page =>
+        executeAction(MACHINE_STORAGE_CATEGORY_LIST_ACTION_ID, page, { ...invocationOptions, actionRequestId: randomUUID() }));
+    }
     automationNotices = executed.automationNotices;
     if (!executed.ok && executed.errorCode === 'confidential_choice_required'
       && invocation.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && credentials) {

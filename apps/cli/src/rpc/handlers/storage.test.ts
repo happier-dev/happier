@@ -1,9 +1,10 @@
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { buildAgentIsolationProvisioningSteps } from '@/daemon/agentIsolation/provisioning';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -84,6 +85,78 @@ function setup(input: Readonly<{
     return { handlers, routes, constructions: () => constructions };
 }
 describe('lazy storage Machine RPC', () => {
+    it('pages a large measured category through the Action executor within the Machine reply budget', async () => {
+        const fixture = await mkdtemp(join(tmpdir(), 'happier-storage-pages-'));
+        const home = join(fixture, ...Array.from({ length: 10 }, () => 'é'.repeat(120)));
+        const logs = join(home, 'logs');
+        const { handlers, routes } = setup({ deps: async () => ({
+            ...identity, resourcesPolicy: await createStoragePolicyFixture({ logRetentionDays: 1 }),
+            homeDir: fixture,
+            activityLog: await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } }),
+            catalog: {
+                happyHomeDir: home, activeServerDir: home, tempRoot: join(fixture, 'absent'),
+                readWorktrees: () => [], readProjects: () => ({ status: 'ready', projects: [] }),
+                readInUsePaths: () => ({ reliable: true, paths: [] }),
+            },
+            readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: fixture, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        }) });
+        const executor = createActionExecutor({
+            machineStorageAction: ({ actionId, input }) => handlers.get(getActionSpec(actionId).bindings!.rpcMethod!)!(input, context()),
+        });
+        const list = async (cursor?: string) => {
+            const answer = await executor.execute('machines.storage.category.list', { machineId: identity.machineId, categoryId: 'logs',
+                ...(cursor ? { cursor } : {}) }, { surface: 'cli', authority: 'present_user' });
+            if (!answer.ok) throw new Error(JSON.stringify(answer));
+            return MachineStorageCategoryListResultV1Schema.parse(answer.result);
+        };
+        try {
+            expect((await list()).items).toEqual([]);
+            await mkdir(logs, { recursive: true });
+            // The real Machine budget must be crossed by ordinary filesystem rows.
+            const old = new Date(Date.now() - 2 * 86_400_000);
+            const count = Math.ceil(MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES / Buffer.byteLength(logs)) + 1;
+            for (let start = 0; start < count; start += 64) {
+                await Promise.all(Array.from({ length: Math.min(64, count - start) }, async (_, index) => {
+                    const path = join(logs, `log-${start + index}.log`);
+                    await writeFile(path, 'fixture');
+                    await utimes(path, old, old);
+                }));
+            }
+            const service = await routes.getService(identity);
+            const summary = await service.refresh();
+            expect(summary.categories.find(row => row.categoryId === 'logs')?.count).toBe(count);
+            const first = await list();
+            expect(first.nextCursor).toBeDefined();
+            const pages = [first];
+            while (pages.at(-1)?.nextCursor) {
+                const cursor = pages.at(-1)!.nextCursor!;
+                const next = await list(cursor);
+                expect(next.nextCursor).not.toBe(cursor);
+                pages.push(next);
+            }
+            for (const page of pages) {
+                expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES);
+                expect(page.groups?.flatMap(group => group.itemIds)).toEqual(page.items.map(row => row.itemId));
+            }
+            expect(new Set(pages.flatMap(page => page.items.map(row => row.itemId))).size).toBe(count);
+            expect((await list()).items.map(row => row.itemId)).toEqual(first.items.map(row => row.itemId));
+
+            const { itemId, path } = pages[1]!.items[0]!;
+            const invoke = (method: string, input: object) => handlers.get(method)!({ machineId: identity.machineId, ...input }, context());
+            const review = PileReviewV1Schema.parse(await invoke(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK, { refs: [{ itemId, path }] }));
+            expect(review.items).toHaveLength(1);
+            const moved = PileApplyResultV1Schema.parse(await invoke(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE,
+                { items: review.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })) }));
+            expect(moved.outcomes).toEqual([expect.objectContaining({ itemId, status: 'moved' })]);
+            await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+            const updated = await service.refresh();
+            expect(updated.categories.find(row => row.categoryId === 'logs')?.count).toBe(count - 1);
+        } finally {
+            routes.dispose();
+            await rm(fixture, { recursive: true, force: true });
+        }
+    }, 60_000);
+
     it('refuses native Agent history to a Machine Use recipient before opening Storage', async () => {
         const { handlers, routes, constructions } = setup();
         try {
