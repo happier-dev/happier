@@ -768,7 +768,7 @@ it('carries Home-issued invocation authority only in the trusted daemon dispatch
   }).success).toBe(false);
 });
 
-import {
+import { isExternalActionProjectSessionDefaultsReadAdmittedV1,
   EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES,
   EXTERNAL_ACTION_RELAY_REQUEST_SOCKET_MIN_BUFFER_BYTES,
   EXTERNAL_ACTION_RELAY_RESPONSE_SOCKET_MIN_BUFFER_BYTES,
@@ -1449,4 +1449,26 @@ it('projects a validated V1 outer request ID onto its failure without changing s
   const success = { ok: true as const, result: {} };
   expect(externalActionApi.readExternalActionResponseExecutionV1({ ...parsed, execution: success })).toEqual(success);
   expect(externalActionApi.parseExternalActionResponseEnvelopeV1(envelope)).toEqual(envelope);
+});
+
+describe('a Review start that reads the defaults of its person\'s Team and Home', () => {
+  type Binding = Parameters<typeof isExternalActionProjectSessionDefaultsReadAdmittedV1>[0];
+  const machine = { target: { kind: 'machine', machineId: 'machine' } };
+  const session = { target: { kind: 'session', sessionId: 'session' } };
+  const guest = { custodianAccountId: 'owner' };
+  it.each([
+    ['on the person\'s own computer', machine, true],
+    ['as a guest with Full access', { ...machine, ...guest }, true],
+    ['as a guest with Full access, from a Session', { ...session, ...guest }, true],
+    ['as a guest with Restricted access', { ...machine, ...guest, restrictedTarget: true }, false],
+    ['as a guest with Restricted access, from a Session', { ...session, ...guest, restrictedTarget: true }, false],
+    ['sealed to one Review', { ...machine, ...guest, restrictedReviewStartCodec: true }, false],
+  ] as const)('%s', (_, place, admitted) => {
+    const binding = { actionId: 'review.start', accountId: 'person', custodianAccountId: 'person', machineId: 'machine',
+      authentication: { kind: 'account', tokenEpoch: 1 }, ...place } as unknown as Binding;
+    for (const read of ['teams.get', 'home.governance.get']) {
+      expect(isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, read), read).toBe(admitted);
+    }
+    expect(isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.policy.set')).toBe(false);
+  });
 });

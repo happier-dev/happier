@@ -312,6 +312,10 @@ export function isProjectSessionDefaultsPreparationReadActionIdV1(actionId: stri
 export function isSessionSpawnHomeDefaultsReadEffectV1(rootActionId: string, effectActionId: string): boolean {
   return rootActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && effectActionId === 'home.governance.get';
 }
+/** A Review that fixes takes its rounds from the defaults of the person's Team and Home. */
+export function isReviewStartDefaultsReadEffectV1(rootActionId: string, effectActionId: string): boolean {
+  return rootActionId === REVIEW_START_ACTION_ID_V1 && (effectActionId === 'teams.get' || effectActionId === 'home.governance.get');
+}
 export const SESSION_PERMISSION_RESPOND_ACTION_ID_V1 = 'session.permission.respond' as const;
 export const SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 = 'session.permission_mode.set' as const;
 export const SESSION_MODE_SET_ACTION_ID_V1 = 'session.mode.set' as const;

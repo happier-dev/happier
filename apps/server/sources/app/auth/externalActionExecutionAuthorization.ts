@@ -51,7 +51,7 @@ import { MachineDeploymentReferencesInputV1Schema } from '@happier-dev/protocol/
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { MACHINE_POOL_RESOLVE_ACTION_ID_V1, MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolResolveInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewStartDefaultsReadEffectV1, isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { HOME_GOVERNANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionSharingIds,
@@ -5828,6 +5828,9 @@ async function isProjectSessionDefaultsHttpPurpose(verified: VerifiedExternalAct
     const selection = verified.binding.projectSessionDefaultsAdmission;
     const effect = verified.effectActionId;
     if (isSessionSpawnHomeDefaultsReadEffectV1(verified.binding.actionId, effect)) return isHomeSessionDefaultsHttpRead(proof);
+    // The start seals which Session it reviews. The Team route itself keeps to Teams this person is in.
+    if (isReviewStartDefaultsReadEffectV1(verified.binding.actionId, effect)) return effect === HOME_GOVERNANCE_GET_ACTION_ID_V1
+        ? isHomeSessionDefaultsHttpRead(proof) : isAccountActionHttpOperation(effect, proof);
     if (!selection) return false;
     if (effect === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 && verified.binding.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
         const read = proof.method.toUpperCase() === 'POST' && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`

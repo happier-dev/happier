@@ -3677,6 +3677,30 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('lets a signed Review start read the defaults of its person\'s Team and Home, and nothing else of them', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const own = await db.team.create({ data: { name: 'Own Team' } });
+        await db.teamMembership.create({ data: { teamId: own.id, accountId: fixture.account.id, role: 'member' } });
+        const foreign = await db.team.create({ data: { name: 'Foreign Team' } });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const { app } = await createRealLane03App();
+        try {
+            const root = await mint(app, fixture, 'review.start', { ...fixture.envelope, input: {
+                instructions: 'Review.', scope: 'repository', cwd: '/repo', reviewers: [{ kind: 'engine', engineId: 'codex' }],
+            } }, token);
+            const read = (effectActionId: string, path: string, body: unknown) => app.inject({ method: 'POST', url: path, payload: JSON.stringify(body),
+                headers: { 'content-type': 'application/json', ...machineHeaders({ authorizationToken: root.token, effectActionId,
+                    method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }) } });
+            const team = await read('teams.get', '/v1/teams/get', { v: 1, teamId: own.id });
+            expect(team.statusCode, team.body).toBe(200);
+            const home = await read('home.governance.get', '/v1/home/governance/get', { projection: 'session_defaults' });
+            expect(home.statusCode, home.body).toBe(200);
+            expect((await read('home.governance.get', '/v1/home/governance/get', {})).statusCode).toBe(401);
+            expect((await read('teams.get', '/v1/teams/get', { v: 1, teamId: foreign.id })).statusCode).toBe(404);
+            expect((await read('teams.policy.set', '/v1/teams/policy/set', { v: 1, teamId: own.id })).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it('preserves terminal automation authority through admitted create-copy verification and HTTP', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await createMachineTerminalTokenForTests({ accountId: fixture.account.id, machineId: fixture.machine.id });

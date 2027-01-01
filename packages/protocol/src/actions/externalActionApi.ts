@@ -41,7 +41,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isReviewStartDefaultsReadEffectV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 import { readLeveledSettingDeclarationV1, SettingsDeclarationGetInputV1Schema } from './settingsDeclarationGetInputV1.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
@@ -2090,7 +2090,7 @@ export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string
 }
 
 export { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, readsOnlyNamedContentV1 } from '../auth/restrictedMachineCredentialScope.js';
-import { readsOnlyNamedContentV1 } from '../auth/restrictedMachineCredentialScope.js';
+import { isScopedReviewStartTargetV1, readsOnlyNamedContentV1 } from '../auth/restrictedMachineCredentialScope.js';
 
 /** Home stamps `restrictedTarget` for Restricted access or a Restricted installation. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
@@ -2787,14 +2787,16 @@ export function readForeignSessionCollectorRelaySourceV1(binding: ExternalAction
     ? binding.sessionActionSource : undefined;
 }
 
-/** Public defaults preparation follows the original Project selection or a signed spawn's Home projection. */
+/** Public defaults preparation follows the original Project selection, a signed spawn's Home projection or a signed Review's Team and Home. */
 export function isExternalActionProjectSessionDefaultsReadAdmittedV1(
   binding: ExternalActionExecutionAuthorizationBindingV1, effectActionId: string,
 ): boolean {
   const selection = binding.projectSessionDefaultsAdmission;
   return ((selection?.projectRef !== undefined || selection?.sourceRef !== undefined)
     && isProjectSessionDefaultsPreparationReadActionIdV1(effectActionId))
-    || ('authentication' in binding && isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, effectActionId));
+    || ('authentication' in binding && (isSessionSpawnHomeDefaultsReadEffectV1(binding.actionId, effectActionId)
+      || isReviewStartDefaultsReadEffectV1(binding.actionId, effectActionId)
+        && !isScopedReviewStartTargetV1(binding) && !readsOnlyNamedContentV1(binding)));
 }
 
 /** Existing finite roots and declared runtime work share one original-root wake bridge. */
