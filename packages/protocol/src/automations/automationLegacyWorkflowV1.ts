@@ -1,12 +1,13 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import * as z from '../zodRuntimePolicy.js';
-import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
+import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { DEFAULT_AGENT_ID } from '../agents/defaultAgent.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { WorkflowStepExecutionSelectionSchema, type WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
 import { decodeAutomationTemplate, type AutomationTemplatePayloadV1 } from './automationTemplatePayloadV1.js';
 import type { WorkflowRunExecutionTargetV1 } from '../workflows/workflowDefinitionV1.js';
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../workflows/workflowWorkspaceV1.js';
+import { isReleasedGeminiAutomaticModelId } from '../providers/selection/v1.js';
 import { validateWorkflowDefinition } from '../workflows/workflowValidationV1.js';
 
 export const LEGACY_AUTOMATION_WORKFLOW_STEP_ID = 'step-1';
@@ -14,21 +15,30 @@ export const LEGACY_AUTOMATION_WORKFLOW_STEP_ID = 'step-1';
 /** Retained 0.2 template ingress; decodeAutomationTemplate owns the legacy fold. */
 type LegacyStoredTemplate = Readonly<{ template: AutomationTemplatePayloadV1 & { mcpSelection?: unknown }; targetType: 'new_session' | 'existing_session' }>;
 
-function storedTemplateSelection(params: LegacyStoredTemplate, machineId: string | null) {
+function storedTemplateSelection(
+  params: LegacyStoredTemplate,
+  machineId: string | null,
+  sessionAgentTarget?: AgentExecutionTargetV1,
+) {
   const template = decodeAutomationTemplate(JSON.stringify(params.template));
   if (!template) return null;
   const legacyAgentId = template.agent ?? (params.targetType === 'new_session' ? DEFAULT_AGENT_ID : undefined);
   const backend = template.backendTarget ?? (legacyAgentId ? { kind: 'backend' as const, backendId: legacyAgentId } : null);
-  const agent = backend ? AgentExecutionTargetV1Schema.safeParse(parseBackendTargetKeyV2(buildBackendTargetKeyV2(backend))) : null;
+  const backendKey = backend ? buildBackendTargetKeyV2(backend) : null;
+  const agent = backendKey ? AgentExecutionTargetV1Schema.safeParse(parseBackendTargetKeyV2(backendKey)) : null;
   const { directory: _directory, prompt: _prompt, displayText: _displayText, agent: _agent,
     agentTarget: _agentTarget, backendTarget: _backend, executionTarget: _executionTarget,
     organizationPlacement: _placement, checkoutCreationDraft, environmentVariables,
     resume, existingSessionId, sessionEncryptionMode: _sessionMode, sessionEncryptionKeyBase64: _key,
     sessionEncryptionVariant: _variant,
     modelId, modelUpdatedAt, agentModeId, ...selection } = template;
-  const modelSelection = template.modelSelection !== undefined ? template.modelSelection : (modelId && backend ? {
-    v: 1 as const, ref: { agentTargetKey: buildBackendTargetKeyV2(backend), providerConnectionId: null, modelId }, updatedAt: modelUpdatedAt ?? 0,
-  } : template.modelSelection);
+  const modelTargetKey = sessionAgentTarget ? buildBackendTargetKeyV2(sessionAgentTarget) : backendKey;
+  let modelSelection = template.modelSelection;
+  if (modelSelection === undefined && modelId && modelTargetKey) {
+    modelSelection = isReleasedGeminiAutomaticModelId(modelId, modelTargetKey) ? null : {
+      v: 1, ref: { agentTargetKey: modelTargetKey, providerConnectionId: null, modelId }, updatedAt: modelUpdatedAt ?? 0,
+    };
+  }
   return WorkflowStepExecutionSelectionSchema.safeParse({ ...selection,
     ...(agent?.success ? { agentTarget: agent.data } : {}),
     ...(modelSelection === undefined ? {} : { modelSelection }),
@@ -68,21 +78,21 @@ function convertStoredTemplate(params: LegacyStoredTemplate, machineId: string |
   if ((params.targetType === 'existing_session') !== Boolean(params.template.existingSessionId?.trim())) {
     return refuse('conversation_unrepresentable');
   }
+  const sessionAgentTarget = session?.executionSelection?.agentTarget ?? undefined;
   if (params.targetType === 'existing_session'
-    && (!session?.executionSelection?.agentTarget || (machineId !== null && session.project.machineId !== machineId))) return refuse('conversation_unrepresentable');
+    && (!sessionAgentTarget || (machineId !== null && session?.project.machineId !== machineId))) return refuse('conversation_unrepresentable');
   if ((params.targetType === 'new_session' && (params.template.sessionEncryptionKeyBase64
       || params.template.sessionEncryptionMode || params.template.sessionEncryptionVariant))
     || params.template.executionTarget || params.template.agentTarget || params.template.organizationPlacement) return refuse('spawn_unrepresentable');
-  const incoming = storedTemplateSelection(params, params.targetType === 'existing_session' ? session!.project.machineId : machineId);
+  const incoming = params.targetType === 'existing_session'
+    ? storedTemplateSelection(params, session!.project.machineId, sessionAgentTarget)
+    : storedTemplateSelection(params, machineId);
   if (!incoming?.success) return refuse(params.template.runtimeDescriptorV1 ? 'runtime_descriptor_unsupported' : 'settings_unrepresentable');
   // The authenticated Session owns its Agent identity and cwd. Predecessor incoming
   // launch intent is still arbitrated by that Session's canonical runtime owner.
   const { agentTarget: _incomingAgent, conversation: _incomingConversation, workspace: _incomingWorkspace, ...incomingLaunch } = incoming.data;
   const selection = params.targetType === 'existing_session' ? WorkflowStepExecutionSelectionSchema.safeParse({
     ...session!.executionSelection, ...incomingLaunch,
-    ...(params.template.modelSelection !== undefined ? { modelSelection: params.template.modelSelection }
-      : params.template.modelId ? { modelSelection: { v: 1, updatedAt: params.template.modelUpdatedAt ?? 0,
-        ref: { agentTargetKey: buildBackendTargetKeyV2(session!.executionSelection!.agentTarget!), providerConnectionId: null, modelId: params.template.modelId } } } : {}),
     conversation: { kind: 'existing_session', sessionId: params.template.existingSessionId, machineId: session!.project.machineId },
   }) : incoming;
   if (!selection?.success || !selection.data.agentTarget) return refuse(params.template.runtimeDescriptorV1

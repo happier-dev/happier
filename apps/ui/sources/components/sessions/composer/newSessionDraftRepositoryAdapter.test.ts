@@ -1068,6 +1068,27 @@ describe('newSessionDraftRepositoryAdapter', () => {
         }] })).toBe(false);
     });
 
+    it('restores Automatic from a synced 0.2 Gemini draft', () => {
+        const draftId = 'predecessor-gemini';
+        writeNewSessionDraft({
+            scope,
+            draftId,
+            patch: {
+                text: 'Continue on another device',
+                authoring: {
+                    agentId: 'gemini',
+                    backendTarget: { kind: 'builtInAgent', agentId: 'gemini' },
+                    modelId: 'auto',
+                } as never,
+            },
+            materializationIntent: 'userEdit',
+        });
+
+        expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+            input: 'Continue on another device', agentType: 'gemini', modelSelection: null,
+        });
+    });
+
     it('projects a published 0.2 draft and contracts predecessor fields when a current-only value is written', () => {
         const draftId = 'predecessor-draft';
         writeNewSessionDraft({

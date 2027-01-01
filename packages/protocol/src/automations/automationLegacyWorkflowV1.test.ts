@@ -93,6 +93,34 @@ describe('canonical legacy Automation inline conversion', () => {
       targetType: 'new_session', template: { ...opened.template, prompt },
     } })).toMatchObject({ kind: 'available', definition: { blocks: [{ document: { text: prompt } }] } });
   });
+  it.each([undefined, 'auto', 'gemini-2.5-pro'])('preserves released Gemini schedule model intent for %s', (modelId) => {
+    // The 0.2 authoring adapter wrote both Agent fields and persisted Gemini's Auto choice as a flat modelId.
+    const opened = openAutomationTemplateStoredV1({ accountMode: 'plain', templateCiphertext: JSON.stringify({
+      kind: 'happier_automation_template_plain_v1', payload: {
+        directory: '/repo', prompt: 'Review', agent: 'gemini', backendTarget: { kind: 'builtInAgent', agentId: 'gemini' },
+        profileId: 'gemini-key-launch-signinkinds',
+        ...(modelId === undefined ? {} : { modelId, modelUpdatedAt: 13 }),
+      },
+    }) });
+    if (!opened.ok) throw new Error('Expected the released schedule to open');
+    const converted = convertLegacyAutomationRecipeToInlineWorkflowV1({ machineId: 'machine-1', legacyTemplate: {
+      targetType: 'new_session', template: opened.template,
+    } });
+    if (converted.kind !== 'available') throw new Error(converted.reason);
+    expect(converted.definition.defaults.profileId).toBe('gemini-key-launch-signinkinds');
+    expect(converted.definition.defaults.modelSelection).toEqual(modelId === 'auto' ? null : modelId === undefined ? undefined : {
+      v: 1, updatedAt: 13,
+      ref: { agentTargetKey: 'agent:happier.agent.gemini/gemini', providerConnectionId: null, modelId },
+    });
+  });
+  it('qualifies the predecessor Auto choice against the authenticated existing Session Agent', () => {
+    const converted = convertLegacyAutomationRecipeToInlineWorkflowV1({ machineId: 'machine-1', legacyTemplate: {
+      targetType: 'existing_session', template: { directory: '/repo', existingSessionId: 'session-1', modelId: 'auto' },
+    }, session: { project: { machineId: 'machine-1', directory: '/repo' }, executionSelection: {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.gemini', localId: 'gemini' } },
+    } } });
+    expect(converted).toMatchObject({ kind: 'available', definition: { defaults: { modelSelection: null } } });
+  });
   it('retains explicit automatic model selection rather than reviving a stale legacy model', () => {
     const opened = openAutomationTemplateStoredV1({ templateCiphertext: AUTOMATION_TEMPLATE_V02_PLAIN, accountMode: 'plain' });
     expect(opened.ok).toBe(true);

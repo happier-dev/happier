@@ -14,8 +14,8 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausa
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
-import { readSessionMessageModelSelectionV1, resolveOwnerMessageModelPrecedence } from '@happier-dev/protocol/providers/model-selection';
-import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { isReleasedGeminiAutomaticModelId, readSessionMessageModelSelectionV1, resolveOwnerMessageModelPrecedence } from '@happier-dev/protocol/providers/model-selection';
+import { isSessionModelRefSourceBound, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionModelRef } from '@happier-dev/protocol';
@@ -439,7 +439,13 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     // A message sent under Plan must not join a turn that may still write.
     const planWaitsForNextTurn = (): boolean => opts.planNeedsReadOnlyTurn?.() === true
       && normalizePermissionModeToIntent(opts.inFlightSteer?.readActivePermissionMode?.()) !== 'read-only';
-    const modelOverride = resolveModelOverrideFromUserMessage(message, opts.agentTargetKey);
+    let modelOverride = resolveModelOverrideFromUserMessage(message, opts.agentTargetKey);
+    const legacyActiveModel = modelOverride?.kind === 'legacy' ? opts.inFlightSteer?.readActiveModelSelection?.() ?? null : null;
+    if (modelOverride?.kind === 'legacy' && isReleasedGeminiAutomaticModelId(modelOverride.modelId, opts.agentTargetKey)
+      && (!legacyActiveModel || (legacyActiveModel.agentTargetKey === opts.agentTargetKey
+        && !isSessionModelRefSourceBound(legacyActiveModel)))) {
+      modelOverride = null;
+    }
     const modelSelection = (() => {
       if (!modelOverride || modelOverride.kind === 'invalid_structured') return null;
       if (modelOverride.kind === 'structured') {
@@ -459,11 +465,10 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         }
         return requested.ref;
       }
-      const active = opts.inFlightSteer?.readActiveModelSelection?.() ?? null;
-      if (!active || active.agentTargetKey !== opts.agentTargetKey) return null;
-      if ('source' in active) return active.modelId === modelOverride.modelId ? active : null;
-      return active.providerConnectionId === null
-        ? { ...active, modelId: modelOverride.modelId }
+      if (!legacyActiveModel || legacyActiveModel.agentTargetKey !== opts.agentTargetKey) return null;
+      if ('source' in legacyActiveModel) return legacyActiveModel.modelId === modelOverride.modelId ? legacyActiveModel : null;
+      return legacyActiveModel.providerConnectionId === null
+        ? { ...legacyActiveModel, modelId: modelOverride.modelId }
         : null;
     })();
     if (

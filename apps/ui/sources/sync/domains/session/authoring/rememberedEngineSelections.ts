@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AcpConfigOptionOverridesV1Schema, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { buildBackendTargetKeyV2, BackendTargetKeyV2Schema, parseBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2Input, type BackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { isReleasedGeminiAutomaticModelId } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
@@ -84,7 +85,7 @@ function normalizeRememberedSelectionForScope(scopeKey: string, raw: unknown): u
         : 0;
     return {
         v: 1,
-        modelSelection: !modelId || modelId === 'default'
+        modelSelection: !modelId || modelId === 'default' || isReleasedGeminiAutomaticModelId(modelId, targetKey)
             ? null
             : {
                 v: 1,

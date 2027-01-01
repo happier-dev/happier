@@ -68,7 +68,12 @@ export function resolveOutgoingUserMessageModel(params: Readonly<{
     return model?.supportsSelection !== false && modelMode !== 'default' ? modelMode : undefined;
 }
 
-function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: string | null, maySendRecordedAutomatic: boolean) {
+function resolveOutgoingModelContext(
+    sessionValue: unknown,
+    fallbackAgentId: string | null,
+    fallbackModelMode: ModelMode | null | undefined,
+    maySendRecordedAutomatic: boolean,
+) {
     const session = sessionValue && typeof sessionValue === 'object' && !Array.isArray(sessionValue)
         ? sessionValue as Session : null;
     const defaultBackend = session ? resolveSessionActionDefaultBackend({ session }) : null;
@@ -86,7 +91,13 @@ function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: str
     const waitsForNextMessage = session?.active === true && agentId !== null && agentTargetKey !== null
         && resolveSessionModelSelectionDisposition({ agentId, agentTargetKey, metadata: readSessionOwnerMetadataView(session),
             sessionActive: true, currentRunnerProcessIdentity: null }).selectionTransitionPending;
-    return { agentId, agentTargetKey, selection: modelChoice?.modelSelection ?? null, waitsForNextMessage, homeRuntime, ownsSession };
+    // A caller can pass the Session's cached launch mode. Its resolved choice owns that projection.
+    const modelMode = modelChoice?.modelSelection === null && (!fallbackModelMode || fallbackModelMode === session?.modelMode)
+        ? 'default' : fallbackModelMode;
+    return {
+        agentId, agentTargetKey, selection: modelChoice?.modelSelection ?? null, modelMode,
+        waitsForNextMessage, homeRuntime, ownsSession,
+    };
 }
 
 /**
@@ -178,7 +189,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
     const callerHoldsModel = saysComputerHoldsModel(params.metaOverrides);
     const maySendRecordedAutomatic = chosenModel.status === 'absent' && !callerHoldsModel
         && params.metaOverrides?.model === undefined && params.allowedModels == null && !params.inheritSessionExecutionOptions;
-    const modelContext = resolveOutgoingModelContext(params.session, params.agentId, maySendRecordedAutomatic);
+    const modelContext = resolveOutgoingModelContext(params.session, params.agentId, params.modelMode, maySendRecordedAutomatic);
     const sessionModel = modelContext.selection;
     // The unambiguous per-message operand (or a caller grant) stays on the input. A
     // Session's Direct Team choice belongs to the computer, including after a restart.
@@ -203,7 +214,7 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
             : computerHoldsModel && !structuredModelSelection ? undefined
             : resolveOutgoingUserMessageModel({
                 agentId: modelContext.agentId,
-                modelMode: params.modelMode,
+                modelMode: modelContext.modelMode,
                 structuredModelSelection,
             }),
         displayText: params.displayText,

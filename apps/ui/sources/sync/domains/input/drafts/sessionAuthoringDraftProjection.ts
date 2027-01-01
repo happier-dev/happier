@@ -1,5 +1,6 @@
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SYNCED_SESSION_AUTHORING_FIELD_IDS_V2, SyncedSessionAuthoringValueV2Schema, type SyncedSessionAuthoringFieldIdV2, type SyncedSessionAuthoringValueV2 } from '@happier-dev/protocol/sessions/authoring/index';
+import { isReleasedGeminiAutomaticModelId } from '@happier-dev/protocol/providers/model-selection';
 import { SyncedSessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/syncedSessionAuthoringV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
@@ -74,22 +75,21 @@ export function projectPredecessorSessionDraftAuthoringFields(
             target: { machineId: machineId.data, serverId: serverId.data },
         }
         : undefined;
-    const modelSelection = modelId.success && modelId.data && agentTarget
-        ? {
-            v: 1 as const,
-            ref: {
-                agentTargetKey: buildBackendTargetKeyV2(agentTarget),
-                providerConnectionId: null,
-                modelId: modelId.data,
-            },
-            updatedAt,
-        }
+    const agentTargetKey = agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
+    const modelSelection = modelId.success && modelId.data && agentTargetKey
+        ? isReleasedGeminiAutomaticModelId(modelId.data, agentTargetKey)
+            ? null
+            : {
+                v: 1 as const,
+                ref: { agentTargetKey, providerConnectionId: null, modelId: modelId.data },
+                updatedAt,
+            }
         : undefined;
 
     return {
         ...(executionTarget ? { executionTarget } : {}),
         ...(agentTarget ? { agentTarget } : {}),
-        ...(modelSelection ? { modelSelection } : {}),
+        ...(modelSelection !== undefined ? { modelSelection } : {}),
     };
 }
 

@@ -779,7 +779,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
 
     const binding = registerPermissionModeMessageQueueBinding({
       session: sessionHarness.session,
-      agentTargetKey: 'agent:happier.agent.opencode/opencode',
+      agentTargetKey: activeSelection.agentTargetKey,
       queue: {
         getContextOnlyMessages: () => [],
         push: (message: PermissionModeQueuedPrompt, mode: PermissionModeQueuedPromptMode) =>
@@ -1332,6 +1332,44 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         },
       },
     ]);
+  });
+
+  it('delivers a queued Gemini prompt from the released App without applying a model named auto', () => {
+    const harness = createHarness({
+      source: 'native',
+      agentTargetKey: 'agent:happier.agent.gemini/gemini',
+      modelId: 'default',
+    });
+    harness.emit({
+      role: 'user',
+      content: { type: 'text', text: 'first prompt' },
+      localId: 'released-first-prompt',
+      meta: { model: 'auto' },
+    } as UserMessage);
+
+    expect(harness.rejectPromptBeforeProvider).not.toHaveBeenCalled();
+    expect(harness.queueCalls).toHaveLength(1);
+    expect(harness.queueCalls[0].message.text).toBe('first prompt');
+    expect(harness.queueCalls[0].mode).not.toHaveProperty('modelSelection');
+  });
+
+  it.each([
+    { source: 'native', agentTargetKey: 'agent:happier.agent.gemini/gemini', modelId: 'auto' },
+    { source: 'account_provider_connection', agentTargetKey: 'agent:happier.agent.gemini/gemini',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_openrouter'), modelId: 'auto' },
+    { agentTargetKey: 'agent:happier.agent.cursor/cursor', providerConnectionId: null, modelId: 'auto' },
+  ] satisfies SessionModelRef[])('preserves a named auto prompt choice for %j', ref => {
+    const harness = createHarness(ref);
+    const structured = 'source' in ref && ref.source === 'native' ? { v: 2, updatedAt: 42, ref } : undefined;
+    harness.emit({
+      role: 'user',
+      content: { type: 'text', text: 'use this model' },
+      localId: 'explicit-auto',
+      meta: { model: 'auto', ...(structured ? { modelSelectionV1: structured } : {}) },
+    } as UserMessage);
+
+    expect(harness.queueCalls).toHaveLength(1);
+    expect(harness.queueCalls[0].mode.modelSelection).toEqual(ref);
   });
 
   it('queues model overrides from user message metadata as a prompt mode dimension', () => {

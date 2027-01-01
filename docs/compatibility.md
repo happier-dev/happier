@@ -13008,13 +13008,23 @@ plain Account mode, unchanged target and revision CAS; ordinary recipe writers
 cannot use it to downgrade current content. No reverse 0.3-to-0.2 write or rollback
 adapter is introduced.
 
-The canonical trigger Action owner converts representable predecessor rows on
-ordinary read through the existing inline converter and one Automation
-revision-CAS reconciliation. It retains the Automation id, trigger ids and each
-assignment's enabled state and priority, including zero or multiple assignments;
-conversion creates no Artifact. Channel bindings address that same Automation
-id and remain associated, rather than vetoing conversion. Unrepresentable
-settings refuse without rewriting execution bytes.
+The daemon converts a retained predecessor recipe when it admits a tick. The
+trigger Action uses the same inline converter for its projection and persists
+the recipe through one Automation revision-CAS on Save. Save retains the
+Automation id, trigger ids, Channel bindings and each assignment's enabled
+state and priority, including zero or multiple assignments. Conversion creates
+no Artifact. Unrepresentable settings refuse without rewriting execution
+bytes.
+
+In development source, retained flat native Gemini `auto` means Automatic in
+converted schedules, Session model overrides and device-local Session model
+choices, remembered engine choices and local or synced New Session drafts.
+Gemini chooses the model. The Session override keeps its timestamp, and the
+composer shows Automatic. A retained native prompt with a flat Gemini
+`model: 'auto'` uses the Session's model without requesting a model transition.
+The picker skips a retained flat Gemini `auto` favorite because Automatic does
+not identify a model. An omitted schedule choice still inherits. Named models,
+other Agents' `auto` IDs and structured model selections keep their meaning.
 
 A plain Account's encrypted template bound to a retained Session instead pauses
 recipe-free, retaining the exact ciphertext. Its projection is

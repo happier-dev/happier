@@ -7,6 +7,24 @@ const initialStorageState = storage.getState();
 
 describe('outgoing user message projection', () => {
     it.each([
+        ['metadata', { v: 1, updatedAt: 42, modelId: 'auto' }],
+        ['the device cache before publish', undefined],
+    ])('sends a prompt with Automatic when a released Gemini Session recorded its model in %s', async (_label, modelOverrideV1) => {
+        const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
+        const metadata = { flavor: 'gemini', path: '/workspace', host: 'test', modelOverrideV1 };
+        const session = { id: 'released', active: false, metadata, modelMode: 'auto', modelModeUpdatedAt: 42 };
+        const send = (modelMode = session.modelMode) =>
+            buildOutgoingUserTextRecord({ text: 'hello again', agentId: 'gemini', modelMode,
+                permissionMode: 'default', settings: {}, session });
+
+        const record = send();
+        expect(record.content).toEqual({ type: 'text', text: 'hello again' });
+        expect(record.meta).not.toHaveProperty('model');
+        expect(record.meta).not.toHaveProperty('modelSelectionV1');
+        expect(send('gemini-2.5-flash').meta).toHaveProperty('model', 'gemini-2.5-flash');
+    });
+
+    it.each([
         { source: 'account_provider_connection', providerConnectionId: 'pc_work' },
         { source: 'connected_account', purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
             endpointTemplateId: 'inference' },

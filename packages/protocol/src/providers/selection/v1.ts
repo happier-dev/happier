@@ -9,7 +9,7 @@ import {
 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { ProviderAgentTargetKeySchema, ProviderConnectionIdSchema, ProviderModelIdSchema } from '../ids.js';
 import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
-import { resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
+import { buildBackendTargetKeyV2, readBackendTargetKeyV2, resolveBackendTargetKeyV2, type BackendTargetRefV2Input } from '../../backends/targets/backendTargetRefV2.js';
 import { ProviderBoundModelRefSchema, SessionModelSelectionV1Schema, SessionModelSelectionSchema, type ProviderBoundModelRef, type SessionModelSelectionV1, type SessionModelSelection } from './schemas.js';
 
 export { ProviderBoundModelRefSchema, SessionModelSelectionV1Schema, type ProviderBoundModelRef, type SessionModelSelectionV1 } from './schemas.js';
@@ -251,6 +251,17 @@ export function resolveSessionModelSelectionInputRefV1(input: Readonly<{
   return ProviderBoundModelRefSchema.parse({ agentTargetKey, providerConnectionId, modelId: input.modelId });
 }
 
+const GEMINI_BACKEND_TARGET_KEY = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'gemini' });
+
+/** The released flat native Gemini choice delegated model selection to Gemini. */
+export function isReleasedGeminiAutomaticModelId(
+  modelId: string | null | undefined,
+  agentTarget: BackendTargetRefV2Input | null | undefined,
+): boolean {
+  if (modelId?.trim().toLowerCase() !== 'auto' || agentTarget == null) return false;
+  return agentTarget === GEMINI_BACKEND_TARGET_KEY || readBackendTargetKeyV2(agentTarget) === GEMINI_BACKEND_TARGET_KEY;
+}
+
 type NormalizedLegacyModelSelectionIntentV1 = Readonly<{
   updatedAt: number;
   modelId: string | null;
@@ -272,11 +283,14 @@ function readUsableLegacyModelOverrideV1(value: unknown): ModelOverrideV1 | null
 
 function normalizeUsableLegacyModelOverrideV1(
   legacy: ModelOverrideV1,
+  agentTargetKey?: string,
 ): NormalizedLegacyModelSelectionIntentV1 {
   const modelId = legacy.modelId ?? null;
   return {
     updatedAt: legacy.updatedAt,
-    modelId: modelId === null || modelId === 'default' ? null : modelId,
+    modelId: isNativeAutomaticModelSelectionInputV1({ modelId }) || isReleasedGeminiAutomaticModelId(modelId, agentTargetKey)
+      ? null
+      : modelId,
   };
 }
 
@@ -337,11 +351,12 @@ type EffectiveModelSelectionIntentSourceV1 =
 function selectEffectiveModelSelectionIntentSourceV1(input: Readonly<{
   canonical: unknown;
   legacy: unknown;
+  agentTargetKey?: string;
 }>): EffectiveModelSelectionIntentSourceV1 | null {
   const source = readSessionModelSelectionIntentSourceV1(input);
   if (source.status === 'canonical') return { kind: 'canonical', intent: source.intent };
   if (source.status === 'legacy') {
-    return { kind: 'legacy', intent: normalizeUsableLegacyModelOverrideV1(source.intent) };
+    return { kind: 'legacy', intent: normalizeUsableLegacyModelOverrideV1(source.intent, input.agentTargetKey) };
   }
   return null;
 }

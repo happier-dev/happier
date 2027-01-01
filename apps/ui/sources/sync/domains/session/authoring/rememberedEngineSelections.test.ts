@@ -118,6 +118,15 @@ describe('remembered engine selections', () => {
         expect(parsed['server-a:agent:happier.agent.codex/codex']?.modelSelection).toBeNull();
     });
 
+    it('recovers Gemini Automatic from a released last-used choice without losing other preferences', () => {
+        const parsed = RememberedEngineSelectionsByScopeV1Schema.parse({
+            'server-a:agent:gemini': { modelId: 'auto', acpSessionModeId: 'plan', sessionConfigOptionOverrides: null, updatedAt: 42 },
+        });
+
+        expect(parsed['server-a:agent:happier.agent.gemini/gemini'])
+            .toMatchObject({ modelSelection: null, acpSessionModeId: 'plan', updatedAt: 42 });
+    });
+
     it('writes an explicit model as a target-bound selection and automatic as null', () => {
         const explicit = upsertRememberedEngineSelection({
             selectionsByScope: {},
