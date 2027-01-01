@@ -6548,18 +6548,19 @@ describe('Design Panel journeys from the mounted card', () => {
         }
     });
     it.each([
-        ['accept', 'in view'], ['decline', 'in view'], ['decline', 'left before it was sent'], ['accept', 'left after it was sent'],
+        ['accept', 'in view'], ['decline', 'in view'], ['decline', 'left before it was sent'], ['accept', 'left after it was sent'], ['accept', 'left before it was sent'], ['accept', 'changed before it was sent'],
     ] as const)('waits for a teammate to %s a shared Mix (%s) before offering its saved revision', async (decision, preview) => {
         const publish = Promise.withResolvers<void>();
-        if (preview !== 'left before it was sent') publish.resolve();
+        const held = preview === 'left before it was sent' || preview === 'changed before it was sent';
+        if (!held) publish.resolve();
         const native = await createDesignMixFixture({ team: true, targetSession });
         onTestFinished(native.dispose);
         native.titles.set('destination', 'Pricing');
-        for (const [artifact, text] of [['destination', 'Chosen yearly'], ['first', 'Chosen monthly']] as const) {
+        for (const [artifact, text] of [['destination', 'Chosen yearly'], ['first', 'Chosen monthly'], ['second', 'Chosen weekly']] as const) {
             native.rows.get(artifact)!.frames[frameId]!.layerTree = importDesignHtml(`<header data-component="title">${text}</header>`);
         }
         const original = native.rows.get('destination');
-        const outcome = { variants: ['destination', 'first'].map((artifactId, index) => {
+        const outcome = { variants: ['destination', 'first', 'second'].map((artifactId, index) => {
             const source = pinned(artifactId);
             return { index, status: 'completed', results: { variant: { variant: { ...source.ref, revision: source.revision }, frameIds: [frameId] } } };
         }) };
@@ -6621,9 +6622,13 @@ describe('Design Panel journeys from the mounted card', () => {
         if (preview === 'left after it was sent') {
             await page.click('Back to parts');
             expect(page.element.textContent).toContain('1 change proposed for Pricing');
-        } else if (preview === 'left before it was sent') {
+        } else if (held) {
             await act(async () => findVariantTab(page.element, 2)!.click());
             expect(page.element.textContent).not.toContain('Back to parts');
+            if (preview === 'changed before it was sent') {
+                await act(async () => findVariantTab(page.element, 3)!.click());
+                await page.pick(['ArrowDown', ' ']);
+            }
             await page.click('Mix');
             await act(async () => publish.resolve());
             expect(page.element.textContent).toContain('1 change proposed for Pricing');
@@ -6675,6 +6680,10 @@ describe('Design Panel journeys from the mounted card', () => {
                 .toEqual(['Chosen monthly', 'Chosen yearly']);
             expect(displayed).toMatchObject({ revision: native.revisions.get('destination') });
             if (preview === 'left after it was sent') await act(async () => findVariantTab(page.element, 1)!.click());
+            if (preview === 'changed before it was sent') {
+                expect([...page.element.querySelectorAll('button')].map(button => button.textContent?.trim())).toContain('Propose');
+                return;
+            }
             await page.click('Build this');
             expect(native.sends).toHaveLength(1);
             const sent = native.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
@@ -6684,8 +6693,9 @@ describe('Design Panel journeys from the mounted card', () => {
             if (resolved?.status !== 'ready' || !resolved.context) return;
             expect(JSON.parse(resolved.context)).toMatchObject({
                 destination: { revision: native.revisions.get('destination') },
-                displayedSelection: 'refined',
+                displayedSelection: 'refined', variants: [],
             });
+            expect(JSON.parse(resolved.context)).not.toHaveProperty('unsaved');
         }
     });
 

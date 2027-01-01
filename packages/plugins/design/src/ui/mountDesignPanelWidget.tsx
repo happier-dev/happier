@@ -75,7 +75,7 @@ type MountInput = Readonly<{
     onImplement: (candidate: DesignPanelCandidateSelection) => void | Promise<void>;
     onBuildVersions?: (runId: string, visitorTest: DesignPanelVisitorTest, candidates: readonly DesignPanelCandidateSelection[]) => boolean | void | Promise<boolean | void>;
     prepareMix?: (parts: readonly DesignMixPart[], candidates: readonly DesignPanelCandidateSelection[], controls: {
-        preview: (preview: DesignPanelMix | undefined) => void;
+        preview: (preview: DesignPanelMix | undefined, back: DesignPanelMix['onBack']) => void;
         clearSelection: () => Promise<void>;
         notice: (notice: DesignPanelNotice, scope?: 'composition') => void;
         refuse: (failure: unknown) => void;
@@ -394,7 +394,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         onRetry?: () => Promise<void>;
     }>({ unsettled: false });
     const [draftNotice, setDraftNotice] = useState<DesignPanelNotice>();
-    const [mixPreview, setMixPreview] = useState<DesignPanelMix>();
+    const [mixPreview, setMixPreview] = useState<{ composition: readonly DesignMixPart[]; view: DesignPanelMix }>();
     const [activeExplore, setActiveExplore] = useState(false);
     const [notice, setNotice] = useState<DesignPanelNotice & { isCurrent?: () => boolean }>();
     const [refusal, setRefusal] = useState<{ part: string; reason: string; onRemove: () => void }>();
@@ -589,7 +589,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
 
     function reconcileDraft(value: { selecting: boolean; parts: readonly DesignMixPart[] }) {
         if (!value.selecting || !sameMixParts(latestSelection.current.parts, value.parts)) {
-            setMixPreview(preview => preview?.outcome ? preview : undefined);
+            setMixPreview(preview => preview?.view.outcome ? preview : undefined);
             setRefusal(undefined);
             latestSelection.current.parts = value.parts;
         }
@@ -834,8 +834,15 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
         const isCurrent = () => latestSelection.current === selection && selection.parts === mixParts;
         try {
             await input.prepareMix?.(mixParts, results.candidates, {
-                preview(value) {
-                    if (!value || value.outcome || sameMixParts(latestSelection.current.parts, mixParts)) setMixPreview(value);
+                preview(view, back) {
+                    const current = isCurrent();
+                    setMixPreview(shown => {
+                        if (!view) return shown?.view.onBack === back ? undefined : shown;
+                        if (shown?.view.onBack === back
+                            || (view.outcome === 'applied' && shown && sameMixParts(shown.composition, mixParts))
+                            || (!shown && !view.outcome && current)) return { composition: mixParts, view };
+                        return shown;
+                    });
                 },
                 clearSelection: () => clearCurrentSelection(mixParts),
                 notice(value, scope) {
@@ -912,7 +919,7 @@ function PanelResults({ input, signal, visitorTest, rows: panelRows, improvement
                 });
             } } : undefined}
             mixParts={mixParts}
-            mix={mixPreview}
+            mix={mixPreview?.view}
             rounds={rounds}
             round={improvement ? undefined : { number: current.round,
                 ...(previousBoardItemId && input.onOpenPrevious ? { onOpenPrevious: () => { void runControl(async () => {

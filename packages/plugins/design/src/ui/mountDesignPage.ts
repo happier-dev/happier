@@ -1344,6 +1344,7 @@ export async function mountDesignPage(context: RenderContext) {
                 }
                 async function adoptRevision(revision: ArtifactRevisionV1) {
                     appliedRevision = revision;
+                    publishPreview();
                     await controls.clearSelection();
                     const refresh = async () => { if (candidate) await controls.refresh(candidate, revision); };
                     await saveRefinedChoice(input.destination.ref, revision, { original, round: candidate?.round }, refresh);
@@ -1368,7 +1369,7 @@ export async function mountDesignPage(context: RenderContext) {
                                 showStatus('');
                                 if (disposition.kind === 'accepted') run(() => adoptRevision(disposition.revision));
                                 else {
-                                    if (!dismissed) controls.preview(undefined);
+                                    if (!dismissed) controls.preview(undefined, preview.onBack);
                                     controls.notice({ tone: 'done', text: say('plugins.design.ui.theMixWasDeclinedYour', 'The Mix was declined. Your parts are still selected.') });
                                 }
                             },
@@ -1384,10 +1385,10 @@ export async function mountDesignPage(context: RenderContext) {
                         action: { label: say('plugins.design.ui.review', 'Review'), onPress: reviewMix } });
                 }
                 function publishPreview() {
-                    if (dismissed) return;
+                    if (dismissed && !appliedRevision) return;
                     controls.preview({ ...preview, busy, ...(pendingBuild ? { onImplement: undefined } : {}),
                         ...(appliedRevision ? { outcome: 'applied', onApply: undefined, onPropose: undefined }
-                        : proposal ? { outcome: 'proposed', onApply: undefined, onPropose: undefined, onImplement: reviewMix } : {}) });
+                        : proposal ? { outcome: 'proposed', onApply: undefined, onPropose: undefined, onImplement: reviewMix } : {}) }, preview.onBack);
                 }
                 function saveMix(request?: Readonly<{ localId: string }>) {
                     if (appliedRevision || proposal) return;
@@ -1412,7 +1413,7 @@ export async function mountDesignPage(context: RenderContext) {
                     ...(previewMedia ? designBrowserMedia(previewMedia) : {}),
                     onBack() {
                         dismissed = true;
-                        controls.preview(undefined);
+                        controls.preview(undefined, preview.onBack);
                         if (proposal) noticePendingProposal();
                     },
                     ...(destination.opened.canEdit !== false ? { onApply() { saveMix(); } } : {}),
