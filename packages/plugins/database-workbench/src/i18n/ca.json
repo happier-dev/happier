@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "Edita els valors per defecte dels paràmetres",
   "plugins.database.savedQuery.shareOpen": "Comparteix per a visualització…",
   "plugins.database.savedQuery.new": "Consulta nova",
+  "plugins.database.savedQuery.earlierRevisions": "Revisions anteriors",
   "plugins.database.savedQuery.railTitle": "Consultes desades",
   "plugins.database.savedQuery.loadingMore": "Carregant consultes desades…",
   "plugins.database.savedQuery.morePages": "Més consultes desades",

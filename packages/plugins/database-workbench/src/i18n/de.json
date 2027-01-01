@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "Parameter-Standardwerte bearbeiten",
   "plugins.database.savedQuery.shareOpen": "Zur Ansicht teilen…",
   "plugins.database.savedQuery.new": "Neue Abfrage",
+  "plugins.database.savedQuery.earlierRevisions": "Frühere Revisionen",
   "plugins.database.savedQuery.railTitle": "Gespeicherte Abfragen",
   "plugins.database.savedQuery.loadingMore": "Gespeicherte Abfragen werden geladen…",
   "plugins.database.savedQuery.morePages": "Weitere gespeicherte Abfragen",

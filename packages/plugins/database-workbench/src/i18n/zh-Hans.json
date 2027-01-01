@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "编辑参数默认值",
   "plugins.database.savedQuery.shareOpen": "共享供查看…",
   "plugins.database.savedQuery.new": "新建查询",
+  "plugins.database.savedQuery.earlierRevisions": "早期修订版",
   "plugins.database.savedQuery.railTitle": "已保存的查询",
   "plugins.database.savedQuery.loadingMore": "正在加载已保存的查询…",
   "plugins.database.savedQuery.morePages": "更多已保存的查询",

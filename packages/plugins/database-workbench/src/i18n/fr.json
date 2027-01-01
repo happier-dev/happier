@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "Modifier les valeurs par défaut des paramètres",
   "plugins.database.savedQuery.shareOpen": "Partager en lecture…",
   "plugins.database.savedQuery.new": "Nouvelle requête",
+  "plugins.database.savedQuery.earlierRevisions": "Révisions antérieures",
   "plugins.database.savedQuery.railTitle": "Requêtes enregistrées",
   "plugins.database.savedQuery.loadingMore": "Chargement des requêtes enregistrées…",
   "plugins.database.savedQuery.morePages": "Plus de requêtes enregistrées",

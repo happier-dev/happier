@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "Editar valores predeterminados de parámetros",
   "plugins.database.savedQuery.shareOpen": "Compartir para ver…",
   "plugins.database.savedQuery.new": "Nueva consulta",
+  "plugins.database.savedQuery.earlierRevisions": "Revisiones anteriores",
   "plugins.database.savedQuery.railTitle": "Consultas guardadas",
   "plugins.database.savedQuery.loadingMore": "Cargando consultas guardadas…",
   "plugins.database.savedQuery.morePages": "Más consultas guardadas",

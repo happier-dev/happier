@@ -1752,6 +1752,128 @@ describe('saved queries in the Console', () => {
     expect(await page.getByText('Presentation')).toBeTruthy();
   });
 
+  it('opens any earlier revision of the open query from its menu, so a Data View can use it', async () => {
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const sql = (revision: number) => `SELECT ?1 AS period, ${revision} AS answer`;
+    const createAnalyticsView = vi.fn(() => ({ artifactId: 'data-view', revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const revisions: ReturnType<typeof read.parse>[] = [];
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true, createAnalyticsView,
+      async seedSavedQueries(remote) {
+        const save = async (label: string, revision: number, previous?: ReturnType<typeof read.parse>) =>
+          read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+            label, connectionRef, sql: sql(revision), parameters: [{ name: 'period', defaultValue: { type: 'text', value: `value ${revision}` } }],
+            ...(previous ? { previous: { ownerAccountId: previous.ownerAccountId, rowId: previous.rowId, revision: previous.revision } } : {}),
+          }));
+        const first = await save('Revenue by month', 1);
+        const second = await save('Monthly revenue', 2, first);
+        const third = await save('Monthly revenue', 3, second);
+        for (const { ownerAccountId, rowId, revision } of [first, second]) {
+          await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, { ownerAccountId, rowId, revision });
+        }
+        // Another query of the same name: its identity decides, never the label.
+        await save('Monthly revenue', 9);
+        revisions.push(first, second, third);
+      },
+    });
+    const console = instance.console(targetKey);
+    const listed = () => [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .map(row => row.textContent ?? '').filter(text => /revision \d/u.test(text));
+    const chooser = ['Monthly revenueDraft · revision 3', 'Monthly revenueVerified · revision 2', 'Monthly revenueDraft · revision 1'];
+    expect(listed()).toEqual(chooser);
+    await page.press(await page.getByRole('button', { name: chooser[0]! }));
+    await settle();
+    // An unsaved edit gives way as it does when the chooser opens another saved query.
+    await act(async () => console.setEditorText('SELECT 42'));
+    await settle();
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Earlier revisions' }));
+    await settle();
+    expect(listed()).toEqual([...chooser, 'Draft · revision 3', 'Verified · revision 2', 'Verified · revision 1Revenue by month']);
+    await page.press(await page.getByRole('button', { name: 'Verified · revision 1Revenue by month' }));
+    await settle();
+
+    expect(listed()).toEqual(chooser);
+    expect(console.saved.get('saved')).toMatchObject({ rowId: revisions[0]!.rowId, revision: 1, status: 'verified',
+      parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'value 1' } }] });
+    expect(console.text.get().sql).toBe(sql(1));
+    expect(document.querySelector('[data-testid="saved-query-console"]')?.textContent).toContain('Verified · revision 1');
+
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Create Data View' }));
+    await settle();
+    await act(async () => control.press('Save Data View'));
+    await settle();
+    const { ownerAccountId, rowId } = revisions[0]!;
+    expect(createAnalyticsView).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      source: expect.objectContaining({ savedQuery: { ownerAccountId, rowId, revision: 1 } }),
+    }));
+  });
+
+  it('offers no earlier revisions for a query saved once or for a teammate’s query, and reads no list to decide it', async () => {
+    const sql = 'SELECT 1 AS answer';
+    const { page, remote, instance, targetKey } = await mountConsole({ sql });
+    const only = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Answer', connectionRef, sql, parameters: [],
+    }));
+    for (const query of [only, { ...only, ownerAccountId: 'team-peer', access: 'view' as const, revision: 2 }]) {
+      await act(async () => { await instance.console(targetKey).openSaved({ ...query, sql }); });
+      await settle();
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await settle();
+      expect(await page.getByRole('button', { name: 'New query' })).toBeTruthy();
+      expect(await page.queryByRole('button', { name: 'Earlier revisions' })).toBeUndefined();
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await settle();
+    }
+    expect(remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1)).toEqual([]);
+  });
+
+  it('goes on to the next page of earlier revisions and repeats a page that failed', async () => {
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const sql = 'SELECT 3 AS answer';
+    const { page, remote, instance, targetKey } = await mountConsole({ sql });
+    let previous: ReturnType<typeof read.parse> | undefined;
+    for (const revision of [1, 2, 3]) {
+      previous = read.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+        label: 'Answer', connectionRef, sql: `SELECT ${revision} AS answer`, parameters: [],
+        ...(previous ? { previous: { ownerAccountId: previous.ownerAccountId, rowId: previous.rowId, revision: previous.revision } } : {}),
+      }));
+    }
+    const { invoke } = remote;
+    const lists: unknown[] = [];
+    let failing = true;
+    vi.spyOn(remote, 'invoke').mockImplementation(async (action, input, requester) => {
+      const result = await invoke(action, action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 ? { connectionRef } : input, requester);
+      if (action !== SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1) return result;
+      lists.push(input);
+      const { queries } = result as { queries: JsonValue[] };
+      if (!(input as { cursor?: string }).cursor) return { queries: queries.slice(0, 1), nextCursor: 'later' };
+      if (failing) throw new PluginError({ code: 'collection_unavailable' });
+      return { queries: queries.slice(1) };
+    });
+    await act(async () => { await instance.console(targetKey).openSaved({ ...previous!, sql }); });
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    expect(lists).toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'Earlier revisions' }));
+    await settle();
+    expect(await page.getByRole('button', { name: 'Draft · revision 3' })).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'Draft · revision 1' })).toBeUndefined();
+    await page.press(await page.getByRole('button', { name: 'More saved queries' }));
+    await settle();
+    expect(await page.getByRole('button', { name: 'Draft · revision 3' })).toBeTruthy();
+    failing = false;
+    await page.press(await page.getByRole('button', { name: 'Try again' }));
+    await settle();
+    for (const revision of [3, 2, 1]) expect(await page.getByRole('button', { name: `Draft · revision ${revision}` })).toBeTruthy();
+    expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
+    expect(lists).toEqual([{ connectionRef }, { connectionRef, cursor: 'later' }, { connectionRef, cursor: 'later' }]);
+  });
+
   it('ends an edited defaults form when another saved query opens from the same rail', async () => {
     const sql = 'SELECT ?1 AS first_value';
     const otherSql = 'SELECT ?1 AS second_value';

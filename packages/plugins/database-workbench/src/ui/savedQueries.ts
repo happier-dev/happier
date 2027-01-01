@@ -80,6 +80,15 @@ export function listedSavedQueryRevisions(queries: readonly SavedQuery[]): reado
     .sort((left, right) => left.label.localeCompare(right.label) || right.revision - left.revision);
 }
 
+/** Every listed revision of one query, newest first: its identity decides, never its name. */
+export function revisionsOfSavedQuery(
+  queries: readonly SavedQuery[],
+  { ownerAccountId, queryId }: Pick<SavedQuery, 'ownerAccountId' | 'queryId'>,
+): readonly SavedQuery[] {
+  return queries.filter(query => query.ownerAccountId === ownerAccountId && query.queryId === queryId)
+    .sort((left, right) => right.revision - left.revision);
+}
+
 export type SavedQueryPage = Readonly<{
   queries: readonly SavedQuery[];
   nextCursor?: string;

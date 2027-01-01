@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "Изменить значения параметров по умолчанию",
   "plugins.database.savedQuery.shareOpen": "Открыть доступ для просмотра…",
   "plugins.database.savedQuery.new": "Новый запрос",
+  "plugins.database.savedQuery.earlierRevisions": "Более ранние версии",
   "plugins.database.savedQuery.railTitle": "Сохранённые запросы",
   "plugins.database.savedQuery.loadingMore": "Загрузка сохранённых запросов…",
   "plugins.database.savedQuery.morePages": "Ещё сохранённые запросы",

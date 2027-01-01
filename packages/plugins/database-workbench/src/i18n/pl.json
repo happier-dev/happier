@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "Edytuj domyślne wartości parametrów",
   "plugins.database.savedQuery.shareOpen": "Udostępnij do podglądu…",
   "plugins.database.savedQuery.new": "Nowe zapytanie",
+  "plugins.database.savedQuery.earlierRevisions": "Wcześniejsze wersje",
   "plugins.database.savedQuery.railTitle": "Zapisane zapytania",
   "plugins.database.savedQuery.loadingMore": "Wczytywanie zapisanych zapytań…",
   "plugins.database.savedQuery.morePages": "Więcej zapisanych zapytań",

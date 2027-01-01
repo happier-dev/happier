@@ -12,6 +12,7 @@ import {
   Field,
   FlowSheet,
   HAPPIER_PAGE_METRICS,
+  LoadingState,
   ModalCardFooterActions,
   ModalHeader,
   Popover,
@@ -59,6 +60,7 @@ import {
   listSavedQueryTeams,
   normalizeSavedQuerySql,
   readSavedQuery,
+  revisionsOfSavedQuery,
   savedQueryRef,
   type SavedQuery,
   type SavedQueryBadge,
@@ -566,6 +568,7 @@ export function useSavedQueryMenu(
   const { saved, badge, adoptSaved } = props.savedQuery;
   const [open, setOpen] = React.useState(false);
   const [creatingView, setCreatingView] = React.useState(false);
+  const [choosingRevision, setChoosingRevision] = React.useState(false);
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
   });
@@ -575,6 +578,10 @@ export function useSavedQueryMenu(
     ? savedQueryRef(saved)
     : null, [open, folded, saved, exact]);
   const own = saved ? isOwnSavedQuery(saved) : false;
+  const { listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
+  const list = useSavedQueryList(undefined, saved !== null && choosingRevision, listRevision, saved?.connectionRef);
+  const closeRevisions = React.useCallback(() => setChoosingRevision(false), []);
+  const { open: openRevision, failure: revisionFailure, clearFailure: clearRevisionFailure } = useOpenSavedQuery(props.targetKey, closeRevisions);
   if (!saved) return NO_SAVED_QUERY_MENU;
   const held = instance.console(props.targetKey).held();
   const settleChange = (value: PluginUiActionControlExecution, onDone?: () => void) => {
@@ -600,6 +607,10 @@ export function useSavedQueryMenu(
   const label = t('plugins.database.savedQuery.more', 'More');
   const createViewLabel = t('plugins.database.savedQuery.createView', 'Create Data View');
   const viewOpen = creatingView && exact;
+  const revisions = list.status === 'ready' ? revisionsOfSavedQuery(list.revisions, saved) : [];
+  // The number alone says it, so opening the menu reads nothing. Somebody else's revisions are not in this list.
+  const hasEarlierRevisions = own && saved.revision > 1;
+  const revisionsLabel = t('plugins.database.savedQuery.earlierRevisions', 'Earlier revisions');
   const actions = (
     <>
       {exact ? (
@@ -717,6 +728,17 @@ export function useSavedQueryMenu(
           void instance.console(props.targetKey).newQuery();
         }}
       />
+      {hasEarlierRevisions ? (
+        <Button
+          variant="plain"
+          title={revisionsLabel}
+          onPress={() => {
+            setOpen(false);
+            clearRevisionFailure();
+            setChoosingRevision(true);
+          }}
+        />
+      ) : null}
     </>
   );
   return {
@@ -744,6 +766,23 @@ export function useSavedQueryMenu(
           {viewOpen ? <SavedQueryViewForm key={JSON.stringify(savedQueryRef(saved))} query={saved}
             onDone={() => setCreatingView(false)} /> : null}
         </FlowSheet>
+        <FlowSheet open={choosingRevision} onOpenChange={setChoosingRevision} title={revisionsLabel} subtitle={saved.label}
+          footer={<ModalCardFooterActions cancel={{ onPress: closeRevisions, bordered: true }} />}>
+          {list.status === 'loading' ? <LoadingState layout="line" rows={2} /> : null}
+          {list.status === 'unavailable' ? <CatalogueReadFailure error={list.error} refresh={list.retry} /> : null}
+          {revisions.map(query => (
+            <NavigationList.Row
+              key={savedQueryRowKey(query)}
+              title={savedQueryRevisionLabel(t, query)}
+              icon="file"
+              {...(query.label === saved.label ? {} : { description: query.label })}
+              selected={query.rowId === saved.rowId}
+              onPress={() => openRevision(savedQueryRef(query))}
+            />
+          ))}
+          <SavedQueryListContinuation list={list} />
+          {revisionFailure ? <Action.Failure execution={projectPluginActionRejectionV1(revisionFailure, t)} /> : null}
+        </FlowSheet>
         {folded && execution.status !== 'idle' ? <ContentInset><Action.Failure execution={execution} /></ContentInset> : null}
       </>
     ),
@@ -762,12 +801,11 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     teamId,
     connectionRef: ownerAccountId && connectionId ? { ownerAccountId, connectionId } : undefined,
   }), [teamId, ownerAccountId, connectionId]);
-  const resource = React.useMemo(() => createResource(async signal => {
-    const page = await listSavedQueries(host, selection, signal);
-    return { ...page, queries: listedSavedQueryRevisions(page.queries) };
-  }), [host, selection]);
+  const resource = React.useMemo(() => createResource(signal => listSavedQueries(host, selection, signal)), [host, selection]);
   const { pending: machinePending, revision: readmissionRevision } = usePluginHostReadiness();
   const snapshot = useResource(resource, { demand: enabled && !machinePending, readmissionRevision });
+  const revisions = snapshot.data?.queries;
+  const queries = React.useMemo(() => listedSavedQueryRevisions(revisions ?? []), [revisions]);
   const pending = React.useRef<AbortController | null>(null);
   const [more, setMore] = React.useState<{ page: typeof snapshot.data; state: QueryListContinuation }>();
   const cancelMore = React.useCallback(() => {
@@ -804,7 +842,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
       if (!signal.aborted) {
         resource.accept({
           ...next,
-          queries: listedSavedQueryRevisions([...page.queries, ...next.queries]),
+          queries: [...page.queries, ...next.queries],
           unavailable: page.unavailable || next.unavailable,
         });
         setMore(undefined);
@@ -816,7 +854,26 @@ export function useSavedQueryList(teamId?: string, enabled = true, listRevision?
     }
   };
   const continuation = more?.page === page && (more.state.status !== 'loading' || pending.current !== null) ? more.state : undefined;
-  return { status: 'ready' as const, ...page, continuation, retry, loadMore };
+  // `queries` is what a list shows; `revisions` is every row read so far.
+  return { status: 'ready' as const, ...page, queries, revisions: page.queries, continuation, retry, loadMore };
+}
+
+/** The end of a list of saved queries: its next page, or why that page could not be read. */
+function SavedQueryListContinuation({ list }: Readonly<{ list: ReturnType<typeof useSavedQueryList> }>) {
+  const t = usePluginTranslation();
+  if (list.status !== 'ready') return null;
+  const { continuation } = list;
+  if (continuation?.status === 'unavailable') return <CatalogueReadFailure error={continuation.error} refresh={list.loadMore} />;
+  const loading = continuation?.status === 'loading';
+  return list.nextCursor ? (
+    <NavigationList.Row
+      title={loading
+        ? t('plugins.database.savedQuery.loadingMore', 'Loading saved queries…')
+        : t('plugins.database.savedQuery.morePages', 'More saved queries')}
+      disabled={loading}
+      onPress={list.loadMore}
+    />
+  ) : null;
 }
 
 /** Open a saved revision into this database's Console: its SQL, its badge, then the Console. */
@@ -842,7 +899,8 @@ export function useOpenSavedQuery(targetKey: string, onOpened: () => void) {
     },
     [host, instance, targetKey, onOpened],
   );
-  return { open, failure };
+  const clearFailure = React.useCallback(() => setFailure(undefined), []);
+  return { open, failure, clearFailure };
 }
 
 /** The database's saved queries in its rail (lab data-views v1), between its own pages and its schemas. */
@@ -883,17 +941,7 @@ export function SavedQueriesRailGroup(
           onPress={() => open(savedQueryRef(query))}
         />
       ))}
-      {list.continuation?.status === 'unavailable' ? (
-        <CatalogueReadFailure error={list.continuation.error} refresh={list.loadMore} />
-      ) : list.nextCursor ? (
-        <NavigationList.Row
-          title={list.continuation?.status === 'loading'
-            ? t('plugins.database.savedQuery.loadingMore', 'Loading saved queries…')
-            : t('plugins.database.savedQuery.morePages', 'More saved queries')}
-          disabled={list.continuation?.status === 'loading'}
-          onPress={list.loadMore}
-        />
-      ) : null}
+      <SavedQueryListContinuation list={list} />
       {failure ? (
         <Action.Failure
           execution={projectPluginActionRejectionV1(failure, t)}

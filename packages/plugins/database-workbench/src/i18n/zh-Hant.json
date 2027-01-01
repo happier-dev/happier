@@ -280,6 +280,7 @@
   "plugins.database.savedQuery.editDefaults": "編輯參數預設值",
   "plugins.database.savedQuery.shareOpen": "分享以供檢視…",
   "plugins.database.savedQuery.new": "新增查詢",
+  "plugins.database.savedQuery.earlierRevisions": "先前的修訂版本",
   "plugins.database.savedQuery.railTitle": "已儲存的查詢",
   "plugins.database.savedQuery.loadingMore": "正在載入已儲存的查詢…",
   "plugins.database.savedQuery.morePages": "更多已儲存的查詢",
