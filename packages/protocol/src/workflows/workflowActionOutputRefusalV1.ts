@@ -1,4 +1,4 @@
-import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, COMPUTER_INPUT_ACTION_ID, EXECUTION_RUN_START_ACTION_ID_V1, isScmActionIdV1, LOCAL_SERVICE_START_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { TRIAGE_TASKS_TRANSITION_ACTION_REF_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 } from '../actions/actionIdsBrowser.js';
@@ -26,6 +26,8 @@ import {
   isActionOutcomeUnknownErrorCodeV1,
   type ActionFailureCauseV1,
 } from '../actions/actionExecutionResult.js';
+import { SessionMessageSendResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { readSpawnSessionRefusalCode } from '../sessions/spawnSession.js';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { GITHUB_CONVERSATION_COMMENT_CREATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import { readWorkflowActionInvocationEffect, readWorkflowPaidWorkAction } from './workflowPaidWorkActionV1.js';
@@ -226,7 +228,16 @@ export function readWorkflowActionOutputRefusalV1(
   const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;
   // A Fix hands its message to the Session and returns that message's own receipt.
-  if ((actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && actionId !== 'review.apply') || record.status !== 'rejected') return null;
+  if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 && actionId !== REVIEW_APPLY_ACTION_ID_V1) return null;
+  if (record.status === 'failed' && record.code === 'resume_failed') {
+    const receipt = SessionMessageSendResultV1Schema.safeParse(output);
+    if (!receipt.success || receipt.data.status !== 'failed' || receipt.data.code !== 'resume_failed') return null;
+    const failure = receipt.data;
+    const detail = failure.errorDetail;
+    const cause = detail?.kind === 'launch_error' ? detail.failureCause?.actionCause : undefined;
+    return { code: readSpawnSessionRefusalCode(detail) ?? failure.code, ...(cause ? { failureCause: cause } : {}) };
+  }
+  if (record.status !== 'rejected') return null;
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
     record.code,
   );
