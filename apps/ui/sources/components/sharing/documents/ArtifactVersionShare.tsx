@@ -168,7 +168,7 @@ function VersionSendFooter(props: Readonly<{ onSend: () => void; sending: boolea
     return <HappierShareSheet testID="document-share-version-send" presentation="full" phone={phone} host={host} Button={SHARE_SHEET_HOST.Button}
         onFooterLayout={onFooterLayout} note={props.reach ?? undefined} primary={primary}>
         <ScrollView style={styles.root} contentContainerStyle={styles.said}>
-            {props.problem ? <AttentionBanner testID="document-share-error" tone="danger" title={[props.problem, props.openAlready].filter(Boolean).join(' ')} />
+            {props.problem ? <AttentionBanner testID="document-share-error" tone="danger" placement="inline" title={[props.problem, props.openAlready].filter(Boolean).join(' ')} />
                 : props.openAlready ? <Text style={styles.saidWords} testID="document-share-open-already">{props.openAlready}</Text> : null}
             {props.previousPictureMayRemain ? <Text style={styles.saidWords}>{t('files.pane.page.previousPictureMayRemain')}</Text> : null}
         </ScrollView>
