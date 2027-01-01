@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -40,7 +41,7 @@ describe('machine sharing requests', () => {
         { principal: { kind: 'group', teamId, groupId }, resolved: group, name: groupName, id: groupId },
     ];
 
-    function MachineAccessApproval({ actionId, actionArgs, title, serverId }: Readonly<{ actionId: string; actionArgs: Readonly<{ serverId: string; machineId: string; principal?: unknown; level?: string }>; title: string; serverId: string }>) {
+    function MachineAccessApproval({ actionId, actionArgs, title, serverId }: Readonly<{ actionId: string; actionArgs: Readonly<{ serverId: string; machineId: string; principal?: unknown; level?: string; accessClass?: string }>; title: string; serverId: string }>) {
         const preview = { actionId, actionArgs, summary: `${title}.` };
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' },
             requestedSurface: 'cli', summary: storedShare(title, actionArgs.machineId), actionId, actionArgs, preview, approval: { flow: 'deferred', result: 'required' },
@@ -97,6 +98,21 @@ describe('machine sharing requests', () => {
                 expect(screen.getTextContent()).not.toContain(id);
             } finally { await screen.unmount(); }
         }
+    });
+
+    it.each([
+        ['full', 'machines.sharing.accessClass.full'],
+        ['restricted', 'machines.sharing.accessClass.restricted'],
+        [undefined, 'machines.sharing.approval.accountAccessUnsetFact'],
+    ] as const)('names the Account access on the Inbox row that asks to share (%s)', async (accessClass, word) => {
+        const home = await harness.addHome({ name: 'Home', serverUrl: `https://share-class-${accessClass}.test`, accountId: 'viewer' });
+        harness.answer(home, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [recipients[0]!.resolved] } });
+        const screen = await renderScreen(<MachineAccessApproval actionId="machines.access.grant.set" title="Share a machine" serverId={home}
+            actionArgs={{ serverId: home, machineId: unnamedMachineId, principal: person, level: 'view', ...(accessClass ? { accessClass } : {}) }} />);
+        try {
+            await vi.waitFor(() => expect(String(screen.findByTestId('inbox.approval.share-approval')?.props.accessibilityLabel))
+                .toContain(joinHappierFacts('Ada Lovelace', t('machines.sharing.use'), t(word))));
+        } finally { await screen.unmount(); }
     });
 
     it.each([

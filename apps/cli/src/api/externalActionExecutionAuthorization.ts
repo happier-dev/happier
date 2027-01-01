@@ -24,7 +24,7 @@ import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from
 import { readMachineActionAnswerV1 } from '@happier-dev/protocol/actions/executor/readMachineActionAnswerV1';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from './externalActionHeaderRefusal';
-import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
+import { WORKFLOW_START_IN_APP_MESSAGE, type ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
 import { INTERNAL_TASK_LIST_ACTION_ID_V1, INTERNAL_TASK_READ_ACTION_ID_V1, TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -235,7 +235,7 @@ import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_KEY_NOT_HERE, hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
-import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure, hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure, hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { readsAccountContentOnMachineV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
@@ -1651,6 +1651,11 @@ export async function dispatchOriginalAccountAction(input: OriginalAccountAction
     workProof.includeHistory = true;
     if (input.detachedWorkObservation) input.detachedWorkObservation.includeHistory = true;
     result = await attempt({ ...input, requestId: randomUUID() });
+  }
+  // The general refusal names only the person's own Machines; a Workflow can also start there from the app.
+  if (result && !result.ok && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+    && result.errorCode === PQ_ACCOUNT_FOREIGN_MACHINE && result.error === PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE) {
+    return { ...result, error: WORKFLOW_START_IN_APP_MESSAGE };
   }
   if (!result || result.ok || !requiresDetachedRunLaunchRequester(input.actionId, input.input)) return result;
   return projectExecutionRunMachineAdmissionFailure(result);

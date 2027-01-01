@@ -90,11 +90,6 @@ export function createMachineShareAdapter(input: Readonly<{
                 </Text>
                 <Text style={styles.detail}>{t('machines.sharing.incompatibleHelp', { person: member.displayName || t('shareSheet.person') })}</Text>
             </View>)}
-            {row.operation.kind === 'error'
-                && row.operation.error.code === 'recipient_encryption_incompatible'
-                && !row.audience.some(member => member.reason === 'recipient_encryption_incompatible') ? <Text style={styles.detail}>
-                {t('machines.sharing.incompatibleHelp', { person: row.principal.displayName })}
-            </Text> : null}
             {row.viewer ? <OwnAccessClassDetails controller={controller} machine={machine} idPrefix={context.idPrefix} /> : null}
             {!row.viewer && row.accessClass && controller.model.editable ? <GrantAccessClassDetails row={row} accessClass={row.accessClass}
                 controller={controller} machine={machine} idPrefix={context.idPrefix} /> : null}

@@ -23,7 +23,8 @@ export function presentMachineShareFailure(code: string, machine: string, person
     if (code === MACHINE_OWNER_SHARE_WRITE_INCOMPLETE) return { code, message: t('errors.machineOwnerShareWriteIncomplete'), retryable: true };
     if (code === 'outcome_unknown') return { code, message: t('machines.sharing.outcomeUnknown'), retryable: false };
     if (code === 'recipient_encryption_incompatible') return { code,
-        message: t('machines.sharing.incompatible', { machine, person }), retryable: false };
+        // Every surface says what to do about it too, before and after the request.
+        message: `${t('machines.sharing.incompatible', { machine, person })} ${t('machines.sharing.incompatibleHelp', { person })}`, retryable: false };
     // Key preparation skipped an encrypted Account whose original key can't receive it; that Account's own upgrade clears it.
     if (code === 'recipient_incompatible') return { code, message: t('machines.sharing.keyUpgradePending', { machine, person }), retryable: false };
     if (isMachineShareAuthorityLoss(code) || code === 'custodian_protected') return { code,

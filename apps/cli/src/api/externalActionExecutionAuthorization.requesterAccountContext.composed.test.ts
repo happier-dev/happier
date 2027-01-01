@@ -6107,9 +6107,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   });
 
   it.each([
-    { enrolled: false, reason: 'account_upgrade_required' },
-    { enrolled: true, reason: undefined },
-  ])('refuses a background Run on another person’s Machine with the applicable cause (enrolled=$enrolled)', async ({ enrolled, reason }) => {
+    { enrolled: false, reason: 'account_upgrade_required', says: /^Finish upgrading/ },
+    { enrolled: true, reason: undefined, says: /Start on one of your own Machines\.$/ },
+  ])('refuses a background Run on another person’s Machine with the applicable cause (enrolled=$enrolled)', async ({ enrolled, reason, says }) => {
     const events: string[] = [];
     const actionId = 'execution.run.start' as const;
     const secret = new Uint8Array(32).fill(23);
@@ -6127,6 +6127,26 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     });
     expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false });
     expect(result && !result.ok && result.failureCause?.nativeErrorReason).toBe(reason);
+    expect(result && !result.ok && result.error).toMatch(says);
+    expect(target.readReceived()).toBeUndefined();
+  });
+
+  it('says that a refused Workflow can also be started from the app', async () => {
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const secret = new Uint8Array(32).fill(23);
+    const target = await home('e2ee', [], { originalOwnAction: actionId, requesterAccountScopedWriteV2At: 1,
+      switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
+    });
+    const result = await dispatchOriginalAccountAction({
+      actionId, requestId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3e', credentials: { token: token(), credentialProvenance: 'stored_session',
+        encryption: { type: 'legacy', secret } },
+      input: { runId: '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3e', source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'step', id: 'read', document: { text: 'Read the project', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } },
+      target: { kind: 'machine', machineId: 'alice-machine' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'account_automation',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine', effectAttempted: false,
+      error: expect.stringMatching(/Start on one of your own Machines\. Or start this Workflow there from the Happier app\.$/) });
     expect(target.readReceived()).toBeUndefined();
   });
 

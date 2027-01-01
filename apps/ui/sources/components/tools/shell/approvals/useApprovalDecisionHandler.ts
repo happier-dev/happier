@@ -52,14 +52,15 @@ export function readApprovalDecisionFailure(error: unknown) {
  * deliberate Technical details, including when the approved effect has a recorded failure.
  */
 export function alertApprovalFailure(error: unknown, fallbackMessage = t('approvals.decisionError'),
-    /** Offered only when nothing ran and the same answer can be given again. */ retry?: () => void): void {
+    /** Offered only when nothing ran and the same answer can be given again. */ retry?: () => void,
+    /** What the settled request itself says about its failure (`presentApprovalFailureOutcome`). */ settledReason?: string | null): void {
     // A confirmed cancellation is already visible in the approval or execution receipt.
     if (error instanceof HappyError && (error.code === 'approval_canceled'
         || error instanceof ApprovalExecutionError && error.code === 'cancelled')) return;
     const { reason, code } = presentApprovalFailure(error, fallbackMessage);
     const diagnostic = readApprovalDecisionFailure(error) ?? (error instanceof HappyError ? error : null);
     const { transient, uncertain } = readApprovalDecisionAvailability(code, diagnostic?.failureCause);
-    alertActionFailure({ reason, code, requestId: diagnostic?.requestId,
+    alertActionFailure({ reason: settledReason ?? reason, code, requestId: diagnostic?.requestId,
         ...(isAccessChangedCode(code) ? { title: t('approvals.couldntRun') } : {}),
         ...(retry && diagnostic?.effectAttempted !== true && transient && !uncertain
             ? { recovery: { label: t('common.retry'), onPress: retry } } : {}),

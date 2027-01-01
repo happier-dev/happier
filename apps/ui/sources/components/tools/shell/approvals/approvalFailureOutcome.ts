@@ -25,7 +25,7 @@ import { DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
 import { MachineAccessRefusalCodeV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { isMachineAccessApproval } from '@/components/approvals/machineAccessApproval';
+import { isMachineAccessApproval, type MachineAccessApprovalNames } from '@/components/approvals/machineAccessApproval';
 import { presentMachineShareFailure } from '@/components/sharing/machines/machineShareFailure';
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
@@ -435,7 +435,9 @@ function readSecondOpinionRecovery(approval: ApprovalRequest, failure: ActionExe
  * What a settled approval whose effect failed says to a person: a plain headline for the outcome, a readable
  * reason when the failure has one, and the executor's own words and code for the Details disclosure.
  */
-export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null): Readonly<{
+export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure: ActionExecuteFailure, machineName?: string | null,
+    /** Who and what a sharing request is about, where the surface has read it. */
+    share?: MachineAccessApprovalNames): Readonly<{
     headline: string;
     /** Readable failure copy or the typed projector's recovery; null when neither is recorded. */
     reason: string | null;
@@ -454,8 +456,8 @@ export function presentApprovalFailureOutcome(approval: ApprovalRequest, failure
     const machineAccessRefusal = isMachineAccessApproval(approval.actionId)
         ? MachineAccessRefusalCodeV1Schema.safeParse(failure.errorCode).data : undefined;
     const machineShareReason = machineAccessRefusal
-        ? presentMachineShareFailure(machineAccessRefusal, machineName ?? t('machines.sharing.approval.unnamed.machine'),
-            undefined, undefined, approval.actionId).message
+        ? presentMachineShareFailure(machineAccessRefusal, share?.machine ?? machineName ?? t('machines.sharing.approval.unnamed.machine'),
+            share?.principal ?? undefined, undefined, approval.actionId).message
         : null;
     // A refused or unconfirmed confidential entry is named by what became of it, not as a failed Action.
     const fill = readConfidentialFillSettlement(approval);

@@ -29,6 +29,7 @@ import { t } from '@/text';
 import type { ShareGrantRowModel, ShareOperationModel, ShareSheetActions,
     ShareSheetModel, ShareUiError, ShareUiReason } from '../shareSheetTypes';
 import { presentSharePrincipal } from '../sharePrincipalPresentation';
+import { readShareRecipientReadiness } from '../readShareRecipientReadiness';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import { useActiveHomeSettling } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -334,6 +335,19 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
             setState(previous => ({ ...previous, operations: { ...previous.operations,
                 [key]: { kind: 'error', error: issue } } }));
         };
+        // Somebody without encryption can't open an encrypted Machine: say so before anyone is asked to approve it.
+        // An answer that could not be read lets the Home decide.
+        if (mutation.actionId === 'machines.access.grant.set' && 'level' in mutation && mutation.principal.kind === 'account'
+            && stateRef.current.response?.access.resourceMode === 'e2ee'
+            && !stateRef.current.response.grants.some(row => sessionAccessSubjectKey(row.principal) === key)) {
+            const answers = await readShareRecipientReadiness(scope, [mutation.principal.accountId], lifetime.signal).catch(() => null);
+            if (lifetime.signal.aborted) return;
+            const answer = answers?.[0];
+            if (answer?.status === 'fulfilled' && answer.value?.status === 'unavailable' && answer.value.reason === 'plain_account') {
+                fail('recipient_encryption_incompatible');
+                return;
+            }
+        }
         const mutationToken = ++nextMutationTokenRef.current;
         if (mutation.actionId !== 'machines.access.prepareKeys') {
             activeMutationTokenRef.current = mutationToken;
@@ -428,7 +442,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         setQuery, retryDirectory: directory.retry, loadMore: directory.loadMore,
         addPrincipal: ref => { const operation = state.operations[sessionAccessSubjectKey(ref)];
             if (canWrite && !(operation?.kind === 'error' && !operation.error.retryable)) void mutate({ actionId: 'machines.access.grant.set', principal: ref, level: 'view',
-                ...(forAddingRef.current === 'restricted' ? { accessClass: forAddingRef.current } : {}) }); },
+                // The choice in view goes with the request, so its approval names the same access.
+                ...(forAddingRef.current ? { accessClass: forAddingRef.current } : {}) }); },
         setAccessLevel: (ref, level) => { if (canWrite && (level === 'view' || level === 'admin')
             && !response?.grants.some(row => sessionAccessSubjectKey(row.principal) === sessionAccessSubjectKey(ref)
                 && row.principal.kind === 'account' && row.audience.some(member => member.reason === 'recipient_encryption_incompatible')))

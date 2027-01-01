@@ -1019,6 +1019,30 @@ describe('useActionApprovalContinuation', () => {
         } finally { context.dispose(); }
     });
 
+    it('says in the Inbox why an approved share was refused, and what to do', async () => {
+        const serverId = await addApprovalHome();
+        harness.answer(serverId, 'PUT /v1/machines/machine-1/access', { status: 409, body: { kind: 'refused', code: 'recipient_encryption_incompatible' } });
+        harness.answer(serverId, 'POST /v1/session-access/principals/resolve', { body: { v: 1, principals: [{ kind: 'account',
+            accountId: 'recipient', name: 'Ada Lovelace', firstName: null, lastName: null, username: null, avatarUrl: null }] } });
+        const artifactId = await createAgentApprovalRequest({ serverId, actionId: 'machines.access.grant.set', actionRequestId: 'inbox-refused-share',
+            actionInput: { serverId, machineId: 'machine-1', principal: { kind: 'account', accountId: 'recipient' }, level: 'view', accessClass: 'full' } });
+        const context = await captureActionAccountContext(serverId);
+        const { t } = await import('@/text');
+        const { Modal } = await import('@/modal');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const artifact = await context.fetchArtifact(artifactId);
+            if (!artifact || typeof artifact.body !== 'string') throw new Error('Expected pending approval');
+            const { ApprovalInboxCard } = await import('@/components/inbox/cards/ApprovalInboxCard');
+            const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={() => {}} />);
+            await waitForHomeGovernance(() => expect(String(screen.findByTestId(`inbox.approval.${artifactId}`)?.props.accessibilityLabel)).toContain('Ada Lovelace'));
+            await screen.pressByTestIdAsync(`inbox.approval.${artifactId}.allow_once`);
+            await waitForHomeGovernance(() => expect(alert).toHaveBeenCalled());
+            expect(alert.mock.calls[0]?.[1]).toBe(`${t('machines.sharing.incompatible', { machine: t('machines.sharing.approval.unnamed.machine'),
+                person: 'Ada Lovelace' })} ${t('machines.sharing.incompatibleHelp', { person: 'Ada Lovelace' })}`);
+        } finally { alert.mockRestore(); context.dispose(); }
+    });
+
     it('consumes an Inbox rejection while its retained split-canvas origin is hidden on another Home', async () => {
         const serverId = await addApprovalHome();
         const artifactId = await openRenameApproval(serverId, 'unfocused-origin');

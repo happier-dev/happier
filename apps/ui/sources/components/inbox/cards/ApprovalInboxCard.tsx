@@ -31,6 +31,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
 import { useApprovalPrincipalName } from '@/components/approvals/approvalPrincipalReading';
 import { readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
+import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { useDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
 import { resolveHomeListDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -42,7 +43,7 @@ import { InboxDismissRowMenu } from '../InboxRowMenu';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { formatApprovalStatusLabel, formatApprovedWaitingNote } from '@/components/approvals/approvalStatusLabel';
-import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { presentApprovalFailureOutcome, readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
@@ -52,6 +53,8 @@ import { readProjectCommandApproval } from '@/components/approvals/ProjectComman
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import {
   alertApprovalFailure,
+  ApprovalExecutionError,
+  readApprovalDecisionFailure,
   useApprovalDecisionHandler,
 } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -91,6 +94,7 @@ function ApprovalInboxDecision(
     props.sessionId,
     props.serverId,
   );
+  const shareNames = useMachineAccessApprovalNames(props.approval, props.serverId);
   const { viewerDecision } = props;
   const [deciding, setDeciding] = React.useState<'approve' | 'reject' | 'cancel' | null>(null);
   const [recorded, setRecorded] = React.useState(false);
@@ -101,7 +105,10 @@ function ApprovalInboxDecision(
     fireAndForget(
       decide(decision, { onExecution: () => setRecorded(true) })
         .catch((error: unknown) => {
-          alertApprovalFailure(error);
+          // The decision was saved and its effect refused: the alert gives the reason the settled row gives.
+          const failure = error instanceof ApprovalExecutionError ? readApprovalDecisionFailure(error) : null;
+          alertApprovalFailure(error, undefined, undefined,
+            failure && presentApprovalFailureOutcome(props.approval, failure, null, shareNames).reason);
         })
         .finally(() => setDeciding(null)),
       { tag: `ApprovalInboxCard.${decision}` },

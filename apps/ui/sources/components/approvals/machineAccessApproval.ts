@@ -1,6 +1,7 @@
 import { MachineAccessGrantRemoveInputV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessLeaveInputV1Schema,
     MachineAccessPrepareKeysInputV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { describeApprovalActionFields, type ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { describeMachineShareTrust, type MachineShareExecution } from '@/components/sharing/machines/machineShareTrust';
 import { t } from '@/text';
@@ -22,11 +23,14 @@ export function readMachineAccessApprovalPrincipal(request: MachineAccessRequest
     return row?.kind === 'value' ? row.reference : undefined;
 }
 
-/** What the recipient may do, as the share sheet names it; an Inbox row says it beside the recipient's name. */
+/** What the recipient may do and what their work may use of their Account, as the share sheet names both; an Inbox row says it beside the recipient's name. */
 export function readMachineAccessApprovalLevel(request: MachineAccessRequest): string | null {
-    const level = request.actionId === 'machines.access.grant.set'
-        ? MachineAccessGrantSetInputV1Schema.safeParse(request.actionArgs).data?.level : undefined;
-    return level ? t(level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use') : null;
+    const grant = request.actionId === 'machines.access.grant.set'
+        ? MachineAccessGrantSetInputV1Schema.safeParse(request.actionArgs).data : undefined;
+    if (!grant?.level) return null;
+    return joinHappierFacts(t(grant.level === 'admin' ? 'machines.sharing.manage' : 'machines.sharing.use'),
+        // Left out, only somebody new gets Full, as the card's full text says.
+        t(grant.accessClass ? `machines.sharing.accessClass.${grant.accessClass}` : 'machines.sharing.approval.accountAccessUnsetFact'));
 }
 
 /**
