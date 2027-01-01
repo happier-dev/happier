@@ -2667,9 +2667,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             : (await Promise.all(workArms.map(readArm))).flat().sort(compareWorkflowRunListOrder);
         const scanned = rows.slice(0, scanSize);
         const index = await readWorkflowRunAttentionIndexInTx(tx, scanned.filter(row => row.workflowCustodyState !== null), accountId);
-        const observed = scanned.map(row => ({ ...row, failedStepAt: index.failedStepTimes.get(row.id) }));
-        const matches = exactAttention ? observed.filter(row => workflowRunFailureUnseen(row, accountId)
-            || row.state !== "cancelled" && index.attentionIds.has(row.id)) : observed;
+        // These query rows belong to this batch. Attach list facts before projecting the answer.
+        for (const row of scanned) row.failedStepAt = index.failedStepTimes.get(row.id);
+        const matches = exactAttention ? scanned.filter(row => workflowRunFailureUnseen(row, accountId)
+            || row.state !== "cancelled" && index.attentionIds.has(row.id)) : scanned;
         const batch = matches.slice(0, batchSize);
         const retained = addressed || params.includeAnsweredReviews
             ? await readAddressedWorkflowRunProgressInTx(tx, batch.map(row => row.id), params.pageByteLimit,
@@ -2677,9 +2678,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             : null;
         const batchRows = retained === null ? batch : batch.slice(0, retained.runCount);
         const failedSteps = await readRunsWithFailedStepsInTx(tx, batchRows);
-        const pageRows = batchRows.map(row => ({ ...row, hasFailedSteps: failedSteps.has(row.id) }));
+        const pageRows = batchRows.map(row => Object.assign(row, { hasFailedSteps: failedSteps.has(row.id) }));
         const displayIds = activity ? workflowActivityDisplayRunIdsV1(pageRows.map(row =>
-            projectRun({ ...row, invocationAttentionRequired: false }, params.accountId))) : null;
+            projectRun(Object.assign(row, { invocationAttentionRequired: false }), params.accountId))) : null;
         // Hosted View observations share the public list and cursor without Workflow custody or keys.
         const workflowRows = pageRows.filter(row => row.workflowCustodyState !== null);
         const isPrivateRow = (row: WorkflowRunListCapturedRow) => row.workflowCustodyState !== null
@@ -2690,8 +2691,6 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         const snapshots = summaryless.length === 0 ? null : new Map((await tx.automationRun.findMany({
             where: { id: { in: summaryless.map(row => row.id) } }, select: { id: true, workflowAcceptedSnapshotEnvelope: true },
         })).map(row => [row.id, row.workflowAcceptedSnapshotEnvelope]));
-        const candidateRows = snapshots === null ? pageRows
-            : pageRows.map(row => snapshots.has(row.id) ? { ...row, workflowAcceptedSnapshotEnvelope: snapshots.get(row.id) ?? null } : row);
         const candidateIds = new Set(workflowRows.map(row => row.id));
         const selectedReferences = params.invocationProvenance?.filter(ref => candidateIds.has(ref.runId)
             && ref.invocationRecordIds.length > 0) ?? [];
@@ -2701,9 +2700,14 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             publicSelection || addressed ? "membership" : includeHeld ? "held" : "root", accountId, index);
         const selectedInvocations = retained?.invocations ?? await readSelectedWorkflowRunInvocationsInTx(tx, selectedReferences, activeRunIds);
         const continuation = await readWorkflowRunFrontierContinuationsInTx(tx, workflowRows);
+        if (snapshots !== null) {
+            for (const row of privateRows) {
+                if (snapshots.has(row.id)) row.workflowAcceptedSnapshotEnvelope = snapshots.get(row.id) ?? null;
+            }
+        }
         const pageKeys = readPageKeys && privateRows.length > 0
-            ? await withWorkflowRunAccess(() => readPageKeys(tx, snapshots === null ? privateRows : candidateRows.filter(isPrivateRow))) : null;
-        return { candidateRows, ...progress, selectedInvocations, incompleteRunIds: retained?.incompleteRunIds, continuation, pageKeys,
+            ? await withWorkflowRunAccess(() => readPageKeys(tx, privateRows)) : null;
+        return { candidateRows: pageRows, ...progress, selectedInvocations, incompleteRunIds: retained?.incompleteRunIds, continuation, pageKeys,
             bodyBudgetShortened: batchRows.length < batch.length,
             batchHasMore: rows.length > scanned.length || matches.length > batchRows.length,
             scanLast: scanned.at(-1) };
@@ -2771,10 +2775,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                     }
                     const candidates = candidateRows.map((candidate) => {
                         const keyCensus = pageKeys?.get(candidate.id);
-                        if (membershipOnly || (activity && !keyCensus) || candidate.workflowCustodyState === null) return {
-                            ...candidate, frontierContinuationAvailable: continuation.has(candidate.id), invocationAttentionRequired: attentionIds.has(candidate.id),
+                        if (membershipOnly || (activity && !keyCensus) || candidate.workflowCustodyState === null) return Object.assign(candidate, {
+                            frontierContinuationAvailable: continuation.has(candidate.id), invocationAttentionRequired: attentionIds.has(candidate.id),
                             workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, noPrivateContent: candidate.workflowCustodyState === null,
-                            keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] };
+                            keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] });
                         if (!keyCensus) throw new WorkflowRunServiceError("run_not_found");
                         const root = rootsByRunId.get(candidate.id);
                         const rootProgress = projectWorkflowInvocationProgress(root, keyCensus);
@@ -2791,15 +2795,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                             && candidate.workflowCustodyState === "settled";
                         const noPrivateContent = (pendingBeforeSeal || settledBeforeContent)
                             && candidate.workflowAcceptedSnapshotEnvelope == null && candidate.workflowDisplaySummaryEnvelope == null;
-                        const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,
-                            workflowDisplaySummaryEnvelope: programRequired && candidate.starterOrigin === null
-                                ? null : candidate.workflowDisplaySummaryEnvelope ?? null, noPrivateContent,
-                            invocationAttentionRequired: attentionIds.has(candidate.id), frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress };
                         const readable = (raw: string | null, purpose: "accepted_snapshot" | "display_summary") => {
                             if (raw === null) return null;
                             try {
                                 assertWorkflowStoredEnvelopeOuterForMode({ raw, mode: keyCensus.encryptionMode,
-                                    binding: { v: 1, purpose, accountId: keyCensus.ownerAccountId, runId: row.id } });
+                                    binding: { v: 1, purpose, accountId: keyCensus.ownerAccountId, runId: candidate.id } });
                                 return raw;
                             } catch (error) {
                                 if (!(error instanceof WorkflowStoredContentError)) throw error;
@@ -2807,8 +2807,13 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                                 return null;
                             }
                         };
-                        return { ...row, workflowAcceptedSnapshotEnvelope: readable(row.workflowAcceptedSnapshotEnvelope, "accepted_snapshot"),
-                            workflowDisplaySummaryEnvelope: readable(row.workflowDisplaySummaryEnvelope, "display_summary") };
+                        return Object.assign(candidate, {
+                            workflowAcceptedSnapshotEnvelope: readable(candidate.workflowAcceptedSnapshotEnvelope ?? null, "accepted_snapshot"),
+                            workflowDisplaySummaryEnvelope: readable(programRequired && candidate.starterOrigin === null
+                                ? null : candidate.workflowDisplaySummaryEnvelope ?? null, "display_summary"),
+                            noPrivateContent, invocationAttentionRequired: attentionIds.has(candidate.id),
+                            frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress,
+                        });
                     });
                     const bounded = appendBoundedPage({
                         existing: collected,

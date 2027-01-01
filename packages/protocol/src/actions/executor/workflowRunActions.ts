@@ -6570,7 +6570,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             if (!matchesResource || !matchesDestination || !matchesUnder) return { kind: 'filtered' as const, runId: run.id, callerAccess, supportsAnotherRound, rowInvocationProvenance, rowActiveWaits };
             // Storage/control rows cannot author private facts from the worker's root or accepted source.
             const { observedAgentTurns: _unopenedTurns, skippedSummary: _unopenedSummary, outsideServiceOrigins: _unopenedOrigins, ...activityRun } = run;
-            const { sourceSavedBy: _unopenedSavedBy, ...publicRun } = activityRun;
+            if (!activity) delete activityRun.sourceSavedBy;
             return {
               kind: 'row' as const,
               runId: run.id,
@@ -6581,12 +6581,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               rowReviewsIncomplete,
               rowInvocationProvenance,
               rowActiveWaits,
-              row: activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason, heldStep,
+              row: activity ? activityRun : Object.assign(activityRun, {
+                origin, where, startedBy, stepProgress, stepProgressCurrentness, answerRecording, outsideServiceOrigins, startWaitReason, heldStep,
                 ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
                 ...(skippedSummary === undefined ? {} : { skippedSummary }),
                 ...(resultFollowsRun === undefined ? {} : { resultFollowsRun }),
                 ...(sourceSavedBy ? { sourceSavedBy } : {}),
-                ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }) },
+                ...(sourceWorkflow === undefined ? {} : { sourceWorkflow }),
+              }),
             };
           }))
           );

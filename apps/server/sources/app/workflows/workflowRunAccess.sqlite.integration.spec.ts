@@ -3004,6 +3004,12 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         const { input, runDataKey } = await start();
         await expect(admitWorkflowRun(input)).resolves.toMatchObject({ kind: "created" });
         await expect(admitWorkflowRun(input)).resolves.toMatchObject({ kind: "existing" });
+        // Without a display summary a list gives the sealed snapshot itself, on a page of answered Reviews too.
+        for (const reading of [{}, { includeAnsweredReviews: true as const }]) {
+            const page = await listWorkflowRuns({ accountId: owner.accountId, pageByteLimit: 1_000_000, ...reading });
+            expect(page.acceptedEnvelopesByRunId[input.runId]).toBe(input.acceptedEnvelope);
+            expect(page.keyCensusByRunId[input.runId]?.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);
+        }
         const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await inTx(tx =>
             readWorkflowRunRecipientCensusInTx(tx, { actorAccountId: owner.accountId, runId: input.runId })));
         expect(census.callerDataEncryptionKey).toBe(input.recipientKeyEnvelopes[0].encryptedDataKey);

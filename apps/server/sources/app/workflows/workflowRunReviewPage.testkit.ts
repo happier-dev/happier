@@ -53,6 +53,8 @@ async function assertReviewPage(byteLimit: (envelope: string) => number) {
         expect(second.runs.map(run => run.id)).toEqual([runIds[1]]);
         expect(second.invocationProgressByRunId?.[runIds[1]!]).toMatchObject([{ index: { id: completed[1]!.id } }]);
         expect(second.nextCursor).toBeUndefined();
+        const stored = await db.automationRun.findUniqueOrThrow({ where: { id: runIds[1]! }, select: { workflowAcceptedSnapshotEnvelope: true } });
+        expect(second.acceptedEnvelopesByRunId).toEqual({ [runIds[1]!]: stored.workflowAcceptedSnapshotEnvelope });
     } finally {
         await db.automationRun.deleteMany({ where: { accountId: owner.id } });
         await db.machine.delete({ where: { id: machine.id } });

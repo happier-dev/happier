@@ -569,24 +569,28 @@ function projectStrictJsonExternalActionResponseEnvelopeV1(
     if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return omitted;
     if (value === null || typeof value !== 'object') return value;
     if (ancestors.has(value)) return invalid;
-    const nextAncestors = new Set(ancestors).add(value);
-    if (Array.isArray(value)) {
-      return value.map((item) => {
-        const projected = project(item, nextAncestors, depth + 1);
-        return projected === omitted ? null : projected;
-      });
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        return value.map((item) => {
+          const projected = project(item, ancestors, depth + 1);
+          return projected === omitted ? null : projected;
+        });
+      }
+      const output: Record<string, unknown> = Object.create(null);
+      for (const key of Object.keys(value)) {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        // Accessors are not JSON data and must not be invoked at this boundary,
+        // except host-deferred declaration fields, which are data not yet read.
+        const deferred = descriptor ? readDeferredDeclarationDescriptor(value, descriptor) : null;
+        if (!descriptor || (!('value' in descriptor) && !deferred)) return invalid;
+        const projected = project(deferred ? deferred.value : descriptor.value, ancestors, depth + 1);
+        if (projected !== omitted) output[key] = projected;
+      }
+      return output;
+    } finally {
+      ancestors.delete(value);
     }
-    const output: Record<string, unknown> = Object.create(null);
-    for (const key of Object.keys(value)) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      // Accessors are not JSON data and must not be invoked at this boundary,
-      // except host-deferred declaration fields, which are data not yet read.
-      const deferred = descriptor ? readDeferredDeclarationDescriptor(value, descriptor) : null;
-      if (!descriptor || (!('value' in descriptor) && !deferred)) return invalid;
-      const projected = project(deferred ? deferred.value : descriptor.value, nextAncestors, depth + 1);
-      if (projected !== omitted) output[key] = projected;
-    }
-    return output;
   };
   const projected = project(response, new Set());
   const strictJson = projected === invalid
@@ -637,13 +641,12 @@ export function prepareExternalActionResponseEnvelopeV1(
   }
   const strictJsonResponse = projectStrictJsonExternalActionResponseEnvelopeV1(response);
   let candidate: ExternalActionResponseEnvelopeV1;
+  let byteLength: number | undefined;
   if (!strictJsonResponse) {
     candidate = invalidActionOutputResponse(response);
   } else if (
-    measureSerializedUtf8Bytes(
-      strictJsonResponse,
-      EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
-    ) > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
+    (byteLength = measureSerializedUtf8Bytes(strictJsonResponse, EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES))
+      > EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
   ) {
     candidate = {
       v: 1,
@@ -651,6 +654,7 @@ export function prepareExternalActionResponseEnvelopeV1(
       ...(strictJsonResponse.requestId === undefined ? {} : { requestId: strictJsonResponse.requestId }),
       execution: createExternalActionResultTooLargeExecutionV1(),
     };
+    byteLength = undefined;
   } else {
     candidate = strictJsonResponse;
   }
@@ -678,7 +682,7 @@ export function prepareExternalActionResponseEnvelopeV1(
   return {
     response: candidate,
     body,
-    byteLength: measurePluginJsonUtf8Bytes(body, 'externalActionResponse'),
+    byteLength: byteLength ?? measurePluginJsonUtf8Bytes(body, 'externalActionResponse'),
   };
 }
 
