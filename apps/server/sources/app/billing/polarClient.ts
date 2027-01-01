@@ -245,7 +245,7 @@ export type PolarTeamClient = Readonly<{
     listOrdersForTeam?(teamId: string): Promise<PolarOrder[]>;
     createTeamCustomerSession(teamId: string): Promise<string>;
     revokeSubscription(subscriptionId: string): Promise<void>;
-    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<unknown>;
+    cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<PolarSubscription | undefined>;
     resumeSubscription(subscriptionId: string): Promise<unknown>;
     /**
      * The Team's own Polar customer, made once: a checkout by e-mail alone would fall to the payer's own customer.

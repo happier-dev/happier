@@ -415,31 +415,33 @@ async function reconcileTeamSubscription(
     if (!team || (input.membershipChanged && team.paidSeats === 0)) return;
     const previousCancellation = await readLatestCancellation(db, teamId);
     const shouldReadOrders = !input.membershipChanged && isServerFeatureEnabledForRequest('plans', input.env);
-    const pendingCancellation = previousCancellation?.completedAt === null;
-    let subscriptionRead: Promise<PolarUnitSubscription[]> | undefined;
-    const readSubscriptions = () => subscriptionRead ??= input.polar.listSubscriptionsForTeam(teamId);
-    if (pendingCancellation) {
-        await processTeamBillingCancellation({ id: previousCancellation.id, teamId }, {
-            listSubscriptionsForTeam: readSubscriptions,
-            revokeSubscription: id => input.polar.revokeSubscription(id),
-            cancelSubscriptionAtPeriodEnd: id => input.polar.cancelSubscriptionAtPeriodEnd(id),
-        });
-        if (!shouldReadOrders || input.paidCheckout) return;
-    }
-
     const offer = readHostedTeamOffer(input.env);
-    const ended = pendingCancellation || isTeamBillingEnded(team);
-    if (!ended && !offer) return;
-
+    const lifecycleEnded = isTeamBillingEnded(team);
     const ref = teamCustomerId(teamId);
-    const epoch = ended ? null : await inTx(async tx => {
+    const epoch = lifecycleEnded || !offer ? null : await inTx(async tx => {
         await acquireTeamMutationLockInTx(tx, teamId);
         return issueBillingReconcileEpochInTx(tx, ref);
     }, { transactionClass: "billing.team-reconcile-issue", isolationLevel: "ReadCommitted" });
-    const [subscriptions, orders] = await Promise.all([
+    let subscriptionRead: Promise<PolarUnitSubscription[]> | undefined;
+    const readSubscriptions = () => subscriptionRead ??= input.polar.listSubscriptionsForTeam(teamId);
+    const cancellation = previousCancellation?.completedAt === null
+        ? await processTeamBillingCancellation({ id: previousCancellation.id, teamId }, {
+            listSubscriptionsForTeam: readSubscriptions,
+            revokeSubscription: id => input.polar.revokeSubscription(id),
+            cancelSubscriptionAtPeriodEnd: id => input.polar.cancelSubscriptionAtPeriodEnd(id),
+        })
+        : undefined;
+    const scheduled = cancellation?.status === "scheduled" ? cancellation : undefined;
+    const ended = lifecycleEnded || (cancellation !== undefined && !scheduled);
+    if (cancellation && (input.paidCheckout || (!scheduled && !shouldReadOrders))) return;
+    if (!cancellation && !ended && !offer) return;
+
+    const [listedSubscriptions, orders] = await Promise.all([
         readSubscriptions(),
         shouldReadOrders ? listOrders() : [],
     ]);
+    const subscriptions = listedSubscriptions.map(subscription =>
+        scheduled?.subscriptions?.get(subscription.id)?.subscription ?? subscription);
     const checkoutOrder = input.paidCheckout && findTeamPolarCheckoutOrder(input.paidCheckout, teamId, orders);
     if (input.paidCheckout && !checkoutOrder) return;
     // The exact order determines the refund. The subscription still determines the Team's plan.
@@ -450,7 +452,7 @@ async function reconcileTeamSubscription(
     const referrers = await recordVerifiedPolarTeamOrders(teamId, orders, input.env, ended ? undefined : offer?.polarProductId, customer);
     await removeRevokedPolarReferralCredits(input.polar, orders.flatMap(order =>
         order.metadata?.team_id === teamId && isReversedPolarReferralOrder(order) ? [order.id] : []));
-    if (pendingCancellation) return;
+    if (cancellation && ended) return;
     if (ended) {
         if (!subscriptions.some(subscription => isLivePolarTeamSubscription(subscription, teamId))) return refundedReceipt;
         // A checkout opened before the lifecycle ended can still settle at Polar.
@@ -476,7 +478,7 @@ async function reconcileTeamSubscription(
         const currentCancellation = await readLatestCancellation(tx, teamId);
         // A cancellation admitted while Polar answered wins over this stale projection.
         if (currentCancellation?.id !== previousCancellation?.id
-            || currentCancellation?.completedAt?.getTime() !== previousCancellation?.completedAt?.getTime()) return false;
+            || currentCancellation?.completedAt?.getTime() !== (scheduled?.completedAt ?? previousCancellation?.completedAt)?.getTime()) return false;
         const current = await readTeamPlanStateInTx(tx, teamId);
         if (!current) return false;
         if (current.planSubscriptionId !== team.planSubscriptionId) return "subscription_changed" as const;

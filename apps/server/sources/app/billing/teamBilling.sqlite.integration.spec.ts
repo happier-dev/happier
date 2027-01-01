@@ -301,11 +301,13 @@ describe("Team seats and checkout (database integration)", () => {
         const ownIds = failure === "lost response" ? [payer] : [payer, sibling];
         const periodStart = new Date(Date.now() - 3_600_000).toISOString();
         const periodEnd = new Date(Date.now() + 30 * 86_400_000).toISOString();
+        const renewedPeriodEnd = new Date(Date.parse(periodEnd) + 30 * 86_400_000).toISOString();
+        let fundingPeriodEnd = periodEnd;
         const subscriptions = () => [
             ...ownIds.map(id => ({
                 id, status: revoked.has(id) ? "canceled" : "active", product_id: productId,
                 units: id === payer ? 2 : 5, recurring_interval: "month", recurring_interval_count: 1,
-                current_period_start: periodStart, current_period_end: periodEnd,
+                current_period_start: periodStart, current_period_end: id === payer ? fundingPeriodEnd : periodEnd,
                 cancel_at_period_end: scheduled.has(id),
                 metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
             })),
@@ -335,7 +337,9 @@ describe("Team seats and checkout (database integration)", () => {
             }
             scheduled.add(id);
             if (failure === "lost response") throw new Error("Polar scheduled cancellation and the response was lost");
-            return Response.json({});
+            // The contract can renew between the list and the provider's successful answer.
+            if (id === payer && failure === "payer fails") fundingPeriodEnd = renewedPeriodEnd;
+            return Response.json(subscriptions().find(subscription => subscription.id === id));
         };
         const app = createAuthenticatedTestApp();
         billingRoutes(app, { env: {
@@ -392,7 +396,7 @@ describe("Team seats and checkout (database integration)", () => {
             expect(cancellations).toEqual(failure === "lost response" ? [payer] : [...ownIds, failedSubscription]);
             expect(scheduled).toEqual(new Set(ownIds));
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
-                planEndsAt: null, planCancellationScheduled: true,
+                planEndsAt: new Date(fundingPeriodEnd), planCancellationScheduled: true,
             });
             await expect(inTx(tx => archiveTeamInTx(tx, {
                 teamId: team.id, actorAccountId: owner.id, env: {},
@@ -1089,16 +1093,17 @@ describe("Team seats and checkout (database integration)", () => {
                 return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
             }
             if (path === "/v1/checkouts/") return Response.json({ url: "https://buy.polar.sh/duplicate" });
-            if (path === "/v1/subscriptions/team-multi-month" && init?.method === "PATCH") {
-                scheduled = JSON.parse(String(init.body)).cancel_at_period_end === true;
-                return Response.json({});
-            }
             if (!providerAvailable) return Response.json({}, { status: 503 });
             const subscription = {
                 id: "team-multi-month", product_id: productId, status: "active", units: 1,
                 recurring_interval: "month", recurring_interval_count: recurringIntervalCount, metadata: { team_id: team.id },
+                current_period_end: new Date(Date.now() + 30 * 86_400_000).toISOString(),
                 cancel_at_period_end: scheduled, product: { metadata: { happier_kind: "team" } },
             };
+            if (path === "/v1/subscriptions/team-multi-month" && init?.method === "PATCH") {
+                scheduled = JSON.parse(String(init.body)).cancel_at_period_end === true;
+                return Response.json({ ...subscription, cancel_at_period_end: scheduled });
+            }
             const items = monthlyEnding ? [{ ...subscription, id: "team-monthly", recurring_interval_count: 1,
                 cancel_at_period_end: true }, subscription] : [subscription];
             return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
