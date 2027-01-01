@@ -1080,4 +1080,174 @@ describe('session.message.send settled encryption currentness and own installati
             account.dispose();
         }
     });
+
+    it('8. guest Send with settled own Account starts live /v1/account/encryption/currentness in parallel with /v1/machines/read-batch', async () => {
+        const secret = new Uint8Array(32).fill(59);
+        const token = createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true, signInId: 'send-guest-parallel' });
+        const credentials: AuthCredentials = { token, secret: encodeBase64(secret, 'base64url') };
+        const witness: AccountEncryptionCurrentnessResponse = {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            accountScopedWriteV2At: 100,
+            pqEnrollmentAvailable: true,
+        };
+        const { serverId, account, obs } = await setupSettledAccount({ mode: 'e2ee', credentials, settledWitness: witness });
+        try {
+            const custodianId = 'other-owner-account';
+            const guestMachineId = 'machine-foreign-parallel-1';
+            const keyPair = installationKeyPairFixture(new Uint8Array(32).fill(69));
+            const recipient = installationRecipientAnswerFixture(keyPair, INSTALLATION_ID);
+            const fingerprints = computeMachineInstallationKeyFingerprintsV1({
+                installationMlDsa65PublicKey: decodeBase64(recipient.installationMlDsa65PublicKey, 'base64url'),
+                installationXWingPublicKey: decodeBase64(recipient.installationXWingPublicKey, 'base64url'),
+            });
+            const foreignMachine = createMachineFixture({
+                id: guestMachineId,
+                createdAt: 1,
+                updatedAt: 100,
+                active: true,
+                activeAt: Date.now(),
+                revokedAt: null,
+                replacedByMachineId: null,
+                kind: 'persistent',
+                installationId: INSTALLATION_ID,
+                installationMlDsa65PublicKey: recipient.installationMlDsa65PublicKey,
+                accessClass: 'full',
+                availability: { kind: 'available' },
+                metadataVersion: 1,
+                daemonStateVersion: 1,
+                metadata: {
+                    host: 'guest-host',
+                    platform: 'linux',
+                    happyCliVersion: '0.3.0',
+                    happyHomeDir: '/tmp/happier',
+                    homeDir: '/tmp',
+                    installationKeyFingerprint: fingerprints.installationKeyFingerprint,
+                    installationXWingKeyFingerprint: fingerprints.installationXWingKeyFingerprint,
+                } as never,
+                access: {
+                    custodian: { accountId: custodianId, displayName: 'Host' },
+                    role: 'use',
+                    resourceMode: 'e2ee',
+                    accessState: 'ready',
+                },
+            });
+            publishMachineActivity(foreignMachine, { active: true, activeAt: foreignMachine.activeAt }, []);
+            storage.setState({
+                isDataReady: true,
+                profileScope: account.accountLifetime.scope,
+                machineListStatusByServerId: { [serverId]: 'idle' },
+            });
+            storage.getState().applyMachines([foreignMachine], true, { sourceServerId: serverId, sourceAccountId: ACCOUNT_ID });
+            const foreignRow = {
+                ...createPlainMachineRowFixture({ id: guestMachineId, accountId: custodianId }),
+                ...recipient,
+                accessClass: 'full' as const,
+                access: {
+                    custodian: { accountId: custodianId, displayName: 'Host' },
+                    role: 'use' as const,
+                    resourceMode: 'e2ee' as const,
+                    accessState: 'ready' as const,
+                },
+            };
+
+            let releaseReadBatch!: () => void;
+            const readBatchGate = new Promise<void>(resolve => { releaseReadBatch = resolve; });
+            const events: string[] = [];
+            let readBatchStarted = false;
+            let currentnessStarted = false;
+            const maybeRelease = () => {
+                if (readBatchStarted && currentnessStarted) releaseReadBatch();
+            };
+
+            homes.answer(serverId, 'POST /v1/machines/read-batch', {
+                select: async body => {
+                    events.push('read-batch:start');
+                    readBatchStarted = true;
+                    maybeRelease();
+                    await readBatchGate;
+                    events.push('read-batch:end');
+                    return {
+                        body: await createMachineReadBatchResponseFixture(body, id => (id === guestMachineId ? foreignRow : null)).json(),
+                    };
+                },
+            });
+            homes.answer(serverId, '/v1/account/encryption/currentness', {
+                select: () => {
+                    events.push('currentness:start');
+                    currentnessStarted = true;
+                    maybeRelease();
+                    return { body: witness };
+                },
+            });
+            homes.answer(serverId, 'POST /v1/account/sign-ins/other-computer', {
+                body: { token: createAccountTokenForTests(ACCOUNT_ID, { currentAccount: true, signInId: 'other-comp-parallel' }) },
+            });
+            homes.answer(serverId, MINT_PATH, {
+                select: body => {
+                    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                    return {
+                        body: ExternalActionExecutionAuthorizationV1Schema.parse({
+                            v: 1,
+                            token: 'auth-guest-parallel',
+                            binding: mintBindingForEnvelope({
+                                envelope,
+                                machineId: guestMachineId,
+                                custodianAccountId: custodianId,
+                                admittedMachineRole: 'use',
+                                accountEncryptionMode: 'e2ee',
+                            }),
+                            installationRecipient: { ...recipient, accessClass: 'full' },
+                        }),
+                    };
+                },
+            });
+            homes.answer(serverId, EXEC_PATH, {
+                select: body => {
+                    const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+                    const env = ExternalActionRequestEnvelopeV2Schema.parse(parsed.envelope);
+                    const openedTransport = openExternalActionInvocationTransportKeyV1({
+                        authorization: parsed.executionAuthorization!,
+                        machineId: guestMachineId,
+                        installationId: INSTALLATION_ID,
+                        serverIdentityId: HOME_ID,
+                        installationXWing: installationXWingFixture(keyPair.secretKey),
+                    });
+                    const bind = makeAccountBinding(ACCOUNT_ID, env.requestId!);
+                    return {
+                        body: prepareExternalActionResponseV2({
+                            binding: bind,
+                            executedMachineId: guestMachineId,
+                            material: openedTransport!,
+                            request: env,
+                            execution: { ok: true, result: { status: 'accepted', localId: 'msg-guest-par-1' } },
+                            randomBytes: getRandomBytes,
+                        }).response,
+                    };
+                },
+            });
+
+            // Safety release so a RED run fails the overlap assertion promptly instead of hanging.
+            const fallbackTimer = setTimeout(() => releaseReadBatch(), 150);
+            try {
+                const res = await executeOriginalAccountMachineAction({
+                    account,
+                    actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+                    requestId: 'req-guest-par-1',
+                    machineId: guestMachineId,
+                    sessionTarget: { kind: 'session', sessionId: SESSION_ID },
+                    input: { sessionId: SESSION_ID, localId: 'msg-guest-par-1', message: 'guest parallel' },
+                    invocation: makeInvocation('req-guest-par-1'),
+                });
+                expect(res, JSON.stringify(res)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'msg-guest-par-1' } });
+                expect(events.indexOf('currentness:start')).toBeGreaterThanOrEqual(0);
+                expect(events.indexOf('read-batch:end')).toBeGreaterThanOrEqual(0);
+                expect(events.indexOf('currentness:start'), JSON.stringify(events)).toBeLessThan(events.indexOf('read-batch:end'));
+            } finally {
+                clearTimeout(fallbackTimer);
+            }
+        } finally {
+            obs.dispose();
+            account.dispose();
+        }
+    });
 });

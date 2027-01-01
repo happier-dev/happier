@@ -4668,10 +4668,14 @@ async function executeOriginalAccountMachineActionWithAuthority(
     const ownTargetIncumbent = params.foreignTargetOnly === true
         && isMachineTerminalStreamActionIdV1(params.actionId);
     const reviewedInvocation = params.invocation !== undefined && !ownTargetIncumbent;
-    const settledOwnEntry = !telemetryRead && !buildLogInstallationId && !scopedController && !finite
+    const settledMachineEntry = !telemetryRead && !buildLogInstallationId && !scopedController && !finite
         && (!runtimeDemand || params.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
             || params.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)
-        ? readCurrentOwnActionMachineEntry(account, params.machineId) : null;
+        ? readCurrentActionMachineEntry(account, params.machineId) : null;
+    const settledOwnEntry = settledMachineEntry?.row.access?.custodian.accountId === account.accountId ? settledMachineEntry : null;
+    const settledKnownForeign = settledMachineEntry !== null
+        && settledMachineEntry.row.access !== undefined
+        && settledMachineEntry.row.access.custodian.accountId !== account.accountId;
     const settledOwnRow = settledOwnEntry?.row ?? null;
     // An answer may have to start the computer, but one of the person's own that nobody manages has nothing to start.
     const currentOwnRow = settledOwnRow && !(runtimeDemand && settledOwnRow.managedMachineRef) && (!(reviewedInvocation || retainedResource) || (
@@ -4693,7 +4697,7 @@ async function executeOriginalAccountMachineActionWithAuthority(
     const [homeReadOutcome, freshAuthorityOutcome] = needsHomeRead
         ? await Promise.all([
             settleRead(readActionMachineAtHome(account, params.machineId, params.signal)),
-            eagerFreshAuthority && !settledSendIdentity
+            eagerFreshAuthority && (!settledSendIdentity || settledKnownForeign)
                 ? settleRead(readActionAccountFreshAuthority(account, params.signal, 'fresh-authority'))
                 : Promise.resolve(undefined),
         ])
