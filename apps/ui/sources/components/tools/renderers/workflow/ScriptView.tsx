@@ -78,6 +78,7 @@ export const ScriptView = React.memo<ToolViewProps>(function ScriptView(props) {
               calls={calls}
               metadata={props.metadata}
               all
+              keepsDetail={props.onDetailsPage}
               {...(find.active ? routeContext : {})}
               focusId={props.jumpChildId ?? null}
             />
@@ -149,6 +150,7 @@ const ScriptCallRail = React.memo(function ScriptCallRail(
     calls: readonly ToolCallMessage[];
     metadata: Metadata | null;
     all?: boolean;
+    keepsDetail?: boolean;
     sessionId?: string;
     serverId?: string;
     scriptToolId?: string | null;
@@ -206,6 +208,7 @@ const ScriptCallRail = React.memo(function ScriptCallRail(
           key={call.id}
           call={call}
           metadata={props.metadata}
+          keepsDetail={props.keepsDetail}
           onOpen={canOpen ? openCall : null}
           focused={props.focusId != null && isCall(call, props.focusId)}
         />
@@ -218,6 +221,7 @@ const ScriptCallRow = React.memo(function ScriptCallRow(
   props: Readonly<{
     call: ToolCallMessage;
     metadata: Metadata | null;
+    keepsDetail?: boolean;
     onOpen: ((call: ToolCallMessage) => void) | null;
     focused: boolean;
   }>,
@@ -233,6 +237,7 @@ const ScriptCallRow = React.memo(function ScriptCallRow(
       <ToolTimelinePreviewRow
         toolMessage={call}
         metadata={props.metadata}
+        keepsDetail={props.keepsDetail}
         onPress={onPress}
       />
     </View>

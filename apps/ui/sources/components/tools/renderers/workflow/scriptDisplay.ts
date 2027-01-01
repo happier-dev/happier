@@ -10,6 +10,7 @@ import type {
   ToolCallMessage,
 } from '@happier-dev/session-core/messages';
 
+import { formatElapsedSecondsNumber } from '@/components/machines/durationWords';
 import { t } from '@/text';
 
 import {
@@ -251,7 +252,7 @@ export function formatScriptSubtitle(tool: ToolCall, messages?: readonly Message
   ) {
     parts.push(
       t('tools.common.elapsedSeconds', {
-        seconds: ((tool.completedAt - tool.startedAt) / 1000).toFixed(1),
+        seconds: formatElapsedSecondsNumber(tool.completedAt - tool.startedAt),
       }),
     );
   }

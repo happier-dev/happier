@@ -49,6 +49,13 @@ export function formatElapsedDuration(ms: number, style: 'short' | 'long' = 'sho
     return style === 'long' ? formatLongUnit('second', seconds) : t('tools.common.elapsedSeconds', { seconds: String(seconds) });
 }
 
+const SECONDS_TENTHS_FORMAT = Object.freeze({ minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false }) satisfies Intl.NumberFormatOptions;
+
+/** "6.4", in German "6,4": the number alone, for a sentence or unit that says seconds to the tenth. */
+export function formatElapsedSecondsNumber(ms: number): string {
+    return formatWithCachedNumberFormatter(ms / 1000, undefined, SECONDS_TENTHS_FORMAT);
+}
+
 const ENGLISH_HOURS = ['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'] as const;
 
 /** A rounded estimate uses whole minutes below an hour and half-hours above it. English says it as a person does: "an hour and a half". */

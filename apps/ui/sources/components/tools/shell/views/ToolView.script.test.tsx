@@ -42,7 +42,7 @@ const { AppSessionTranscriptSourceProvider } = await import('@/components/sessio
 const { useSessionTranscriptSource } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
 const { storage } = await import('@/sync/domains/state/storage');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
-const { t } = await import('@/text');
+const { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
 
 function scriptTool(state: ToolCall['state']): ToolCall {
   return {
@@ -312,6 +312,64 @@ describe('Script in the transcript shells', () => {
       }
     },
   );
+
+  const LONG_COMMAND = 'corepack pnpm --filter @happier-dev/app typecheck';
+  const withCommand = (): Message[] => children(1).map((message) => message.kind === 'tool-call'
+    ? { ...message, tool: { ...message.tool, name: 'Bash', input: { command: LONG_COMMAND } } }
+    : message);
+
+  it.each([
+    ['compact', 'default'],
+    ['full', 'title'],
+  ] as const)('names each command on the details page (%s density, %s rows), not in the conversation', async (transcriptDensity, toolViewDetailLevelDefault) => {
+    const previous = storage.getState();
+    const callsText = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+      screen.getTextContent(screen.findByTestId('script-view-calls')!);
+    try {
+      await act(async () => {
+        storage.setState({ settings: { ...storage.getState().settings, toolViewDetailLevelDefault } });
+        storage.getState().applyLocalSettings({ transcriptDensity });
+      });
+      const page = await renderWithSessionTranscriptSource(
+        <ToolFullView tool={scriptTool('completed')} messages={withCommand()} owningMessageId="m1" metadata={null} />,
+        createTestSessionTranscriptSource(),
+      );
+      expect(callsText(page)).toContain(LONG_COMMAND);
+      await page.unmount();
+
+      // Opened in full inside the conversation, the same list keeps the conversation's density.
+      const card = await renderWithSessionTranscriptSource(
+        <ToolView tool={scriptTool('completed')} metadata={null} messages={withCommand()} sessionId="s1" messageId="m1"
+          displaySettings={{ ...settingsDefaults, toolViewTapAction: 'expand', toolViewExpandedDetailLevelByToolName: { Script: 'full' } }} />,
+        createTestSessionTranscriptSource(),
+      );
+      const header = card.findAll((node) => node.props.testID === 'tool-view-header-primary'
+        && typeof node.props.onPress === 'function')[0];
+      await pressTestInstanceAsync(header!);
+      expect(callsText(card)).not.toContain(LONG_COMMAND);
+      await card.unmount();
+    } finally {
+      await act(async () => { storage.setState(previous, true); });
+    }
+  });
+
+  it("writes how long a Script took with the App language's decimal sign", async () => {
+    const before = getPreferredLanguage();
+    await preloadTranslations('de');
+    try {
+      await act(async () => { setPreferredLanguageFromSettings('de'); });
+      const page = await renderWithSessionTranscriptSource(
+        <ToolFullView tool={scriptTool('completed')} owningMessageId="m1" metadata={null}
+          header={(tool) => <ToolDetailsPageHeader tool={tool} metadata={null} />} />,
+        createTestSessionTranscriptSource(),
+      );
+      expect(page.getTextContent(page.findByTestId('tool-details-header')!))
+        .toContain(t('tools.common.elapsedSeconds', { seconds: '6,4' }));
+      await page.unmount();
+    } finally {
+      await act(async () => { setPreferredLanguageFromSettings(before); });
+    }
+  });
 
   it('opens to the summary body in card chrome, never the full source dump', async () => {
     const screen = await renderCard(scriptTool('completed'), children(6));

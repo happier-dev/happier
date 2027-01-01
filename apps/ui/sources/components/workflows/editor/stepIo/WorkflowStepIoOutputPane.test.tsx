@@ -114,9 +114,9 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
         />,
       );
       try {
-        expect(screen.getTextContent()).toContain('2.0s');
+        expect(screen.getTextContent()).toContain('tools.common.elapsedSeconds:{"seconds":"2.0"}');
         await act(async () => { vi.advanceTimersByTime(2000); });
-        expect(screen.getTextContent()).toContain('4.0s');
+        expect(screen.getTextContent()).toContain('tools.common.elapsedSeconds:{"seconds":"4.0"}');
       } finally {
         await screen.unmount();
       }

@@ -7,6 +7,7 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { resolveWorkflowDecisionModeResultContractV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { findWorkflowBlock, getWorkflowDraftBlockIndex, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
+import { formatElapsedSecondsNumber } from '@/components/machines/durationWords';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -264,7 +265,7 @@ export function WorkflowStepIoOutputPane(
   const elapsedSeconds = useElapsedTime(startedAtMs);
   const durationSeconds = startedAtMs !== undefined ? elapsedSeconds : run.state === 'ready' ? run.durationSeconds : undefined;
   const metrics: Readonly<{ icon: IconName; label: string }>[] = [];
-  if (durationSeconds !== undefined) metrics.push({ icon: 'clock', label: `${durationSeconds.toFixed(1)}s` });
+  if (durationSeconds !== undefined) metrics.push({ icon: 'clock', label: t('tools.common.elapsedSeconds', { seconds: formatElapsedSecondsNumber(durationSeconds * 1000) }) });
   if (run.state === 'ready' && run.attempt !== undefined) {
     metrics.push({ icon: 'arrows-clockwise', label: describeWorkflowInvocationAttempt(run.attempt, props.lastAttempt).label });
   }

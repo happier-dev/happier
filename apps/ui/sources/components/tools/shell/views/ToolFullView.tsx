@@ -410,6 +410,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                                 sessionId={sessionId}
                                 serverId={serverId ?? undefined}
                                 detailLevel="full"
+                                onDetailsPage
                                 jumpChildId={normalizedJumpChildId}
                                 interaction={interaction}
                             />
