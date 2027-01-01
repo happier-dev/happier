@@ -229,7 +229,7 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         expect(operations.filter(({ id, input }) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(1);
     });
 
-    it('uses one going and one settled page and opens no addressed results on refresh after 500 settled Runs', async () => {
+    it('rechecks all membership pages and opens no addressed results on refresh after 500 settled Runs', async () => {
         const older = Array.from({ length: 499 }, (_, index) => run(`older-${index}`, 'succeeded', 21 + index));
         const history = fromHistory(source, { payment: [failed, ...older] }, {
             ...results, ...Object.fromEntries(older.map(row => [row.runId, { outcome: 'passed', at: row.startedAt }])),
@@ -254,7 +254,8 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
         for (const page of cold.pages().slice(2)) expect(page.cursor).toBeDefined();
         expect(new Set(cold.opened()).size).toBe(500);
         expect(cold.executeAction.mock.calls.filter(([id, input]) => id === 'workflow.run.summaries' && input.runIds)).toHaveLength(5);
-        expect(warm.pages()).toHaveLength(2);
+        // A newly settled Run can appear on any page. Recheck membership without reopening results.
+        expect(warm.pages()).toEqual(cold.pages());
         expect(warm.pages()[0]).toMatchObject({ states: goingStates });
         expect(warm.pages()[1]).toMatchObject({ limit: 8, states: ['succeeded', 'failed'] });
         expect(warm.opened()).toEqual([]);
@@ -379,19 +380,19 @@ describe.each(['saved', 'repository'] as const)('%s Needs you history', source =
 });
 
 describe('QA overview', () => {
-    it('says the same after a refresh as after a reopen when a Run settles behind the newest one', async () => {
-        const head = run('newer-skip', 'succeeded', 1);
-        const pending = { ...run('older-failure', 'failed', 30), workflowCustodyState: 'pending' as const };
+    it.each([1, 9, 136])('says the same after a refresh as after a reopen when a Run settles behind %i newer Runs', async newerCount => {
+        const newer = Array.from({ length: newerCount }, (_, index) => run(`newer-skip-${index}`, 'succeeded', index + 1));
+        const pending = { ...run('older-failure', 'failed', newerCount + 1), workflowCustodyState: 'pending' as const };
         const verdicts = {
-            'newer-skip': { outcome: 'skipped', at: head.startedAt },
+            ...Object.fromEntries(newer.map(({ runId, startedAt }) => [runId, { outcome: 'skipped', at: startedAt }])),
             'older-failure': { outcome: 'failed', at: pending.startedAt },
         };
-        const before = fromHistory('repository', { payment: [head, pending] }, verdicts, false, 'never-run');
+        const before = fromHistory('repository', { payment: [...newer, pending] }, verdicts, false, 'never-run');
         const previous = await historyReader(before).read();
         expect(needsYou(previous)).toEqual([]);
 
         const settled = { ...pending, workflowCustodyState: 'settled' as const };
-        const after = fromHistory('repository', { payment: [head, settled] }, verdicts, false, 'never-run');
+        const after = fromHistory('repository', { payment: [...newer, settled] }, verdicts, false, 'never-run');
         const failure = [{ tests: ['payment'], runs: ['older-failure'] }];
         const refreshed = await historyReader(after).read(undefined, previous);
         expect(needsYou(refreshed)).toEqual(failure);
@@ -400,6 +401,19 @@ describe('QA overview', () => {
         const unchanged = historyReader(after);
         expect(needsYou(await unchanged.read(undefined, refreshed))).toEqual(failure);
         expect(unchanged.opened()).toEqual([]);
+    });
+
+    it.each(['saved', 'repository'] as const)('reports a refused %s going read even when the settled verdict is readable', async source => {
+        const failed = run('failed', 'failed', 1);
+        const refusal = new PluginError({ code: 'permission_denied' });
+        const reader = historyReader(fromHistory(source, { payment: [failed] }, { failed: { outcome: 'failed' } }), (id, input) => {
+            if (id === 'workflow.run.list' && Array.isArray(input.states) && input.states.includes('running')) throw refusal;
+        });
+        const overview = await reader.read();
+        const result = source === 'saved' ? overview.library?.value : overview.repositoryVerdicts?.get('ledger');
+        expect(result).toHaveProperty('runSummariesError', refusal);
+        expect(listQaNeedsYou(overview).complete).toBe(false);
+        expect(needsYou(overview)).toEqual([{ tests: ['payment'], runs: ['failed'] }]);
     });
 
     it('keeps the existing repository verdict when an older Home refuses history, and marks it incomplete', async () => {

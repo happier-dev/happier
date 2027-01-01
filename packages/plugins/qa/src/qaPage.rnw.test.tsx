@@ -27,12 +27,14 @@ afterEach(async () => {
     window.dispatchEvent(new Event('resize'));
 });
 
-async function mount(fixture: QaHostFixture, handlers: PluginUiTestkitHostHandlers = {}, translations?: Readonly<Record<string, string>>) {
+async function mount(fixture: QaHostFixture, handlers: PluginUiTestkitHostHandlers = {}, translations?: Readonly<Record<string, string>>,
+    beforeRead?: (action: unknown, input: unknown) => Promise<void> | undefined) {
     const opened: string[] = [];
     // The testkit's own handler doesn't receive the folder an Action is addressed to, so the host answers here.
     const executeAction = (async (action: unknown, input: unknown, options?: ActionOptions) => {
         if (action === 'workspace.tabs.open') { opened.push((input as { href: string }).href); return { ok: true }; }
         const target = options?.externalActionTarget as { project?: { directory?: string } } | undefined;
+        await beforeRead?.(action, input);
         return answerQaRead(fixture, action, input, target?.project?.directory);
     }) as UiHost['executeAction'];
     let page!: PluginUiTestkit;
@@ -125,6 +127,41 @@ describe('QA overview page', () => {
             expect(section.indexOf('Test ask')).toBeLessThan(section.indexOf('Save filter'));
             await press('qa.needsYou.saved:pay');
             expect(opened).toEqual(['/workflows/runs/r3?invocationId=step-3&serverId=home']);
+        });
+
+        it('opens the newest failed Run as a grouped problem gains another test, and keeps the first result reachable', async () => {
+            const older = run('older', 'failed', 10);
+            const newer = run('newer', 'failed', 20, { finishedAt: at(1) });
+            const skipped = Array.from({ length: 7 }, (_, index) => run(`skipped-${index}`, 'succeeded', index + 2));
+            const releaseNextPage = Promise.withResolvers<void>();
+            const { opened } = await mount({
+                saved: ['rename', 'filter', 'other'].map(id => savedRow(id, `Test ${id}`, 'test')),
+                runs: { rename: older, filter: newer, other: skipped },
+                results: { older: red(10, saveFilter), newer: red(1, saveFilter),
+                    ...Object.fromEntries(skipped.map(run => [run.runId, { outcome: 'skipped' }])) },
+            }, {}, undefined, (action, input) => action === 'workflow.run.list' && (input as { cursor?: string }).cursor
+                ? releaseNextPage.promise : undefined);
+            const groupedResult = () => document.querySelector<HTMLElement>('[data-testid^="qa.needsYou."][data-testid*="Save filter"]');
+            try {
+                await vi.waitFor(() => expect(groupedResult()?.textContent).toContain('Test rename'));
+                const group = groupedResult()!;
+                await act(async () => group.click());
+                expect(opened).toEqual(['/workflows/runs/older?serverId=home']);
+            } finally {
+                await act(async () => releaseNextPage.resolve());
+            }
+            await vi.waitFor(() => expect(groupedResult()?.textContent).toContain('2 tests stopped here'));
+            expect(document.querySelectorAll('[data-testid^="qa.needsYou."][data-testid*="Save filter"]')).toHaveLength(1);
+            await act(async () => groupedResult()!.click());
+
+            const firstTest = byId('qa.test.saved:rename')!;
+            await act(async () => firstTest.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })));
+            await choose('Open last result');
+            expect(opened).toEqual([
+                '/workflows/runs/older?serverId=home',
+                '/workflows/runs/newer?serverId=home',
+                '/workflows/runs/older?serverId=home',
+            ]);
         });
 
         it('says quietly that a red test may be missing, and shows no count then', async () => {

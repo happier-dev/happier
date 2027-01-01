@@ -131,6 +131,12 @@ describe('the tests a new Run runs again', () => {
             .toEqual({ stopped: 3, changed: ['nested', 'other'], leftOut: ['plain'], runsAgain: 2 });
     });
 
+    it('names another test changed by a shared step and counts only the accepted test for the rerun', () => {
+        expect(scopeOf([call('nested', TESTS[1]), call('other', TESTS[1]), call('plain', TESTS[0])],
+            [[into('nested'), into('first')], [into('nested'), into('second')], [into('other'), into('first')], [into('plain')]], [0]))
+            .toEqual({ stopped: 3, changed: ['nested', 'other'], leftOut: ['plain'], runsAgain: 1 });
+    });
+
     it('counts each data row of a repeated test and says which row it is', () => {
         const repeat = { kind: 'loop', id: 'repeat', repetition: { kind: 'items', items: { kind: 'literal', value: ['a', 'b', 'c'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
             body: [call('plain', TESTS[0])] };

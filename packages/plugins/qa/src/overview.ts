@@ -14,21 +14,20 @@ type VerdictSource = Readonly<{ key: string; keyOf: (workflowRef: string, summar
 type VerdictRun = VerdictSource & Readonly<{ runId: string }>;
 type HistorySelection = Pick<PluginActionInputById['workflow.run.list'], 'projection' | 'states' | 'limit' | 'cursor'>;
 type HistoryPage = Pick<RunList, 'nextCursor'> & Readonly<{
-    runs: readonly (VerdictRun & Pick<RunList['runs'][number], 'visibleTeamId'>)[];
+    runs: readonly (VerdictRun & Pick<RunList['runs'][number], 'visibleTeamId' | 'workflowCustodyState'>)[];
 }>;
+type RunVerdicts = readonly (readonly [string, QaVerdict])[];
 type HistoryRead = Readonly<{
     catalog: string;
-    headRunId: string;
-    goingRunIds: ReadonlySet<string>;
-    /** The settled Runs this history was read from. */
-    settledRunIds: ReadonlySet<string>;
-    seen: ReadonlyMap<string, QaVerdict | null>;
-    unresolvedSuiteTests: ReadonlyMap<string, readonly string[]>;
+    settledVerdicts: ReadonlyMap<string, RunVerdicts>;
     settledCards: ReadonlyMap<string, AddressedSummary>;
 }>;
 type CardRun = Readonly<{ runId: string; settled: boolean }>;
 
-type RepositoryVerdicts = QaVerdicts & Readonly<{ latestByKey: ReadonlyMap<string, QaVerdict> }>;
+type RepositoryVerdicts = QaVerdicts & Readonly<{
+    latestByKey: ReadonlyMap<string, QaVerdict>;
+    runSummariesError?: unknown;
+}>;
 
 export type QaHostApi = Pick<UiHost, 'executeAction'>;
 
@@ -195,7 +194,7 @@ function historyUnsupported(error: unknown): boolean {
     return cause?.httpStatus === 400 && cause.errorCode === 'invalid-params';
 }
 
-/** Walk ordered Run pages for the catalog and reuse the older suffix when the prefix accounts for newly settled Runs. */
+/** Read current membership in Run order. A repository Run can settle at any position in that order. */
 async function readVerdicts(input: Readonly<{
     hostApi: QaHostApi;
     signal: AbortSignal;
@@ -208,38 +207,27 @@ async function readVerdicts(input: Readonly<{
 }>): Promise<void> {
     const { hostApi, signal, cards, list, publish, sourceKeys, catalog } = input;
     const sourceCount = sourceKeys.size;
-    // Read going Runs before settled Runs. If one settles during this walk,
-    // either this walk reads its verdict or the next refresh still knows its id.
     signal.throwIfAborted();
     const going = sourceCount > 0 ? await readSource(() => list(GOING_RUN_SELECTION)) : undefined;
-    const goingRuns = going?.value?.runs ?? [];
-    const goingRunIds = new Set(goingRuns.map(run => run.runId));
     let retain = going?.value !== undefined && going.value.nextCursor === undefined
-        && goingRuns.every(run => run.visibleTeamId === null);
+        && going.value.runs.every(run => run.visibleTeamId === null);
     let reusable = retain && input.previous?.complete && input.previous.history?.catalog === catalog
         ? input.previous.history : undefined;
-    const missingFromPrefix = new Set(reusable?.goingRunIds);
-    for (const runId of goingRunIds) missingFromPrefix.delete(runId);
-    const settledRunIds = new Set<string>();
+    const settledVerdicts = new Map<string, RunVerdicts>();
     const seen = new Map<string, QaVerdict | null>();
-    const unresolvedSuiteTests = new Map<string, readonly string[]>();
     const cardResults = new Map<string, AddressedSummary>();
     let cursor: RunList['nextCursor'];
-    let headRunId: string | undefined;
     let first = true;
     let sourcesSeen = 0;
-    const record = (key: string, verdict: QaVerdict, canClearWith: readonly string[], laterVerdicts: ReadonlyMap<string, QaVerdict | null>) => {
+    const record = (key: string, verdict: QaVerdict) => {
         if (seen.has(key)) return;
         if (sourceKeys.has(key)) sourcesSeen += 1;
-        const remaining = canClearWith.filter(test => {
-            const later = laterVerdicts.get(test);
-            return !later || isRed(later.outcome);
-        });
-        if (canClearWith.length > 0 && remaining.length === 0) seen.set(key, null);
-        else {
-            seen.set(key, verdict);
-            if (remaining.length > 0) unresolvedSuiteTests.set(key, remaining);
-        }
+        const cleared = isRed(verdict.outcome) && !verdict.hasUnlistedRedTests && verdict.redTests.length > 0
+            && verdict.redTests.every(test => {
+                const later = seen.get(test);
+                return later && !isRed(later.outcome);
+            });
+        seen.set(key, cleared ? null : verdict);
     };
     do {
         signal.throwIfAborted();
@@ -254,64 +242,52 @@ async function readVerdicts(input: Readonly<{
             retain = false;
             reusable = undefined;
         }
-        if (first) {
-            headRunId = listed[0]?.runId;
-            for (const card of cards) {
-                const result = card.settled ? reusable?.settledCards.get(card.runId) : undefined;
-                if (result) cardResults.set(card.runId, result);
-            }
+        if (first) for (const card of cards) {
+            const result = card.settled ? reusable?.settledCards.get(card.runId) : undefined;
+            if (result) cardResults.set(card.runId, result);
         }
-        const previousHeadId = reusable?.headRunId;
-        const previousHead = previousHeadId === undefined ? -1 : listed.findIndex(run => run.runId === previousHeadId);
-        const newerRuns = previousHead < 0 ? listed : listed.slice(0, previousHead);
-        for (const { runId } of newerRuns) missingFromPrefix.delete(runId);
-        // Home lists a repository Run once its hand-over has settled, so one can appear behind the previous head.
-        const suffix = previousHead >= 0 && missingFromPrefix.size === 0
-            && listed.slice(previousHead).every(run => reusable?.settledRunIds.has(run.runId)) ? reusable : undefined;
-        if (previousHead >= 0 && !suffix) reusable = undefined;
-        const runs = suffix ? newerRuns : listed;
-        for (const { runId } of runs) goingRunIds.delete(runId);
-        for (const { runId } of listed) settledRunIds.add(runId);
         const { read, error } = await readResults(hostApi, [
             ...(first ? cards.flatMap(({ runId }) => cardResults.has(runId) ? [] : [runId]) : []),
-            ...runs.flatMap(({ runId }) => cardResults.has(runId) ? [] : [runId]),
+            ...listed.flatMap(({ runId, workflowCustodyState }) => cardResults.has(runId)
+                || (workflowCustodyState === 'settled' && reusable?.settledVerdicts.has(runId)) ? [] : [runId]),
         ], signal);
         if (first) for (const { runId } of cards) {
             const result = read.get(runId);
             if (result) cardResults.set(runId, result);
         }
         first = false;
-        for (const run of runs) visitRunVerdicts(run, read.get(run.runId) ?? cardResults.get(run.runId), (key, verdict) => {
-            record(key, verdict, isRed(verdict.outcome) && !verdict.hasUnlistedRedTests ? verdict.redTests : [], seen);
-        });
-        if (suffix) {
-            for (const runId of suffix.settledRunIds) settledRunIds.add(runId);
-            // Previous member passes were already accounted for when that suite
-            // was visited. Only the new prefix can clear its remaining failures.
-            const prefix = new Map(seen);
-            for (const [key, verdict] of suffix.seen) {
-                if (seen.has(key)) continue;
-                if (verdict) record(key, verdict, suffix.unresolvedSuiteTests.get(key) ?? [], prefix);
-                else seen.set(key, null);
+        for (const run of listed) {
+            const { runId, workflowCustodyState } = run;
+            const settled = workflowCustodyState === 'settled';
+            let verdicts = settled ? reusable?.settledVerdicts.get(runId) : undefined;
+            if (!verdicts) {
+                const result = read.get(runId) ?? cardResults.get(runId);
+                if (!result) continue;
+                const projected: Array<readonly [string, QaVerdict]> = [];
+                visitRunVerdicts(run, result, (key, verdict) => projected.push([key, verdict]));
+                verdicts = projected;
             }
+            if (retain && settled) settledVerdicts.set(runId, verdicts);
+            for (const [key, verdict] of verdicts) record(key, verdict);
         }
         cursor = page.value?.nextCursor;
-        const failure = page.error ?? error;
-        const done = suffix !== undefined || cursor === undefined || sourcesSeen === sourceCount;
+        const pageFailure = page.error ?? error;
+        const failure = going?.error ?? pageFailure;
+        const done = cursor === undefined || sourcesSeen === sourceCount;
         const complete = done && failure === undefined;
         const byKey = new Map<string, QaVerdict>();
         for (const [key, verdict] of seen) if (verdict) byKey.set(key, verdict);
-        const history = complete && retain && headRunId !== undefined ? {
-            catalog, headRunId, goingRunIds, settledRunIds, seen, unresolvedSuiteTests,
+        const history = complete && retain && settledVerdicts.size > 0 ? {
+            catalog, settledVerdicts,
             settledCards: new Map(cards.flatMap(({ runId, settled }) => {
                 const result = cardResults.get(runId);
                 return settled && result ? [[runId, result] as const] : [];
             })),
         } : undefined;
-        // Keep the accepted prior suffix visible until the refresh reaches its head.
+        // During a refresh, keep the previous answer visible until current membership has been read.
         if (reusable && !done && failure === undefined) continue;
         publish({ byKey, complete, ...(history ? { history } : {}) }, cardResults, failure);
-        if (done || failure !== undefined) return;
+        if (done || pageFailure !== undefined) return;
     } while (cursor);
 }
 
@@ -405,8 +381,8 @@ async function readLibrary(hostApi: QaHostApi, serverId: string | undefined, sig
             const page = await hostApi.executeAction('workflow.run.list', {
                 ...selection, sourceArtifactIds,
             }, { signal });
-            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, sourceArtifactId, visibleTeamId }) =>
-                sourceArtifactId ? [{ key: savedTestKey(sourceArtifactId), keyOf, runId: id, visibleTeamId }] : []) };
+            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, sourceArtifactId, visibleTeamId, workflowCustodyState }) =>
+                sourceArtifactId ? [{ key: savedTestKey(sourceArtifactId), keyOf, runId: id, visibleTeamId, workflowCustodyState }] : []) };
         },
         publish: (verdicts, results, historyError) => {
             cardFacts ??= projectLibraryCards(definitions, summaries, results);
@@ -525,16 +501,19 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: Qa
             const page = await hostApi.executeAction('workflow.run.list', {
                 ...selection, repositoryWorkflows,
             }, { signal });
-            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, visibleTeamId }) => {
+            return { nextCursor: page.nextCursor, runs: page.runs.flatMap(({ id, visibleTeamId, workflowCustodyState }) => {
                 const index = page.repositoryWorkflowIndexByRunId?.[id];
                 const source = index === undefined ? undefined : files[index];
-                return source ? [{ key: source.key, keyOf: source.keyOf, runId: id, visibleTeamId }] : [];
+                return source ? [{ key: source.key, keyOf: source.keyOf, runId: id, visibleTeamId, workflowCustodyState }] : [];
             }) };
         },
         publish: (verdicts, results, historyError) => {
             latestByKey ??= latestRepositoryResults(cards, results);
-            publish({ ...verdicts, byKey: historyUnsupported(historyError) ? latestByKey : verdicts.byKey,
-                latestByKey, complete: !truncated && verdicts.complete && cardRead.error === undefined });
+            const unsupported = historyUnsupported(historyError);
+            const runSummariesError = cardRead.error ?? (unsupported ? undefined : historyError);
+            publish({ ...verdicts, byKey: unsupported ? latestByKey : verdicts.byKey,
+                latestByKey, complete: !truncated && verdicts.complete && cardRead.error === undefined,
+                ...(runSummariesError === undefined ? {} : { runSummariesError }) });
         },
     });
 }
@@ -582,9 +561,11 @@ export async function readQaOverview(input: Readonly<{
                 const tests = await readSource(() => readProjectTests(hostApi, project, signal));
                 settle({ tests: new Map(overview.tests).set(project.key, tests) });
                 if (signal.aborted || !tests.value) return;
-                await readSource(() => readRepositoryVerdicts(hostApi, project.key, tests.value, serverId, signal,
-                    input.previous?.repositoryVerdicts?.get(project.key),
-                    value => settle({ repositoryVerdicts: new Map(overview.repositoryVerdicts).set(project.key, value) })));
+                const previous = input.previous?.repositoryVerdicts?.get(project.key);
+                const publish = (value: RepositoryVerdicts) =>
+                    settle({ repositoryVerdicts: new Map(overview.repositoryVerdicts).set(project.key, value) });
+                const { error } = await readSource(() => readRepositoryVerdicts(hostApi, project.key, tests.value, serverId, signal, previous, publish));
+                if (error !== undefined) publish({ byKey: new Map(), latestByKey: new Map(), complete: false, runSummariesError: error });
             }));
         })(),
     ]);

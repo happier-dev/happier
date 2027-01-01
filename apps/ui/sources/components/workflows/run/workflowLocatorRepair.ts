@@ -150,14 +150,21 @@ export function readWorkflowLocatorRepairScope(control: WorkflowMissingControl, 
     const accepted = findings.accepted.map((occurrence) => control.tests.get(occurrence));
     const named = accepted.filter((test): test is WorkflowStoppedTest => test !== undefined);
     // A repair writes the step once, for every place the test ran it.
-    const written = new Set(named.map((test) => JSON.stringify([test.definitionRef, test.leafId])));
+    const step = (test: WorkflowStoppedTest) => JSON.stringify([test.definitionRef, test.leafId]);
+    const written = new Set(named.map(step));
     const changed = new Map(named.map((test) => [test.key, test]));
+    const acceptedCount = changed.size;
+    const answers = new Map(findings.unresolved.map((answer) => [answer.occurrence, answer]));
+    const occurrences = new Set([...control.occurrences, ...answers.keys()]);
+    for (const occurrence of occurrences) {
+        const test = control.tests.get(occurrence);
+        if (test && written.has(step(test)) && !changed.has(test.key)) changed.set(test.key, test);
+    }
     const groups = new Map<string, { tests: Map<string, WorkflowStoppedTest>; answer: WorkflowLocatorRepairScope['leftOut'][number]['answer'] }>();
     let alsoStopsElsewhere = false;
-    const answers = new Map(findings.unresolved.map((answer) => [answer.occurrence, answer]));
-    for (const occurrence of new Set([...control.occurrences, ...answers.keys()])) {
+    for (const occurrence of occurrences) {
         const test = control.tests.get(occurrence);
-        if (test === undefined || findings.accepted.includes(occurrence) || written.has(JSON.stringify([test.definitionRef, test.leafId]))) continue;
+        if (test === undefined || written.has(step(test))) continue;
         if (changed.has(test.key)) { alsoStopsElsewhere = true; continue; }
         const answer = answers.get(occurrence) ?? null;
         const reason = JSON.stringify(answer && { ...answer, occurrence: null, oldLocator: null });
@@ -166,7 +173,7 @@ export function readWorkflowLocatorRepairScope(control: WorkflowMissingControl, 
         groups.set(reason, group);
     }
     const unnamed = named.length < accepted.length;
-    return { changed: [...changed.values()], runsAgain: !unnamed && named.every((test) => test.runsAlone) ? changed.size : null, unnamed, alsoStopsElsewhere,
+    return { changed: [...changed.values()], runsAgain: !unnamed && named.every((test) => test.runsAlone) ? acceptedCount : null, unnamed, alsoStopsElsewhere,
         leftOut: [...groups.values()].map(({ tests, answer }) => ({ tests: [...tests.values()], answer })) };
 }
 
