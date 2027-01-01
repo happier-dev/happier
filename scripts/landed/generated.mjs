@@ -106,10 +106,16 @@ export function refusedPlugins(output) {
   try { return JSON.parse(said ?? '[]').map(({ packageName, diagnostic }) => ({ file: `packages/plugins/${packageName.split('/plugins-')[1]}/`, reason: `${packageName}: ${diagnostic.message}` })); } catch { return []; }
 }
 
-/** What a failed writer said. Node prints the line of code that threw before the error itself. */
+/**
+ * What a failed writer said. Node prints the line of code that threw before the error itself. An error that ends with a
+ * colon has its reason on the next line.
+ */
 export function whyFailed(output, signal, code) {
   const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
-  return (signal ?? lines.find(line => /^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u.test(line)) ?? lines.find(line => /Error\b|stale|failed|FAILED|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-1000);
+  const at = [/^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u, /Error\b|stale|failed|FAILED|"failures":\[\{/u]
+    .map(error => lines.findIndex(line => error.test(line))).find(index => index >= 0) ?? lines.length - 1;
+  const error = lines[at]?.endsWith(':') ? lines.slice(at, at + 2).join(' ') : lines[at];
+  return (signal ?? error ?? `exit ${code}`).slice(0, 1000);
 }
 
 /** Runs the writers, or only the first groups. Returns the generated files that changed and the writers that failed. */

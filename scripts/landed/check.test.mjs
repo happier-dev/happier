@@ -713,6 +713,9 @@ test('names a failed generator by its error, not by the line of code that threw 
   assert.equal(whyFailed('2 files are stale\ndone\n', null, 1), '2 files are stale');
   assert.equal(whyFailed('FAILED  Bundled plugins: no text for notes\nwrote host-actions.mdx\n', null, 1), 'FAILED  Bundled plugins: no text for notes');
   assert.equal(whyFailed('', 'SIGKILL', null), 'SIGKILL');
+  assert.equal(whyFailed('', null, 1), 'exit 1');
+  assert.equal(whyFailed('Error: reading the routes failed:\nSyntaxError: a is not exported\n  at x\n', null, 1), 'Error: reading the routes failed: SyntaxError: a is not exported');
+  assert.match(whyFailed(`Error: no title for ${'a, '.repeat(900)}`, null, 1), /^Error: no title for a, /u);
 });
 
 test('the types of the small packages do not hold up the ordinary tests', async t => {
