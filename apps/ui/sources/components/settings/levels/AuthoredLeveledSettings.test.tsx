@@ -79,10 +79,16 @@ it('offers to collect messages from other sessions, stores two minutes when they
     expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: 2 } });
     expect(screen.getTextContent()).toContain('Collect messages from other sessions');
     expect(screen.getTextContent()).toContain('For 2 minutes');
+    // How much agents ask comes right after the quiet helper, and nothing is stored until a level is chosen.
+    expect(menuOf(screen, 'more-add').props.items[0]).toMatchObject({ id: 'approvalInvolvement' });
+    await chooseDropdownMenuItem(screen, 'more-add', 'approvalInvolvement');
+    expect(saved.current).not.toHaveProperty('approvalInvolvement');
+    await chooseDropdownMenuItem(screen, 'more-approvalInvolvement', 'ask');
+    expect(saved.current).toMatchObject({ approvalInvolvement: 'ask' });
     expect(screen.findByTestId('more-add')).toBeTruthy();
 
     await chooseDropdownMenuItem(screen, `more-${collectId}`, 'off');
-    expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: null } });
+    expect(saved.current).toEqual({ [id]: { afterMinutes: 5 }, [collectId]: { afterMinutes: null }, approvalInvolvement: 'ask' });
 });
 
 it.each([
@@ -114,7 +120,9 @@ it('doesn’t offer helpers at the same time on a Bot, and still shows a number 
     const preset = (await offered({})).ids;
     expect(preset).toContain(atOnceId);
     expect(preset).toContain('usageLimitRecoveryPreference');
-    expect((await offered({ bot: bot() })).ids).toEqual(preset.filter(id => id !== atOnceId));
+    // How much a Bot asks is chosen in its Session's composer, so its settings don't offer that a second time.
+    expect(preset).toContain('approvalInvolvement');
+    expect((await offered({ bot: bot() })).ids).toEqual(preset.filter(id => id !== atOnceId && id !== 'approvalInvolvement'));
     const stored = (await offered({ bot: bot(), settings: { [atOnceId]: { limit: 6 } } })).screen;
     expect(stored.getTextContent(stored.findByTestId(`more-${atOnceId}`)!)).toContain('6');
 });

@@ -244,6 +244,7 @@ import { SESSION_DRAFT_VALUE_SCHEMAS } from "@/sync/domains/input/draftValues/se
 import { readExecutionRunRequestedAction } from "@/sync/domains/input/participants/executionRunRequestedAction";
 import { UndeliveredFirstMessageNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
 import { areSessionDraftCurrentnessCapturesEqual, captureSessionDraftCurrentness, clearUndeliveredFirstMessage, getOrCreateSessionMessagingDraftMutationAttempt, readSessionMessagingDraftMutationAttempt, clearSessionMessagingDraftMutationAttempt, retainSessionMessagingDraftHomePictures, saveSessionDraftsForSend, clearSessionDraftCurrentnessLocal, flushSessionDraft, flushSessionDraftLocally, getSessionDraftSnapshot, editFirstTurnReviewComment, readFirstTurnReviewComments, readSessionDiscussionSelectionSourceFromDraft, readSessionNextPromptPermissionModeFromDraft, subscribeSessionDraft, writeExistingSessionDraft, type SessionDraftCurrentness } from "@/sync/ops/sessionDrafts/sessionDraftRepository";
+import { useSessionApprovalInvolvement } from "./useSessionApprovalInvolvement";
 import { applyOrderedComposerSelection, applyPermissionModeSelection, waitForPendingComposerSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
@@ -4653,6 +4654,16 @@ export function useSessionComposerController({
         }).catch((error: unknown) => presentSessionActionOutcome(error, sessionAccountLifetime)), { tag: 'SessionView.updatePermissionMode' });
     }, [actionExecutor, ownsSession, presentSessionActionOutcome, sessionAccountLifetime, sessionId, sessionRouteServerId, settings.sessionPermissionModeApplyTiming]);
 
+    const approvalInvolvement = useSessionApprovalInvolvement({
+        offered: ownsSession && !embedded,
+        session,
+        serverId: sessionRouteServerId,
+        metadata: ownerMetadata,
+        permissionMode,
+        execute: actionExecutor.execute,
+        onFailure: error => presentSessionActionOutcome(error, sessionAccountLifetime),
+    });
+
     const applyAcpSessionModeOverride = React.useCallback((modeId: string, context?: { signal: AbortSignal; expectedAccountId: string }) =>
         applyOrderedComposerSelection(sessionId, sessionRouteServerId, async () => {
             context?.signal.throwIfAborted();
@@ -8578,6 +8589,7 @@ export function useSessionComposerController({
                 // Embedded: the mode stays a label unless the embed allows more than one mode (plan 04 §4.6).
                 // A controls-only composer offers only the granted model control.
                 onPermissionModeChange={!walkthroughRecipient && !embeddedComposerControlsOnly && (!embedded || (embedded.permissionModePicker?.length ?? 0) > 1) ? updatePermissionMode : undefined}
+                approvalInvolvement={walkthroughRecipient ? undefined : approvalInvolvement}
                 onAcpSessionModeChange={!walkthroughRecipient && !embedded && sessionModePickerControl ? updateAcpSessionModeOverride : undefined}
                 onAcpConfigOptionChange={embeddedComposerControlsOnly ? undefined : updateAcpConfigOptionOverride}
                 modelMode={modelMode}

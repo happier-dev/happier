@@ -1,4 +1,5 @@
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
+import { readApprovalInvolvementChoiceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import * as React from 'react';
@@ -21,6 +22,7 @@ import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readProfileEnabledById, type ProfileEnabledById } from '@/sync/domains/profiles/profileEnablement';
 import { resolveVisibleBuiltInLaunchProfiles } from '@/sync/domains/profiles/visibleBuiltInLaunchProfiles';
 import { useCurrentSecretBindingsByProfileIdMutable, useSetting } from '@/sync/domains/state/storage';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { t } from '@/text';
 
 import { resolveProfileBackendTargetKeyForEntry } from './edit/profileBackendEntryStorage';
@@ -31,10 +33,12 @@ type PresentedProfile = AIBackendProfile & Pick<LaunchProfileV2, 'preferredAgent
 /** What tells a Preset apart after who does the work: "no folder · new worktree · tool calls hidden" (lab presetEditor:a). */
 function presetPlaceFacts(profile: PresentedProfile): string | undefined {
     const { placement } = profile;
+    const level = readApprovalInvolvementChoiceV1(profile.settings);
     return joinHappierFacts(
         placement && typeof placement === 'object' && 'kind' in placement && placement.kind === 'managed' ? t('profilesPage.factNoFolder') : null,
         profile.checkout === 'create_worktree' ? t('profilesPage.usedByNewWorktree') : null,
-        profile.toolCalls === 'hidden' ? t('profilesPage.factToolCallsHidden') : null) || undefined;
+        profile.toolCalls === 'hidden' ? t('profilesPage.factToolCallsHidden') : null,
+        level ? approvalInvolvementTitle(level) : null) || undefined;
 }
 
 /**

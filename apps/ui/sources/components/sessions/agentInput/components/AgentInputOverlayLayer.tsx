@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { View } from 'react-native';
+import { View } from 'react-native';
 
 import { t } from '@/text';
 import {
@@ -11,6 +11,7 @@ import { AgentInputContentPopover, type AgentInputContentPopoverConfig } from '.
 import { AgentInputActionMenuPopoverContent } from './AgentInputActionMenuPopoverContent';
 import { AgentInputChipPickerPopover } from './AgentInputChipPickerPopover';
 import { AgentInputSelectionListPopover } from './AgentInputSelectionListPopover';
+import { ApprovalInvolvementSection, type ApprovalInvolvementControl } from './ApprovalInvolvementSection';
 import { PermissionModePicker, type PermissionModePickerOption } from './PermissionModePicker';
 import type { PermissionModePickerStyles } from './permissionModePickerStyles';
 import type { AgentInputExtraActionChip, AgentInputPopoverAnchor } from '../agentInputContracts';
@@ -154,7 +155,13 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     permissionChipAnchorRef: React.RefObject<View | null>;
     onPermissionPopoverRequestClose: () => void;
     onPermissionSelect: (mode: PermissionMode) => void;
+    /** How much agents ask, under the Agent's own mode. Absent where the host has no level. */
+    approvalInvolvement?: ApprovalInvolvementControl;
+    onApprovalInvolvementSelect?: ApprovalInvolvementControl['onChange'];
+    /** New Session's composer stands mid-window: beside the Agent's mode instead of under it, so neither list scrolls. */
+    approvalInvolvementBeside?: boolean;
     agentId: string;
+    permissionModeDisabled?: boolean;
     permissionModeOptions: readonly PermissionModePickerOption[];
     /** Null: the targets differ and nothing is chosen yet, so no row is selected. */
     permissionModeSelection: PermissionMode | null;
@@ -291,25 +298,30 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     };
     const sharedContentPopovers: AgentInputContentPopoverEntry[] = [];
     if (props.showPermissionPopover) {
+        const involvementBeside = Boolean(props.approvalInvolvement && props.approvalInvolvementBeside && props.permissionPopoverAnchor !== 'actionMenuRow');
         sharedContentPopovers.push({
             key: 'permission',
             open: true,
             anchorRef: resolvePopoverAnchorRef(props.permissionPopoverAnchor, props.permissionChipAnchorRef, menuAnchors),
             submenu: props.permissionPopoverAnchor === 'actionMenuRow',
-            content: (
-                <PermissionModePicker
+            content: <View style={involvementBeside ? { flexDirection: 'row', alignItems: 'stretch' } : undefined}>
+                <View style={involvementBeside ? { flex: 1 } : undefined}><PermissionModePicker
                     title={getPermissionModeTitleForAgentType(props.agentId)}
                     options={props.permissionModeOptions}
+                    disabled={props.permissionModeDisabled}
                     selected={props.permissionModeSelection}
                     onSelect={props.onPermissionSelect}
                     styles={props.styles}
                     effectivePermissionLabel={props.effectivePermissionLabel}
                     effectivePermissionPolicy={props.effectivePermissionPolicy}
-                />
-            ),
+                /></View>
+                {props.approvalInvolvement && props.onApprovalInvolvementSelect ? <ApprovalInvolvementSection control={props.approvalInvolvement}
+                    onSelect={props.onApprovalInvolvementSelect} styles={props.styles} beside={involvementBeside} /> : null}
+            </View>,
             onRequestClose: props.onPermissionPopoverRequestClose,
-            maxHeightCap: 420,
-            maxWidthCap: 420,
+            // Both lists are seen whole where the window has the room.
+            maxHeightCap: props.approvalInvolvement ? 640 : 420,
+            maxWidthCap: involvementBeside ? 620 : 420,
         });
     }
     if (hasOpenActionMenu) {

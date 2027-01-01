@@ -171,6 +171,9 @@ import {
 } from './inputMaxHeight';
 import { useAgentInputDefaultMaxHeight } from './useAgentInputDefaultMaxHeight';
 import { shouldRenderPermissionChip } from './permissionChipVisibility';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
+import type { ApprovalInvolvementControl } from './components/ApprovalInvolvementSection';
+import type { ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { type AgentInputContentPopoverConfig } from './components/AgentInputContentPopover';
 import { AgentInputEngineDetail } from './components/AgentInputEngineDetail';
 import { SessionModelSourceBrowseHandoffContext, type SessionModelSourceBrowseHandoff } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
@@ -535,6 +538,8 @@ interface AgentInputProps {
     /** Shown on the permission chip, with no row chosen, while `permissionMode` is undefined (targets differ). */
     permissionModeUnselectedLabel?: string;
     onPermissionModeChange?: (mode: PermissionMode) => void;
+    /** How much agents ask here. The host's owner decides it; absent where there is no level to choose. */
+    approvalInvolvement?: ApprovalInvolvementControl;
     /** Where the current permission mode comes from (a Team or Group default); the picker names it on that option. */
     permissionModeAttribution?: string | null;
     onPermissionClick?: () => void;
@@ -1862,10 +1867,20 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         modelCatalogNames: props.modelOptionsOverrideProbe ?? null,
     });
 
+    const approvalInvolvement = armedComposerTarget ? undefined : props.approvalInvolvement;
     // Several targets that differ and no pending choice: the chip says so and the picker chooses no row
     // (bulk compose, owner 2026-11-17). The host passes the label only while that is true.
     const permissionModeMixed = props.permissionMode === undefined && Boolean(props.permissionModeUnselectedLabel);
-    const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringPermissionChipLabel;
+    // A mode somebody fixed still leaves how much agents ask to choose.
+    const canOpenPermissionPicker = Boolean(props.onPermissionModeChange || approvalInvolvement);
+    // The chip has room for one word: a level that isn't the usual one, else the Agent's own mode.
+    const involvementTitle = approvalInvolvement ? approvalInvolvementTitle(approvalInvolvement.value) : null;
+    const involvementLeads = approvalInvolvement !== undefined && (approvalInvolvement.value === 'ask' || approvalInvolvement.value === 'own');
+    const permissionChipLabel = permissionModeMixed ? props.permissionModeUnselectedLabel!
+        : involvementLeads ? involvementTitle : authoringPermissionChipLabel;
+    // Both stand behind this one control, so both are heard.
+    const permissionChipAccessibilityLabel = involvementTitle === null ? permissionFromNextMessageNote
+        : [involvementTitle, permissionFromNextMessageNote ?? authoringPermissionChipLabel].filter(Boolean).join(', ');
     const effectivePermissionLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringEffectivePermissionLabel;
 
     const presetName = useSessionPresetDisplayName(props.profileServerId,
@@ -3449,7 +3464,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     } = useAgentInputSelectionOverlayController({
         extraActionChips,
         shouldRenderSessionModeChip,
-        canChangePermission: Boolean(props.onPermissionModeChange),
+        canChangePermission: canOpenPermissionPicker,
         hasMachinePopover: Boolean(props.machinePopover),
         hasPathPopover: Boolean(props.pathPopover),
         hasResumePopover: Boolean(props.resumePopover),
@@ -3556,7 +3571,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return { label: permissionChipLabel, color };
     }, [permissionChipLabel, permissionModeSelection, theme]);
 
-    const showPermissionChip = Boolean(props.onPermissionModeChange || props.onPermissionClick);
+    const showPermissionChip = Boolean(canOpenPermissionPicker || props.onPermissionClick);
     const hasProfile = Boolean(props.onProfileClick || props.profilePopover);
     const hasEnvVars = Boolean(props.onEnvVarsClick || props.envVarsPopover);
     const {
@@ -3575,7 +3590,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         agentLabel: effectiveAgentLabel,
         hasAgentPickerOptions,
         onAgentClick: props.onAgentClick,
-        onPermissionModeChange: props.onPermissionModeChange,
+        opensPermissionPicker: canOpenPermissionPicker,
         onPermissionClick: props.onPermissionClick,
         sessionModeChipInteraction,
         sessionModeSelectedId: sessionModeChipControl?.selectedId,
@@ -4327,9 +4342,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     // Identity-stable handlers: these feed the action-menu and control-row memos, which an inline
     // arrow would invalidate on every keystroke render.
     const handleActionMenuPermissionClick = React.useCallback(() => {
-        if (props.onPermissionModeChange) openSelectionOverlay('permission', 'actionMenuRow');
+        if (canOpenPermissionPicker) openSelectionOverlay('permission', 'actionMenuRow');
         else props.onPermissionClick?.();
-    }, [props.onPermissionModeChange, props.onPermissionClick, openSelectionOverlay]);
+    }, [canOpenPermissionPicker, props.onPermissionClick, openSelectionOverlay]);
     const openCollapsedExtraChipOptionsPopover = React.useCallback((chipKey: string | null) => {
         if (!chipKey) {
             closeSelectionOverlay('collapsedExtra');
@@ -4385,7 +4400,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         canCustomizeComposer,
         permissionLabel: permissionChipLabel,
         onPermissionClick: showPermissionChip ? handleActionMenuPermissionClick : undefined,
-        permissionOpensPicker: Boolean(props.onPermissionModeChange),
+        permissionOpensPicker: canOpenPermissionPicker,
         actionMenuAnchorRef,
         actionMenuOpen,
         setShowActionMenu,
@@ -4479,7 +4494,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         showPermissionChip,
         permissionChipAnchorRef,
         permissionChipLabel,
-        permissionChipAccessibilityLabel: permissionFromNextMessageNote,
+        permissionChipAccessibilityLabel,
         onPermissionPress: handlePermissionPress,
         hasActionMenuPopoverSections,
         actionMenuAnchorRef,
@@ -4559,6 +4574,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         props.onPermissionModeChange?.(mode);
         closePermissionPopover();
     }, [closePermissionPopover, props.onPermissionModeChange]);
+
+    const handleApprovalInvolvementSelect = React.useCallback((level: ApprovalInvolvementV1) => {
+        hapticsLight();
+        approvalInvolvement?.onChange(level);
+        closePermissionPopover();
+    }, [approvalInvolvement, closePermissionPopover]);
 
     // Handle keyboard navigation. Read at key time through one stable handler, so a chrome-only change (an
     // attachment badge, a chip) does not hand the text field a new prop and render it (QB-40).
@@ -4740,11 +4761,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const overlayLayer = (
         <AgentInputOverlayLayer
             overlayAnchorRef={overlayAnchorRef}
-            showPermissionPopover={showPermissionPopover && Boolean(props.onPermissionModeChange)}
+            showPermissionPopover={showPermissionPopover && canOpenPermissionPicker}
+            permissionModeDisabled={!props.onPermissionModeChange}
             permissionPopoverAnchor={permissionPopoverAnchor}
             permissionChipAnchorRef={permissionChipAnchorRef}
             onPermissionPopoverRequestClose={closePermissionPopover}
             onPermissionSelect={handlePermissionSelect}
+            approvalInvolvement={approvalInvolvement}
+            onApprovalInvolvementSelect={handleApprovalInvolvementSelect}
+            approvalInvolvementBeside={!isConversation && !isMobileLayoutWidth(screenWidth)}
             agentId={armedComposerTarget?.agentId ?? sessionAgentId}
             permissionModeOptions={attributedPermissionModeOptions}
             permissionModeSelection={permissionModeMixed ? null : permissionModeSelection}

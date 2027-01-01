@@ -14,7 +14,7 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { AuthoredLeveledSettingLeftovers } from './LeveledSettingLeftovers';
 import { LeveledSettingRow } from './LeveledSettingRow';
-import { OFFERED_LEVELED_SETTING_IDS, offeredLeveledSetting, SETTINGS_NOT_ADDED_ON_BOT, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner } from './offeredLeveledSettings';
+import { OFFERED_LEVELED_SETTING_IDS, offeredLeveledSetting, PRESET_LEVELED_SETTING_IDS, SETTINGS_NOT_ADDED_ON_BOT, type AuthoredLeveledSetting, type DeclaredSettingsOfOwner, type PresetLeveledSettingId } from './offeredLeveledSettings';
 
 /** A Bot's settings count at once, wherever it works, so each row says whose value counts and stores its own change. */
 export type LeveledSettingsOfBot = Readonly<
@@ -62,16 +62,17 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
     const { bot, declared, settings = {}, testID } = props;
     const offers = props.others?.offers ?? NO_OFFERS;
     const [adding, setAdding] = React.useState(false);
+    const ids: readonly PresetLeveledSettingId[] = bot ? OFFERED_LEVELED_SETTING_IDS : PRESET_LEVELED_SETTING_IDS;
     // Rows somebody added here. Until an answer is chosen nothing is stored, so they are gone when the page opens again.
     const [added, setAdded] = React.useState<readonly string[]>([]);
     const takeOut = React.useCallback((id: string) => setAdded(current => current.filter(other => other !== id)), []);
     const isSet = (id: string) => Object.hasOwn(settings, id);
     const stands = (id: string) => isSet(id) || added.includes(id);
     const owners = declared?.owners ?? [];
-    const rows = OFFERED_LEVELED_SETTING_IDS.filter(stands);
+    const rows = ids.filter(stands);
     const agentRows = owners.flatMap(owner => owner.settings.filter(({ id }) => stands(id)));
     const open = [
-        ...OFFERED_LEVELED_SETTING_IDS.filter(id => !stands(id) && !(bot && SETTINGS_NOT_ADDED_ON_BOT.includes(id))).map(id => ({ ...offeredLeveledSetting(id), category: undefined })),
+        ...ids.filter(id => !stands(id) && !(bot && SETTINGS_NOT_ADDED_ON_BOT.includes(id))).map(id => ({ ...offeredLeveledSetting(id), category: undefined })),
         ...owners.flatMap(({ owner, settings: own }) => own.filter(({ id }) => !stands(id)).map(setting => ({ ...setting, category: owner.key }))),
     ];
     const categoryTitles = owners.length > 0 ? Object.fromEntries(owners.map(({ owner }) => [owner.key, t(`leveledSettings.owner.${owner.kind}`, { name: owner.name })])) : undefined;

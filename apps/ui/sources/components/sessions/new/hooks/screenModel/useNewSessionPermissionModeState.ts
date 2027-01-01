@@ -12,6 +12,7 @@ import { getPermissionModesWithinCeiling } from '@/sync/domains/permissions/perm
 import { isPermissionMode, type PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
@@ -33,6 +34,8 @@ export function useNewSessionPermissionModeState(params: Readonly<{
     persistedPermissionModeExplicit?: boolean;
     /** The mode the chosen Preset or Crew lead starts with, as the Session start owner projects it. */
     inheritedPermissionMode?: PermissionMode;
+    /** What was chosen for this one start; how much agents ask also picks the Agent's mode. */
+    startSettings?: LeveledSettingChoicesV1;
     enabledAgentIds: ReadonlyArray<AgentId>;
     sessionDefaultPermissionModeByTargetKey: Settings['sessionDefaultPermissionModeByTargetKey'];
     managedDefaults?: ManagedSessionDefaultsContext;
@@ -84,6 +87,7 @@ export function useNewSessionPermissionModeState(params: Readonly<{
             agentTarget: params.agentTarget ?? undefined,
             accountDefaults,
             inheritedPermissionMode: params.inheritedPermissionMode,
+            startSettings: params.startSettings,
             managedDefaults: params.managedDefaults,
             explicitPermissionMode,
             machineIsolation: params.machineIsolation,
@@ -93,7 +97,7 @@ export function useNewSessionPermissionModeState(params: Readonly<{
             explicitAgentSandbox: params.explicitAgentSandbox,
             retainedNativeProfile: params.retainedNativeProfile,
         });
-    }, [accountDefaults, params.agentType, params.agentTarget, params.backendTarget, params.explicitAgentSandbox, params.inheritedPermissionMode, params.machineIsolation, params.machineIsolationPolicy, params.managedDefaults, params.nativeSandboxAvailable, params.retainedNativeProfile, params.sandboxTypeSupportsNativeSandbox, params.sessionModeDescriptor]);
+    }, [accountDefaults, params.agentType, params.agentTarget, params.backendTarget, params.explicitAgentSandbox, params.inheritedPermissionMode, params.machineIsolation, params.machineIsolationPolicy, params.managedDefaults, params.nativeSandboxAvailable, params.retainedNativeProfile, params.sandboxTypeSupportsNativeSandbox, params.sessionModeDescriptor, params.startSettings]);
     const decision = React.useMemo(
         () => resolvePermissionModeDecision(explicitPermissionMode),
         [explicitPermissionMode, resolvePermissionModeDecision],

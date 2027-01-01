@@ -5,6 +5,7 @@ import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import type { DeclaredLeveledSettingRef, OwnDeclaredSettingChoice } from '@/hooks/settings/useLeveledSetting';
 import { t, type TranslationKeyNoParams } from '@/text';
 
+import { APPROVAL_INVOLVEMENT_OPTIONS, approvalInvolvementWords } from './approvalInvolvementWords';
 import {
     AUTONOMOUS_CHECK_IN_OPTIONS, autonomousCheckInWords, COORDINATOR_KEEP_OPTIONS, coordinatorKeepWords, FIX_ROUNDS_OPTIONS, fixRoundsWords, ON_OFF_OPTIONS, onOffWords,
     ACCOUNT_LIMIT_OPTIONS, accountLimitWords, WORK_AT_ONCE_OPTIONS, workAtOnceWords,
@@ -108,8 +109,8 @@ export type DeclaredSettingsOfOwner = Readonly<{ owner: LeveledSettingOwner; set
 
 const DESCRIPTORS: { readonly [Id in LeveledSettingIdV1]: LeveledSettingDescriptorV1<LeveledSettingValueV1<Id>> } = LEVELED_SETTINGS_V1;
 
-export function offeredLeveledSetting<Id extends OfferedLeveledSettingId>(id: Id): AuthoredLeveledSetting<LeveledSettingValueV1<Id>> {
-    const { title, description, lead, options, words } = OFFERED_LEVELED_SETTINGS[id];
+export function offeredLeveledSetting<Id extends PresetLeveledSettingId>(id: Id): AuthoredLeveledSetting<LeveledSettingValueV1<Id>> {
+    const { title, description, lead, options, words } = PRESET_LEVELED_SETTINGS[id];
     return { id, descriptor: DESCRIPTORS[id], title: t(title), description: t(description), ...(lead ? { lead: t(lead) } : {}), options, words };
 }
 
@@ -119,8 +120,18 @@ export const LEVELED_SETTING_GROUPS: readonly Readonly<{ id: 'works' | 'hear' | 
     { id: 'hear', settings: ['coordinationHelperQuietReport', 'coordinationAutonomousCheckIn'] },
     { id: 'fails', settings: ['automaticFixRounds', 'usageLimitRecoveryPreference'] },
 ];
+/** What a Preset can carry. How much an agent asks has its own control in the composer, so the other places leave it out. */
+export type PresetLeveledSettingId = 'approvalInvolvement' | OfferedLeveledSettingId;
+export const PRESET_LEVELED_SETTINGS: { readonly [Id in PresetLeveledSettingId]: OfferedLeveledSetting<Id> } = {
+    approvalInvolvement: {
+        title: 'leveledSettings.involvement.title', description: 'leveledSettings.involvement.description',
+        options: APPROVAL_INVOLVEMENT_OPTIONS, words: approvalInvolvementWords,
+    },
+    ...OFFERED_LEVELED_SETTINGS,
+};
+export const PRESET_LEVELED_SETTING_IDS: readonly PresetLeveledSettingId[] = [OFFERED_LEVELED_SETTING_IDS[0]!, 'approvalInvolvement', ...OFFERED_LEVELED_SETTING_IDS.slice(1)];
 /** What "Add a setting" leaves out on a Bot. One that is stored there anyway keeps its row. */
-export const SETTINGS_NOT_ADDED_ON_BOT: readonly OfferedLeveledSettingId[] = ['coordinationWorkAtOnce'];
+export const SETTINGS_NOT_ADDED_ON_BOT: readonly PresetLeveledSettingId[] = ['coordinationWorkAtOnce'];
 
 /**
  * What a new coordinator starts with. Happier reads these only where a person, a Project, a Team, a Group or the Home

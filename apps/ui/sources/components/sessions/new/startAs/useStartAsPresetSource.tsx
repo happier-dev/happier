@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readApprovalInvolvementChoiceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 
 import { PresetMark } from '@/components/profiles/PresetMark';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
@@ -78,17 +80,19 @@ export function useStartAsPresetSource(
       const target = getProfileDefaultBackendTarget(profile);
       const targetPermission = target ? profile.defaultPermissionModeByTargetKey?.[buildBackendTargetKeyV2(target)] : undefined;
       const permission = targetPermission ?? profile.defaultPermissionMode;
+      const level = readApprovalInvolvementChoiceV1(profile.settings);
       const sets: StartAsFact[] = [
         {
           id: 'agent',
           label: t('newSession.startAs.agent'),
           value: describeProfileFacts(profile),
         },
+        ...(level ? [{ id: 'permission', label: t('newSession.startAs.permission'), value: approvalInvolvementTitle(level) }] : []),
         ...(permission
           ? [
               {
-                id: 'permission',
-                label: t('newSession.startAs.permission'),
+                id: level ? 'permissionMode' : 'permission',
+                label: level ? t('agentInput.permissionMode.title') : t('newSession.startAs.permission'),
                 value: getPermissionModeLabel(permission),
               },
             ]

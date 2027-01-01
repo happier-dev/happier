@@ -1,3 +1,5 @@
+import { APPROVAL_INVOLVEMENT_OPTIONS, approvalInvolvementHint, approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
+import type { ApprovalInvolvementControl } from '@/components/sessions/agentInput/components/ApprovalInvolvementSection';
 import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import * as React from 'react';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
@@ -235,6 +237,7 @@ export interface NewSessionWizardAgentProps {
     allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
     /** The source word for an inherited permission mode, shown on the selected permission row only. */
     permissionModeAttribution?: string | null;
+    approvalInvolvement?: ApprovalInvolvementControl;
     handlePermissionModeChange: (mode: PermissionMode) => void;
     installableDepInstallers?: InstallableDepInstallerProps[];
 }
@@ -566,6 +569,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         permissionModeLock,
         allowedPermissionModes,
         permissionModeAttribution,
+        approvalInvolvement,
         handlePermissionModeChange,
         installableDepInstallers,
     } = props.agent;
@@ -893,6 +897,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         allowedPermissionModes={allowedPermissionModes}
                                         onPermissionModeChange={permissionModeLock ? undefined : handlePermissionModeChange}
                                         permissionModeAttribution={permissionModeAttribution}
+                                        approvalInvolvement={approvalInvolvement}
                                         onPermissionClick={handleAgentInputPermissionClick}
                                         modelMode={modelMode}
                                         modelPickerPresentation={props.agent.modelPickerPresentation}
@@ -1378,6 +1383,25 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                             )}
                                         />}
                                     </ItemGroup>
+                                    {approvalInvolvement ? <ItemGroup
+                                        title={t('leveledSettings.involvement.title')}
+                                        description={[approvalInvolvement.refusal, ...approvalInvolvement.notes ?? []].filter(Boolean).join(' ')
+                                            || t('leveledSettings.involvement.description')}
+                                    >
+                                        {APPROVAL_INVOLVEMENT_OPTIONS.map(({ value }, index, array) => <Item
+                                            key={value}
+                                            testID={`new-session-approval-involvement-${value}`}
+                                            title={approvalInvolvementTitle(value)}
+                                            subtitle={approvalInvolvementHint(value)}
+                                            detail={approvalInvolvement.value === value ? approvalInvolvement.attribution ?? undefined : undefined}
+                                            rightElement={renderSelectedMark(approvalInvolvement.value === value)}
+                                            onPress={() => approvalInvolvement.onChange(value)}
+                                            disabled={Boolean(approvalInvolvement.refusal)}
+                                            showChevron={false}
+                                            selected={approvalInvolvement.value === value}
+                                            showDivider={index < array.length - 1}
+                                        />)}
+                                    </ItemGroup> : null}
                                 </View>
                         </View>
                     </ItemList>

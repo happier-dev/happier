@@ -55,7 +55,13 @@ function describeSessionStartSource(source: SessionStartProvenanceV1['target'] |
  * where that came from. A start without recorded sources keeps its values and says nothing more.
  */
 export function buildSessionStartFacts(
-    values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine', string | null>> & { folder?: Pick<StartAsFact, 'value' | 'full'> | null }>,
+    values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine', string | null>> & {
+        folder?: Pick<StartAsFact, 'value' | 'full'> | null;
+        /** How much the Agent asks; the Agent's own permission mode is then a line of its own. */
+        involvement?: Readonly<{ value: string; source?: SessionStartProvenanceV1['target'] }> | null;
+        /** What a person's saved answers let go ahead under Ask me. */
+        goesAhead?: string | null;
+    }>,
     provenance: SessionStartProvenanceV1 | null | undefined,
     presetName: string | null,
     account?: SessionStartAccount | null,
@@ -69,7 +75,12 @@ export function buildSessionStartFacts(
         ...(account ? fact('account', t(account.paidBy ? 'session.collaboration.discussion.controls.startPaidBy' : 'connectedServices.authChip.popoverTitle'),
             account.value, account.withModel ? provenance?.model : account.source)
             .map((line) => ({ ...line, ...(account.usageRef ? { usageOf: { account: account.usageRef, serverId } } : {}) })) : []),
-        ...fact('permission', t('newSession.startAs.permission'), values.permission, provenance?.permission),
+        ...(values.involvement
+            ? [...fact('permission', t('newSession.startAs.permission'), values.involvement.value, values.involvement.source),
+                ...fact('permissionMode', t('agentInput.permissionMode.title'), values.permission, provenance?.permission)]
+            : fact('permission', t('newSession.startAs.permission'), values.permission, provenance?.permission)),
+        ...(values.goesAhead ? [{ id: 'goesAhead', label: t('leveledSettings.involvement.goesAhead'), value: values.goesAhead,
+            source: t('leveledSettings.involvement.actionSettings') }] : []),
         ...fact('machine', t('newSession.startAs.machine'), values.machine, provenance?.placement),
         ...fact('folder', t('newSession.wizardSection.folder'), values.folder?.value, provenance?.directory)
             .map((line) => ({ ...line, full: values.folder?.full })),

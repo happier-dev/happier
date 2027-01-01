@@ -14,6 +14,8 @@ import { Item } from '@/components/ui/lists/Item';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { storage, useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { useActionsThatGoAheadUnderAskMe } from '@/components/settings/levels/useActionsThatGoAheadUnderAskMe';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
@@ -139,13 +141,17 @@ export function NewSessionStartAsContent(props: Props) {
   ], [folder, props.machineName, props.permissionLabel]);
 
   const { readStartSetup, machineName } = props;
+  const goesAhead = useActionsThatGoAheadUnderAskMe(account.kind === 'bound' ? account.scope : null);
   const startFacts = React.useMemo(() => {
     const start = readStartSetup?.();
     if (!start) return undefined;
     const preset = start.provenance?.profileId ? presets.profileById.get(start.provenance.profileId) : undefined;
-    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder },
+    const { source, value } = start.involvement;
+    return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder,
+      involvement: { value: approvalInvolvementTitle(value), source: source === 'request' ? 'composer' : source === 'crew-row' ? 'row' : source },
+      goesAhead: value === 'ask' ? goesAhead : null },
       start.provenance, preset ? getProfileDisplayName(preset) : null, start.account, props.serverId);
-  }, [folder, machineName, presets.profileById, props.serverId, readStartSetup]);
+  }, [folder, goesAhead, machineName, presets.profileById, props.serverId, readStartSetup]);
 
   const onChoose = useEventCallback((row: StartAsListRow) => {
     if (row.kind === 'way') ways?.use(row.id);

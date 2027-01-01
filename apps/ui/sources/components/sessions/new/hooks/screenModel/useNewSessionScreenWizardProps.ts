@@ -140,6 +140,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'permissionModeLock'
         | 'allowedPermissionModes'
         | 'permissionModeAttribution'
+        | 'approvalInvolvement'
         | 'handlePermissionModeChange'
     > & Readonly<{
         selectedBackendTargetKey: string;

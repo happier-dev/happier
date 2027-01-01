@@ -37,6 +37,8 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
     /** What applies now, for a running target; a start has none yet. */
     effectivePermissionLabel?: string;
     effectivePermissionPolicy?: EffectivePermissionModeDescription;
+    /** Quiet lines under the title that count for every row. */
+    notes?: readonly string[];
     disabled?: boolean;
     /** Prefix for per-option test ids (`${testIDPrefix}${value}`). */
     testIDPrefix?: string;
@@ -58,6 +60,11 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                             {note}
                         </Text>
                     ))}
+                </View>
+            ) : null}
+            {props.notes?.length ? (
+                <View testID={`${testIDPrefix}notes`} style={{ paddingHorizontal: 16 }}>
+                    {props.notes.map((note) => <Text key={note} style={props.styles.overlayOptionDescription}>{note}</Text>)}
                 </View>
             ) : null}
             {props.options.map((option) => {
@@ -86,7 +93,7 @@ export function PermissionModePicker<T extends string = PermissionMode>(props: {
                             </Text>
                             {option.description ? <Text style={props.styles.overlayOptionDescription}>{option.description}</Text> : null}
                         </View>
-                        {option.attribution ? (
+                        {option.attribution && isSelected ? (
                             <Text testID={`${testIDPrefix}${option.value}-attribution`} numberOfLines={1}
                                 style={[props.styles.overlayOptionDescription, { marginLeft: theme.space.s12, alignSelf: 'flex-start' }]}>
                                 {option.attribution}

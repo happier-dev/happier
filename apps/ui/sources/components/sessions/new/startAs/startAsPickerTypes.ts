@@ -1,5 +1,7 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import type { ApprovalInvolvementV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import type { ManagedDefaultDecision } from '@happier-dev/protocol/teams/managedDefaults';
 import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 
 import type { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
@@ -39,7 +41,10 @@ export type StartAsFolder = Readonly<{ path: string; homeDir?: string; machineId
 export type NewSessionStartSetup = Readonly<{
     agent: string | null;
     model: string | null;
-    permission: string;
+    /** The Agent's own permission mode, where it says more than how much the Agent asks. */
+    permission: string | null;
+    /** How much the Agent asks, and who decided it. */
+    involvement: Readonly<{ value: ApprovalInvolvementV1 | 'own_rules'; source?: ManagedDefaultDecision<unknown>['source'] }>;
     /** What the model runs through; null for the Agent's own sign-in. */
     account: SessionStartAccount | null;
     provenance: SessionStartProvenanceV1 | null;

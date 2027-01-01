@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ApprovalInvolvementControl } from '@/components/sessions/agentInput/components/ApprovalInvolvementSection';
 import type { NewSessionLaunchApprovalNoticeState } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
 import type { ViewStyle } from 'react-native';
 import { Platform, Pressable, StyleSheet as RNStyleSheet, View } from 'react-native';
@@ -115,6 +116,7 @@ export type NewSessionSimplePanelProps = Readonly<{
     permissionModeLock?: OrganizationPolicyLock | null;
     /** The source word for an inherited permission mode, shown on the picker's selected row only. */
     permissionModeAttribution?: string | null;
+    approvalInvolvement?: ApprovalInvolvementControl;
     allowedPermissionModes?: React.ComponentProps<typeof AgentInput>['allowedPermissionModes'];
     handlePermissionModeChange: React.ComponentProps<typeof AgentInput>['onPermissionModeChange'];
     modelMode: React.ComponentProps<typeof AgentInput>['modelMode'];

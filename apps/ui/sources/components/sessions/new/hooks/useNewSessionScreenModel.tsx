@@ -241,6 +241,9 @@ import { useNewSessionTranscriptStorageState } from '@/components/sessions/new/h
 import { useNewSessionAgentAuthoringOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentAuthoringOptionsState';
 import { readSharedConnectionName } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
 import { buildNewSessionTeamModelBlockLine, canRetainNewSessionModelSelection, useNewSessionTeamCredentialModelState, useRetireNewSessionTeamCredentialModel } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
+import { useNewSessionApprovalInvolvement } from '@/components/sessions/new/hooks/screenModel/useNewSessionApprovalInvolvement';
+import { approvalInvolvementTitle } from '@/components/settings/levels/approvalInvolvementWords';
+import { readApprovalInvolvementChoiceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { useNewSessionPermissionModeState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPermissionModeState';
 import { useNewSessionPromptAutomationState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPromptAutomationState';
 import { useNewSessionSecretSelectionState } from '@/components/sessions/new/hooks/screenModel/useNewSessionSecretSelectionState';
@@ -1215,6 +1218,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const changeApprovalProfile = React.useCallback((value: string | null | undefined) => {
         setApprovalProfileEdit({ key: approvalProfileDraftKey, value });
     }, [approvalProfileDraftKey]);
+    // The choices made for this one start, how much agents ask among them.
+    const [startSettingsEdit, setStartSettingsEdit] = React.useState<Readonly<{
+        key: string; value: NonNullable<SessionAuthoringDraft['startSettings']>;
+    }> | null>(null);
+    const startSettings = startSettingsEdit?.key === approvalProfileDraftKey ? startSettingsEdit.value
+        : hydratedTempAuthoringDraft?.startSettings ?? hydratedPersistedContentAuthoringDraft?.startSettings;
+    const setStartSettings = React.useCallback((value: NonNullable<SessionAuthoringDraft['startSettings']>) => {
+        setStartSettingsEdit({ key: approvalProfileDraftKey, value });
+    }, [approvalProfileDraftKey]);
     const [poolEdit, setPoolEdit] = React.useState<Readonly<{ key: string; value: string | null | undefined }> | null>(null);
     const multiProviderPoolId = poolEdit?.key === approvalProfileDraftKey ? poolEdit.value
         : hydratedTempAuthoringDraft?.multiProviderPoolId !== undefined ? hydratedTempAuthoringDraft.multiProviderPoolId
@@ -1247,7 +1259,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const poolChoiceMayApply = typeof multiProviderPoolId === 'string'
         || (multiProviderPoolId === undefined && Boolean(poolSettings?.defaultMultiProviderPoolIdV1));
     const explicitApprovalProfileChoice = React.useMemo(() => approvalProfileId === undefined
-        ? undefined : { approvalProfileId }, [approvalProfileId]);
+        && readApprovalInvolvementChoiceV1(startSettings) === undefined
+        ? undefined : { approvalProfileId, settings: startSettings }, [approvalProfileId, startSettings]);
     const hydratedTempBackendTarget = React.useMemo(
         () => resolveCompatibilityBackendTarget(hydratedTempAuthoringDraft?.agentTarget),
         [hydratedTempAuthoringDraft?.agentTarget],
@@ -1721,14 +1734,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         accountTarget: PersistedBackendTargetRefV2;
         authoredTarget: PersistedBackendTargetRefV2 | null;
     }>) => routingByKey ? resolveSessionStartV1({
-        composer: { directory: authoredDirectoryIntent ?? undefined, target: authoredTarget ? toStartRouting(authoredTarget) : undefined },
+        composer: { directory: authoredDirectoryIntent ?? undefined, target: authoredTarget ? toStartRouting(authoredTarget) : undefined, settings: startSettings },
         preset,
         row: crewLeadSetup,
         role: startRole ? { ok: true, selection: startRole } : undefined,
         managed: managedSessionDefaults.read.context,
         account: { target: toStartRouting(accountTarget) },
         routingFor: key => routingByKey.get(readBackendTargetKeyV2(key) ?? key),
-    }) : null, [authoredDirectoryIntent, crewLeadSetup, managedSessionDefaults.read.context, preset, routingByKey, startRole, toStartRouting]);
+    }) : null, [authoredDirectoryIntent, crewLeadSetup, managedSessionDefaults.read.context, preset, routingByKey, startRole, startSettings, toStartRouting]);
     const [isCreatingLocally, setIsCreating] = React.useState(false);
     const [temporaryComputerLaunchActive, setTemporaryComputerLaunchActive] = React.useState(false);
     const actionOperationReconciliationCallbacksRef = React.useRef<Readonly<{
@@ -3529,6 +3542,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         hydratedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft,
         inheritedPermissionMode,
+        startSettings,
         enabledAgentIds,
         sessionDefaultPermissionModeByTargetKey,
         managedDefaults: managedSessionDefaults.read.context,
@@ -3786,8 +3800,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? canonicalAgentTarget : null;
     const {
         currentAuthoringDraft,
-        startSettings,
-        setStartSettings,
         buildCurrentAuthoringDraft,
         canCreate: canCreateFromAuthoring,
         buildCurrentPersistedDraft,
@@ -3804,8 +3816,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getInstructionsPromptStack,
         initialSessionFacts: draftInitialSessionFacts,
         memoryEnabled: hydratedTempAuthoringDraft?.memoryEnabled ?? hydratedPersistedAuthoringDraft?.memoryEnabled,
-        startSettingsDraftKey: approvalProfileDraftKey,
-        initialStartSettings: hydratedTempAuthoringDraft?.startSettings ?? hydratedPersistedContentAuthoringDraft?.startSettings,
+        startSettings,
         isolationOverride,
         sessionPlacement: projectFilesPlacement.localSessionPlacement,
         agentEnvironment: cloudSelected ? cloudAuthoringPlacement : undefined,
@@ -5413,6 +5424,55 @@ export function useNewSessionScreenModel(input?: Readonly<{
         },
         remove: () => setInitialTriggers(withoutIssueReviewers),
     }), [newSessionComposerDocument.attachments, newSessionComposerDocument.onExpressionAttachment, initialTriggers, setInitialTriggers, cloudHomeSelected]);
+    // What this start resolves to, by the start's own owner; only what was chosen here is the composer's.
+    const resolvedStart = React.useMemo(() => {
+        const target = toStartRouting(backendTarget);
+        const managed = creationDefaultsContext;
+        const chosenPlace = placementForPersistence.placementExplicit === true;
+        const localSessionPlacement = projectFilesPlacement.localSessionPlacement;
+        return target ? resolveSessionStartV1({
+            composer: {
+                target: authoredBackendTarget ? target : undefined,
+                modelSelection: modelSelectionForPersistence,
+                permissionMode: permissionModeExplicit ? parsePermissionIntentAlias(permissionMode) ?? undefined : undefined,
+                directory: authoredDirectoryIntent ?? undefined,
+                approvalProfileId,
+                settings: startSettings,
+                placement: chosenPlace && localSessionPlacement && localSessionPlacement.kind !== 'managed' ? localSessionPlacement : undefined,
+                executionTarget: chosenPlace && targetServerId && selectedMachineId ? { serverId: targetServerId, machineId: selectedMachineId } : undefined,
+            },
+            preset,
+            presetSource: preset && authoredSelectedProfileId === null
+                ? resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.source === 'personal-project' ? 'personal-project' : 'project'
+                : undefined,
+            row: crewLeadSetup,
+            role: startRole ? { ok: true, selection: startRole } : undefined,
+            managed,
+            account: { target },
+            routingFor: key => {
+                const targetKey = readBackendTargetKeyV2(key) ?? key;
+                return routingByKey?.get(targetKey) ?? (targetKey === target.key || targetKey === selectedBackendTargetKey ? target : undefined);
+            },
+        }) : null;
+    }, [approvalProfileId, authoredBackendTarget, authoredDirectoryIntent, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup,
+        modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, preset, projectFilesPlacement.localSessionPlacement,
+        routingByKey, selectedBackendTargetKey, selectedMachineId, startRole, startSettings, targetServerId, toStartRouting]);
+    const approvalInvolvement = useNewSessionApprovalInvolvement({
+        start: resolvedStart,
+        startSettings,
+        setStartSettings,
+        changeApprovalProfile,
+        setupApprovalProfileId: preset ? preset.approvalProfileId : crewLeadSetup?.approvalProfileId,
+        defaultsContext: creationDefaultsContext,
+        agentTargetKey: selectedBackendTargetKey,
+        setupNames: { preset: preset && 'name' in preset && typeof preset.name === 'string' ? preset.name : undefined, crew: previewCrew?.name },
+        sourceNames: inheritedSourceNames,
+        permissionMode,
+        permissionModeExplicit,
+        changePermissionMode: handlePermissionModeChange,
+        startsInCloud: cloudHomeSelected,
+        offered: hostBoundMachineId === null,
+    });
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -6403,44 +6463,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const useWayRequest = React.useCallback((request: string) => setSessionPrompt((typed) => putWayRequest(typed, request)), [setSessionPrompt]);
     // Only the open Start as picker calls this. The start's own owner names each source; only what was chosen here is the composer's.
     const readStartSetup = React.useCallback(() => {
-        const target = toStartRouting(backendTarget);
-        const managed = creationDefaultsContext;
-        const chosenPlace = placementForPersistence.placementExplicit === true;
-        const localSessionPlacement = projectFilesPlacement.localSessionPlacement;
-        const start = target ? resolveSessionStartV1({
-            composer: {
-                target: authoredBackendTarget ? target : undefined,
-                modelSelection: modelSelectionForPersistence,
-                permissionMode: permissionModeExplicit ? parsePermissionIntentAlias(permissionMode) ?? undefined : undefined,
-                directory: authoredDirectoryIntent ?? undefined,
-                placement: chosenPlace && localSessionPlacement && localSessionPlacement.kind !== 'managed' ? localSessionPlacement : undefined,
-                executionTarget: chosenPlace && targetServerId && selectedMachineId ? { serverId: targetServerId, machineId: selectedMachineId } : undefined,
-            },
-            preset,
-            presetSource: preset && authoredSelectedProfileId === null
-                ? resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.source === 'personal-project' ? 'personal-project' : 'project'
-                : undefined,
-            row: crewLeadSetup,
-            role: startRole ? { ok: true, selection: startRole } : undefined,
-            managed,
-            account: { target },
-            routingFor: key => {
-                const targetKey = readBackendTargetKeyV2(key) ?? key;
-                return routingByKey?.get(targetKey) ?? (targetKey === target.key || targetKey === selectedBackendTargetKey ? target : undefined);
-            },
-        }) : null;
         return {
             // A pool chooses the Agent and its model when it starts.
             agent: poolMaySupplyLaunchRoute ? null : agentLabel,
             model: poolMaySupplyLaunchRoute ? null : findModelOptionForEffectiveModelId(modelOptions, modelMode)?.label ?? modelMode,
-            permission: getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            // The Agent's own mode is said where it isn't the usual one, or where it is what counts.
+            permission: permissionMode === 'default' && approvalInvolvement.value !== 'own_rules' ? null : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
             account: poolMaySupplyLaunchRoute || hostBoundMachineId !== null ? null : startAccount,
             // Plain Code: the sources it submits, so the Session says the same afterwards.
-            provenance: start?.ok ? { ...start.provenance, ...sessionStartComposerSources } : null,
+            provenance: resolvedStart?.ok ? { ...resolvedStart.provenance, ...sessionStartComposerSources } : null,
+            involvement: { value: approvalInvolvement.value, source: approvalInvolvement.source },
         };
-    }, [agentLabel, authoredBackendTarget, authoredDirectoryIntent, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup,
-        hostBoundMachineId, modelMode, modelOptions, modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, poolMaySupplyLaunchRoute,
-        preset, projectFilesPlacement.localSessionPlacement, routingByKey, selectedBackendTargetKey, selectedMachineId, selectedUiAgentType, sessionStartComposerSources, startAccount, startRole, targetServerId, toStartRouting]);
+    }, [agentLabel, approvalInvolvement.source, approvalInvolvement.value, hostBoundMachineId, modelMode, modelOptions, permissionMode, poolMaySupplyLaunchRoute,
+        resolvedStart, selectedUiAgentType, sessionStartComposerSources, startAccount]);
 
     const startAsFolder = React.useMemo(() => directoryKind === 'path' && selectedPath.trim()
         ? { path: selectedPath, homeDir: displayedMachineHomeDir ?? undefined, machineId: selectedMachineId } : null,
@@ -6475,8 +6510,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             startAsLabel,
             startAsFolder,
             // A permission the chosen setup brings is not the composer's; another choice wouldn't start with it.
-            startAsPermissionLabel: inheritedPermissionMode !== undefined && !permissionModeExplicit ? undefined
-                : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            startAsPermissionLabel: approvalInvolvement.source === 'preset' || approvalInvolvement.source === 'crew-row'
+                || (approvalInvolvement.value === 'own_rules' && inheritedPermissionMode !== undefined && !permissionModeExplicit) ? undefined
+                : approvalInvolvementTitle(approvalInvolvement.value),
             readStartSetup,
             roleSelection,
             crewSelection,
@@ -6590,6 +6626,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             permissionModeLock,
             allowedPermissionModes,
             permissionModeAttribution,
+            approvalInvolvement: approvalInvolvement.control,
             handlePermissionModeChange,
             nativeSandbox,
         },
@@ -6730,6 +6767,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             permissionModeLock,
             allowedPermissionModes,
             permissionModeAttribution,
+            approvalInvolvement: approvalInvolvement.control,
             handlePermissionModeChange,
             modelMode,
             setModelMode: setDraftModelMode,

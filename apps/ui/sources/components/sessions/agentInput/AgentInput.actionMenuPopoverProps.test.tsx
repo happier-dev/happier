@@ -363,6 +363,34 @@ describe('AgentInput (action menu popover props)', () => {
         ).toBe(false);
     });
 
+    it('chooses how much agents ask under the same control, also where the Agent’s own mode is fixed', async () => {
+        captured.last = null;
+        capturedPermissionPicker.last = null;
+        const { AgentInput } = await import('./AgentInput');
+        const onChange = vi.fn();
+        const screen = await renderScreen(<AgentInput
+                    value=""
+                    placeholder="Type"
+                    onChangeText={() => {}}
+                    onSend={() => {}}
+                    approvalInvolvement={{ value: 'ask', refusal: null, onChange }}
+                    autocompleteKinds={[]}
+                    autocompleteSuggestions={async () => []}
+                />);
+        expect(screen.findByTestId('agent-input-permission-chip')?.props.accessibilityLabel).toContain('leveledSettings.involvement.ask');
+        const closed = screen.findAllByType('Popover').length;
+
+        await screen.pressByTestIdAsync('agent-input-permission-chip');
+        // The level's own list is the last one drawn; it is the same picker as the Agent's mode above it.
+        const levels = capturedPermissionPicker.last as unknown as { selected: string; options: { value: string }[]; onSelect: (level: string) => void };
+        expect(levels.selected).toBe('ask');
+        expect(levels.options.map(option => option.value)).toEqual(['ask', 'imp', 'own']);
+
+        act(() => { levels.onSelect('own'); });
+        expect(onChange).toHaveBeenCalledWith('own');
+        expect(screen.findAllByType('Popover')).toHaveLength(closed);
+    });
+
     it("routes the pending delivery row through the SelectionList popover and per-option onSelect dispatches the mutation", async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;

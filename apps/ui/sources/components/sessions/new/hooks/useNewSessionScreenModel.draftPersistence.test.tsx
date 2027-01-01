@@ -517,7 +517,7 @@ const settingsState = {
     lastUsedAgent: 'codex',
     lastUsedPermissionMode: 'default',
     useEnhancedSessionWizard: false,
-    sessionDefaultPermissionModeByTargetKey: {},
+    sessionDefaultPermissionModeByTargetKey: {} as Record<string, string>,
     actionsSettingsV1: settingsDefaults.actionsSettingsV1,
     experiments: false,
     featureToggles: {},
@@ -4103,6 +4103,75 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(model?.wizardProps?.profiles?.getProfileSubtitleExtra?.({ id: 'profile_workspace' })).toBeNull();
     });
 
+    it.each(['claude', 'cursor'])('chooses how much agents ask and gives %s the mode that goes with it', async agentId => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        if (agentId !== 'claude') {
+            const { kind, identity } = agentTarget(agentId);
+            enabledAgentIdsState.value = [agentId, 'claude'];
+            searchParamsState.value = { backendTargetKey: `agent:${identity.pluginId}/${identity.localId}`, backendTarget: JSON.stringify({ kind, identity }) };
+            const other = daemonAgentProjection({ title: agentId, identity, catalogAgentId: agentId });
+            const claude = daemonAgentProjection({ title: 'Claude', identity: agentTarget('claude').identity, catalogAgentId: 'claude' });
+            machineContributionRegistryProjectionDescribeMock.mockResolvedValue({
+                supported: true, projection: { ...other, agentsById: { ...other.agentsById, ...claude.agentsById } },
+            });
+        }
+        onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });
+        settingsState.useEnhancedSessionWizard = true;
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const read = () => {
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+                return model.wizardProps;
+            };
+            await settleNewSessionScreenModel();
+            expect(read().agent.agentType).toBe(agentId);
+            // The draft names an Agent only where somebody chose one; Claude is only the one shown first.
+            expect(useCreateNewSessionArgsRef.current?.authoringDraft).toMatchObject({ agentTarget: agentId === 'claude' ? null : agentTarget(agentId) });
+            expect(read().agent.approvalInvolvement).toMatchObject({ value: 'imp' });
+            expect(read().agent.permissionMode).toBe('default');
+            await act(async () => { read().agent.approvalInvolvement?.onChange('own'); });
+            expect(read().agent.approvalInvolvement).toMatchObject({ value: 'own' });
+            expect(read().agent.permissionMode).toBe('safe-yolo');
+            expect(read().profiles.readStartSetup?.()).toMatchObject({ involvement: { value: 'own', source: 'request' } });
+
+            await act(async () => { read().agent.approvalInvolvement?.onChange('ask'); });
+            expect(read().agent.approvalInvolvement).toMatchObject({ value: 'ask', notes: [] });
+            expect(read().agent.permissionMode).toBe('default');
+
+            // A mode picked by hand stays, and so does Ask me on top of it.
+            await act(async () => { read().agent.handlePermissionModeChange('read-only'); });
+            expect(read().agent.permissionMode).toBe('read-only');
+            expect(read().agent.approvalInvolvement).toMatchObject({ value: 'ask' });
+            // A level chosen after it brings its own mode, as in a running Session.
+            await act(async () => { read().agent.approvalInvolvement?.onChange('own'); });
+            expect(read().agent.permissionMode).toBe('safe-yolo');
+            expect(read().agent.approvalInvolvement).toMatchObject({ value: 'own' });
+        } finally { await hook.unmount(); }
+    });
+
+    it.each([
+        { saved: 'yolo', value: 'own_rules' },
+        { saved: 'default', value: 'imp' },
+    ] as const)('reads an untouched saved permission mode ($saved) as $value', async ({ saved, value }) => {
+        loadNewSessionDraftMock.mockImplementation(() => null);
+        settingsState.useEnhancedSessionWizard = true;
+        settingsState.sessionDefaultPermissionModeByTargetKey = { 'agent:happier.agent.claude/claude': saved };
+        onTestFinished(() => {
+            loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft)));
+            settingsState.sessionDefaultPermissionModeByTargetKey = {};
+        });
+        const hook = await renderNewSessionScreenModel(() => {});
+        try {
+            const model = hook.getCurrent();
+            if (model.variant !== 'wizard') throw new Error('Expected the new-session wizard');
+            expect(model.wizardProps.agent.permissionMode).toBe(saved);
+            expect(model.wizardProps.agent.approvalInvolvement).toMatchObject({ value, refusal: null });
+            // Nobody chose a level, so none goes along with the start.
+            expect(useCreateNewSessionArgsRef.current?.authoringDraft?.startSettings).toBeUndefined();
+        } finally { await hook.unmount(); }
+    });
+
     it('starts a new draft as Code even when another Preset was used last', async () => {
         // r16 Q2 makes Code the default for a fresh draft, independent of authoring memory.
         loadNewSessionDraftMock.mockImplementation(() => null);
@@ -4143,14 +4212,15 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(readProfiles().startAsPermissionLabel).toEqual(expect.any(String));
             expect(readProfiles().startAsFolder).toEqual({ path: expect.any(String), homeDir: expect.any(String), machineId: expect.any(String) });
             // Nobody chose this permission, so nothing claims it.
-            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'none' } });
+            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: null, involvement: { value: 'imp' }, provenance: { permission: 'none' } });
             // What the details say before Send is what the start submits.
             expect(readProfiles().readStartSetup?.()?.provenance).toMatchObject(hook.getCurrent().sessionStartComposerSources ?? { missing: true });
             await act(async () => {
                 const model = hook.getCurrent();
                 if (model.variant === 'wizard') model.wizardProps.agent.handlePermissionModeChange('read-only');
             });
-            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: readProfiles().startAsPermissionLabel, provenance: { permission: 'composer' } });
+            // A mode of its own is a rule of its own, exactly as the running Session will say.
+            expect(readProfiles().readStartSetup?.()).toMatchObject({ permission: expect.any(String), involvement: { value: 'own_rules' }, provenance: { permission: 'composer' } });
 
             authoringMemoryState.lastUsedProfile = 'profile_new';
             await hook.rerender();
@@ -4217,8 +4287,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
 
     it.each([
         { start: 'Code', draft: {}, icon: 'code' },
-        { start: 'Work', draft: { selectedProfileId: 'builtin:work' }, icon: 'sliders-horizontal' },
-        { start: 'a Role', draft: { authoredAgentChoice: { kind: 'role', roleId: 'reviewer' } }, icon: 'user-circle' },
+        { start: 'Work', draft: { selectedProfileId: 'builtin:work' }, icon: 'briefcase' },
+        { start: 'a Role', draft: { authoredAgentChoice: { kind: 'role', roleId: 'reviewer' } }, icon: 'person' },
     ])('draws the selected row’s own mark on the Start as chip for $start', async ({ draft, icon }) => {
         loadNewSessionDraftMock.mockImplementation(() => ({ ...JSON.parse(JSON.stringify(persistedDraft)), ...draft }));
         onTestFinished(() => { loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft))); });

@@ -156,6 +156,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     permissionModeLock?: NewSessionWizardAgentProps['permissionModeLock'];
     allowedPermissionModes?: NewSessionWizardAgentProps['allowedPermissionModes'];
     permissionModeAttribution?: NewSessionWizardAgentProps['permissionModeAttribution'];
+    approvalInvolvement?: NewSessionWizardAgentProps['approvalInvolvement'];
     handlePermissionModeChange: (mode: PermissionMode) => void;
 
     // Machine section
@@ -506,6 +507,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             permissionModeLock: params.permissionModeLock,
             allowedPermissionModes: params.allowedPermissionModes,
             permissionModeAttribution: params.permissionModeAttribution,
+            approvalInvolvement: params.approvalInvolvement,
             handlePermissionModeChange: params.handlePermissionModeChange,
             installableDepInstallers,
         };
@@ -557,6 +559,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.permissionModeLock,
         params.allowedPermissionModes,
         params.permissionModeAttribution,
+        params.approvalInvolvement,
         params.profileMap,
         params.selectedIndicatorColor,
         params.onAgentPickerSelect,
