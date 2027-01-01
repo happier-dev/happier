@@ -11,6 +11,7 @@ import { clampPreviewLines, normalizeWorkflowRunResultPreview } from '@/componen
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowRun } from '@/sync/store/hooks';
@@ -68,7 +69,8 @@ function useCrossingLooks(crossings: readonly MetricCheckCrossing[], lifetime: S
             if (own) {
                 const returned = state === 'looked' ? normalizeWorkflowRunResultPreview(newest?.progress.result) : null;
                 // Fields without words are read where the whole result stands.
-                return [[key, { state, words: t(OWN_WORDS[state], { workflow }), route: createWorkflowInvocationRoute(run, index.id, lifetime.scope.serverId),
+                const words = index.lifecycle === 'outcome_uncertain' ? t('automations.detail.runMeta.state.outcome_uncertain') : t(OWN_WORDS[state], { workflow });
+                return [[key, { state, words, route: createWorkflowInvocationRoute(run, index.id, lifetime.scope.serverId),
                     own: { returned: returned?.kind === 'text' && returned.display !== '' ? clampPreviewLines(returned.display).text : null } }] as const];
             }
             const words = looksInto.improves ? t(IMPROVE_WORDS[state]) : t(state === 'looked' ? 'viewChecks.looked' : state === 'failed' ? 'viewChecks.lookFailed' : 'viewChecks.isLooking', { agent });
@@ -114,18 +116,27 @@ export function useOpenedMetricCheckLook(
     const [found, setFound] = React.useState<OpenedOccurrence | null>(null);
     React.useEffect(() => {
         if (!lifetime?.isCurrent() || !automationId || occurrenceKey === null) return;
-        const controller = new AbortController();
-        const retirement = lifetime.onRetire(() => controller.abort());
-        void listWorkflowRuns({
-            projection: 'membership', limit: 1, filter: { automationId, occurrenceKey },
-            accountLifetime: lifetime, signal: controller.signal,
-        }).then(({ runs: [run] }) => {
-            if (controller.signal.aborted || !lifetime.isCurrent()) return;
-            setFound(run ? { lifetime, automationId, occurrenceKey, run } : null);
-        }, () => {
-            if (!controller.signal.aborted) setFound(null);
+        let pending: AbortController | undefined;
+        let located = false;
+        const read = () => {
+            pending?.abort();
+            const controller = pending = new AbortController();
+            void listWorkflowRuns({
+                projection: 'membership', limit: 1, filter: { automationId, occurrenceKey },
+                accountLifetime: lifetime, signal: controller.signal,
+            }).then(({ runs: [run] }) => {
+                if (controller.signal.aborted || !lifetime.isCurrent()) return;
+                located = run !== undefined;
+                setFound(run ? { lifetime, automationId, occurrenceKey, run } : null);
+            }, () => { if (!controller.signal.aborted) setFound(null); });
+        };
+        const release = subscribeVisibleWorkflowRunListInvalidation({
+            lifetime, occurrence: { automationId, readNotCurrent: () => !located }, isVisibleWindowLoaded: () => !located,
+            invalidate: read,
         });
-        return () => { controller.abort(); retirement.dispose(); };
+        const retirement = lifetime.onRetire(() => pending?.abort());
+        read();
+        return () => { pending?.abort(); release(); retirement.dispose(); };
     }, [lifetime, automationId, occurrenceKey]);
     const matched = found && found.lifetime === lifetime && found.automationId === automationId && found.occurrenceKey === occurrenceKey
         && lifetime?.isCurrent() ? found.run : undefined;

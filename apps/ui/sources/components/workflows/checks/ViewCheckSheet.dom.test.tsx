@@ -1105,7 +1105,12 @@ it('says why no visitors can answer, and that only a suggestion is what looking 
     await app.until(() => app.find('view-check.then:look')?.getAttribute('aria-checked') === 'true');
 });
 
-it('saves an experiment from the check window, reopens it and removes it when asked to tell', async () => {
+it.each([
+    { remove: false, otherTrigger: false },
+    { remove: false, otherTrigger: true },
+    { remove: true, otherTrigger: false },
+    { remove: true, otherTrigger: true },
+])('cleans up a Computer Improve Workflow only when unused (Stop: $remove, another trigger: $otherTrigger)', async ({ remove, otherTrigger }) => {
     const orders = await restoreOrders([60, 41]);
     const roles = createPromptLibraryCatalogBoundary();
     const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1171,6 +1176,17 @@ it('saves an experiment from the check window, reopens it and removes it when as
     expect(saved.definition.starterOrigin).toBe('builtin:improve-through-experiments');
     expect(readSavedExperimentCommandsV1(saved.definition)).toEqual({ measurement: './measure-orders' });
 
+    let scheduleId: string | undefined;
+    if (otherTrigger) {
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { readCheckWorkflowInputs } = await import('./viewCheck');
+        const inputs = readCheckWorkflowInputs(block)?.inputs;
+        if (!inputs || !set?.project) throw new Error('Expected the saved experiment inputs and project');
+        const scheduled = await addWorkflowTrigger({ workflow: definitionId, project: set.project, executionTarget: { kind: 'session' }, inputs,
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: DAY, scheduleExpr: null, timezone: 'UTC' } } }, { accountLifetime: lifetime });
+        scheduleId = scheduled.set.automationId;
+        orders.answerSet(scheduleId);
+    }
     await act(async () => showViewCheckSheet({ artifactId: ARTIFACT, name: 'Orders' }));
     await app.until(() => app.find('view-check.stop'));
     expect(app.find('view-check.then:improve')?.getAttribute('aria-checked')).toBe('true');
@@ -1180,12 +1196,36 @@ it('saves an experiment from the check window, reopens it and removes it when as
     expect((app.find('experiment-start-script') as HTMLInputElement).value).toBe('./measure-orders');
     expect((app.find('experiment-start-enough') as HTMLInputElement).value).toBe('50');
     await app.press('experiment-start-cancel');
-    await app.press('view-check.then:tell');
-    await app.press('view-check.submit');
-    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
-    const [changed] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
-    expect(changed?.target).toMatchObject({ kind: 'inline', definition: { blocks: [expect.anything(), expect.anything()] } });
-    await expect(getWorkflowDefinition({ definitionId, accountLifetime: lifetime })).rejects.toThrow();
+    if (remove) {
+        await app.press('view-check.stop');
+        await app.until(() => app.find('view-check.undo'));
+        expect(automations.rows.get(id!)?.triggers ?? []).toHaveLength(0);
+    } else {
+        await app.press('view-check.then:tell');
+        await app.press('view-check.submit');
+        await app.until(() => !app.find('view-check.submit'));
+        const [changed] = await listWorkflowTriggerSets({ automationId: id! }, { accountLifetime: lifetime });
+        expect(changed?.target).toMatchObject({ kind: 'inline', definition: { blocks: [expect.anything(), expect.anything()] } });
+    }
+    const originalWorkflow = getWorkflowDefinition({ definitionId, accountLifetime: lifetime });
+    if (scheduleId) {
+        await expect(originalWorkflow).resolves.toMatchObject({ definitionId });
+        const [schedule] = await listWorkflowTriggerSets({ automationId: scheduleId }, { accountLifetime: lifetime });
+        expect(schedule).toMatchObject({ target: { kind: 'workflow', ref: definitionId }, triggers: [{ kind: 'schedule', enabled: true }] });
+    } else {
+        await expect(originalWorkflow).rejects.toThrow();
+    }
+    if (remove) {
+        await app.press('view-check.undo');
+        await app.until(() => !app.find('view-check.undo'));
+        const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, { accountLifetime: lifetime });
+        const restored = sets.find(candidate => candidate.automationId !== scheduleId && candidate.triggers.length > 0);
+        const nested = restored?.target?.kind === 'inline' ? restored.target.definition.blocks[2] : undefined;
+        if (nested?.kind !== 'workflow') throw new Error('Expected the restored Improve Workflow');
+        if (scheduleId) expect(nested.workflowRef).toBe(definitionId);
+        const workflow = await getWorkflowDefinition({ definitionId: nested.workflowRef, accountLifetime: lifetime });
+        expect(readSavedExperimentCommandsV1(workflow.definition)).toEqual({ measurement: './measure-orders' });
+    }
 });
 
 it('configures a reopened script experiment to use the selected Visitors answer', async () => {

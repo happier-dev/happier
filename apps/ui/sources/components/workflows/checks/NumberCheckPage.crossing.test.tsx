@@ -175,6 +175,42 @@ it('opens the report of the second drop when the first reply arrives late after 
     } finally { first.resolve(); await check.screen.unmount(); }
 }, 90_000);
 
+it('finds the companion Run when the Home pushes it to an already open crossing', async () => {
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { buildAutomationRunSummaryChangeEntityIdV1 } = await import('@happier-dev/protocol/changes');
+    const companion = createWorkflowRunSummaryFixture({
+        id: 'report-late', origin: { kind: 'automation', automationId: INVESTIGATION }, state: 'dispatch_failed',
+    });
+    let appears = false;
+    const requests: unknown[] = [];
+    const check = await open({ crossing: String(B) }, { list: async request => {
+        requests.push(request);
+        return appears ? [companion] : [];
+    } });
+    try {
+        await waitForHomeGovernance(() => expect(requests).toHaveLength(1));
+        expect(check.screen.findByTestId('number-check.look')).toBeNull();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the opened check’s Account');
+        const pushRun = (automationId: string, runId: string) => React.act(async () => {
+            publishHomeAccountChange(lifetime.scope.serverId, [buildAutomationRunSummaryChangeEntityIdV1(automationId, runId)], {
+                changeKinds: ['automation'], source: 'socket',
+            });
+        });
+        appears = true;
+        await pushRun(SAME_NAME.automationId, 'unrelated-run');
+        expect(check.screen.findByTestId('number-check.look')).toBeNull();
+        expect(requests).toHaveLength(1);
+        await pushRun(INVESTIGATION, companion.id);
+        await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
+        await check.screen.pressByTestIdAsync('number-check.look');
+        expect(String(router.spies.push.mock.lastCall?.[0])).toContain('report-late');
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toEqual(requests[0]);
+    } finally { await check.screen.unmount(); }
+}, 90_000);
+
 it('follows the exact improvement Run live on the open check', async () => {
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { refreshWorkflowRunById } = await import('@/sync/engine/workflows/refreshWorkflowRun');

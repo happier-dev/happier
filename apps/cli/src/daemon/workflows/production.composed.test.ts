@@ -1644,6 +1644,9 @@ it.each([
   { name: 'encrypted saved prompt', mode: 'e2ee', granularity: 'day', delay: 1, unavailable: false, prompt: true },
   { name: 'plain saved script', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'script' },
   { name: 'plain saved Automation', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation' },
+  { name: 'saved Automation after interruption before dispatch', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', interrupt: 'before' },
+  { name: 'saved Automation after a lost dispatch answer', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'automation', interrupt: 'after' },
+  { name: 'saved script after a lost dispatch answer', mode: 'plain', granularity: 'day', delay: 1, unavailable: false, reply: 'script', interrupt: 'after' },
 ] as const)('uses the admitted Home check period on $name', async ({ mode, granularity, delay, unavailable, ...variant }) => {
   const own = 'own' in variant;
   const prompt = 'prompt' in variant;
@@ -1749,10 +1752,18 @@ it.each([
         bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) },
     } } : {}),
   });
+  const interrupt = 'interrupt' in variant ? variant.interrupt : undefined;
+  const interruption = interrupt ? new AbortController() : null;
+  const dispatchKeys: unknown[] = [];
   const lostSnapshotAcknowledgement = new Error('lost_snapshot_acknowledgement');
   const storage: Pick<typeof stored, 'execute' | 'observeChanges'> = { ...stored, async execute(operation, options) {
     const response = await stored.execute(operation, options);
     if (operation.operation === 'accepted-snapshot.resolve') throw lostSnapshotAcknowledgement;
+    if (interrupt === 'before' && !interruption?.signal.aborted
+      && ((operation.operation === 'invocations.fact' && operation.lifecycle === 'admitting')
+        || (operation.operation === 'invocations.admit' && operation.invocations.some(row => row.lifecycle === 'admitting')))) {
+      interruption?.abort(new Error('automation_claim_lease_expired'));
+    }
     return response;
   } };
   const sessionId = 'session-1';
@@ -1839,11 +1850,20 @@ it.each([
         body: JSON.stringify({ v: 1, markdown: 'Read the saved orders prompt', createdAtMs: 1, updatedAtMs: 2 }) } : null } }),
     projectAction: async ({ input }) => {
       starts.push(ProjectScriptRunInputV1Schema.parse(input).scriptInput);
+      if (interrupt === 'after' && !interruption?.signal.aborted) {
+        interruption?.abort(new Error('automation_claim_lease_expired'));
+        throw new Error('lost_dispatch_acknowledgement');
+      }
       return { operation: scriptOperation };
     },
     workflowAction: async request => {
       if (request.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID) throw new Error('Unexpected Workflow action');
-      starts.push(request.input);
+      const key = request.input.idempotencyKey;
+      if (!dispatchKeys.includes(key)) starts.push(request.input);
+      dispatchKeys.push(key);
+      if (interrupt === 'after' && !interruption?.signal.aborted) {
+        interruption?.abort(new Error('automation_claim_lease_expired'));
+      }
       return { run: { id: 'run-manual', automationId: request.input.automationId, revision: 1, triggerId: null,
         triggerRetired: false, state: 'queued', cause: { kind: 'manual', invokedAt: 1 }, dueAt: 1, claimedAt: null,
         startedAt: null, finishedAt: null, claimedByMachineId: null, leaseExpiresAt: null, attempt: 0, errorCode: null,
@@ -1870,7 +1890,7 @@ it.each([
       ...(reply ? { action: { executor: replyExecutor,
         buildContext: async (source: Parameters<typeof buildWorkflowActionContext>[0]) => ({
           ...buildWorkflowActionContext(source), runtimeAccountId: accountId, serverId: 'server-1', serverIdentityId: 'server-1',
-          ...(reply === 'script' ? {
+          ...(reply === 'script' && !interruption ? {
             actionsSettings: ActionsSettingsV1Schema.parse({
               v: 1, actions: { [PROJECT_SCRIPT_RUN_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } },
             }),
@@ -1930,8 +1950,35 @@ it.each([
   if (mode === 'e2ee') expect(acceptedEnvelope).not.toContain('homeViewCheckCurrentValue');
   // Move the wall clock again before resuming the admitted Run.
   clock.mockReturnValue(end + 2 * duration + 60_000);
-  const resume = () => coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
-    accountCurrentness: witness, acceptedEnvelope });
+  const resume = (signal?: AbortSignal) => coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
+    accountCurrentness: witness, acceptedEnvelope, signal });
+  if (interruption && reply === 'automation') {
+    await expect(resume(interruption.signal)).rejects.toThrow('runtime_interrupted');
+    expect(starts).toHaveLength(interrupt === 'before' ? 0 : 1);
+    const admitted = stored.rows().filter(({ index }) => index.lifecycle === 'admitting').map(({ index, contentEnvelope }) => {
+      const { id, sequence, parentRecordId, memberOrdinal, attempt } = index;
+      const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+        envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
+        binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: id,
+          sequence, parentRecordId, memberOrdinal, attempt } });
+      return progress.kind === 'available' ? progress.content.execution : undefined;
+    }).find(execution => execution?.kind === 'action' && execution.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID);
+    if (admitted?.kind !== 'action') throw new Error('Expected the durable Automation Action input');
+    const { idempotencyKey } = admitted.input;
+    expect(idempotencyKey).toEqual(expect.any(String));
+    const resumed = await resume();
+    expect(resumed).toMatchObject({ state: 'succeeded' });
+    expect(starts).toEqual([{ automationId: chosenAutomationId, idempotencyKey }]);
+    expect(dispatchKeys).toEqual(interrupt === 'before' ? [idempotencyKey] : [idempotencyKey, idempotencyKey]);
+    return;
+  }
+  if (interruption && reply === 'script') {
+    await expect(resume(interruption.signal)).rejects.toThrow('runtime_interrupted');
+    const recovered = await resume();
+    expect(recovered).toMatchObject({ state: 'outcome_uncertain', reason: 'outcome_uncertain' });
+    expect(starts).toHaveLength(1);
+    return;
+  }
   let completion = await resume();
   if (reply === 'script') {
     expect(completion).toMatchObject({ state: 'paused', reason: 'approval_required' });

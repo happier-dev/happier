@@ -7,7 +7,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { addWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
-import { createCheckImproveCompanion, deleteCheckImproveCompanion, readCheckImproveCompanion, type HomeCheckImprove } from './homeCheckLook';
+import { createCheckImproveCompanion, deleteUnusedCheckCompanion, readCheckImproveCompanion, type HomeCheckImprove } from './homeCheckLook';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -18,7 +18,7 @@ import { readHomeLookSource, type HomeCheckLook, type HomeCheckLookEdit } from '
 import type { CheckThen } from './CheckLookInto';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
-import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
+import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readCheckImproveInvestigation, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
     type CheckLookStep, type CheckOwnWorkflow, type CheckSavedResponse, type CheckPeriod, type CheckSide, type HomeCheckTelegramDelivery, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
 
 /** The one further place the Home writes to itself. */
@@ -100,7 +100,7 @@ export function useCheckEdit(props: Readonly<{
         : homeLook?.savedResponse ? { name, savedResponse: homeLook.savedResponse }
         : homeLook?.ownWorkflow ? { name, ...homeLook.ownWorkflow }
             : homeLook?.step ? { name, step: homeLook.step } : undefined;
-    const storedWorkflow = storedLook && 'workflowRef' in storedLook && !storedLook.crossingInputs ? storedLook : undefined;
+    const storedWorkflow = readCheckImproveInvestigation(storedLook);
     const storedOwn = storedLook && 'workflowRef' in storedLook && storedLook.crossingInputs ? storedLook : null;
     const [improvement, setImprovement] = React.useState<HomeCheckImprove | null>(null);
     const [ownWorkflow, setOwnWorkflow] = React.useState<CheckOwnWorkflow | null>(storedOwn);
@@ -284,14 +284,10 @@ export function useCheckEdit(props: Readonly<{
                                 inputs: write.inputs } }, { accountLifetime });
                     }
                     if (previous && (!keepsExperiment || created) && owner) {
-                        try {
-                            await deleteCheckImproveCompanion(previous, owner);
-                        } catch (error) {
-                            setStatus(resolveWorkflowProblemPresentation(error).message);
-                        }
+                        await deleteUnusedCheckCompanion(previous, owner);
                     }
                 } catch (error) {
-                    if (created && owner) await deleteCheckImproveCompanion(created, owner).catch(() => undefined);
+                    if (created && owner) await deleteUnusedCheckCompanion(created, owner);
                     throw error;
                 }
             };

@@ -75,6 +75,23 @@ it('opens the selected Workflow result even when a step inside it has the same b
     await hook.unmount();
 });
 
+it('shows an interrupted saved script’s uncertain outcome on the opened check', async () => {
+    const runId = 'script-outcome';
+    const ownMetric = { ...metric, looksInto: { blockId: 'reply', agentId: null, own: true as const } };
+    const hook = await renderHook(() => useOpenedMetricCheckLook(ownMetric, null, runId, lifetime, true));
+    try {
+        const index = createWorkflowInvocationIndexFixture({ id: 'script', runId, lifecycle: 'outcome_uncertain', contentRevision: '1' });
+        act(() => getStorage().getState().applyWorkflowRunInvocationPage({ scope, runId, invocations: [index],
+            parentRevision: 1, nextCursor: null, mode: 'delta', invocationDetails: [
+                { index, parentRevision: 1, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: '0',
+                    logicalInvocationRecordId: index.id, invocationPath: { blockId: 'reply', scope: [] } } },
+            ] }));
+        expect(hook.getCurrent()).toMatchObject({
+            state: 'failed', words: 'Outcome uncertain', route: expect.stringMatching(/script-outcome.*invocationId=script/u),
+        });
+    } finally { await hook.unmount(); }
+});
+
 it('follows the Workflow the Home started for its present crossing, and no earlier one', async () => {
     const { summarizeWorkflowAutomationRuns } = await import('@/sync/domains/workflows/workflowRunListActions');
     const summarize = vi.mocked(summarizeWorkflowAutomationRuns);

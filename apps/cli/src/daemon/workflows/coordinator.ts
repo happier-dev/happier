@@ -5150,7 +5150,13 @@ async function executeActionBlock(
   // Settling a Review round twice changes nothing: a finished round is returned as it is.
   const settlesRoundAgain = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
     && row.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 && row.execution.output === undefined;
-  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain) {
+  // A crossing's ordinary Automation Run Now rejoins the same manual occurrence under its durable key.
+  const replayRunNow = row.lifecycle === 'admitting' && row.execution?.kind === 'action'
+    && actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && row.execution.actionId === actionId
+    && leaf.metricReaction !== undefined && row.execution.output === undefined
+    && row.execution.input.checkTriggerId === undefined && row.execution.input.idempotencyKey === row.execution.actionRequestId
+    ? row.execution : undefined;
+  if (row.lifecycle !== 'pending' && !setupConsentHold && !completionState && !approvalHold && !settlesRoundAgain && !replayRunNow) {
     if (row.lifecycle === 'admitting' && row.execution?.kind === 'action' && row.execution.actionId === actionId
       && !frozen.actionContract.completion && isWorkflowInlineAccountReadWithoutResult(row.execution)) {
       // Losing the read's result leaves a failed leaf. Resume may offer an
@@ -5208,7 +5214,7 @@ async function executeActionBlock(
       }
     }
   };
-  if (row.lifecycle === 'pending' || setupConsentHold || settlesRoundAgain) {
+  if (row.lifecycle === 'pending' || setupConsentHold || settlesRoundAgain || replayRunNow) {
     const authoredInput = omitWorkflowReadingReportInputV1(actionId, leaf.input);
     const needsMetricSeriesHistory = Object.values(authoredInput).some(binding =>
       listWorkflowActionFieldReferencesV1(binding).some(reference => reference.kind === 'metric_series_range' && reference.seasonality !== undefined));
@@ -5231,10 +5237,10 @@ async function executeActionBlock(
       ...(metricSeriesAnchorMs === undefined ? {} : { metricSeriesAnchorMs,
         // The alert that reads this series decides how far back it must reach, exactly as Backtest does.
         metricSeriesSeasonalities: listWorkflowMetricSeriesSeasonalities(workflowDefinitionInvocationBlocksV1(context.authoredDefinition), leaf.id) }) };
-    // Only this producer's explicit no-effect consent hold, or a repeatable round end, permits re-admission.
+    // Consent, repeatable round settlement and keyed Run Now carry the input already admitted.
     // Preserve the original invocation's input and accepted Machine; no retry
     // attempt, reviewer decision or freshly resolved binding can change them.
-    const heldInput = (setupConsentHold || settlesRoundAgain) && row.execution?.kind === 'action' ? row.execution.input : undefined;
+    const heldInput = replayRunNow?.input ?? ((setupConsentHold || settlesRoundAgain) && row.execution?.kind === 'action' ? row.execution.input : undefined);
     let input: Record<string, WorkflowJsonValue> = { ...(heldInput ?? frozen.actionInput) };
     let authoredFields = heldInput ? [] : Object.entries(authoredInput);
     if (recovery && !heldInput) {
@@ -5285,7 +5291,7 @@ async function executeActionBlock(
         delete input[field];
       }
     }
-    const actionRequestId = createWorkflowActionRequestIdV1({ runId: context.runId,
+    const actionRequestId = replayRunNow?.actionRequestId ?? createWorkflowActionRequestIdV1({ runId: context.runId,
       logicalInvocationId: row.logicalInvocationRecordId ?? row.recordId, attempt: row.attempt });
     if (!heldInput && crossing && leaf.metricReaction) {
       if (actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1 && leaf.metricReaction.crossingInputs) {
@@ -5429,7 +5435,7 @@ async function executeActionBlock(
     if (resolvedWorkspace.publishWithAdmission) workspaceForAdmission = { descriptor: actionWorkspace };
     input = projectWorkflowFiniteActionInputV1({ machineId: actionWorkspace.machineId, actionId, input });
     const target = readTarget(input);
-    const localInputId = `workflow:${createHash('sha256').update(row.recordId).digest('hex')}:action`;
+    const localInputId = replayRunNow?.localInputId ?? `workflow:${createHash('sha256').update(row.recordId).digest('hex')}:action`;
     const invocationRecordId = row.recordId;
     const declaration = leaf.canvasDiscussionPublication;
     const canvasDiscussion = declaration && context.source?.kind === 'catalog' && !context.inCancelCleanup
@@ -5722,8 +5728,7 @@ async function executeActionBlock(
       ...(admittedTaskStart ? { admittedTaskStart } : {}),
       ...(canvasDiscussion ? { canvasDiscussionCreation: canvasDiscussion } : {}),
       ...(privateNotice?.kind === 'list' ? { noticeListItems: [...privateNotice.items] } : {}) };
-    // This CAS is the last asynchronous boundary before the one-shot effect.
-    // Failure/lost acknowledgement never authorizes dispatch or replay.
+    // Only a confirmed admission authorizes this dispatch.
     const definitionRevision = readPinnedWorkflowStepRevision(row) === undefined
       ? context.selectedDefinitionRevision : undefined;
     try {

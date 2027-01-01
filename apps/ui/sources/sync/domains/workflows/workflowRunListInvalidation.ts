@@ -1,6 +1,6 @@
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, isAccountCurrentnessEntityIdV1, readAutomationRunSummaryAutomationIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import {
@@ -131,7 +131,9 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
         const occurrence = params.occurrence;
         const heldMachineId = event.source !== 'catch-up-pending' && event.changeKinds?.includes('machine') === true
             ? occurrence?.getHeldMachineId?.() : undefined;
-        const occurrenceChanged = occurrence !== undefined && params.runId !== undefined && (
+        const occurrenceChanged = occurrence !== undefined && (params.runId === undefined
+            ? event.entityIds?.some(id => readAutomationRunSummaryAutomationIdV1(id) === occurrence.automationId) === true
+            : (
             (heldMachineId !== undefined && entityIdSet?.has(heldMachineId) === true)
             || event.entityIds?.some(id =>
                 // The old coalescing key is still readable from retained change feeds.
@@ -140,7 +142,8 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
                 // Clearing history or deleting the Automation can remove this occurrence.
                 || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
                 || isAccountCurrentnessEntityIdV1(id)) === true
-        );
+        ));
+        if (occurrence && params.runId === undefined && event.entityIds !== undefined && !occurrenceChanged) return;
         const triggerChanged = triggerEntityId !== undefined && (entityIdSet?.has(triggerEntityId) === true
             || (event.workflowRunChanges !== undefined && Array.from(event.workflowRunChanges.values()).some(
                 change => change.summary?.triggerId === params.triggerId,

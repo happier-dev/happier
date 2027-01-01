@@ -18,6 +18,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
+import { createWorkflowDefinition, getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import {
     addWorkflowTrigger, listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled,
@@ -27,9 +28,9 @@ import { t } from '@/text';
 
 import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
 import { isFollowedEvent, readEventCheck } from './eventCheck';
-import { findHomeCheckLookCompanion, prepareHomeCheckLookRemoval } from './homeCheckLook';
+import { deleteUnusedCheckCompanion, findHomeCheckLookCompanion, prepareHomeCheckLookRemoval } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
-import { CHECK_LOOK_STEP_ID } from './viewCheck';
+import { CHECK_LOOK_STEP_ID, readCheckImproveInvestigation, readCheckedViewId, readViewChecks } from './viewCheck';
 
 export type MetricCheckIdentity = Readonly<{ automationId: string; triggerId: string }>;
 export type MetricCheckStopResult =
@@ -511,14 +512,37 @@ async function prepareMetricCheckRemoval(
     if (!restoredDefinition || !context || !project || !target) {
         throw new WorkflowActionError({ rawCode: 'source_unavailable', message: 'source_unavailable' });
     }
+    const viewId = readCheckedViewId(set);
+    const check = viewId ? readViewChecks([set], viewId)[0] : undefined;
+    const improve = check?.kind === 'window' && check.looker === 'computer' ? readCheckImproveInvestigation(check.value.investigation) : undefined;
+    // Capture the recipe for Undo. If it can't be read, leave the original in place.
+    const companion = improve ? await getWorkflowDefinition({ definitionId: improve.workflowRef, accountLifetime: lifetime }).catch(() => null) : null;
+    let removed = false;
     const { approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId } = context;
-    return { undo: async () => {
-        await addWorkflowTrigger({
-            target, project, trigger: { ...restoredDefinition, enabled: set.enabled && trigger.enabled },
-            approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId,
-            deploymentEnvironment: set.deploymentEnvironment, priority: set.priority, maxActiveRuns: set.maxActiveRuns,
-        }, { accountLifetime: lifetime, confirmed: true });
-    } };
+    return {
+        ...(companion ? { removeLook: async () => {
+            removed = await deleteUnusedCheckCompanion(companion.definitionId, lifetime, companion.metadata.title);
+        } } : {}),
+        undo: async () => {
+            const recreated = removed && companion ? await createWorkflowDefinition({
+                definition: companion.definition, metadata: companion.metadata, accountLifetime: lifetime,
+            }) : undefined;
+            const restoredTarget = recreated && target.kind === 'inline' ? { ...target, definition: { ...target.definition,
+                blocks: target.definition.blocks.map(block => block.kind === 'workflow' && block.workflowRef === companion?.definitionId
+                    ? { ...block, workflowRef: recreated.definitionId } : block),
+            } } : target;
+            try {
+                await addWorkflowTrigger({
+                    target: restoredTarget, project, trigger: { ...restoredDefinition, enabled: set.enabled && trigger.enabled },
+                    approvalProfileId, display, executionTarget, inputs, roleOverrides, settings, visibleTeamId,
+                    deploymentEnvironment: set.deploymentEnvironment, priority: set.priority, maxActiveRuns: set.maxActiveRuns,
+                }, { accountLifetime: lifetime, confirmed: true });
+            } catch (error) {
+                if (recreated) await deleteUnusedCheckCompanion(recreated.definitionId, lifetime);
+                throw error;
+            }
+        },
+    };
 }
 
 /** Stop the selected trigger. Only an empty retained history permits removal and Undo. An event's private source couldn't be put back, so it is kept. */

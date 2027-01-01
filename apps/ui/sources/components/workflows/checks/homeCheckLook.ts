@@ -50,10 +50,6 @@ export async function readCheckImproveCompanion(improve: HomeCheckImprove, defin
     return { ...improve, roles: definition.roles, inputs: { ...improve.inputs, ...readSavedExperimentCommandsV1(definition) } };
 }
 
-export async function deleteCheckImproveCompanion(definitionId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
-    await deleteWorkflowDefinition({ definitionId, confirmed: true, accountLifetime });
-}
-
 type HomeCheckOwnWorkflow = Readonly<{ ownWorkflow?: CheckOwnWorkflow; savedResponse?: CheckSavedResponse; homeThreshold?: WorkflowHomeMetricThresholdV1 }>;
 
 /** The Workflow that looks into what a check of the Home told, as it was saved. */
@@ -161,11 +157,20 @@ async function removeHomeCheckLook(set: WorkflowTriggerSetV1, trigger: WorkflowT
     { definitionId, title }: Readonly<{ definitionId: string; title?: string }>, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     if (trigger) await removeWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: trigger.revision },
         { accountLifetime, confirmed: true });
+    await deleteUnusedCheckCompanion(definitionId, accountLifetime, title);
+}
+
+/** A trigger of the person's own keeps its Workflow. If the triggers can't be read, keep it too. */
+export async function deleteUnusedCheckCompanion(definitionId: string, accountLifetime: ServerAccountScopeLifetime, title?: string): Promise<boolean> {
     const sets = await listWorkflowTriggerSets(ACCOUNT_AUTOMATIONS, { accountLifetime }).catch(() => null);
-    if (!sets || sets.some(other => other.triggers.length > 0 && readHomeCheckLookTarget(other).definitionId === definitionId)) return;
-    // What looked into the check is off by now; a Workflow that couldn't be deleted is said beside that.
-    await deleteWorkflowDefinition({ definitionId, title, confirmed: true, accountLifetime })
-        .catch(error => warnHomeCheckLookKept(definitionId, error, accountLifetime));
+    if (!sets || sets.some(set => set.triggers.length > 0 && readHomeCheckLookTarget(set).definitionId === definitionId)) return false;
+    try {
+        await deleteWorkflowDefinition({ definitionId, title, confirmed: true, accountLifetime });
+        return true;
+    } catch (error) {
+        warnHomeCheckLookKept(definitionId, error, accountLifetime);
+        return false;
+    }
 }
 
 function warnHomeCheckLookKept(definitionId: string, error: unknown, accountLifetime: ServerAccountScopeLifetime): void {
