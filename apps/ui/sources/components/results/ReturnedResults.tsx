@@ -27,8 +27,9 @@ export type ReturnedResultsItem = Readonly<{
     stepFile?: UnkeptStepFile;
     /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
     cameBack?: Readonly<{ at: number; by?: ArtifactReturnedV1['by']; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
-    /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
-    onOpen?: () => Promise<boolean> | boolean;
+    sourceName?: string;
+    /** A refusal may carry the destination's reason. */
+    onOpen?: () => Promise<boolean | Readonly<{ reason: string }>> | boolean | Readonly<{ reason: string }>;
 }>;
 
 /** `sheet`: the results of one answer, on one sheet (a conversation). `cards`: things that came back by themselves (an Overview). */
@@ -112,13 +113,13 @@ function useReturnedResultAudience(entry: ResultPictureEntry | null): string | n
 }
 
 function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }: ReturnedRowProps & Readonly<{ origin?: string | null }>) {
-    const [unavailable, setUnavailable] = React.useState(false);
+    const [unavailable, setUnavailable] = React.useState<string | null>(null);
     const { reference, onOpen } = item;
-    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference, item.stepFile);
+    const { icon, title, fact, open, problem, kept } = presentReturnedResult(reference, item.stepFile, item.sourceName);
     const press = onOpen && open ? async () => {
-        setUnavailable(false);
-        const opened = await Promise.resolve().then(onOpen).catch(() => false);
-        if (!opened) setUnavailable(true);
+        setUnavailable(null);
+        const opened = await Promise.resolve().then(onOpen).catch(() => false as const);
+        if (opened !== true) setUnavailable(opened === false ? t('common.unavailable') : opened.reason);
     } : undefined;
     const artifactId = kept?.artifactId;
     const version = kept?.bodyVersion;
@@ -128,11 +129,11 @@ function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }
     // Things that came back on their own are first versions, until a newer one came back.
     const versionInLine = layout === 'cards' && version !== undefined && version > 1 ? t('artifacts.browser.history.version', { n: version }) : null;
     // What its maker checked says more than what kind of thing it is.
-    const checked = unavailable || problem ? null : describeResultChecks('checks' in reference ? reference.checks : undefined);
+    const checked = unavailable || problem || reference.kind === 'source_item' ? null : describeResultChecks('checks' in reference ? reference.checks : undefined);
     return <ResultRow testID={item.testID} icon={icon} entry={entry} plain={!kept && reference.kind !== 'workspace_file' && reference.kind !== 'review'} pictures={pictures} title={title} divided={divided} problem={Boolean(problem)}
         version={layout === 'sheet' ? version : undefined}
         checked={checked}
-        fact={unavailable ? t('common.unavailable') : problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
+        fact={unavailable ?? problem ?? joinHappierFacts(versionInLine, checked ? null : audience ?? fact, origin)} open={press && open ? { label: open, onPress: press } : undefined} />;
 }
 
 /** The bordered sheet rows of results stand on. */

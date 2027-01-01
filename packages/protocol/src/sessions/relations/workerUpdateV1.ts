@@ -6,6 +6,7 @@ import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Sc
 import { decodeExecutionRunJsonText } from '../../execution/runs/resultContract.js';
 import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
+import { PluginUiOpenSurfaceRequestV1Schema } from '../../plugins/ui/hostApiRequests.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { defineProtocolNumber, defineProtocolObject, defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 import {
@@ -36,9 +37,10 @@ export const WorkerKeptArtifactAddressV1ProtocolSchema = defineProtocolObject({
 export const WorkerKeptArtifactAddressV1Schema = asProtocolZod(WorkerKeptArtifactAddressV1ProtocolSchema);
 export type WorkerKeptArtifactAddressV1 = z.infer<typeof WorkerKeptArtifactAddressV1Schema>;
 /** What the host adds when it keeps a listed file. `title` is the worker's own name for the thing. */
+const DeliverableTitle = z.string().check(z.trim(), z.minLength(1));
 const KeptDeliverableFields = {
   bodyVersion: z.optional(asProtocolZod(ArtifactBodyVersion)),
-  title: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  title: z.optional(DeliverableTitle),
   mime: z.optional(z.string().check(z.minLength(1))),
   sourcePath: z.optional(z.string().check(z.minLength(1))),
 };
@@ -67,14 +69,45 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
   z.strictObject({ kind: z.literal('check_outcome'), ...ReturnedCheckV1Schema.shape }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),
   z.strictObject({ kind: z.literal('preview_url'), url: BrowserHttpUrlV1Schema }),
+  z.strictObject({
+    kind: z.literal('source_item'),
+    title: DeliverableTitle,
+    address: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('url'), url: BrowserHttpUrlV1Schema }),
+      z.strictObject({ kind: z.literal('plugin'), open: PluginUiOpenSurfaceRequestV1Schema }),
+    ]),
+    checks: DeliverableChecks,
+  }),
 ]));
 export type WorkerDeliverableReferenceV1 = z.infer<typeof WorkerDeliverableReferenceV1Schema>;
+/** The item's address as text in a copied or stored Workflow answer. */
+export function formatWorkerSourceItemV1(reference: Extract<WorkerDeliverableReferenceV1, { kind: 'source_item' }>): string {
+  const { address, title } = reference;
+  if (address.kind === 'url') return `${title} (${address.url})`;
+  const { destination, subPath, input } = address.open;
+  const path = subPath ? `/${subPath}` : '';
+  const inputText = input === undefined ? '' : ` ${JSON.stringify(input)}`;
+  return `${title} (${destination.pluginId}/${destination.localId}${path}${inputText})`;
+}
 export function workerDeliverablesBelongToSessionV1(deliverables: readonly WorkerDeliverableReferenceV1[] | undefined, sessionId: string | null | undefined): boolean {
   return !deliverables?.some(ref => ref.kind === 'workspace_file' && ref.sessionId !== sessionId);
 }
 /** What the worker wrote. The address the host adds must never push an admitted report over its bound. */
-const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1[]): number => JSON.stringify(refs,
-  (key, value) => key === 'bodyVersion' || key === 'mime' || key === 'sourcePath' || key === 'notKept' ? undefined : value).length;
+const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1[]): number => JSON.stringify(refs.map(ref => {
+  if (ref.kind === 'artifact' || ref.kind === 'screenshot') {
+    const { bodyVersion, mime, sourcePath, ...kept } = ref;
+    if ('notKept' in kept) {
+      const { notKept, ...authored } = kept;
+      return authored;
+    }
+    return kept;
+  }
+  if (ref.kind === 'workspace_file') {
+    const { notKept, ...authored } = ref;
+    return authored;
+  }
+  return ref;
+})).length;
 export const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** References share the existing result budget; no second retained payload. */

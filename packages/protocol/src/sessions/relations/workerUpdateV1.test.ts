@@ -139,6 +139,16 @@ describe('WorkerUpdateV1', () => {
     expect(renderWorkerUpdatePromptBlockV1(update)).toContain(notes.nextStep);
     expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [{ ...deliverables[2], body: 'image bytes' }] }).success).toBe(false);
     expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [{ kind: 'preview_url', url: 'javascript:alert(1)' }] }).success).toBe(false);
+    const pluginItem = { kind: 'source_item', title: 'Featured stock', address: { kind: 'plugin',
+      open: { destination: { pluginId: 'example.inventory', localId: 'inventory' }, subPath: 'stock/42' } },
+      checks: [{ name: 'Stock counted', outcome: 'passed' }] };
+    expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [pluginItem] }).data?.deliverables).toEqual([pluginItem]);
+    for (const invalid of [
+      { ...pluginItem, revision: 'edition-7' },
+      { ...pluginItem, title: ' ' },
+      { ...pluginItem, address: { kind: 'url', url: 'javascript:alert(1)' } },
+      { ...pluginItem, address: { kind: 'plugin', open: { destination: 'inventory' } } },
+    ]) expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, deliverables: [invalid] }).success).toBe(false);
     expect(SessionUpdatePostInputV1Schema.safeParse({ ...report, nextStep: 'x'.repeat(8_000) }).success).toBe(false);
   });
 

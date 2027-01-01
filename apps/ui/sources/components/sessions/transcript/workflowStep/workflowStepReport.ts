@@ -1,5 +1,6 @@
 import type { AgentTextMessage, Message } from '@happier-dev/session-core/messages';
 import {
+    formatWorkerSourceItemV1,
     readWorkerReportTextV1,
     type SessionUpdatePostInputV1,
     type WorkerDeliverableReferenceV1,
@@ -55,7 +56,8 @@ export function readWorkflowStepReportAt(messages: readonly Message[], index: nu
 /** What a person copies: the words of the row, then what came back by its name or address. */
 export function readWorkflowStepReportWords(report: SessionUpdatePostInputV1): string {
     const returned = (report.deliverables ?? []).map(item => 'url' in item ? item.url
-        : item.kind === 'check_outcome' ? item.name : presentReturnedResult(item).title);
+        : item.kind === 'source_item' ? formatWorkerSourceItemV1(item)
+            : item.kind === 'check_outcome' ? item.name : presentReturnedResult(item).title);
     return [report.summary, report.deviations, report.nextStep, returned.join('\n')].filter(Boolean).join('\n\n');
 }
 

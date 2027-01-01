@@ -15,6 +15,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { pressTestInstanceAsync, renderScreen as renderAppScreen, standardCleanup } from '@/dev/testkit';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
+import { PluginSurfaceDestinationNavigationBindingProvider } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { Text } from '@/components/ui/text/Text';
@@ -118,6 +119,77 @@ function renderScreen(element: React.ReactElement) {
 }
 
 describe('WorkerUpdateCard deliverable readers', () => {
+    it('shows the title and current-version label for an outside result in a worker card', async () => {
+        await signInToSavedHomes('source-home');
+        const update: WorkerUpdateV1 = {
+            v: 1, workerKind: 'execution_run', workerId: 'worker', ownerState: 'succeeded', wake: 'finished',
+            headline: 'Worker report', result: 'Ready for review', canInspect: false,
+            deliverables: [WorkerDeliverableReferenceV1Schema.parse({
+                kind: 'source_item', title: 'Stock discrepancies',
+                address: { kind: 'url', url: 'https://inventory.example.test/results/7' },
+            })],
+        };
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="outside-result" ref={{ kind: 'session', params: { id: 'lead', serverId: 'source-home' } }}
+                pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                <AppSessionTranscriptSourceProvider sessionId="lead" serverId="source-home">
+                    <WorkerUpdateCard update={update} serverId="source-home" />
+                </AppSessionTranscriptSourceProvider>
+            </DestinationInstanceHost>,
+        );
+        expect(screen.getTextContent()).toContain('Stock discrepancies');
+        expect(screen.getTextContent()).toContain('inventory.example.test');
+        expect(screen.getTextContent()).toContain(t('sessionInstructions.currentVersion'));
+        readerBoundaries.fetch.mockImplementation((url: unknown) => {
+            if (new URL(String(url)).pathname === '/v2/account/settings') {
+                return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            }
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const open = vi.fn();
+        vi.stubGlobal('open', open);
+        try {
+            await screen.pressByTestIdAsync('worker-deliverable:0');
+            expect(open).toHaveBeenCalledWith('https://inventory.example.test/results/7', '_blank', 'noopener,noreferrer');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('sends a plug-in item to its mounted destination and shows the destination refusal', async () => {
+        await signInToSavedHomes('source-home');
+        const open = { destination: { pluginId: 'inventory.tools', localId: 'stock' }, subPath: 'items/42' };
+        const item = WorkerDeliverableReferenceV1Schema.parse({
+            kind: 'source_item', title: 'Shelf count', address: { kind: 'plugin', open },
+            checks: [{ name: 'Counted by the agent', outcome: 'passed' }],
+        });
+        const openSurface = vi.fn()
+            .mockResolvedValueOnce({ ok: true })
+            .mockResolvedValueOnce({ ok: false, code: 'unavailable', reason: 'Ask the inventory owner for access.' });
+        const update: WorkerUpdateV1 = {
+            v: 1, workerKind: 'execution_run', workerId: 'worker', ownerState: 'succeeded', wake: 'finished',
+            headline: 'Worker report', result: 'Ready for review', canInspect: false, deliverables: [item],
+        };
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="outside-plugin" ref={{ kind: 'session', params: { id: 'lead', serverId: 'source-home' } }}
+                pathname="/session/lead" focused visible navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                <AppSessionTranscriptSourceProvider sessionId="lead" serverId="source-home">
+                    <PluginSurfaceDestinationNavigationBindingProvider binding={{ targetKind: 'session', openSurface, registerOwner: () => () => {} }}>
+                        <WorkerUpdateCard update={update} serverId="source-home" />
+                    </PluginSurfaceDestinationNavigationBindingProvider>
+                </AppSessionTranscriptSourceProvider>
+            </DestinationInstanceHost>,
+        );
+        expect(screen.getTextContent()).toContain(t('sessionInstructions.currentVersion'));
+        expect(screen.getTextContent()).toContain('inventory.tools');
+        expect(screen.getTextContent()).not.toContain('Counted by the agent');
+        expect(readerBoundaries.machineRpc).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('worker-deliverable:0');
+        expect(openSurface.mock.calls[0]?.slice(0, 2)).toEqual([open, { serverId: 'source-home', accountId: 'viewer-source-home' }]);
+        await screen.pressByTestIdAsync('worker-deliverable:0');
+        expect(screen.getTextContent()).toContain('Ask the inventory owner for access.');
+    });
+
     it('renders reported evidence and notes without reading any deliverable bodies', async () => {
         await signInToSavedHomes('source-home');
         const update: WorkerUpdateV1 = {

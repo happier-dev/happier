@@ -323,13 +323,14 @@ describe('workflow review pipeline', () => {
         { kind: 'workspace_file', sessionId: 'session', path: 'absent.md' },
         { kind: 'check_outcome', name: 'lint', outcome: 'passed' },
         { kind: 'preview_url', url: 'https://test.example/preview' },
+        { kind: 'source_item', title: 'Warehouse count', address: { kind: 'url', url: 'https://test.example/count/42' } },
         { kind: 'pull_request', url: 'https://test.example/pr' },
         { kind: 'check_outcome', name: 'build', outcome: 'failed' },
         { kind: 'check_outcome', name: 'browser', outcome: 'skipped' },
       ], deviations: 'Changed the name', nextStep: 'Open the preview' }), expected: [
         'Ready', 'saved.md, version 2 (Artifact note)', 'Picture (Artifact image)',
         'absent.md: Not kept. The file wasn’t there.', 'Pull request: https://test.example/pr',
-        'Preview: https://test.example/preview', 'Check passed: lint', 'Check failed: build', 'Check skipped: browser',
+        'Preview: https://test.example/preview', 'Warehouse count (https://test.example/count/42)', 'Check passed: lint', 'Check failed: build', 'Check skipped: browser',
         'Different from what was asked: Changed the name', 'Next step: Open the preview',
       ].join('\n') },
     ])('settles $step.id', async ({ step, result, expected }) => {

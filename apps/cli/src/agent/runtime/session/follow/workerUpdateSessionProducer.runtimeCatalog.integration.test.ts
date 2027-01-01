@@ -444,6 +444,8 @@ describe('session WorkerUpdate producer through Follow', () => {
     const report = { summary: 'A finding before completion', deliverables: [
       { kind: 'workspace_file' as const, sessionId: workerId, path: 'docs/finding.md' },
       { kind: 'artifact' as const, artifactId: 'document-1' },
+      { kind: 'source_item' as const, title: 'Review the inventory adjustment',
+        address: { kind: 'url' as const, url: 'https://inventory.example.test/stock/42' } },
     ] };
     const requestId = 'same-update/request';
     const result = await f.postViaRpc(report, undefined, requestId);

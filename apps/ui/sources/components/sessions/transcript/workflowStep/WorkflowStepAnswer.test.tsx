@@ -12,7 +12,7 @@ import { projectTranscriptFindText } from '../find/transcriptFindText';
 import { resolveTranscriptSelectionToolbarMessages } from '../messageSelection/resolveTranscriptSelectionToolbarMessages';
 import { QuietWorkflowTurn } from '../turns/QuietWorkflowTurn';
 import { TurnView } from '../turns/TurnView';
-import { readWorkflowStepReportAt, resolveKeptDeliverables } from './workflowStepReport';
+import { readWorkflowStepReportAt, readWorkflowStepReportWords, resolveKeptDeliverables } from './workflowStepReport';
 
 // Enriched Markdown's browser-only WASM adapter is outside this presentation's process boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({ splitStreamingRevealTextParts: () => [] }));
@@ -99,6 +99,19 @@ describe('The answer of a Workflow step that returned files', () => {
         expect((await show([asked, started], [turn])).getTextContent()).not.toContain('{"');
         expect((await show([asked, started], [{ ...turn, status: 'failed', terminalAt: 9 }])).getTextContent()).toContain('{"');
         expect((await show([asked, answer(reportText, { meta: segment('complete') })], [turn])).getTextContent()).toContain('The stock list is ready.');
+    });
+
+    it('shows and copies the title and address of an outside result in a step report', async () => {
+        const url = 'https://inventory.example.test/stock/42';
+        const text = JSON.stringify({ summary: 'The stock count is ready.', deliverables: [
+            { kind: 'source_item', title: 'December count', address: { kind: 'url', url } },
+        ] });
+        const messages = [asked, answer(text)];
+        const screen = await show(messages);
+        expect(screen.findHostByTestId('worker-deliverable:0')).toBeDefined();
+        expect(screen.getTextContent()).toContain('December count');
+        expect(readWorkflowStepReportAt(messages, 1)).toMatchObject({ summary: 'The stock count is ready.' });
+        expect(readWorkflowStepReportWords(readWorkflowStepReportAt(messages, 1)!)).toContain(`December count (${url})`);
     });
 
     it('gives the same words to a copy, to Find and to a folded turn', async () => {

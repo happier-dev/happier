@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -74,6 +74,78 @@ it.each(['mounted', 'headless'] as const)('settles a cold Account Action that op
                 sourceAccount: lifetime.scope }]);
         }
     } finally { unregister(); await installed.dispose(); }
+});
+
+it.each([
+    { outcome: 'resolved', label: 'opens the tracker entry from a worker card' },
+    { outcome: 'refused', label: 'opens the original address when the tracker refuses' },
+] as const)('$label', async ({ outcome }) => {
+    await account.restore({ accountId: 'report-reader', machines: [], currentAccount: true, serverIdentityId: 'srv_report_reader' });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the report reader Account');
+    const { TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1, TriageResolveResourceActionInputV1Schema,
+        TriageResolveResourceActionResultV1Schema, readTriageEntryRouteSegmentV1 } = await import('@happier-dev/triage-protocol/v1');
+    const { PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+    const { PluginError } = await import('@happier-dev/plugin-sdk/errors');
+    const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+    const { WorkerUpdateCard } = await import('@/components/sessions/work/WorkerUpdateCard');
+    const { WorkerDeliverableReferenceV1Schema } = await import('@happier-dev/protocol/sessions/relations/workerUpdateV1');
+    const url = 'https://github.com/example/shop/issues/42';
+    const item = WorkerDeliverableReferenceV1Schema.parse({ kind: 'source_item', title: 'The stock count is stale',
+        address: { kind: 'url', url } });
+    const action = TRIAGE_RESOLVE_RESOURCE_ACTION_REF_V1;
+    const source = { pluginId: 'example.tracker', localId: 'issues' };
+    const entryRef = { source, kindId: 'issue', collisionScope: 'example/shop', entryId: '42' };
+    const execution = { artifactId: 'account-runtime', exportName: 'activate' };
+    const trackerReads: string[] = [];
+    const tracker = definePlugin({ id: action.pluginId, version: '1.0.0', actions: {
+        [action.localId]: { title: 'Resolve a linked issue', surfaces: ['ui'], readOnly: true,
+            execution: { target: 'account', account: execution },
+            inputSchema: TriageResolveResourceActionInputV1Schema, resultSchema: TriageResolveResourceActionResultV1Schema,
+            run: async input => {
+                if (!('kind' in input) || input.kind !== 'conversationAmongLinks' || input.links[0]?.url !== url) {
+                    throw new Error('Expected the Task link resolver with the captured issue URL');
+                }
+                trackerReads.push(input.links[0].url);
+                if (outcome === 'refused') throw new PluginError({ code: 'provider_private_repository', message: 'The tracker connection cannot read this issue.' });
+                return TriageResolveResourceActionResultV1Schema.parse({ kind: 'resolved', entryRef, sourceInstance: {
+                    source, sourceInstanceId: '00000000-0000-4000-8000-000000000001',
+                }, locator: { v: 1, webUrl: url } });
+            },
+        },
+    } });
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: tracker.manifest,
+        activate: api => tracker.activateAccount(api, execution), accountLifetime: lifetime, publishProjection: true });
+    const opened: unknown[] = [];
+    const { serverId } = lifetime.scope;
+    const { Linking } = await import('react-native');
+    const externalOpen = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+    try {
+        const screen = await renderScreen(
+            <AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
+                <PluginSurfaceDestinationNavigationBindingProvider binding={{ targetKind: 'session', registerOwner: () => () => {},
+                    openSurface: async (request, sourceAccount) => {
+                        opened.push({ destination: request.destination, entry: readTriageEntryRouteSegmentV1(request.subPath ?? ''),
+                            sourceAccount });
+                        return { ok: true };
+                    } }}>
+                    <WorkerUpdateCard serverId={serverId} update={{ v: 1, workerKind: 'execution_run', workerId: 'worker',
+                        ownerState: 'succeeded', wake: 'finished', headline: 'Inventory report', result: 'Ready to review',
+                        canInspect: false, deliverables: [item] }} />
+                </PluginSurfaceDestinationNavigationBindingProvider>
+            </AppSessionTranscriptSourceProvider>,
+        );
+        await screen.pressByTestIdAsync('worker-deliverable:0');
+        expect(trackerReads).toEqual([url]);
+        if (outcome === 'resolved') {
+            expect(opened, screen.getTextContent()).toEqual([{ destination: { pluginId: action.pluginId, localId: 'triage' }, entry: entryRef,
+                sourceAccount: lifetime.scope }]);
+            expect(externalOpen).not.toHaveBeenCalled();
+        } else {
+            expect(externalOpen, screen.getTextContent()).toHaveBeenCalledWith(url);
+            expect(opened).toEqual([]);
+        }
+    } finally { externalOpen.mockRestore(); await installed.dispose(); }
 });
 
 it('settles an absent captured Account declaration after census despite an unrelated establishing Machine', async () => {

@@ -1,3 +1,4 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
@@ -87,7 +88,7 @@ function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonl
 export type UnkeptStepFile = 'settling' | 'not_kept';
 
 /** What one returned thing says in the small What came back. Everything comes from the report itself: no read. */
-export function presentReturnedResult(reference: ReturnedResultReference | ReturnedReviewReference, stepFile?: UnkeptStepFile): ReturnedResultPresentation {
+export function presentReturnedResult(reference: ReturnedResultReference | ReturnedReviewReference, stepFile?: UnkeptStepFile, sourceName?: string): ReturnedResultPresentation {
     switch (reference.kind) {
         case 'artifact':
         case 'screenshot': {
@@ -115,6 +116,12 @@ export function presentReturnedResult(reference: ReturnedResultReference | Retur
             const { host, pullRequest } = readAddress(reference.url);
             return { icon: 'git-pull-request', title: pullRequest?.title ?? t('sessionWork.cameBack.kind.pullRequest'),
                 fact: pullRequest?.repository ?? host, open: t('sessionWork.cameBack.open.link'), problem: null };
+        }
+        case 'source_item': {
+            const { address } = reference;
+            const source = sourceName ?? (address.kind === 'url' ? readAddress(address.url).host : address.open.destination.pluginId);
+            return { icon: 'link', title: reference.title, fact: joinHappierFacts(source, t('sessionInstructions.currentVersion')),
+                open: t('sessionWork.cameBack.open.link'), problem: null };
         }
         case 'preview_url':
             return { icon: 'browsers', title: readAddress(reference.url).host, fact: t('sessionWork.cameBack.kind.preview'),

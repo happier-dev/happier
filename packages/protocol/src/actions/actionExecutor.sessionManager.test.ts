@@ -50,7 +50,13 @@ describe('session.update.post', () => {
     await expect(executor.execute('session.update.post', { summary: 'allowed', deliverables }, agent)).resolves.toMatchObject({
       ok: true, result: { sessionId: 'worker', localId: 'report-1', persisted: true },
     });
+    const issue = { kind: 'source_item', title: 'Search loses the selected project',
+      address: { kind: 'url', url: 'https://github.com/example/shop/issues/42' } };
     expect(reports).toEqual([{ summary: 'allowed', deliverables }]);
+    await expect(executor.execute('session.update.post', { summary: 'allowed', deliverables: [issue] }, agent)).resolves.toMatchObject({
+      ok: true, result: { sessionId: 'worker', localId: 'report-1', persisted: true },
+    });
+    expect(reports.at(-1)).toEqual({ summary: 'allowed', deliverables: [issue] });
     await expect(executor.execute('session.update.post', { summary: 'allowed', sessionId: 'forged' }, agent)).resolves.toMatchObject({ ok: false });
     await expect(executor.execute('session.update.post', { summary: 'refused' }, agent)).resolves.toMatchObject({ ok: false, errorCode: 'session_update_not_committed' });
     expect(getActionSpec('session.update.post').surfaces).toMatchObject({ ui: true, voice: true, agent: true, mcp: true, cli: true });

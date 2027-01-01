@@ -2104,7 +2104,11 @@ describe("stored-content public share owner (real SQLite)", () => {
                 action: { kind: "open_url", url: "https://example.test/account/private-profile" },
             },
         } } };
-        const workerReport = { type: "worker-report", summary: "The result is ready" };
+        const workerReport = { type: "worker-report", summary: "The result is ready", deliverables: [
+            { kind: "pull_request", url: "https://example.test/shop/pull/42" },
+            { kind: "source_item", title: "Check stock counts", address: { kind: "url", url: "https://example.test/shop/issues/42" },
+                checks: [{ name: "Recounted the shelf", outcome: "passed" }] },
+        ] };
         const workerUpdate = { type: "worker-update", update: {
             v: 1, workerKind: "session", workerId: "helper-session", ownerState: "settled",
             wake: "finished", headline: "Helper finished", result: "The work is complete", canInspect: false,

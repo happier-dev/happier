@@ -944,7 +944,7 @@ ${repairTargets.flatMap(target => describeTryItViewCalls(target, false)).join('\
 export function buildWorkflowStepReportInstruction(sessionId: string): string {
   return `When you made files for the person, answer only with ${JSON.stringify({
     summary: '...', deliverables: [{ kind: 'workspace_file', sessionId, path: 'relative/path', title: '...' }],
-  })}. For a file you already returned with session.update.post, use the artifact reference from its answer. Otherwise answer normally.`;
+  })}. For a file you already returned with session.update.post, use the artifact reference from its answer. For an outside item in the report, use a deliverable with kind: source_item, its captured title, and address: {kind: "url", url} or {kind: "plugin", open} using the plugin’s openSurface request. Otherwise answer normally.`;
 }
 
 /** Session-first leaf adapter. Conversation selection/creation stays in its injected Session owner. */

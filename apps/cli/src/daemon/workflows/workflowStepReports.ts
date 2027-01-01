@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import {
+  formatWorkerSourceItemV1,
   SessionUpdatePostInputV1Schema,
   WorkerDeliverableReferenceV1Schema,
   readVersionedArtifactReportV1,
@@ -100,6 +101,7 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
   const filesNotKept = new Map<NotKept, string[]>();
   const pullRequests: string[] = [];
   const previews: string[] = [];
+  const sourceItems: string[] = [];
   const checks: string[] = [];
   for (const [index, item] of (report.deliverables ?? []).entries()) {
     switch (item.kind) {
@@ -125,12 +127,13 @@ function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
       }
       case 'pull_request': pullRequests.push(`Pull request: ${item.url}`); break;
       case 'preview_url': previews.push(`Preview: ${item.url}`); break;
+      case 'source_item': sourceItems.push(formatWorkerSourceItemV1(item)); break;
       case 'check_outcome': checks.push(`Check ${item.outcome}: ${item.name}`); break;
     }
   }
   const files = [...filesNotKept].map(([reason, names]) => names.length === 1 ? `${names[0]}: ${reason.one}` : `${reason.several}: ${names.join(', ')}`);
   return [
-    report.summary, ...artifacts, ...renderUnconfirmed(unconfirmed), ...files, ...pullRequests, ...previews, ...checks,
+    report.summary, ...artifacts, ...renderUnconfirmed(unconfirmed), ...files, ...pullRequests, ...previews, ...sourceItems, ...checks,
     ...(report.deviations === undefined ? [] : [`Different from what was asked: ${report.deviations}`]),
     ...(report.nextStep === undefined ? [] : [`Next step: ${report.nextStep}`]),
   ].join('\n');
