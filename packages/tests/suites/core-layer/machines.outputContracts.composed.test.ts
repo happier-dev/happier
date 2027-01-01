@@ -34,7 +34,7 @@ import { createStorageOutputFixture, storageOutputCases, type StorageOutputFixtu
 import { createProcessOutputFixture, processOutputCases, type ProcessOutputFixture } from '../../src/testkit/machines/processOutputFixture';
 import { createManagedControllerOutputFixture, managedControllerOutputCases, type ManagedControllerOutputFixture,
   createManagedHomeOutputFixture, managedHomeOutputCases,
-  createManagedBootstrapResponseOutputFixture, withManagedExecOutputTools } from '../../src/testkit/machines/managedControllerOutputFixture';
+  createManagedBootstrapResponseOutputFixture, limaPreparationOutputLaunch, withLimaPreparationOutputTools, withManagedExecOutputTools } from '../../src/testkit/machines/managedControllerOutputFixture';
 import { readManagedBootstrapResponseOutputInput } from '../../../../apps/ui/sources/dev/testkit/machineClientEnrollmentOutputFixture';
 import { connectOutputReceiver } from '../../src/testkit/machines/connectedOutputReceiver';
 import { createInventoryOutputFixture, inventoryOutputCases, type InventoryOutputFixture } from '../../src/testkit/machines/inventoryOutputFixture';
@@ -45,7 +45,12 @@ import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/se
 import { readInstallationXWingPublicKey } from '../../../../apps/cli/src/daemon/identity/readInstallationXWingPublicKey';
 
 const specifications = listActionSpecs().filter(spec => spec.id.startsWith('machines.'));
-type ProducerCase = Readonly<{ input: () => unknown | Promise<unknown>; prepare?: () => Promise<void>; withProducer?: <T>(execute: () => Promise<T>) => Promise<T> }>;
+type ProducerExecution = Awaited<ReturnType<typeof client.executeConfirmed>>;
+type ProducerCase = Readonly<{
+  input: () => unknown | Promise<unknown>;
+  prepare?: () => Promise<void>;
+  withProducer?: (execute: () => Promise<ProducerExecution>) => Promise<ProducerExecution>;
+}>;
 type Home = Readonly<{
   baseUrl: string; homeId: string; ownerAccountId: string; ownerToken: string;
   memberAccountId: string; memberToken: string; installedToken: string;
@@ -111,13 +116,14 @@ const ensurePool = async () => {
   else if (!response.ok) throw new Error(`Fixture pool lookup failed with HTTP ${response.status}`);
 };
 const presetId = 'output-contract-preset';
+const preparationPresetId = 'output-contract-preparation';
 const execManagedId = 'output-contract-exec';
 const presetContent = (name: string) => ({ t: 'plain', v: { v: 1, name, setup: { scripts: [] } } });
 const presetDefinition = () => ({ id: presetId, homeId: home.homeId,
   owner: { kind: 'account', accountId: home.ownerAccountId }, contentEncryptionMode: 'plain',
   content: presetContent('Output contract preset'), recipients: [] });
-async function presetRevision(): Promise<number> {
-  const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id: presetId });
+async function presetRevision(id = presetId): Promise<number> {
+  const value = await post('/v1/machines/presets/get', { homeId: home.homeId, id });
   if (value && typeof value === 'object' && 'preset' in value && value.preset && typeof value.preset === 'object'
     && 'revision' in value.preset && typeof value.preset.revision === 'number') return value.preset.revision;
   throw new Error('Actual Home preset projection omitted its revision');
@@ -154,6 +160,29 @@ const cases = new Map<ActionId, ProducerCase>([
   // its real DB lookup, rather than a generic pre-dispatch refusal.
   ['machines.presets.get', { input: () => ({ homeId: home.homeId, id: 'absent-preset' }) }],
   ['machines.presets.create', { input: presetDefinition }],
+  ['machines.presets.prepare', {
+    input: async () => ({ homeId: home.homeId, id: preparationPresetId, machineId,
+      expectedRevision: await presetRevision(preparationPresetId) }),
+    prepare: async () => {
+      await post('/v1/machines/presets/create', { ...presetDefinition(), id: preparationPresetId, content: {
+        t: 'plain', v: { v: 1, name: 'Preparation contract preset', launch: limaPreparationOutputLaunch(directory),
+          preparation: { enabled: true } },
+      } });
+    },
+    withProducer: execute => withLimaPreparationOutputTools(async () => {
+      const execution = await execute();
+      if (execution.ok) {
+        const output = execution.result;
+        if (!receiver || !output || typeof output !== 'object' || !('operationId' in output)
+          || typeof output.operationId !== 'string') throw new Error('Preparation producer did not identify its operation');
+        const settled = await receiver.machine.waitForActionOperationCompletion(
+          { accountId: home.ownerAccountId, machineId }, output.operationId);
+        // Keep the executable boundary in place through native build and publication.
+        expect.soft(settled?.state, 'Preparation operation settlement (' + (settled?.error?.code ?? 'no failure') + ')').toBe('succeeded');
+      }
+      return execution;
+    }),
+  }],
   // The cases run in the Actions' own order, so these continue with the created preset.
   ['machines.presets.update', { input: async () => ({ homeId: home.homeId, id: presetId,
     expectedRevision: await presetRevision(), patch: { content: presetContent('Updated output contract preset') } }) }],

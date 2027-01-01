@@ -16,6 +16,7 @@ import { resolveAuthenticatedExactHomeConnectionDescriptorObservation } from '..
 import { adoptServerProfileHomeConnectionDescriptor } from '../../../../../apps/cli/src/server/serverProfiles';
 import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '../../../../../apps/cli/src/api/client/qualifiedConnectedAccountApi';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { pluginReloadController } from '../../../../../apps/cli/src/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '../../../../../apps/cli/src/plugins/testkit/admittedRuntime';
 import { readManagedMachinePolicyCensus } from '../../../../../apps/cli/src/daemon/startup/managedMachinePolicyRuntime';
 import { LIMA_PLUGIN_ID } from '../../../../plugins/machine-lima/src/machine/provider';
@@ -53,7 +54,9 @@ export async function connectOutputReceiver(input: Readonly<{
       osStore.credentials = credentials;
       const features = await fetchServerFeaturesSnapshot({ serverUrl: input.home.baseUrl, token: credentials.token });
       if (features.status !== 'ready') throw new Error('Actual Home feature discovery unavailable');
+      // Daemon startup and reviewed contributed children use the same published controller.
       plugins = await createAdmittedPluginRuntimeFixture({
+        controller: pluginReloadController,
         happyHomeDir: input.directory,
         runtimeOptions: { pluginIds: [LIMA_PLUGIN_ID],
           accountStorageDependencies: { readCredentials: async () => null } },
