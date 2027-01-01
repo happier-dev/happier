@@ -21666,7 +21666,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             policySaveFailed: '無法儲存此團隊設定。請檢查目前值後重試。',
             signInOutdated: '此裝置需要較新的登入才能使用團隊。',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `此團隊需要你使用以下方式登入：${methods}`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? '此團隊'}需要你使用以下方式登入：${methods}`,
             signInRequiredAction: '登入',
             signInMethodEmailPassword: '你的電子郵件和密碼',
             signInMethodCertificate: '裝置憑證',

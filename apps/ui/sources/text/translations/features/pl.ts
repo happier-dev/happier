@@ -21797,7 +21797,7 @@ const polish: TeamsTranslationRoot = {
             policySaveFailed: 'Nie udało się zapisać tego ustawienia zespołu. Sprawdź bieżące wartości i spróbuj ponownie.',
             signInOutdated: 'Zespoły wymagają nowszego logowania na tym urządzeniu.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `Ten zespół wymaga logowania przez ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'Ten zespół'} wymaga logowania przez ${methods}.`,
             signInRequiredAction: 'Zaloguj się',
             signInMethodEmailPassword: 'Twój e-mail i hasło',
             signInMethodCertificate: 'certyfikat urządzenia',

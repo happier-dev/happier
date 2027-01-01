@@ -221,6 +221,7 @@ import type {
     TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { newSessionDraftSignInOrigin } from '@/components/sessions/drafts/newSessionDraftNavigation';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
@@ -1869,8 +1870,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const teamVisibilityTeamIds = readSessionInitialAccessVisibilityTeamIdsV1(access);
         return primaryTeamId || teamVisibilityTeamIds.length ? { primaryTeamId, teamVisibilityTeamIds } : undefined;
     }, [effectiveAccess]);
+    // The composer can be docked over any page, so a Team's sign-in returns to the draft, not to that page.
+    const teamSignInOrigin = React.useMemo(() => targetServerId
+        ? newSessionDraftSignInOrigin(draftId, draftScope, targetServerId) : undefined, [draftId, draftScope, targetServerId]);
     const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
-        plannedSession,
+        plannedSession, teamSignInOrigin,
         serverId: targetServerId,
         machineId: selectedMachineId,
         managedPresetCatalogControllerId,

@@ -21782,7 +21782,7 @@ const catalan: TeamsTranslationRoot = {
             policySaveFailed: 'No s’ha pogut desar aquesta configuració del Team. Revisa els valors actuals i torna-ho a provar.',
             signInOutdated: 'Els Teams necessiten un inici de sessió més recent en aquest dispositiu.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `Aquest Team necessita que iniciïs la sessió amb ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'Aquest Team'} necessita que iniciïs la sessió amb ${methods}.`,
             signInRequiredAction: 'Inicia la sessió',
             signInMethodEmailPassword: 'el teu correu i la teva contrasenya',
             signInMethodCertificate: 'un certificat del dispositiu',

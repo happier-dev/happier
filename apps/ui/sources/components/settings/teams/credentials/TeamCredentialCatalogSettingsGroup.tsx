@@ -9,6 +9,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { useLockedTeamLabel } from '../useLockedTeamLabel';
 import { teamsUnavailableHomeReason } from '../teamsDirectoryViewState';
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { TeamSignInRequiredLines } from '@/components/teams/entry/TeamSignInRequiredLines';
 import { t } from '@/text';
 import { teamCredentialCatalogConfidenceLabel } from './catalogConfidencePresentation';
 import { teamCredentialCatalogStatusLabel } from './catalogStatusPresentation';
@@ -71,7 +72,11 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         label: t('common.retry'),
         onPress: () => Promise.resolve(props.onRetry?.()).catch(() => undefined),
     } : undefined;
-    const state = !props.catalog.current ? orderedResources.length > 0 ? (
+    const teamSignIns = props.catalog.probe?.teamSignIns ?? [];
+    const signInLines = teamSignIns.length > 0
+        ? <TeamSignInRequiredLines testIDPrefix={`team-credential-catalog:${props.sourceKind}`} signIns={teamSignIns} /> : null;
+    // The Teams that wait for their sign-in say so themselves; what the others share is current.
+    const state = !props.catalog.current && !(signInLines && condition?.reason === 'sign_in_required') ? orderedResources.length > 0 ? (
         <SurfaceFreshnessLine
             testID={`team-credential-catalog-stale:${props.sourceKind}`}
             reason={[t('teams.stale.label'), condition && condition.reason !== 'loading' ? teamsUnavailableHomeReason(condition) : null].filter(Boolean).join(' ')}
@@ -155,6 +160,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
                     count={props.catalog.current || orderedResources.length > 0 ? orderedResources.length : undefined}
                 />
                 {rows}
+                {signInLines}
                 {state}
             </>
         );
@@ -162,6 +168,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
     return (
         <ItemGroup title={props.title} description={props.description} surface={props.surface}>
             {rows}
+            {signInLines}
             {state}
         </ItemGroup>
     );

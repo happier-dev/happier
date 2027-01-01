@@ -21566,7 +21566,7 @@ const german: TeamsTranslationRoot = {
             policySaveFailed: 'Diese Team-Einstellung konnte nicht gespeichert werden. Prüfe die aktuellen Werte und versuche es erneut.',
             signInOutdated: 'Teams brauchen auf diesem Gerät eine neuere Anmeldung.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `Dieses Team braucht eine Anmeldung mit ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'Dieses Team'} braucht eine Anmeldung mit ${methods}.`,
             signInRequiredAction: 'Anmelden',
             signInMethodEmailPassword: 'deiner E-Mail und deinem Passwort',
             signInMethodCertificate: 'einem Gerätezertifikat',

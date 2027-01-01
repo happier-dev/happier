@@ -21645,7 +21645,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             policySaveFailed: '无法保存此团队设置。请检查当前值后重试。',
             signInOutdated: '此设备需要更新的登录才能使用团队。',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `此团队需要你使用以下方式登录：${methods}`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? '此团队'}需要你使用以下方式登录：${methods}`,
             signInRequiredAction: '登录',
             signInMethodEmailPassword: '你的邮箱和密码',
             signInMethodCertificate: '设备证书',

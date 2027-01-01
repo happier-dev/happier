@@ -4,6 +4,9 @@ import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protoco
 import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { teamsUnavailableHomeReason, teamsUnavailableReason, type TeamsDirectoryUnavailableHome } from '@/components/settings/teams/teamsDirectoryViewState';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
+import { presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
+import type { TeamSignInOriginAddress } from '@/components/teams/entry/teamSignInHome';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 
 import { observeTeamCredentialResourceCatalog, refreshTeamCredentialResourceCatalog } from '@/sync/engine/teams/teamsDirectoryEngine';
@@ -40,6 +43,9 @@ export type HomeTeamCredentialModelCatalog = Readonly<{
 
 const EMPTY_CATALOG_SNAPSHOTS: readonly (TeamCredentialResourceCatalogSnapshot | null)[] = Object.freeze([]);
 const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.freeze([]);
+
+type RefusedTeam = Pick<Parameters<typeof presentTeamSignInRequired>[0], 'code' | 'teamId' | 'teamName' | 'accepted'>;
+const EMPTY_REFUSED_TEAMS: readonly RefusedTeam[] = Object.freeze([]);
 
 type CatalogSelection = ReturnType<typeof homeTeamCredentialCatalogSelection>;
 
@@ -78,6 +84,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     declarationProjection?: PluginProjectionV2 | null;
     /** Deployment pickers may include the owner's brokered Team shares; Session pickers retain their own-only policy. */
     includeOwnBrokeredTeamShares?: true;
+    /** Where a Team's own sign-in returns; a surface without an address of its own returns to the current page. */
+    teamSignInOrigin?: TeamSignInOriginAddress;
 }>): HomeTeamCredentialModelCatalog {
     // Embed model choices come from the admitted grant/options projection, never Account Team discovery.
     const enabled = input.enabled && !isEmbedWindowContext();
@@ -169,6 +177,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
                 resourceStatusByKey: new Map<string, TeamCredentialResourceStatus>(),
                 current: false,
                 condition: enabled ? condition : null,
+                refusedTeams: EMPTY_REFUSED_TEAMS,
                 reload: reloadHomeCatalog,
             };
         }
@@ -181,8 +190,14 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             teamNameById[row.address.teamId] = row.team.name;
             homeNameByTeamId[row.address.teamId] = row.homeName;
         }
+        const refusedTeams = new Map<string, RefusedTeam>();
         for (const snapshot of pages) {
-            if (snapshot?.error && (!condition || condition.reason === 'loading')) condition = teamsUnavailableReason(snapshot.error);
+            const teamId = snapshot?.address.teamId;
+            if (snapshot?.error?.code === 'team_authentication_required' && teamId) {
+                const team = rows.find(row => row.address.teamId === teamId)?.team;
+                refusedTeams.set(teamId, { code: snapshot.error.code, teamId, teamName: team?.name,
+                    accepted: team?.policy.authenticationPolicy?.accepted ?? [] });
+            } else if (snapshot?.error && (!condition || condition.reason === 'loading')) condition = teamsUnavailableReason(snapshot.error);
             else if (snapshot?.status !== 'ready' && !condition) condition = { reason: 'loading', retryable: false };
         }
         const projected = projectHomeCatalogSnapshots(pages, catalogSelections, demand, unavailable?.reason === 'offline');
@@ -206,6 +221,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         // A generic Home row can arrive before the Machine's Agent and Provider
         // declarations. It supplies the share, but cannot settle its models yet.
         if (!condition && awaitingDeclarations) condition = { reason: 'loading', retryable: false };
+        // Each refused Team says so itself; it never hides what another source is still doing or failed to do.
+        if (!condition && refusedTeams.size > 0) condition = { reason: 'sign_in_required', retryable: false };
         return Object.freeze({
             resources,
             teamNameById: Object.freeze(teamNameById),
@@ -213,6 +230,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             resourceStatusByKey,
             current,
             condition: current ? null : condition,
+            refusedTeams: refusedTeams.size > 0 ? [...refusedTeams.values()] : EMPTY_REFUSED_TEAMS,
             reload: reloadHomeCatalog,
         });
     }, [awaitingDeclarations, previewWithheld, directory.kind, directory.partial, directory.unavailableHomes, declarationState.phase, declarationState.failureReason, enabled, demand, reloadHomeCatalog, rows, scope, serverId, pages, catalogSelections]);
@@ -225,7 +243,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const currentModelReload = modelReload?.target === projectionTarget ? modelReload : null;
     const modelProjection = useProviderModelProjection({
         enabled: enabled && needsMachineProjection,
-        active: discovered.current && currentModelReload?.pending !== true,
+        // A Team that only waits for its sign-in has answered: the other shares' models still resolve.
+        active: (discovered.current || discovered.condition?.reason === 'sign_in_required') && currentModelReload?.pending !== true,
         readOnOpenKey: currentModelReload ?? undefined,
         serverId: serverId || null,
         machineId: catalogMachineId ?? null,
@@ -316,16 +335,27 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         return { ...resolvedCatalog, resources: [...resources.values()], resourceStatusByKey };
     }, [enabled, executionMachineId, pages, plannedSessionKey, projectionTarget, resolvedCatalog]);
     const displayNames = useOpenedTeamCredentialDisplayNames({ scope, resources: catalog.resources, enabled });
+    // Read at press time: navigation is no input of the catalog.
+    const routerRef = React.useRef<ReturnType<typeof useRouter> | null>(null);
+    routerRef.current = useRouter();
+    const { refusedTeams } = discovered;
+    const origin = input.teamSignInOrigin;
+    const teamSignIns = React.useMemo(() => scope ? refusedTeams.map(team => ({
+        teamId: team.teamId,
+        ...presentTeamSignInRequired({ ...team, serverId: scope.serverId, ...(origin ? { origin } : {}),
+            navigate: href => routerRef.current?.push(href as Href) }),
+    })) : [], [origin, refusedTeams, scope]);
     const probe = React.useMemo<OptionPickerProbeState | undefined>(() => {
         if (!enabled) return undefined;
         const condition = catalog.condition;
-        const failed = Boolean(condition && condition.reason !== 'loading');
+        const failed = Boolean(condition && condition.reason !== 'loading' && condition.reason !== 'sign_in_required');
         return {
             phase: condition?.reason === 'loading' ? 'loading' : 'idle',
             failed,
             ...(failed && condition ? { refreshErrorMessage: teamsUnavailableHomeReason(condition) } : {}),
+            ...(teamSignIns.length > 0 ? { teamSignIns } : {}),
             ...(!condition || condition.retryable ? { onRefresh: () => { void reload(); } } : {}),
         };
-    }, [catalog.condition, enabled, reload]);
+    }, [catalog.condition, enabled, reload, teamSignIns]);
     return React.useMemo(() => ({ ...catalog, scope, declarationContext, displayNames, probe }), [catalog, scope, declarationContext, displayNames, probe]);
 }

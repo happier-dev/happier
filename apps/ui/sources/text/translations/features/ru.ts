@@ -21808,7 +21808,7 @@ const russian: TeamsTranslationRoot = {
             policySaveFailed: 'Не удалось сохранить эту настройку команды. Проверьте текущие значения и повторите попытку.',
             signInOutdated: 'Для команд на этом устройстве нужен более новый вход.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `Эта команда требует входа через ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'Эта команда'} требует входа через ${methods}.`,
             signInRequiredAction: 'Войти',
             signInMethodEmailPassword: 'вашу электронную почту и пароль',
             signInMethodCertificate: 'сертификат устройства',

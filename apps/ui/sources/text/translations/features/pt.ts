@@ -21754,7 +21754,7 @@ const portuguese: TeamsTranslationRoot = {
             policySaveFailed: 'Não foi possível guardar esta definição da equipa. Reveja os valores atuais e tente novamente.',
             signInOutdated: 'As equipas precisam de um início de sessão mais recente neste dispositivo.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `Esta equipa exige que inicie sessão com ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'Esta equipa'} exige que inicie sessão com ${methods}.`,
             signInRequiredAction: 'Iniciar sessão',
             signInMethodEmailPassword: 'o seu email e palavra-passe',
             signInMethodCertificate: 'um certificado do dispositivo',

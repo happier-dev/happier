@@ -897,6 +897,16 @@ describe('useProviderModelProjection', () => {
         });
         expect(projectionRequests).toHaveLength(4);
         expect(projectionRequests[3]?.payload).toMatchObject({ teamCredentialResources: [restored] });
+        // Another Team that only waits for its own sign-in leaves this share's models usable on a computer read for the first time.
+        account.home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture(),
+            teamSummaryFixture({ id: 'team-2', name: 'Company Fixture' })], nextCursor: null } });
+        answerDiscovery([restored], [{ teamId: 'team-2', error: 'team_authentication_required' }]);
+        await act(async () => { await hook.getCurrent().reload(); });
+        const beside = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true, machineId: 'machine-b',
+            agentTargetKey, declarationProjection }));
+        await waitForHomeGovernance(() => expect(beside.getCurrent().resourceStatusByKey.get('team-1:shared')).toEqual({ kind: 'current' }));
+        expect(beside.getCurrent().probe).toMatchObject({ failed: false, teamSignIns: [{ teamId: 'team-2' }] });
+        await beside.unmount();
         const { buildTeamCredentialModelPickerSections } = await import('@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections');
         const sections = buildTeamCredentialModelPickerSections({
             declarationContext: { kind: 'machine', projection: declarationProjection },

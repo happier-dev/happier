@@ -21842,7 +21842,7 @@ const french: TeamsTranslationRoot = {
             policySaveFailed: 'Ce réglage de l’équipe n’a pas pu être enregistré. Vérifie les valeurs actuelles et réessaie.',
             signInOutdated: 'Les équipes demandent une connexion plus récente sur cet appareil.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `Pour cette équipe, connecte-toi avec ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `Pour ${team ?? 'cette équipe'}, connecte-toi avec ${methods}.`,
             signInRequiredAction: 'Se connecter',
             signInMethodEmailPassword: 'ton e-mail et ton mot de passe',
             signInMethodCertificate: 'un certificat d’appareil',

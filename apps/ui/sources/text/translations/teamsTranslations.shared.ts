@@ -454,7 +454,7 @@ export const english = {
             // A released 0.2 sign-in still works at the Home, but Team routes refuse it.
             signInOutdated: 'Teams need a newer sign-in on this device.',
             // A Team whose sign-in rule the current sign-in does not meet, and the one step that meets it.
-            signInRequired: ({ methods }: { methods: string }) => `This Team needs you signed in with ${methods}.`,
+            signInRequired: ({ methods, team }: { methods: string; team?: string }) => `${team ?? 'This Team'} needs you signed in with ${methods}.`,
             signInRequiredAction: 'Sign in',
             signInMethodEmailPassword: 'your email and password',
             signInMethodCertificate: 'a device certificate',

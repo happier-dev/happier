@@ -52,6 +52,8 @@ export function presentTeamSignInRequired(
     serverId: string;
     /** The Team's accepted sign-ins as this member reads them; empty when not known here. */
     accepted: readonly TeamAcceptedAuthenticationV1[];
+    /** Names the Team where the surface doesn't already say which one refused. */
+    teamName?: string;
     origin?: TeamSignInOriginAddress | (() => TeamSignInOriginAddress);
     navigate: (href: ReturnType<typeof teamSignInReturnPath>) => void;
   }>,
@@ -65,8 +67,8 @@ export function presentTeamSignInRequired(
   return {
     code: input.code,
     message: methods
-      ? t('teams.errors.signInRequired', { methods })
-      : t('session.access.authenticationRequired'),
+      ? t('teams.errors.signInRequired', { methods, ...(input.teamName ? { team: input.teamName } : {}) })
+      : [input.teamName, t('session.access.authenticationRequired')].filter(Boolean).join(' · '),
     retryable: false,
     action: {
       label: t('teams.errors.signInRequiredAction'),
@@ -81,6 +83,9 @@ export function presentTeamSignInRequired(
     },
   };
 }
+
+/** One Team's presented requirement, for a surface that lists what several Teams contribute. */
+export type TeamSignInRequirement = ReturnType<typeof presentTeamSignInRequired> & Readonly<{ teamId: string }>;
 
 /** Where the Home's own sign-out lives, with its consequence stated beside it. */
 const HOME_SIGN_OUT_PATH = '/settings/account';
