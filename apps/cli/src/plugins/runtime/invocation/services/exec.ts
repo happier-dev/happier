@@ -251,7 +251,12 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
     }
 }
 
-type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[]; holderScope?: object }>;
+type NativeHolderLaunch = Readonly<{
+    role: SessionHolderRole;
+    providerEnvironmentKeys?: readonly string[];
+    holderScope?: object;
+    onProcessLost?: (endedAtMs: number) => Promise<void>;
+}>;
 const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
 type NativeLaunchCustody = Readonly<{
     owner: ReturnType<typeof createNativeProcessCustodyForHost> | null;
@@ -272,6 +277,22 @@ export function bindAgentNativeProcessCustodyForHost(
     custody: NativeLaunchCustody,
 ): void {
     INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, custody);
+}
+
+/** The supervisor knows whether the actual Agent process exited or cleanup was requested. */
+export function observeAgentNativeProcessLossForHost(
+    process: PluginProcessHandle,
+    nativeLaunch: AgentNativeLaunchQualifier | undefined,
+): void {
+    const launch = readAgentNativeHolderLaunchForHost(nativeLaunch);
+    const onProcessLost = launch.role === 'primary' ? launch.onProcessLost : undefined;
+    if (!onProcessLost) return;
+    void process.waitForExit().then(async ({ observed, requestedBy }) => {
+        if (requestedBy.kind !== 'none' || observed.kind === 'failed') return;
+        await onProcessLost(Date.now());
+    }).catch(() => {
+        logger.warn('[PluginExec] Could not publish loss of the Session Agent process');
+    });
 }
 
 function retainNativeLaunchProcess(supervised: SupervisedPluginProcess, custody: NativeLaunchCustody | undefined): void {
@@ -301,6 +322,7 @@ export function spawnAgentNativeProcessForHost(
     custody?.owner?.assertOpen();
     const process = runWithSessionHolderScope(readAgentNativeHolderLaunchForHost(nativeLaunch).holderScope, spawn);
     retainNativeLaunchProcess(process, custody);
+    observeAgentNativeProcessLossForHost(process.handle, nativeLaunch);
     return process;
 }
 
@@ -311,7 +333,8 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
     nativeOperation?: HostAgentIsolationLaunchContext,
     holderRole: SessionHolderRole = 'auxiliary',
     nativeAdmission?: HostAgentIsolationLaunchContext,
-    providerEnvironmentKeys?: readonly string[]): AgentNativeLaunchQualifier {
+    providerEnvironmentKeys?: readonly string[],
+    onProcessLost?: NativeHolderLaunch['onProcessLost']): AgentNativeLaunchQualifier {
     let qualifiers = INTERNAL_NATIVE_LAUNCH_QUALIFIERS.get(service);
     if (!qualifiers) {
         qualifiers = new WeakSet();
@@ -324,7 +347,8 @@ export function issueAgentNativeLaunchQualifierForHost(service: ExecService,
     qualifiers.add(qualifier);
     // Fixed here: a later start may run inside another Agent's callback.
     INTERNAL_NATIVE_HOLDER_LAUNCHES.set(qualifier, { role: holderRole, holderScope: currentSessionHolderScope(),
-        ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}) });
+        ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}),
+        ...(onProcessLost ? { onProcessLost } : {}) });
     if (nativeOperation || nativeAdmission) INTERNAL_NATIVE_OPERATIONS.set(qualifier, {
         ...(nativeOperation ? { operation: nativeOperation } : {}),
         ...(nativeAdmission ? { admission: nativeAdmission } : {}),
@@ -2476,6 +2500,7 @@ export function createStablePluginExecService(params: Readonly<{
             ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
         }));
         retainNativeLaunchProcess(supervised, nativeOwner);
+        if (holderDecision.role) observeAgentNativeProcessLossForHost(supervised.handle, options?.nativeLaunch);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
         if (managedCustody?.sessionOwned) {
@@ -3000,7 +3025,8 @@ export function createStablePluginExecService(params: Readonly<{
                     INTERNAL_NATIVE_SESSION_CONTEXTS.get(nativeLaunch), () => ({ ...material,
                         nativeSocketDirectory: { path: join(directory.path, 'private'), daemonUid: process.getuid!() } }),
                     INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.operation, holderLaunch.role,
-                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys));
+                    INTERNAL_NATIVE_OPERATIONS.get(nativeLaunch)?.admission, holderLaunch.providerEnvironmentKeys,
+                    holderLaunch.onProcessLost));
                 const owner = INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch);
                 if (owner) bindAgentNativeProcessCustodyForHost(bound, owner);
                 return Object.freeze({ ...directory, nativeProxy, nativeLaunch: bound });

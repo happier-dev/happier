@@ -40,6 +40,7 @@ import {
 import {
     installManagedProcessCustodyForHost,
     installPreauthorizedPluginExecSpawnForHost,
+    observeAgentNativeProcessLossForHost,
     readAgentNativeHolderLaunchForHost,
     spawnAuthorizedHostExecLaunchForHost,
     type HostAuthorizedPluginExecLaunch,
@@ -2642,6 +2643,9 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             assertGenerationUsable();
             assertNotAborted(entry.lifecycle.signal);
             process = await spawnAuthorized(request);
+            if (scope.kind !== 'project' && scope.kind !== 'machine' && scope.sessionId) {
+                observeAgentNativeProcessLossForHost(process, scope.nativeLaunch);
+            }
             // Custody begins at spawn return. Start terminal observation before
             // any later log, projection, endpoint, or health setup can fail.
             observeSpawnedProcessTerminal();

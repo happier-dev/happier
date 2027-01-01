@@ -1077,6 +1077,13 @@ async function runSdkStreamUntilEof() {
 
     // Fake only Claude's SDK transport: the real daemon owns recovery and Pending.
     const limitPromptPrefix = process.env.HAPPIER_E2E_FAKE_CLAUDE_LIMIT_PROMPT_PREFIX;
+    if (scenario === 'own-work-process-loss' && submittedPrompt.includes('OWN_WORK_FAIL_TURN-')) {
+      // A completed native response without an answer fails the Happier turn,
+      // but the Agent process stays open for the next prompt.
+      emitSdk({ ...createResultSuccess(), result: '', stop_reason: 'end_turn', terminal_reason: 'completed' });
+      continue;
+    }
+
     if (scenario === 'usage-limit-once') {
       const previousEvents = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
       const limitReported = previousEvents.includes('"type":"sdk_usage_limit"');

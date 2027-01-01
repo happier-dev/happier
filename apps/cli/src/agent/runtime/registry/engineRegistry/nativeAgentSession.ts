@@ -301,6 +301,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
+import { applyPreviousOwnWorkEnd } from '@/agent/runtime/identity/metadata/sessionLifecycle';
 import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, releaseSessionModeIntent, resetDiscardedSessionReasoningEffort, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
@@ -3528,7 +3529,17 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             // The Session's own Agent: the one a respawned runner adopts after a crash.
             const nativeLaunch = issueAgentNativeLaunchQualifierForHost(services.exec,
                 () => hostRuntimeParams.sessionMcpContext, () => hostRuntimeParams.mcpLaunchMaterial, undefined, 'primary',
-                undefined, placedProviderEnvironmentKeys);
+                undefined, placedProviderEnvironmentKeys, async previousOwnWorkEndedAtMs => {
+                    if (signal.aborted || !identity.isCurrent()) return;
+                    const session = hostRuntimeParams.session;
+                    await writeSessionOwnerRuntimeFacts({
+                        session,
+                        facts: { previousOwnWorkEndedAtMs },
+                        writeLocally: () => session.updateMetadataAsCurrentPublisher(
+                            current => applyPreviousOwnWorkEnd(current, previousOwnWorkEndedAtMs), signal),
+                        publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
+                    });
+                });
             let beforeToolExecution: ((toolName: string) => Promise<void>) | null = null;
             // Read before the Session's first Agent launch consumes the hand-off.
             const adoptsHeldAgent = hasSessionHolderAdoptToken();

@@ -1,6 +1,7 @@
 import { SessionGoalAdmittedPersonAnswerV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { z } from 'zod/mini';
 
+import { applyPreviousOwnWorkEnd } from './sessionLifecycle';
 import { refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
 
 import { SessionGoalConditionMutationV1Schema, SessionGoalExpectedRevisionV1Schema, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
@@ -125,6 +126,7 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     currentModeId: z.optional(asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.currentModeId)),
     observedAt: z.optional(asHostProtocolZod(SessionOwnerModeCatalogV2Schema.shape.updatedAt)),
   })),
+  previousOwnWorkEndedAtMs: z.optional(asHostProtocolZod(runtime.previousOwnWorkEndedAtMs._zod.def.innerType)),
   capabilitySelection: z.optional(asHostProtocolZod(SessionCapabilityAgentFactsV1Schema)),
   agentRuntimeCapabilitiesV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeCapabilitiesV1._zod.def.innerType))),
   agentRuntimeFacetsV1: z.optional(z.nullable(asHostProtocolZod(runtime.agentRuntimeFacetsV1._zod.def.innerType))),
@@ -429,6 +431,7 @@ export function applySessionOwnerRuntimeFacts(
   publishedTurn?: PublishedTurn,
 ): Metadata {
   let metadata = current;
+  if (facts.previousOwnWorkEndedAtMs !== undefined) metadata = applyPreviousOwnWorkEnd(metadata, facts.previousOwnWorkEndedAtMs);
   if (facts.discardedReasoningEffort) metadata = resetDiscardedSessionReasoningEffort(metadata, facts.discardedReasoningEffort);
   if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);

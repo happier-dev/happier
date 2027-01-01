@@ -1,6 +1,6 @@
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { applySessionLifecycle } from './identity/metadata/sessionLifecycle';
+import { applyPreviousOwnWorkEnd, applySessionLifecycle } from './identity/metadata/sessionLifecycle';
 import type { Metadata, PermissionMode } from '@/api/types';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { computeMonotonicUpdatedAt } from '@happier-dev/agents/session/timestamps/monotonic';
@@ -416,9 +416,10 @@ export function mergeSessionMetadataForStartup(opts: {
     if (opts.replacesOwnWork && !isExternalSessionTakeoverRequiredV1(opts.current)
         && (opts.current.lifecycleState !== 'running' || opts.current.lifecycleStateSince !== opts.nowMs)) {
         // A clean Stop knows the end. After a crash, the new start bounds the old process's work.
-        merged.previousOwnWorkEndedAtMs = opts.current.lifecycleState === 'stopped'
+        const endedAtMs = opts.current.lifecycleState === 'stopped'
             ? opts.current.lifecycleStateSince ?? opts.nowMs
             : opts.nowMs;
+        merged = applyPreviousOwnWorkEnd(merged, endedAtMs);
     }
     // Plain-runner absence belongs to the stopped process. A newly admitted
     // runner must not inherit it and appear permanently absent after disconnect.
