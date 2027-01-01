@@ -607,7 +607,6 @@ describe('useNewSessionMachinePathState', () => {
     });
 
     it.each([
-        { protection: 'setup_pending', status: { kind: 'applying', phase: 'workspace' } },
         { protection: 'unavailable', status: { kind: 'unavailable', code: 'workspace_not_ready' } },
         { protection: 'member_separated', status: { kind: 'effective', platform: 'linux' } },
         { protection: 'trusted_administrator', status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } },

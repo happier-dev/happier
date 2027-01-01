@@ -1,6 +1,7 @@
 import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
-import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
+import { resolveAccountModelProjectionAgentV1, type AccountProviderDeclarationV1, type AccountProviderModelProjectionAgentV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { ProviderModelPickerSourceKind } from '@happier-dev/protocol/providers/catalog/modelPickerVisibility';
 import type { ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
@@ -165,6 +166,16 @@ function readExactAccountAgentDeclaration(agentTargetKey: string, context: Provi
 
 export function readAccountAgentProviderRequirements(agentTargetKey: string, context: ProviderDeclarationContext): AgentProviderRequirementsV1 | null {
     return readExactAccountAgentDeclaration(agentTargetKey, context)?.declaration.providerRequirements ?? null;
+}
+
+export async function readAccountModelProjectionAgent(
+    agentTargetKey: string,
+    context: ProviderDeclarationContext,
+    readConfiguredCatalog: () => Promise<AcpCatalogSnapshotV1>,
+): Promise<AccountProviderModelProjectionAgentV1> {
+    return resolveAccountModelProjectionAgentV1(agentTargetKey,
+        () => readExactAccountAgentDeclaration(agentTargetKey, context)?.declaration ?? null,
+        readConfiguredCatalog);
 }
 
 /** The same declaration-owned fact used by Team credential application admission. */

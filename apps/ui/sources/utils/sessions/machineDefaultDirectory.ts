@@ -17,8 +17,13 @@ export function isRequesterDirectoryLaunchPreparable(ownStatus: MachineDirectory
     return ownStatus?.protection === 'setup_pending' && ownStatus.status.kind === 'member_not_prepared';
 }
 
+export function isRequesterDirectorySetupApplying(ownStatus: MachineDirectoryInput['ownStatus']): boolean {
+    return ownStatus?.protection === 'setup_pending' && ownStatus.status.kind === 'applying';
+}
+
 export function hasUnresolvedRequesterDirectories({ machine, ownStatus }: MachineDirectoryInput): boolean {
     if (isRequesterDirectoryLaunchPreparable(ownStatus)) return false;
+    if (isRequesterDirectorySetupApplying(ownStatus)) return true;
     if (ownStatus?.protection === 'member_separated') return !ownStatus.directories;
     if (!machine) return false;
     if (!machine.metadata) return machine.isShared === true;

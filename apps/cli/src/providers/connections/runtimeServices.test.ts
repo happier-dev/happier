@@ -15,6 +15,10 @@ import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { openProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -106,6 +110,66 @@ afterEach(async () => {
 });
 
 describe('runtime Provider connection composition', () => {
+  it('projects an empty Provider list for a configured Agent only in the requester catalog', async () => {
+    const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { createCliProviderActionExecuteV1 } = await import('@/session/actions/cliActionDeps/createCliProviderActionDeps');
+    const requester = { token: 'requester-provider-picker', encryption: null };
+    const custodian = { token: 'custodian-provider-picker', encryption: null };
+    const home = 'https://requester-picker.test';
+    const record = (id: string) => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+      id, name: id, title: id, createdAt: 1, updatedAt: 1,
+      launch: { kind: 'command', command: 'my-agent', args: [] },
+    }] });
+    const requesterRecord = record('requester-agent');
+    const custodianRecord = record('custodian-agent');
+    const snapshot = (credentials: StoredCredentials) => ({
+      source: 'network' as const, settings: AccountSettingsSchema.parse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
+    });
+    setActiveAccountSettingsSnapshot({ ...snapshot(custodian),
+      acpCatalog: { status: 'ready', revision: 1, record: custodianRecord } });
+    persistenceBoundary.readStoredCredentials.mockResolvedValue(custodian);
+    const operationContext = runWithServerHttpBaseUrl(home, () => createInvocationSavedSecretOperationContextV1({
+      credentials: requester, snapshot: snapshot(requester), serverHttpBaseUrl: home, isCurrent: async () => true,
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', role: 'use' },
+    }));
+    mockProviderCatalogReadHttp(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1);
+    const read = vi.mocked(axios.get).getMockImplementation()!;
+    const seenAcpCredentials: unknown[] = [];
+    vi.mocked(axios.get).mockImplementation(async (url, options) => {
+      if (new URL(String(url)).pathname === ACP_CATALOG_ROWS_ROUTE_V1) {
+        const authorization = options?.headers?.Authorization;
+        seenAcpCredentials.push(authorization);
+        const catalog = authorization === `Bearer ${requester.token}` ? requesterRecord : custodianRecord;
+        return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } };
+      }
+      expect(options?.headers).toMatchObject({ Authorization: `Bearer ${requester.token}` });
+      return read(url, options);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      expect(options?.headers).toMatchObject({ Authorization: `Bearer ${requester.token}` });
+      const response = absentAccountPluginAvailabilityHttpResponse(String(url), body);
+      if (!response) throw new Error(`Unexpected Provider picker HTTP request: ${url}`);
+      return response;
+    });
+    const execute = createCliProviderActionExecuteV1({ credentials: requester, operationContext, serverId: 'requester-home',
+      serverHttpBaseUrl: home, callMachineAction: async () => { throw new Error('Expected the Account Action'); } });
+    const project = (id: string) => execute({
+      actionId: 'providers.models.projection',
+      input: { agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: id, configuredBackendId: id }), mode: 'picker' },
+    }, { surface: 'cli', serverId: 'requester-home' });
+
+    await expect(project('requester-agent')).resolves.toMatchObject({ ok: true, result: { status: 'success', groups: [] } });
+    await expect(project('custodian-agent')).resolves.toMatchObject({
+      ok: true, result: { status: 'error', error: { code: 'provider_agent_runtime_unsupported' } },
+    });
+    expect(seenAcpCredentials).not.toContain(`Bearer ${custodian.token}`);
+    expect(persistenceBoundary.readStoredCredentials).not.toHaveBeenCalled();
+  });
+
   it.each(['providers.connections.describe', 'providers.models.list'] as const)(
     'reads the admitted requester catalog instead of the worker custodian (%s)', async actionId => {
       const { createInvocationSavedSecretOperationContextV1 } = await import('@/settings/secrets/savedSecretOperationContext');

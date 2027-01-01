@@ -3,7 +3,7 @@ import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.js';
 import { projectProviderBindingCompatibilityForConnectionV1, resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
-import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
+import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1, type AccountProviderModelProjectionAgentV1 } from '../catalog/accountModelProjectionV1.js';
 import type { CapabilitySupport } from '../capabilities/v1.js';
 export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
 import { resolveProviderConnectedAccountDeclarationsV1, resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1, type ProviderUsageSourceV1 } from '../contributions/v1.js';
@@ -454,7 +454,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
   readDefinitions(contributionKeys?: readonly string[]): Promise<readonly AccountProviderDeclarationV1[]>;
   usage?: AccountProviderUsageRuntimeV1;
   probe?(request: AccountProviderProbeReadV1): Promise<AccountProviderProbeObservation>;
-  readAgentProviderRequirements?(agentTargetKey: string): AgentProviderRequirementsV1 | null | Promise<AgentProviderRequirementsV1 | null>;
+  readAgentProviderRequirements?(agentTargetKey: string): AccountProviderModelProjectionAgentV1 | Promise<AccountProviderModelProjectionAgentV1>;
   now(): number;
   /** Whether the Account holds this Machine itself. A host that can't tell keeps no Machine's own grant through a gateway's move. */
   isOwnMachine?(machineId: string): boolean;
@@ -842,7 +842,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             settings.accountGrants.find(candidate => candidate.connectionId === connectionId));
           if (!authorization.authorized) refuse(authorization.errorCode, connectionId);
           const agent = await host.readAgentProviderRequirements?.(agentTargetKey);
-          if (!agent) return refuse('provider_agent_runtime_unsupported', connectionId);
+          if (!agent || agent === 'no_provider_requirements') return refuse('provider_agent_runtime_unsupported', connectionId);
           const definition = source.definition;
           const model = readAccountProviderConnectionCatalogV1({ catalog: captured.catalog, connection, source: definition })
             .rows.find(candidate => candidate.descriptor.id === modelId);
@@ -863,7 +863,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           mutation = false;
           const agent = await host.readAgentProviderRequirements?.(request.input.agentTargetKey) ?? null;
           const { sourceConnectionId } = request.input;
-          const machineAccess = notAsked && new Map<ProviderConnectionV1['id'], ProviderErrorV1 | null>();
+          const machineAccess = agent !== 'no_provider_requirements' && notAsked && new Map<ProviderConnectionV1['id'], ProviderErrorV1 | null>();
           if (notAsked && machineAccess) {
             for (const connection of settings.connections) {
               const source = sourceFor(connection, definitions);
@@ -875,7 +875,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             }
           }
           // Public observations use the Account's consent. A machine-only endpoint stays with that machine.
-          const observeSavedCatalogs = agent && readingInApp && (request.input.observeSavedCatalogs
+          const observeSavedCatalogs = agent && agent !== 'no_provider_requirements' && readingInApp && (request.input.observeSavedCatalogs
             || (notAsked && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')));
           const observations = observeSavedCatalogs
             ? await Promise.all((notAsked && machineAccess ? settings.connections.filter(connection => {

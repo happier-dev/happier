@@ -5,11 +5,12 @@ import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/e
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { applyProviderDefaultModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
-import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountProviderDeclarations, readAccountAgentProviderRequirements, readProviderDeclarationPluginIds } from '@/providers/catalog/accountProviderDeclarations';
+import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, readAccountProviderDeclarations, readAccountModelProjectionAgent, readProviderDeclarationPluginIds } from '@/providers/catalog/accountProviderDeclarations';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readDisabledAccountPluginIds } from '@/sync/domains/plugins/availability/projection';
 import { readProviderCatalogForMutationInContext,
   writeProviderCatalogAndPublishInContext } from '@/sync/api/account/apiProviderCatalog';
+import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
@@ -123,7 +124,10 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         const disabledPluginIds = new Set(readDisabledAccountPluginIds(scope, readProviderDeclarationPluginIds(projection)));
         return readAccountProviderDeclarations({ kind: 'account', projection, disabledPluginIds });
       },
-      readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
+      readAgentProviderRequirements: async agentTargetKey => readAccountModelProjectionAgent(
+        agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection()),
+        async () => (await readAcpCatalogInContext(account, context.signal)).catalog,
+      ),
       usage: {
         ...usage,
         read: request => withActionAccountRequestSignal(account, request.signal,

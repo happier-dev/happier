@@ -11,7 +11,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import type { createCliProviderConnectionsStore, createCliProviderConnectionsStoreForOperation } from '@/providers/settings/catalogStore';
 import type { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { promoteSavedSecretWithProviderConnectionsCatalog } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveAccountModelProjectionAgentV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
 import type { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
@@ -90,8 +90,7 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
           contributionKey, definition: contribution.definition, provenance: contribution.provenance,
         }));
       },
-      readAgentProviderRequirements: async agentTargetKey => {
-        const target = parseBackendTargetKeyV2(agentTargetKey);
+      readAgentProviderRequirements: agentTargetKey => resolveAccountModelProjectionAgentV1(agentTargetKey, async target => {
         const { resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/merged');
         const projection = await resolveMergedContributionRegistry({
           ...(target.kind === 'backend' ? {} : { agentIdentity: target.identity }),
@@ -101,8 +100,12 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
         const agentId = target.kind === 'backend' ? target.backendId : readAgentRoutingIdForContributionIdentity(
           indexAgentRoutingIdsByContributionIdentity([...projection.agentDefinitionsById.values()]), target.identity);
         await store.verifyCurrent();
-        return agentId ? projection.agentDefinitionsById.get(agentId)?.definition.providerRequirements ?? null : null;
-      },
+        return agentId ? projection.agentDefinitionsById.get(agentId)?.definition ?? null : null;
+      }, async () => {
+        if (params.operationContext?.settingsWithheld) return null;
+        const { createCliAcpCatalogStore } = await import('@/agent/acp/catalog/acpCatalogStore');
+        return createCliAcpCatalogStore({ credentials: params.credentials, operationContext: params.operationContext, signal: context.signal }).readCatalog();
+      }),
       usage: {
         staleAfterMs: DEFAULT_CONNECTED_SERVICE_QUOTA_FRESHNESS_MS,
         async read(request) {

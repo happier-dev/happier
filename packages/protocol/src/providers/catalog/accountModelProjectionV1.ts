@@ -1,3 +1,5 @@
+import type { AcpCatalogSnapshotV1 } from '../../acp/catalog/catalogRowsV1.js';
+import { parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import type { ProviderContributionV1 } from '../contributions/v1.js';
 import type { CustomProviderTemplateV1 } from '../connections/customTemplateV1.js';
@@ -26,10 +28,36 @@ import { resolveEffectiveProviderEndpointV1 } from '../connections/effectiveEndp
 export type AccountProviderDeclarationV1 = Readonly<{
   contributionKey: string; definition: ProviderContributionV1; provenance: 'first_party' | 'external';
 }>;
+/** Null means the target did not resolve; a known Agent may declare no Provider support. */
+export type AccountProviderModelProjectionAgentV1 = AgentProviderRequirementsV1 | 'no_provider_requirements' | null;
+
+type AgentProviderDeclaration = Readonly<{ providerRequirements?: AgentProviderRequirementsV1 | null }>;
+
+export async function resolveAccountModelProjectionAgentV1(
+  agentTargetKey: string,
+  readDeclaration: (target: PersistedBackendTargetRefV2) => AgentProviderDeclaration | null | Promise<AgentProviderDeclaration | null>,
+  readConfiguredCatalog: () => Promise<AcpCatalogSnapshotV1 | null>,
+): Promise<AccountProviderModelProjectionAgentV1> {
+  let target: PersistedBackendTargetRefV2;
+  try {
+    target = parseBackendTargetKeyV2(agentTargetKey);
+  } catch {
+    return null;
+  }
+  const definitionId = target.kind === 'agent' ? target.definitionId : target.configuredBackendId;
+  if (definitionId) {
+    const catalog = await readConfiguredCatalog();
+    return catalog?.status === 'ready' && catalog.record.definitions.some(definition => definition.id === definitionId)
+      ? 'no_provider_requirements' : null;
+  }
+  const declaration = await readDeclaration(target);
+  return declaration ? declaration.providerRequirements ?? 'no_provider_requirements' : null;
+}
+
 export type AccountProviderModelProjectionInputV1 = Readonly<{
   catalog: ProviderConnectionsCatalogV1;
   definitions: readonly AccountProviderDeclarationV1[];
-  agent: AgentProviderRequirementsV1 | null;
+  agent: AccountProviderModelProjectionAgentV1;
   request: Omit<DaemonProviderModelProjectionRequestV1, 'machineId' | 'forceRefresh'>;
   observedCatalogs?: ReadonlyMap<ProviderConnectionId, ProviderCatalogTransitionStateV1>;
   defaultsByAgentTargetKey?: ProviderDefaultModelSelectionsByAgentTargetKeyV1;
@@ -130,6 +158,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
   if (request.mode === 'native_inventory' || request.application || request.providerConnection || request.connectedAccountTarget) {
     return { status: 'error', error: createProviderErrorV1('provider_machine_unavailable') };
   }
+  if (agent === 'no_provider_requirements') return { status: 'success', agentTargetKey: request.agentTargetKey, groups: [] };
   const declarations = new Map(input.definitions.map(entry => [canonicalizeProviderContributionKeyV1(entry.contributionKey), entry]));
   const catalogs: ProviderConnectionCatalog[] = [];
   const readError = (connection: ProviderConnectionV1) => input.machine ? input.machine.readError(connection)
