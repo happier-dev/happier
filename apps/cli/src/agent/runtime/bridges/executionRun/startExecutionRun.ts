@@ -746,7 +746,10 @@ async function startAdmittedExecutionRunInWorkspace(
     admitUsageLimitRecovery = async () => {
       // A Run starts without its recovery choice; only what it does at the limit is held.
       const recoveryContext = args.admitsAttachedUsageLimitRecovery
-        ? await readAttachedContext().catch((error: unknown) => unreadRunManagedDefaults(error, args.params.signal))
+        ? await readAttachedContext().catch((error: unknown) => {
+          const unread = unreadRunManagedDefaults(error, args.params.signal);
+          return { ...unread, readFailures: { ...unread.readFailures, member: unread.readFailures?.team } };
+        })
         : args.detachedUsageLimitRecoveryContext;
       if (!recoveryContext) return;
       const decision = resolveLeveledSettingV1({ ...recoveryContext, id: recoveryId, nearer: recoveryLayers });

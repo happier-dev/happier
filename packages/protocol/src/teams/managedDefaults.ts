@@ -682,7 +682,7 @@ function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPl
   const retainedLock = sessionStartSetting?.fixed && retained
     ? retained.source === 'policy' ? { organization: context.policyDefaults?.organization ?? '' } : teamLock
     : null;
-  // An unread ordinary layer supplies no quota choice. A known fixed choice still requires repair.
+  // Unread shared defaults supply no quota choice. A person's own unread choice may be to wait, and a known fixed one requires repair.
   const requiresTeamRead = teamEligible && (!isQuotaChoice || fixed !== undefined || (retainedLock && retained?.source !== 'policy'));
   const teamFailure = requiresTeamRead ? context.readFailures?.team : undefined;
   const teamNeedsRepair = requiresTeamRead && context.teamDefaultsStatus === 'repair_required';
@@ -706,11 +706,10 @@ function decideLeveledSettingV1<Value, Placement extends ManagedSessionRequestPl
       }
       return readLeveledSettingChoiceV1(defaults.settings, id, descriptor, source === 'member');
     },
-    sameStrictJsonValue, isQuotaChoice ? undefined : failure => ({ failure }), requirement,
+    sameStrictJsonValue, (failure, source) => isQuotaChoice && source !== 'member' ? undefined : { failure }, requirement,
     readMember && (async () => {
       const { choices, failure } = await readMember();
-      if (failure) return isQuotaChoice ? undefined : { failure };
-      return readLeveledSettingChoiceV1(choices, id, descriptor, true);
+      return failure ? { failure } : readLeveledSettingChoiceV1(choices, id, descriptor, true);
     }), retained, id === 'coordinationWorkAtOnce' ? choice => 'ok' in choice && !choice.ok : undefined);
   const project = ({ value: choice, source, lock, groupConflict }: ManagedDefaultDecision<Choice>): LeveledSettingDecisionV1<Value> => {
     if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {

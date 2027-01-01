@@ -5492,6 +5492,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                   || requesterAccountId === undefined || requesterAccountId === this.runtimeAccountId
                   ? accountSnapshotResolver : undefined);
                 rawAccountSettings = (await readRequester?.({ signal: params.signal }))?.rawSettings;
+                if (readRequester && !rawAccountSettings) detachedUsageLimitRecoveryContext = {
+                  ...recoveryContext, readFailures: { ...recoveryContext.readFailures, member: {
+                    ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable',
+                  } },
+                };
               }
               if (rawAccountSettings) {
                 detachedUsageLimitRecoveryContext = { ...recoveryContext,

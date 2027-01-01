@@ -531,15 +531,18 @@ it('denies a Run before effects when operation refresh observes a missed shared 
 });
 
 it.each([
-  { chosenBy: 'nobody', metadata: undefined },
-  // The Team was never read, so it may have fixed another choice than the Bot's.
-  { chosenBy: 'the Bot', metadata: { work: { bot: { kind: 'bot' }, settings: { usageLimitRecoveryPreference: 'switch_then_wait' } } } },
-])('starts a Run whose Account cannot be read, and holds only its choice at the account limit ($chosenBy chose)', async ({ metadata }) => {
+  { chosenBy: 'nobody', metadata: undefined, expected: { status: 'unavailable', source: 'member' } },
+  { chosenBy: 'the Bot', expected: 'switch_then_wait', metadata: { work: { bot: { kind: 'bot' }, settings: { usageLimitRecoveryPreference: 'switch_then_wait' } } } },
+])('starts a Run whose Account cannot be read, and holds its limit unless a nearer choice is known ($chosenBy chose)', async ({ metadata, expected }) => {
+  const host = createManagerParentHost();
+  // A Run reads its Bot from the Session that starts it.
+  if (metadata) Object.assign(host.session, { getMetadataSnapshot: () => metadata });
   const manager = createExecutionRunManager({
     parentProvider: TEST_PRIMARY_BACKEND_ID,
     cwd: process.cwd(),
     createRuntime: () => createTestExecutionRunHostRuntime(),
     sendAcp: async () => {},
+    sessionInteractionHost: host,
     resolveAccountSettingsSnapshot: async () => { throw new Error('Account settings did not answer'); },
   });
 
@@ -547,11 +550,11 @@ it.each([
     sessionId: 'parent_session_1', intent: 'delegate',
     backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
     instructions: 'work on', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-    runClass: 'bounded', ioMode: 'request_response', roleSessionMetadata: metadata,
+    runClass: 'bounded', ioMode: 'request_response',
   });
 
   expect((manager as unknown as { runs: Map<string, ExecutionRunState> }).runs.get(started.runId)?.launch?.usageLimitRecoveryPreference)
-    .toMatchObject({ status: 'unavailable', source: 'team' });
+    .toEqual(expected);
   await manager.stop(started.runId);
 });
 

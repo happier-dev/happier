@@ -127,11 +127,20 @@ describe('usage-limit recovery admitted for a job', () => {
 
   it('uses the default move when ordinary settings cannot be read', () => {
     const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Settings read refused' };
-    const readFailures = { member: failure, project: failure, home: failure, team: failure };
+    const readFailures = { project: failure, home: failure, team: failure };
     expect(decision({ managed: { readFailures } }))
       .toMatchObject({ status: 'available', source: 'default', value: 'inherit' });
     expect(decision({ managed: { readFailures, memberDefaults: stored({ usageLimitRecoveryPreference: 'wait' }) } }))
       .toMatchObject({ status: 'available', source: 'member', value: 'wait' });
+  });
+
+  it("holds the account when the person's own choice cannot be read", () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'account_unavailable', error: 'Account read refused' };
+    const readFailures = { member: failure };
+    expect(decision({ managed: { readFailures, homeDefaults: choice('switch_then_wait') } }))
+      .toMatchObject({ status: 'unavailable', source: 'member', failure });
+    expect(decision({ managed: { readFailures }, nearerSettings: [{ source: 'bot', ...choice('switch_then_wait') }] }))
+      .toMatchObject({ status: 'available', source: 'bot', value: 'switch_then_wait' });
   });
 
   it('keeps the typed cause and lock when a fixed Team choice cannot be read', () => {
