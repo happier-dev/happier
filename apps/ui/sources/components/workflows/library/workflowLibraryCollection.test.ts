@@ -3,6 +3,7 @@ import {
     WorkflowTriggerListResultV1Schema, WorkflowTriggerSetV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerSetV1,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import {
     AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema,
 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -136,7 +137,7 @@ it.each(['plain', 'e2ee'] as const)('shows the saved scheduled post on the Workf
     const display = (parts: string[]) => ({ name: publishScheduled.title.fallback,
         description: describeScheduledPosts([{ parts: parts.map(text => ({ text })) }]) });
     const initial = display(['Tomatoes are in', 'Sow them now']);
-    const definition = publishScheduled.definition;
+    const definition = WorkflowDefinitionV1Schema.parse(publishScheduled.definition);
     const project = { directory: '/workspace', machineId: 'schedule-machine' };
     const startsAt = Date.UTC(2099, 0, 8, 9);
     const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
