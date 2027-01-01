@@ -10,7 +10,7 @@ export default defineConfig({
   ...cliConfig,
   test: {
     ...cliConfig.test,
-    setupFiles: cliConfig.test?.setupFiles,
+    setupFiles: [...(cliConfig.test?.setupFiles ?? []), './src/vitestSetup.inMemoryWaitFor.ts'],
     ...(exactSourceFiles ? { include: exactSourceFiles } : {}),
     globalSetup: [],
   },

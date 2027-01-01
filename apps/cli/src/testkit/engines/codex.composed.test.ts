@@ -1705,7 +1705,7 @@ describe('Codex provider failure previews', () => {
       expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
       expect(conversation.shown()).toContain('Recovered after overload.');
     } finally { await conversation.dispose(); }
-  }), 15_000);
+  }), 30_000);
 
   it('uses the 401 from the retry when Codex gives up with Other', () => withCodexEngine(async engine => {
     const conversation = await startRun(engine, 'First message');

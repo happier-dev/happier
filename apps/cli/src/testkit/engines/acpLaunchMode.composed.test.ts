@@ -752,7 +752,7 @@ it('restores the Qwen opening mode for the next Default input in a kept Run', ()
     }), 'refused');
     await finishInput('Inspected.');
 
-    expect(await run.sendAppRun('Update the draft')).toEqual({ ok: true });
+    expect(await run.sendAppRun('Update the draft')).toEqual({ ok: true, runActivity: 'woken' });
     await vi.waitFor(() => expect(vendor.prompts[2]).toMatchObject({ mode: 'auto', conversation }));
     await expectWorkspaceEdit(run, vendor.askForFileEdit({
       path: 'draft.txt', oldText: 'draft', newText: 'revision',
