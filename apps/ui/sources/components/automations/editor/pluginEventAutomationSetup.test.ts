@@ -1456,6 +1456,10 @@ describe('Plugin Event Automation setup orchestration', () => {
             }
             const reopened = await open();
             await waitForHomeGovernance(() => expect(reopened.getCurrent()).toMatchObject({ state: { status: 'ready' }, on: false }));
+            if (startBoth) expect(reopened.getCurrent().sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: githubId, defaultApprovalProfileId: null }),
+                expect.objectContaining({ id: otherId, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID }),
+            ]));
             expect(await reopened.getCurrent().apply(selected)).toMatchObject({
                 kind: 'saved', set: { enabled: true, project: savedProject, triggers: enabled },
             });

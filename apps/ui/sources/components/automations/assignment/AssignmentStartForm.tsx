@@ -35,6 +35,7 @@ export type AssignmentStartSource = Readonly<{
     on: boolean;
     /** What only the person can say about it, once turning it on asked. */
     question?: React.ReactNode;
+    approvalNotice?: string;
     /** Why it can't be used here. */
     unavailable?: AssignmentStartProblem;
 }>;
@@ -190,6 +191,8 @@ export function AssignmentStartForm(props: Readonly<{
                         <Text variant="meta" style={source.unavailable ? styles.warning : styles.quiet}>
                             {source.unavailable?.sentence ?? (source.you ? t(source.computerLogin ? 'assignmentStart.youAndComputer' : 'assignmentStart.you', { source: source.name, name: source.you }) : source.name)}
                         </Text>
+                        {source.on && !source.unavailable && source.approvalNotice
+                            ? <Text variant="meta" style={styles.quiet}>{source.approvalNotice}</Text> : null}
                         {source.unavailable?.repair ? <TextLinkButton testID={`assignment-start.source.${source.id}.repair`} size="meta"
                             label={source.unavailable.repair.label} disabled={props.disabled} onPress={source.unavailable.repair.onPress} /> : null}
                     </View>

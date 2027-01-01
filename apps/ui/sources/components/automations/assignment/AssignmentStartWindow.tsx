@@ -18,7 +18,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { joinList } from '@/utils/text/joinList';
 
-import { EventSourceApprovalProfile } from '../editor/EventSourceApprovalProfile';
+import { EventSourceApprovalProfile, readEventSourceApprovalChoice } from '../editor/EventSourceApprovalProfile';
 import { AssignmentStartForm, OnlyYours, type AssignmentStartSource, type AssignmentStartValue } from './AssignmentStartForm';
 import { presentAssignmentOutgoing } from './assignmentOutgoingLine';
 import { isGithubAssignmentSource } from './assignmentWindowSources';
@@ -110,6 +110,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
     };
     const { problem, workflowRoute } = data;
     const openWorkflow = workflowRoute ? { label: t('boards.digest.openWorkflow'), onPress: () => goTo(workflowRoute) } : undefined;
+    const approvalNotice = t('workflows.triggers.guided.profile.stranger.asking');
     const sources = data.sources.map((source): AssignmentStartSource => {
         // One that was turned on stands as saved, also while its computer can't be asked.
         const unavailable = failures[source.id] ?? (source.on ? null : source.unavailable);
@@ -120,6 +121,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
             ...(asked.sourceIds.includes(source.id) && !unavailable && isOn(source) ? { question: <EventSourceApprovalProfile
                 testID={`assignment-start.source.${source.id}.strangers`} presentation="flow" scope={scope} strangersCanWrite value={approvals[source.id]}
                 onChange={answer => setApprovals(current => ({ ...current, [source.id]: answer ?? null }))} /> } : {}),
+            ...(readEventSourceApprovalChoice(source.defaultApprovalProfileId) === 'ask' ? { approvalNotice } : {}),
             ...(unavailable ? { unavailable: {
                 sentence: sentenceOf(unavailable),
                 repair: repairOf(unavailable),
@@ -130,7 +132,8 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
     const used = sources.filter(source => source.on && !source.unavailable);
     // One line speaks for every source, so it follows the answer only where each of them asks.
     const asksFirst = used.length > 0 && used.every(source => approvals[source.id] != null);
-    const outgoing = asksFirst ? data.outgoingWhenAsked : data.outgoing;
+    const asking = used.filter(source => source.approvalNotice);
+    const outgoing = asking.length > 0 ? undefined : asksFirst ? data.outgoingWhenAsked : data.outgoing;
     const usedNames = [...new Set(used.map(source => source.name))];
     // Nobody is there to choose later, so without an Agent there is nothing to turn on.
     const canStart = (responderId ?? data.defaultResponderId) !== null && data.sources.some(willStart);
@@ -162,11 +165,16 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
     const applyLatest = React.useRef(apply);
     React.useLayoutEffect(() => { applyLatest.current = apply; });
 
+    const title = !data.on ? t('assignmentStart.title') : asking.length > 0 ? t('common.enabled') : t('assignmentStart.titleOn');
     const subtitle = !data.on ? t('assignmentStart.subtitle')
-        : [atOnce !== null && usedNames.length > 1 ? t('assignmentStart.together', { amount: atOnce, names: joinList(usedNames) }) : null,
-            t('assignmentStart.nothingAlone')].filter(Boolean).join(' ');
+        : [
+            ...asking.map(source => used.length === 1 ? source.approvalNotice
+                : `${t('assignmentStart.issuesIn', { place: source.place })}. ${source.approvalNotice}`),
+            atOnce !== null && usedNames.length > 1 ? t('assignmentStart.together', { amount: atOnce, names: joinList(usedNames) }) : null,
+            t('assignmentStart.nothingAlone'),
+        ].filter(Boolean).join(' ');
     React.useEffect(() => {
-        setChrome?.({ kind: 'card', header: 'question', screenKey: data.on ? 'on' : 'assignment', title: data.on ? t('assignmentStart.titleOn') : t('assignmentStart.title'), subtitle,
+        setChrome?.({ kind: 'card', header: 'question', screenKey: data.on ? 'on' : 'assignment', title, subtitle,
             footer: <ModalCardFooterActions lead={data.on || refusal ? undefined : <OnlyYours />} cancel={data.on ? undefined : { onPress: onClose }}
                 status={refusal} statusTone={refusal ? 'danger' : undefined}>
                 {data.on ? <RoundButton testID="assignment-start.off" display="secondary" title={t('assignmentStart.turnOff')} disabled={saving}
@@ -175,7 +183,7 @@ export function AssignmentStartReady({ data, setChrome, onClose, scope, onAgentT
                     : <RoundButton testID="assignment-start.apply" title={t('assignmentStart.turnOn')} loading={saving}
                         disabled={saving || !canStart} onPress={() => { void applyLatest.current(true); }} />}
             </ModalCardFooterActions> });
-    }, [canStart, data.on, onClose, refusal, saving, setChrome, subtitle]);
+    }, [canStart, data.on, onClose, refusal, saving, setChrome, subtitle, title]);
 
     return <View style={{ paddingHorizontal: gutter }}>
         <AssignmentStartForm key={data.on ? 'on' : 'off'} on={data.on} sources={sources} failedSourceIds={Object.keys(failures)}

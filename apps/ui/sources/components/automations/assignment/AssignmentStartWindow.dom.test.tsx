@@ -4,6 +4,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { AssignmentStartInput } from './assignmentStartActions';
 import type { Ready } from './AssignmentStartWindow';
@@ -97,6 +99,21 @@ it('turns on what can start, shows what stays out, and turns off again with the 
     await app.press('assignment-start.off');
     expect(app.pressed[1]).toEqual({ on: false, atOnce: 2, responderId: null, sources: { gh: true, li: false } });
     await app.until(() => !app.find('assignment-start.off'));
+});
+
+it('shows a retained trigger approval in Options and after turning it back on without another question', async () => {
+    const source = { ...FRESH.sources[0]!, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID };
+    const app = await openWindow({ ...FRESH, sources: [source] }, () => ({ kind: 'saved', set: null }));
+    const asking = t('workflows.triggers.guided.profile.stranger.asking');
+    await app.press('assignment-start.options');
+    expect(app.find('assignment-start.source.gh')?.textContent).toContain(asking);
+    expect(app.find('assignment-start.source.gh.strangers:ask')).toBeNull();
+
+    await app.press('assignment-start.apply');
+    await app.until(() => app.find('assignment-start.done'));
+    expect(app.text()).toContain(asking);
+    expect(app.text()).not.toContain(t('assignmentStart.titleOn'));
+    expect(app.pressed).toEqual([{ on: true, atOnce: 2, responderId: null, sources: { gh: true } }]);
 });
 
 it('names both sign-ins of a source the work reads with the computer’s own login', async () => {

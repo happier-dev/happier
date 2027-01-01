@@ -228,7 +228,10 @@ export function useAssignmentStart({
         sources: sources?.map(source => {
             const trigger = workflow ? findAssignmentStartTrigger(automation.set, assignmentStartTriggerId(workflow.workflow, source.id)) : null;
             return { id: source.id, sourceName: source.sourceName, place: source.place,
-                ...readAssignmentSourcePresentation(source), checkout: source.checkout, on: trigger?.enabled === true };
+                ...readAssignmentSourcePresentation(source), checkout: source.checkout, on: trigger?.enabled === true,
+                ...(trigger?.kind === 'pluginEvent' && trigger.defaultApprovalProfileId !== undefined
+                    ? { defaultApprovalProfileId: trigger.defaultApprovalProfileId }
+                    : {}) };
         }) ?? [],
         apply,
     };
