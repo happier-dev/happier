@@ -4997,6 +4997,25 @@ describe('default Action executor mode and catalog contracts', () => {
       expect(outgoing).toEqual([{ method: `${askingSession}:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
         params: expect.objectContaining({ id: 'ready', answers: { color: ['teal'] } }) }]);
       expect(reopened.read().rows.map(entry => entry.status)).toEqual(['waiting', 'sent', 'refused']);
+      // The computer comes back while both stay open: the kept answer's row says so by itself, and nothing goes out again.
+      const stopLooking = [review, reopened].map(open => open.subscribe(() => {}));
+      try {
+        const { keep, ...rest } = agentState.requests as Record<string, typeof request>;
+        const settled = { requests: rest, completedRequests: { keep: { ...keep!, status: 'approved' as const, completedAt: 5_000,
+          structuredAnswersV1: { color: ['teal'] } } } };
+        const settledRow = { ...row, agentStateVersion: 2, agentState: JSON.stringify(settled) };
+        homes.answer(serverId, `/v2/sessions/${askingSession}`, { body: { session: settledRow } });
+        homes.answer(serverId, `/v2/sessions/${askingSession}?accessProjectionVersion=1`, { body: { session: settledRow } });
+        answerQueue(askingSession);
+        outgoing.length = 0;
+        storage.setState({ sessions: { ...storage.getState().sessions, [askingSession]: createSessionFixture({
+          ...storage.getState().sessions[askingSession], id: askingSession, serverId, agentStateVersion: 2, agentState: settled,
+        }) } });
+        await vi.waitFor(() => expect([review, reopened].map(open => open.compare(1)?.status)).toEqual(['sent', 'sent']));
+        expect(review.compare(1)).toMatchObject({ at: 5_000, draft: 'Teal' });
+        expect([review, reopened].map(open => open.compare(3)?.status)).toEqual(['refused', 'refused']);
+        expect(outgoing).toEqual([]);
+      } finally { for (const stop of stopLooking) stop(); }
       expect(storage.getState().sessions[askingSession]?.agentState?.requests?.approval).toEqual(approval);
     } finally { answerSocketRpc = answerFromDaemon; }
   });

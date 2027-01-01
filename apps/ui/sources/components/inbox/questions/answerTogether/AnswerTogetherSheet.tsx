@@ -56,7 +56,8 @@ export function AnswerTogetherSheet(props: SheetProps) {
     const answered = entry !== undefined && entry.answered === entry.total;
     // What Send takes along: a refused answer goes again only by its own button.
     const ready = React.useMemo(() => entries.filter(row => row.ready && !row.skipped && row.outcome === null), [entries]);
-    const left = entries.filter(row => row.outcome === null && !row.sending && !ready.includes(row)).length;
+    // A refused answer leaves its question open too.
+    const left = entries.filter(row => !settled(row) && !row.sending && !ready.includes(row)).length;
     const done = !sending && ready.length === 0 && entries.some(row => row.outcome !== null && row.outcome !== 'replaced');
 
     const commands = React.useRef(set);

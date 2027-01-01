@@ -107,6 +107,9 @@ function findAskedQuestion(session: Session, source: QuestionSource) {
             ...pendingRequestOccurrenceFacts(candidate) }));
 }
 
+const readCompletion = (session: Parameters<typeof readSessionPresentationRequestCompletionDetails>[0], source: QuestionSource) =>
+    readSessionPresentationRequestCompletionDetails(session, { sessionId: source.sessionId, requestId: source.requestId, ...source.facts });
+
 /** Whether this App already shows that nobody waits for the answer. Its list row can know that before the Session's details are here. */
 function isQuestionSettledHere(state: NonNullable<ReturnType<typeof readRegisteredStorageState>>, serverId: string, source: QuestionSource): boolean {
     if (isSessionRetiredForServer(state.deletedSessionIds, source.sessionId, serverId)) return true;
@@ -147,13 +150,19 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
             throw error;
         });
         if (!session) return { session, request: undefined, completion: undefined };
-        const occurrence = { sessionId: source.sessionId, requestId: source.requestId, ...source.facts };
         const request = findAskedQuestion({ ...session, presence: session.presence ?? 0 }, source);
-        return { session, request, completion: readSessionPresentationRequestCompletionDetails(session, occurrence) };
+        return { session, request, completion: readCompletion(session, source) };
     };
-    /** An answer that was kept for this question and hasn't reached its computer yet. */
-    const readWaitingAnswer = (source: QuestionSource, request: Parameters<typeof readWaitingSessionAnswerMessage>[1]) =>
-        readWaitingSessionAnswerMessage(readRegisteredStorageState()?.sessionPending[source.sessionId]?.messages, request, scope);
+    /** An answer that was kept for this question and hasn't reached its computer yet. Its receipt is looked for under the same id. */
+    const readWaitingAnswer = (source: QuestionSource, request: Parameters<typeof readWaitingSessionAnswerMessage>[1]) => {
+        const waiting = readWaitingSessionAnswerMessage(readRegisteredStorageState()?.sessionPending[source.sessionId]?.messages, request, scope);
+        if (waiting?.localId) retainedAnswers.set(source.id, waiting.localId);
+        return waiting;
+    };
+    /** What became of the kept answer: applied, why it was refused, or null while it still waits. */
+    const readReceipt = (source: QuestionSource, completion: ReturnType<typeof readCompletion> | undefined) =>
+        readRetainedSessionAnswerOutcome(readRegisteredStorageState()?.sessionPending[source.sessionId]?.discarded,
+            retainedAnswers.get(source.id), scope, completion?.status ?? null);
     const readAddressed = (source: Extract<InvestigationReturn, { kind: 'addressed' }>) =>
         readSessionMessageReply({ scope, sessionId: source.sessionId, localId: source.requestLocalId, isCurrent: lifetime.isCurrent });
     const readDiscussionPost = (source: Extract<InvestigationReturn, { kind: 'discussion' }>) =>
@@ -202,6 +211,7 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
     };
 
     return {
+        readReceipt,
         async readOpening(source: InvestigationReturn): Promise<{ source: InvestigationReturn; outcome: InvestigationCheck }> {
             if (source.kind === 'question') {
                 const current = await readQuestion(source);
@@ -337,8 +347,7 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
                 const current = await readQuestion(source);
                 if (!current.session) return closedQuestion;
                 if (priorStatus === 'waiting') {
-                    const pending = readRegisteredStorageState()?.sessionPending[source.sessionId];
-                    const settled = readRetainedSessionAnswerOutcome(pending?.discarded, retainedAnswers.get(source.id), scope, current.completion?.status ?? null);
+                    const settled = readReceipt(source, current.completion);
                     if (settled === 'applied') return { status: 'sent', at: current.completion?.at ?? Date.now() };
                     return settled ? refused(settled) : { status: 'waiting' };
                 }
@@ -384,10 +393,17 @@ function bindInvestigation(sources: readonly InvestigationSource[], lifetime: Se
     const readSettled = (state: ReturnType<typeof readRegisteredStorageState>) => {
         if (!state || !lifetime.isCurrent()) return;
         for (const { source, position } of questions) {
+            const status = review.compare(position)?.status;
+            const session = state.sessions[source.sessionId];
+            if (status === 'waiting' && returns.readReceipt(source, session && areServerProfileIdentifiersEquivalent(session.serverId ?? serverId, serverId)
+                ? readCompletion(session, source) : undefined)) {
+                void review.checkAgain(position);
+                continue;
+            }
             if (!isQuestionSettledHere(state, serverId, source)) settledHere.delete(position);
-            else if (!settledHere.has(position) && ['ready', 'refused'].includes(review.compare(position)?.status ?? '')) {
+            else if (!settledHere.has(position) && (status === 'ready' || status === 'refused' || status === 'waiting')) {
                 settledHere.add(position);
-                void review.readSettled(position);
+                void (status === 'waiting' ? review.checkAgain(position) : review.readSettled(position));
             }
         }
     };
@@ -395,11 +411,11 @@ function bindInvestigation(sources: readonly InvestigationSource[], lifetime: Se
     let stopWatching = () => {};
     return {
         ...review,
-        /** While somebody looks, a question settled elsewhere is read again. */
+        /** While somebody looks, a question settled elsewhere is read again, and so is one whose kept answer has its receipt. */
         subscribe(listener: () => void) {
             const close = review.subscribe(listener);
             if (open++ === 0 && questions.length > 0) {
-                stopWatching = subscribeRegisteredStorageState(readSettled, { sessions: sessionIds, deletedSessionIds: sessionIds,
+                stopWatching = subscribeRegisteredStorageState(readSettled, { sessions: sessionIds, sessionPending: sessionIds, deletedSessionIds: sessionIds,
                     sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(serverId) });
                 readSettled(readRegisteredStorageState());
             }

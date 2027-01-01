@@ -7,6 +7,7 @@ import { retainQuestionForm } from '@/components/tools/renderers/workflow/useQue
 import { renderScreen } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { t } from '@/text';
 import { AnswerTogetherSheet } from './AnswerTogetherSheet';
 
 const execute = vi.hoisted(() => vi.fn());
@@ -65,11 +66,14 @@ it('skips in the walk, sends the ready rows from the list, sends only the refusa
     await screen.pressByTestIdAsync('answer-together.send');
     expect(execute.mock.calls.map(([, input]) => input.requestId)).toEqual([sent.key, refused.key]);
     expect(screen.findByTestId('answer-together.settled:sent')).toBeTruthy();
-    // A refused answer can still be changed where it stands.
+    // A refused answer can still be changed where it stands, and counts among what stays open.
     expect(screen.findByTestId('question:refused')).toBeTruthy();
+    const note = () => screen.findByTestId('answer-together.note')?.props.children;
+    expect(note()).toBe(t('answerTogether.staysOpen', { count: 2 }));
     execute.mockResolvedValue({ ok: true, result: { ok: true } });
     await screen.pressByTestIdAsync('answer-together.try-again:refused');
     expect(execute.mock.calls.map(([, input]) => input.requestId)).toEqual([sent.key, refused.key, refused.key]);
+    expect(note()).toBe(t('answerTogether.staysOpen', { count: 1 }));
 
     await React.act(async () => { questionSet.syncOpen([skipped, sent, refused, arrival]); });
     expect(screen.findByTestId('answer-together.row:arrival')).toBeFalsy();
