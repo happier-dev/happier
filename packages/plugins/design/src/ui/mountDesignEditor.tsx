@@ -1309,7 +1309,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!root || signal.aborted) return;
       const currentIndex = linkReview.findIndex(review => pluginJsonValuesEqual(review.link, link));
       const current = linkReview[currentIndex];
-      if (discussionId === undefined && current && current !== retained) return;
+      if (discussionId === undefined) {
+        if (link.cloudDestination ? !current : current && current !== retained) return;
+      }
       if (discussionId !== undefined && current?.discussionId !== discussionId) return;
       if (sequences === undefined && current !== retained) {
         // A whole page can remove rows. Read it again if an update settled while it was in flight.

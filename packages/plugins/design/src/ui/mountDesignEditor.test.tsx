@@ -3399,7 +3399,12 @@ describe('hosted Design editor mounted observation', () => {
         }
     });
 
-    it.each(['Home available', 'Home refused'] as const)('shows and addresses Cloud guest reviews with %s', async home => {
+    it.each([
+        { home: 'Home available', order: 'sequential' },
+        { home: 'Home refused', order: 'sequential' },
+        { home: 'Home available', order: 'reply first' },
+        { home: 'Home available', order: 'hide first' },
+    ] as const)('shows and addresses Cloud guest reviews with $home, $order', async ({ home, order }) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -3417,6 +3422,10 @@ describe('hosted Design editor mounted observation', () => {
         let hidden = false;
         let reply: string | undefined;
         const notices: string[] = [];
+        const replyRead = Promise.withResolvers<void>();
+        const hideRead = Promise.withResolvers<void>();
+        let heldReply = false;
+        let heldHide = false;
         const executeAction = vi.fn(async (id: string, value: JsonValue) => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'home-preview', frozenAt: 1 }], cloudPreviews: [cloudPreview] };
@@ -3436,11 +3445,16 @@ describe('hosted Design editor mounted observation', () => {
             if (id === 'artifact.public_link.comments.list') {
                 if (cloud) expect(value).toEqual(cloudComment);
                 else if (cloudSignedIn && home === 'Home refused') throw homeRefusal;
-                return { discussionId: cloud ? 'cloud-discussion' : 'home-discussion', nextBeforeSeq: null, comments: [
+                const page = { discussionId: cloud ? 'cloud-discussion' : 'home-discussion', nextBeforeSeq: null, comments: [
                     { id: 'guest-comment', createdAt: 1, hidden: cloud && hidden, author: 'guest',
                         content: content(cloud ? 'Cloud guest' : 'Home guest', cloud ? 'Review the Cloud preview.' : 'Review the Home preview.') },
                     ...(cloud && reply ? [{ id: 'reply', replyTo: 'guest-comment', createdAt: 2, hidden: false, author: 'owner', content: content('Mika', reply) }] : []),
                 ] };
+                if (order !== 'sequential' && cloud && reply) {
+                    if (!hidden && !heldReply) { heldReply = true; await replyRead.promise; }
+                    else if (hidden && !heldHide) { heldHide = true; await hideRead.promise; }
+                }
+                return page;
             }
             if (id === 'artifact.public_link.comments.reply') {
                 expect(value).toMatchObject({ ...cloudComment, comment: { replyTo: 'guest-comment' } });
@@ -3494,9 +3508,19 @@ describe('hosted Design editor mounted observation', () => {
             input.dispatchEvent(new Event('input', { bubbles: true }));
         });
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
-        expect(host.querySelector('.dce-thread')?.textContent).toContain('Cloud review reply.');
+        if (order === 'sequential') expect(host.querySelector('.dce-thread')?.textContent).toContain('Cloud review reply.');
+        else expect(heldReply).toBe(true);
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Hide from guests"]')!.click());
+        if (order !== 'sequential') {
+            expect(heldHide).toBe(true);
+            const first = order === 'reply first' ? replyRead : hideRead;
+            const second = order === 'reply first' ? hideRead : replyRead;
+            await act(async () => first.resolve());
+            await act(async () => second.resolve());
+        }
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Hidden from guests');
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Cloud review reply.');
+        expect(watchedDiscussionIds).toEqual(['home-discussion']);
     });
 
     it('a fresh Work gets its first page and frame, then a viewport, through the scene Actions', async () => {
