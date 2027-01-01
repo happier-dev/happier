@@ -1312,6 +1312,7 @@ export const en = {
         usageLimitWait: 'Wait for the provider’s usage limit to reset, then try again.',
         attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
         stepTimedOut: 'This step exceeded its time limit.',
+        stoppedByPerson: 'Someone stopped this step before it finished.',
         codeTimedOutBeforeAnswer: 'This step ran out of time before it could answer anything. Try again, or set a longer time limit and run the workflow again.',
         /** Why a Workflow step couldn’t open its page; `address` when the step kept it. */
         pageNotOpened: {

@@ -27956,6 +27956,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         usageLimitWait: 'Poczekaj na zresetowanie limitu użycia dostawcy, a następnie spróbuj ponownie.',
         attentionStepNoAnswer: 'Ten krok nie zwrócił odpowiedzi na prośbę z sesji.',
         stepTimedOut: 'Ten krok przekroczył limit czasu.',
+        stoppedByPerson: 'Ktoś zatrzymał ten krok, zanim się zakończył.',
         codeTimedOutBeforeAnswer: 'Czas tego kroku minął, zanim zdążył na cokolwiek odpowiedzieć. Spróbuj ponownie albo ustaw dłuższy limit czasu i uruchom przepływ pracy jeszcze raz.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `Adres ${address} odrzucił połączenie. Czy aplikacja działa?` : 'Adres strony odrzucił połączenie. Czy aplikacja działa?',

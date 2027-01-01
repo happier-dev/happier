@@ -27867,6 +27867,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         usageLimitWait: 'Espera a que se restablezca el límite de uso del proveedor y vuelve a intentarlo.',
         attentionStepNoAnswer: 'Este paso no devolvió una respuesta a la solicitud de la sesión.',
         stepTimedOut: 'Este paso superó el tiempo límite.',
+        stoppedByPerson: 'Alguien detuvo este paso antes de que terminara.',
         codeTimedOutBeforeAnswer: 'Este paso se quedó sin tiempo antes de poder responder nada. Inténtalo de nuevo o define un límite de tiempo mayor y vuelve a ejecutar el flujo de trabajo.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} rechazó la conexión. ¿Está la aplicación en marcha?` : 'La dirección de la página rechazó la conexión. ¿Está la aplicación en marcha?',

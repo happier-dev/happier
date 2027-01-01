@@ -28005,6 +28005,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         usageLimitWait: 'Attends la réinitialisation de la limite d’utilisation du fournisseur, puis réessaie.',
         attentionStepNoAnswer: 'Cette étape n’a renvoyé aucune réponse à la demande de la session.',
         stepTimedOut: 'Cette étape a dépassé le délai imparti.',
+        stoppedByPerson: 'Quelqu’un a arrêté cette étape avant la fin.',
         codeTimedOutBeforeAnswer: 'Le temps imparti à cette étape s’est écoulé avant qu’elle puisse répondre à quoi que ce soit. Réessayez, ou définissez une limite de temps plus longue et relancez le workflow.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} a refusé la connexion. L’application est-elle lancée ?` : 'L’adresse de la page a refusé la connexion. L’application est-elle lancée ?',

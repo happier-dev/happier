@@ -27864,6 +27864,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         usageLimitWait: 'プロバイダーの使用制限がリセットされてから、もう一度試してください。',
         attentionStepNoAnswer: 'このステップからセッションのリクエストへの回答は返されませんでした。',
         stepTimedOut: 'このステップは制限時間を超えました。',
+        stoppedByPerson: '完了する前に、誰かがこのステップを停止しました。',
         codeTimedOutBeforeAnswer: 'このステップは、何かに回答する前に制限時間に達しました。もう一度試すか、制限時間を長くしてワークフローを再実行してください。',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} が接続を拒否しました。アプリは起動していますか？` : 'ページのアドレスが接続を拒否しました。アプリは起動していますか？',

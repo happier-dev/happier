@@ -13,7 +13,7 @@ import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavaila
 import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationReplyHandoffBlockedCodeV1Schema } from '@happier-dev/protocol/automations/event';
-import {
+import { WORKFLOW_STEP_STOPPED_BY_PERSON,
     readWorkflowOperationProblemCopyV1,
     SESSION_TRIGGER_PROJECT_MISMATCH,
     WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1,
@@ -959,6 +959,9 @@ export function describeKnownWorkflowRunFailure(
     });
     if (code === 'code_step_timeout') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stepTimedOut',
+    });
+    if (code === WORKFLOW_STEP_STOPPED_BY_PERSON) return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.stoppedByPerson',
     });
     if (code === 'self_target') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.selfTarget',

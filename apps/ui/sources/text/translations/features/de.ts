@@ -27436,6 +27436,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         usageLimitWait: 'Warte, bis das Nutzungslimit des Anbieters zurückgesetzt wird, und versuche es dann erneut.',
         attentionStepNoAnswer: 'Dieser Schritt hat keine Antwort auf die Session-Anfrage geliefert.',
         stepTimedOut: 'Dieser Schritt hat das Zeitlimit überschritten.',
+        stoppedByPerson: 'Jemand hat diesen Schritt gestoppt, bevor er fertig war.',
         codeTimedOutBeforeAnswer: 'Die Zeit für diesen Schritt lief ab, bevor er etwas beantworten konnte. Versuche es erneut oder stelle ein längeres Zeitlimit ein und führe den Workflow noch einmal aus.',
         pageNotOpened: {
             refused: ({ address }: { address: string | null }) => address ? `${address} hat die Verbindung abgelehnt. Läuft die App?` : 'Die Adresse der Seite hat die Verbindung abgelehnt. Läuft die App?',

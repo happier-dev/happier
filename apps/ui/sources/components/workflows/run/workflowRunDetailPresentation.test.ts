@@ -1,7 +1,7 @@
 import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { describe, expect, it } from 'vitest';
-import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_STEP_STOPPED_BY_PERSON, WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { projectWorkflowInvocationStructure } from './workflowInvocationStructure';
@@ -232,6 +232,19 @@ describe('managed workflow Run presentation', () => {
     ] as const)('says that a late answer was skipped, only on the step that answers ($actionId)', ({ actionId, cause }) => {
         expect(describeWorkflowInvocationCause({ lifecycle: 'skipped', reasonCode: 'stale', blockLabel: 'Answer', blockKind: 'action',
             execution: { kind: 'action', actionId } as WorkflowProgressEnvelopeV1['execution'] })).toBe(cause === null ? null : t(cause));
+    });
+
+    it('says that a person stopped the step, on the step and on its waiting Run', () => {
+        const code = WORKFLOW_STEP_STOPPED_BY_PERSON;
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: invocation.attempt, logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'draft', scope: [] }, reason: { code } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: t('workflows.recovery.stoppedByPerson') });
+        expect(describeWorkflowStepStop(progress.reason!, null)).toBe(t('workflows.recovery.stoppedByPerson'));
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('workflows.recovery.stoppedByPerson'));
     });
 
     it('explains the recorded step deadline without requiring an invented failure message', () => {

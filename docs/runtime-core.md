@@ -1499,6 +1499,13 @@ Session. If the input has started, Home targets the native turn linked to that
 input. The Run keeps Stop pending until that input is withdrawn or the turn
 settles.
 
+When a person stops the chat or background Run of one Workflow step, the turn's
+host records that fact for the exact turn, and the step settles as
+`needs_attention` with the reason `stopped_by_person`. Retry sends a new input;
+the stopped one is never rejoined. The same turn stopped by an Agent, a limit or
+a shutdown keeps its own outcome. A Stop of the Workflow Run wins over a Stop of
+its step in either order.
+
 For plaintext Accounts, Home can materialize the Session owner's saved vendor
 credential when its use grant permits this Cloud Session. Actual execution
 uses the admitted requester context, including a signed agent Session
