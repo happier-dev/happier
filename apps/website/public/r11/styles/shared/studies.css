@@ -1,0 +1,17 @@
+/* An experiment played again (src/r11/scenes/studies/replay.js): bars above, and right below each the agents it belongs to. Used by /studies and /features/orchestration. */
+.rp { --a: #7c9cff; --b: #6d6a66; --lead: #a98be0; --hand: #e58a63; --paper: #f6f3ec; --paper-l: #b9b2a6; margin: 0; text-align: left; }
+:root[data-theme="light"] .rp { --a: #2f5bd8; --b: #a8a29a; --lead: #7a5bc0; --hand: #c4572c; --paper: #fff; --paper-l: #b9b2a6; }
+.rp > figcaption { margin: 0 0 22px; font-size: 16px; font-weight: 500; line-height: 1.35; color: var(--fg); text-wrap: balance; }
+.rp-g { display: grid; grid-template-columns: repeat(var(--k), minmax(0, 1fr)); gap: 6px; }
+.rp-a { display: flex; flex-direction: column; min-width: 0; padding: 0 4px 12px; border-radius: 16px; font: inherit; color: var(--b); text-align: center; cursor: pointer; transition: background .2s; }
+@media (hover: hover) { .rp-a:hover { background: var(--fill); } } .rp-a[data-on] { background: var(--fill); } .rp-a:focus-visible { outline: 3px solid var(--azure); outline-offset: 2px; }
+.rp-b { position: relative; display: block; height: 168px; margin-top: 34px; } .rp-b::after { content: ""; position: absolute; left: -7px; right: -7px; top: var(--zero); border-top: 1px solid var(--line-2); }
+.rp-b > i { position: absolute; left: 50%; bottom: calc(100% - var(--zero)); width: min(46px, 62%); height: max(3px, var(--v)); translate: -50% 0; border-radius: 5px 5px 0 0; background: var(--b); transform-origin: 50% 100%; transition: transform .8s cubic-bezier(.2, .9, .3, 1) .15s; }
+.rp-b > i.rp-neg { top: var(--zero); bottom: auto; border-radius: 0 0 5px 5px; transform-origin: 50% 0; } .rp-a--best .rp-b > i { background: var(--a); }
+.rp-b b { position: absolute; left: 50%; bottom: calc(100% + 6px); translate: -50% 0; font-size: 17px; font-style: normal; font-weight: 600; line-height: 1; letter-spacing: -.02em; white-space: nowrap; color: var(--fg); font-variant-numeric: tabular-nums; transition: opacity .3s .6s; } .rp-neg b { top: calc(100% + 7px); bottom: auto; }
+.rp[data-at="waiting"] .rp-b > i { transform: scaleY(0); } .rp[data-at="waiting"] .rp-b b { opacity: 0; }
+.rp-a > svg { display: block; width: 100%; height: 132px; margin: 10px auto 2px; overflow: visible; } .rp-a--best > svg { color: var(--a); } .rp-h--lead { color: var(--lead); } .rp-h--check { color: var(--hand); } .rp-p { color: var(--hand); } .rp-h--right { color: #4fae78; } .rp-h--wrong { color: var(--b); }
+.rp-e { fill: none; stroke: var(--line-2); stroke-width: 2; } .rp-m { fill: #f2b53a; } .rp-doc { fill: var(--paper); stroke: var(--paper-l); stroke-width: 1.5; } .rp-doc--yes { fill: #8fd0a4; stroke: #4f9c6a; } .rp-ln { fill: none; stroke: var(--paper-l); stroke-width: 3; stroke-linecap: round; } .rp-back { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.rp-n { font-size: 14px; font-weight: 500; line-height: 1.25; color: var(--fg); text-wrap: balance; }
+.rp-s { display: grid; align-items: start; min-height: 3em; margin: 14px 0 0; font-size: 16px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; } .rp-s b { font-weight: 500; color: var(--fg); }
+@media (max-width: 640px) { .rp-g { gap: 2px; } .rp-a { padding: 0 1px 10px; } .rp-b { height: 140px; } .rp-a > svg { height: 104px; } .rp-b b { font-size: 15px; } .rp-n { font-size: 12.5px; } }

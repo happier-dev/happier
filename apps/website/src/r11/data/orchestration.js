@@ -4,12 +4,13 @@
 // for parts that don't depend on each other; a Workflow for many similar items; one combined answer), leveledSettingsV1.ts (start values), docs
 // sessions/orchestrator, agents/roles (Hands-off), agents/crews, extras/automations (Fresh opinions, Debate, Parallel implementations), code/reviews;
 // .project/plans/2026-12-27-agents-at-work CONTRACT §3 and 07 U7 (the start card). Studies: ../scenes/orchestration/evidence.js, with what speaks
-// against us. Leading and crews are told on Agent swarms, asking on Agents that ask, folders and computers on Parallel agents.
+// for another way; all of them are on /studies. Leading and crews are told on Agent swarms, asking on Agents that ask, folders and computers on Parallel agents.
 import { facts } from '../scenes/markup.js';
 import * as band from '../scenes/orchestration/band.js';
 import * as bulbs from '../scenes/orchestration/bulbs.js';
 import * as cactus from '../scenes/orchestration/cactus.js';
 import { mountSources, questions, sources, untested } from '../scenes/orchestration/evidence.js';
+import { mountReplays } from '../scenes/studies/replay.js';
 import * as hamster from '../scenes/orchestration/hamster.js';
 import * as lampshade from '../scenes/orchestration/lampshade.js';
 import * as pencil from '../scenes/orchestration/pencil.js';
@@ -43,7 +44,7 @@ export default {
   docs: 'https://docs.happier.dev/sessions/orchestrator',
 
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'studies'],
 
   hero: {
     layout: 'center',
@@ -100,7 +101,7 @@ export default {
       lede: 'Whoever speaks first sets the tone. If you want to know what several agents really think, ask each of them before they’ve heard the&nbsp;others.',
       ...scene(lampshade,
         'Choose Fresh opinions, and each one answers without seeing the others. Fresh reviewers don’t get the story behind a change either.',
-        'Agents in close touch agree too soon. And reviews found more when the reviewer came in cold. <a href="#alone-first">What was measured</a>',
+        'With a lead in the group, helpers mostly just agree. And reviews found more when the reviewer came in cold. <a href="#alone-first">What was measured</a>',
         'Fresh opinions, a debate in rounds, or a panel that writes one plan and says where it&nbsp;disagrees.',
         ['/features/discussions#rounds', 'Ways to discuss'], ['/features/reviews', 'Have a change reviewed']),
     },
@@ -128,7 +129,7 @@ export default {
       bleed: true,
     },
     { type: 'custom', id: 'choices', title: 'Everything<br>you can&nbsp;change.', lede: 'The middle column is what we recommend, and what you get if you change nothing. Some of it can also be set for a project or a&nbsp;Team.', html: CHOICES },
-    { type: 'custom', id: 'evidence', title: 'What studies say.<br>Also where they don’t agree with&nbsp;us.', lede: 'We’ve read what others found out about many agents at once. It’s why we set things up like this. Some of it speaks against us, so here is&nbsp;both.', html: questions },
+    { type: 'custom', id: 'evidence', title: 'What studies say.<br>And where they don’t&nbsp;agree.', lede: 'We’ve read what others found out about many agents at once. It’s why we set things up like this. They don’t all say the same, so here is&nbsp;both.', html: `${questions}${more(['/studies', 'Nineteen questions, and every study we’ve read'])}`, mount: mountReplays },
     { type: 'custom', id: 'untested', title: 'What nobody<br>has&nbsp;tested.', lede: 'It would be nice to say all of this proves that we’re right. It&nbsp;doesn’t.', html: untested },
     { type: 'custom', id: 'sources', title: 'Our nine sources,<br>and what to keep in&nbsp;mind.', lede: 'Papers, and reports from people who build with agents. Open one for what they tried, what came out, and where it doesn’t fit how Happier&nbsp;works.', html: sources, mount: mountSources },
     {

@@ -68,6 +68,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     'voice-control': () => import('./data/voice-control.js'),
     open: () => import('./data/open.js'),
     why: () => import('./data/why.js'),
+    studies: () => import('./data/studies.js'),
     community: () => import('./data/community.js'),
     workflows: () => import('./data/workflows.js'),
     'ci-releases': () => import('./data/ci-releases.js'),

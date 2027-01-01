@@ -103,7 +103,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'workflows', at: 'sentence', name: 'Automations', icon: 'clock', line: 'Workflows that start by themselves: on a schedule, a webhook or something that happens in your repository.' },
         { page: 'always-on', icon: 'moon', lead: true, line: 'Keeps answering while your laptop sleeps, each job in a fresh sandbox.' },
         { page: 'workflows', at: 'everything-else', name: 'Ongoing work', icon: 'repeat', line: 'Run last month’s report again with this month’s data, or keep it as a Bot.' },
-        { to: '/features/software-factory', name: 'Software factory', icon: 'factory', lead: true, line: 'Issues in, reviewed pull requests with live previews out.' },
+        { page: 'software-factory', lead: true, line: 'Issues in, reviewed pull requests with live previews out.' },
     ] },
     { id: 'run', verb: 'Run', hue: 'teal', say: 'On any computer you choose.', items: [
         { page: 'machines', name: 'Your computers', line: 'Laptops, desktops and servers you connect once.' },

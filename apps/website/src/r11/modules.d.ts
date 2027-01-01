@@ -12,6 +12,17 @@ declare module '*.js' {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export const MARKS: Record<string, any>;
     export const TOTAL: number;
+    /** /studies (scenes/studies): the chapters by group, every study, and the parts the page is filled with. */
+    export const MANY: Record<string, string>;
+    export const SECOND: Record<string, string>;
+    export const YOU: Record<string, string>;
+    export const ONE: Record<string, string>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const LIBRARY: any[][];
+    export const untested: string;
+    export function overview(groups: [string, string[][]][]): string;
+    export function shelf(library: unknown[][]): string;
+    export function hall(library: unknown[][]): string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     export const castReady: Promise<any>;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

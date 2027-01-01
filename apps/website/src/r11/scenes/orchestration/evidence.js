@@ -1,6 +1,9 @@
-// What studies and builders have found out about many agents at once: eight questions with what speaks for and against how Happier does it, what nobody has
+// What studies and builders have found out about many agents at once: eight questions, each with its experiment played again, what speaks for and against it, what nobody has
 // tested, and the nine sources with their limits. Read between 29 and 31 December 2026: the four company articles in full (Letta's from a saved copy of the
-// page), of the five papers on arXiv the abstract, the main results and the limits, not every appendix. Numbers stand beside what was measured. None of them used Happier, and the page says so. Add a source here only after reading it.
+// page), of the five papers on arXiv the abstract, the main results and the limits, not every appendix. Numbers stand beside what was measured. None of them used Happier, and the page says so. Add a source here only after reading it; /studies has all of them.
+import { AGREE, CONFLICT, FINANCE, KINDER, LETTA, PLANNING, RULES, TWENTY } from '../studies/experiments.js';
+import { replay } from '../studies/replay.js';
+
 const SRC = {
   letta: 'Letta', cooper: 'CooperBench', google: 'Google Research, DeepMind and MIT', msr: 'Microsoft Research and UC Berkeley', sales: 'Salesforce', cursor: 'Cursor', cognition: 'Cognition', anthropic: 'Anthropic', diverse: 'National University of Singapore and CUHK-Shenzhen',
 };
@@ -28,7 +31,7 @@ export const QUESTIONS = [
     ['should-they-talk', 'Should helpers talk to each other?',
       `${at('letta')} let Claude Opus 5.5 speed up another model’s answers. When helpers could write to each other, it got 42% faster. When the lead wrote them a program, 33%. When they only reported to the lead, 13%. ${at('msr')} found it helps, too, if progress can be measured.`,
       `In ${at('cursor')}’s final design, hundreds of workers “don’t communicate with any other planners or workers”. In ${at('cooper')}, talking didn’t get more tasks done. At ${at('sales')}, strong models did about as well with pull requests as their only way to talk, on two of three tests.`,
-      'Results go to the lead, and helpers of one lead can also write to each other. As it starts, that is closer to the setup that came last at Letta than to the one that came first.',
+      'Results go to the lead, and helpers of one lead can also find each other and write to each other.',
       'For a search, tell the lead: “Let them tell each other what they’ve ruled out.” Or put them all in one <a href="/features/discussions">Discussion</a>.'],
     ['lead-or-equals', 'A lead, or all equals?',
       `At ${at('google')}, agents that worked on their own let mistakes grow 17-fold, and with a lead only 4-fold. By itself, that didn’t explain who did better in the end. ${at('cursor')}’s twenty equals with one shared file slowed “to the throughput of 1-3”. ${at('cognition')} calls networks of agents that negotiate “mostly a distraction”.`,
@@ -46,8 +49,8 @@ export const QUESTIONS = [
       'A lead can have a part checked by somebody who didn’t write it. That reviewer starts fresh and only reads.',
       'After every turn, on a pull request, for some files, or not at all. <a href="/features/reviews">How reviews work</a>.'],
     ['alone-first', 'Think alone first, or together?',
-      `${at('diverse')} had agents write over 10,000 research proposals. Groups in close touch settled on similar ideas sooner, and a senior voice made them more alike.`,
-      `At ${at('msr')}, sharing helped. But there, too, each agent was told to begin with a different idea, and to keep something of its own later.`,
+      `${at('diverse')} had groups of agents think up research proposals. With a lead in the group, helpers began by agreeing in about 61% of sessions, and pushed back in under 1%.`,
+      `In the same paper, groups that read each other from the start ended up with more different ideas than those who first wrote alone. And at ${at('msr')}, sharing helped, though each began with an idea of its own.`,
       'For Fresh opinions, everybody answers without seeing the others. Then you compare.',
       'Fresh opinions, a debate, or a panel that plans together. <a href="/features/discussions#rounds">Ways to discuss</a>.'],
   ]],
@@ -55,8 +58,10 @@ export const QUESTIONS = [
 
 export const UNTESTED = [
   ['Happier', 'None of them used it. They looked at similar ways of working, with other programs. That’s a good reason to do it like this, and no proof that it’s best for your work.'],
-  ['You', 'None of them measured what changes when a person is asked, steps in or changes the plan on the way. We think that’s the most important part.'],
-  ['Hundreds, side by side with one', 'The controlled tests had mostly up to eight or nine agents. Cursor ran several hundred, with nothing beside it to compare.'],
+  ['You, over weeks', 'In most tests a model plays the person, one that knows everything and always answers. Nobody has followed real people with several agents for weeks.'],
+  ['A thousand, for the same money', 'Above 17 agents, nearly every test was run by the makers of the system. None set hundreds beside one at the same cost.'],
+  ['Everyday work', 'Most coding tests repair one bug, or build a program again from nothing. A project that’s three years old, with customers waiting, is hardly ever in there.'],
+  ['A sandbox, with and without', 'We found no study that let the same attacks loose on coding agents, once with a sandbox and once without.'],
   ['Our numbers', 'Five turns, two minutes, ten minutes, three tries. We chose them ourselves, and no study gave them to us. That’s why you can change every one.'],
 ];
 
@@ -112,16 +117,27 @@ export const SOURCES = [
     'It’s their own product, tested on their own questions, with models from 2025.'],
   ['diverse', 'Diversity Collapse in Multi-Agent LLM Systems', 'National University of Singapore and CUHK-Shenzhen, April 2026', 'https://arxiv.org/abs/2604.18005',
     'Groups of agents that think up research ideas together, in different forms of discussion.',
-    'The closer the contact, the sooner everybody had similar ideas. Bigger groups brought less and less that was different.',
+    'Groups with a lead or with set roles had fewer different ideas than equals, and were hardly better judged. Each further agent brought less that was different.',
     'Fresh opinions, where each one answers without seeing the others.',
     'A lead that says early on what it thinks.',
-    'It’s about ideas only, not about whether they’re any good in practice or about code.'],
+    'It’s about ideas, not about code. The abstract praises writing alone first. In the appendix, those groups ended below groups that read each other from the start.'],
 ];
 
+/** What was tried, as a picture: one or two experiments for each question. */
+const SHOW = {
+  'side-by-side': [FINANCE, PLANNING],
+  'who-first': [CONFLICT],
+  'when-finished': [RULES],
+  'should-they-talk': [LETTA],
+  'lead-or-equals': [TWENTY],
+  'who-writes': [{ title: 'Rebuilding programs, eight agents: tests passed', unit: (v) => `${v}%`, sum: '<b>One folder for all of them, twice the score.</b> With one model, on one of five tests.', arms: [['apart', 8, 'A folder each', 19.1, 'Eight agents, each in a folder of its own: 19.1%.'], ['shared', 8, 'One folder', 37.9, 'Eight agents in one shared folder: 37.9%.', 'best']] }],
+  'who-checks': [KINDER],
+  'alone-first': [AGREE],
+};
 const part = (h, t) => `<div><dt>${h}</dt><dd>${t}</dd></div>`;
-export const questions = QUESTIONS.map(([group, list]) => `<div class="ev"><h3>${group}</h3>${list.map(([id, q, pro, con, us, you]) => `<article class="ev__q" id="${id}"><h4>${q}</h4><dl>${part('Speaks for it', pro)}${part('Speaks against it', con)}${part('In Happier', us)}${part('Your choice', you)}</dl></article>`).join('')}</div>`).join('');
+export const questions = QUESTIONS.map(([group, list]) => `<div class="ev"><h3>${group}</h3>${list.map(([id, q, pro, con, us, you]) => `<article class="ev__q" id="${id}" data-k="${SHOW[id].length}"><h4>${q}</h4><div class="ev__x">${SHOW[id].map(replay).join('')}</div><dl>${part('Speaks for it', pro)}${part('Speaks against it', con)}${part('In Happier', us)}${part('Your choice', you)}</dl></article>`).join('')}</div>`).join('');
 export const untested = `<ul class="ev-un">${UNTESTED.map(([b, t]) => `<li><b>${b}</b><span>${t}</span></li>`).join('')}</ul>`;
-export const sources = `<div class="ev-src">${SOURCES.map(([id, title, by, href, tried, found, fits, not, mind]) => `<details id="src-${id}"><summary><span><b>${title}</b><small>${by}</small></span></summary><dl>${part('What they tried', tried)}${part('What came out', found)}${part('Fits how Happier works', fits)}${part('Doesn’t fit, or not quite', not)}${part('Keep in mind', mind)}</dl><p><a href="${href}" rel="noopener">Read it yourself →</a></p></details>`).join('')}</div>`;
+export const sources = `<div class="ev-src">${SOURCES.map(([id, title, by, href, tried, found, fits, not, mind]) => `<details id="src-${id}"><summary><span><b>${title}</b><small>${by}</small></span></summary><dl>${part('What they tried', tried)}${part('What came out', found)}${part('Fits how Happier works', fits)}${part('Speaks for another way', not)}${part('Keep in mind', mind)}</dl><p><a href="${href}" rel="noopener">Read it yourself →</a></p></details>`).join('')}</div>`;
 /** A link to a source opens it. */
 export function mountSources(section) {
   const open = (id) => { const d = id ? section.ownerDocument.getElementById(id) : null; if (d?.matches('.ev-src details')) d.open = true; };

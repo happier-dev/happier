@@ -87,6 +87,7 @@ const PAGES = {
   // Featured doors
   'software-factory':  { label: 'Software factory', hint: 'From an issue to production, with a say at every step', icon: 'factory', palette: 'daybreak', sky: 'dawn', brief: `${A} § Software factory`, related: ['issues', 'workflows', 'reviews', 'deployments'] },
   community:           { label: 'Community', hint: 'Bring what you made, take what you need', icon: 'team', palette: 'daybreak', sky: 'warm', href: '/community' },
+  studies:             { label: 'What studies say', hint: 'One agent or a thousand? Ask or guess?', icon: 'flask', palette: 'glacier', sky: 'dawn', href: '/studies' },
   why:                 { label: 'Why Happier', hint: 'Reasons people switch and stay', icon: 'heart', palette: 'sand', sky: 'warm', href: '/why' },
 };
 

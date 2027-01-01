@@ -72,7 +72,7 @@ it('puts every feature in the same one group on /features, in the Features menu 
     Object.keys(FEATURES)
       .filter((slug) => !seen.has(slug))
       .sort(),
-  ).toEqual(['community', 'software-factory', 'why']);
+  ).toEqual(['community', 'studies', 'why']);
 });
 
 it('shows the featured use cases in the desktop Use cases menu, then the index that lists them all', () => {
