@@ -49,7 +49,7 @@ import {
     setActiveServer,
     surfaceContext,
     useBoundPluginSurfaceController,
-} from './pluginSurfaceActionDispatch.testkit';
+} from '@/dev/testkit/fixtures/pluginSurfaceActionDispatch';
 
 import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';

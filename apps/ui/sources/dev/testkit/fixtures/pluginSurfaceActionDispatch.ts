@@ -43,7 +43,7 @@ import type { PluginUiClientExecutableActivation, PluginUiClientExecutableCompos
 import type { PluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { PluginUiActionProjection, PluginUiProjectionModel, PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import type { PluginReactNativeBundleCacheIdentity } from '@/sync/domains/plugins/ui/reactNativeRuntime';
-import type { DispatchPluginSurfaceActionInput } from './pluginSurfaceActionDispatch';
+import type { DispatchPluginSurfaceActionInput } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { externalAuthoringPlugin } from '../../../../../../packages/plugin-ui/fixtures/external-authoring/src/index';
 import { manifest as authoredAccountManifest, activateAccount as activateAuthoredAccount } from '../../../../../../packages/plugin-sdk/fixtures/account-actions/src/accountRuntime';
@@ -119,13 +119,13 @@ const { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } = await import('@/sync/domains/plugi
 
 const { createAppPageActionHostApi: createPluginSurfaceActionHostApiImpl, dispatchAppPageAction: dispatchPluginSurfaceActionImpl } = await import('@/dev/testkit/harness/appPluginPage');
 
-const { createBoundPluginSurfaceController, useBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
+const { createBoundPluginSurfaceController, useBoundPluginSurfaceController } = await import('@/components/plugins/surfaces/boundPluginSurfaceController');
 
-const { createPluginActionInputSelectionFactsPublication } = await import('./pluginActionInputSelectionFacts');
+const { createPluginActionInputSelectionFactsPublication } = await import('@/components/plugins/surfaces/pluginActionInputSelectionFacts');
 
-const { bindMountedPluginUiActivity, createPluginSurfaceHostApi } = await import('./createPluginSurfaceHostApi');
+const { bindMountedPluginUiActivity, createPluginSurfaceHostApi } = await import('@/components/plugins/surfaces/createPluginSurfaceHostApi');
 
-const { dispatchPluginResolvedSemanticCommand } = await import('./dispatchPluginResolvedSemanticCommand');
+const { dispatchPluginResolvedSemanticCommand } = await import('@/components/plugins/surfaces/dispatchPluginResolvedSemanticCommand');
 
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 

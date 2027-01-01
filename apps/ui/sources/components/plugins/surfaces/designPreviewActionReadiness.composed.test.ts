@@ -11,7 +11,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import {
     accountBrowserRelay, clearPluginAccountAvailabilityProjection, daemonRpc, getStorage, network,
     CLIENT_ACTION_ARTIFACT_GRAPH, publishClientActionAvailabilityFixture, publishManageMachine, rpcHomes, readPluginAccountAvailability,
-} from './pluginSurfaceActionDispatch.testkit';
+} from '@/dev/testkit/fixtures/pluginSurfaceActionDispatch';
 
 const { runDesignPreviewAction } = await import('@/components/sharing/documents/runDesignPreviewAction');
 const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');

@@ -56,7 +56,7 @@ import {
     rpcHomes,
     setActiveServer,
     surfaceContext,
-} from './pluginSurfaceActionDispatch.testkit';
+} from '@/dev/testkit/fixtures/pluginSurfaceActionDispatch';
 
 import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';

@@ -46,8 +46,8 @@ import {
     rpcHomes,
     settleComposed,
     surfaceContext,
-} from './pluginSurfaceActionDispatch.testkit';
-import type { ComposedSettlement } from './pluginSurfaceActionDispatch.testkit';
+} from '@/dev/testkit/fixtures/pluginSurfaceActionDispatch';
+import type { ComposedSettlement } from '@/dev/testkit/fixtures/pluginSurfaceActionDispatch';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';

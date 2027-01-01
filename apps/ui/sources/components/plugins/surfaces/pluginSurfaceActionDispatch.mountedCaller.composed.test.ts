@@ -58,7 +58,7 @@ import {
     settleComposed,
     surfaceContext,
     useBoundPluginSurfaceController,
-} from './pluginSurfaceActionDispatch.testkit';
+} from '@/dev/testkit/fixtures/pluginSurfaceActionDispatch';
 
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
