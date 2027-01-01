@@ -244,7 +244,7 @@ function settledNotice(
       if (result.failure?.codes[0] === 'workspaceMismatch') {
         return notice(
           'warning',
-          'plugins.triage.surface.session.workspaceMismatch',
+          'plugins.triage.surface.session.reviewFolderMismatch',
           'This folder is not a copy of the pull request’s repository, so nothing was started. Choose another folder.',
         );
       }

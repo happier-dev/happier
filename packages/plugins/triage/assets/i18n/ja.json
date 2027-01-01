@@ -132,7 +132,7 @@
   "plugins.triage.surface.session.workspaceUnavailable": "現在レビュー用ワークスペースを準備できませんでした。何も作成されていません。",
   "plugins.triage.surface.session.workspaceRefused": "この項目のレビュー用ワークスペースを準備できなかったため、何も作成されていません。",
   "plugins.triage.surface.session.pullRequestMoved": "このプルリクエストに新しいコミットがあるため、何も開始されていません。もう一度レビューを開始すると、新しいコミットがレビューされます。",
-  "plugins.triage.surface.session.workspaceMismatch": "このフォルダーはプルリクエストのリポジトリのコピーではないため、何も開始されていません。別のフォルダーを選んでください。",
+  "plugins.triage.surface.session.reviewFolderMismatch": "このフォルダーはプルリクエストのリポジトリのコピーではないため、何も開始されていません。別のフォルダーを選んでください。",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "リポジトリへのアクセスに使うアカウントを選ぶまで、Happier はこのリポジトリのチェックアウトを見つけられません。アカウントを選んでから、もう一度開始してください。",
   "plugins.triage.surface.session.repositoryHostingSignIn": "アカウントを選択",
   "plugins.triage.surface.session.newSessionUnsupported": "この画面では新規セッション画面を開けないため、何も開始されませんでした。",

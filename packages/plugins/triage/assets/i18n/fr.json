@@ -132,7 +132,7 @@
   "plugins.triage.surface.session.workspaceUnavailable": "L’espace de relecture n’a pas pu être préparé pour le moment. Rien n’a été créé.",
   "plugins.triage.surface.session.workspaceRefused": "Aucun espace de relecture n’a pu être préparé pour cette entrée, rien n’a donc été créé.",
   "plugins.triage.surface.session.pullRequestMoved": "Cette pull request a de nouveaux commits, rien n’a donc été lancé. Relancez la relecture pour les relire.",
-  "plugins.triage.surface.session.workspaceMismatch": "Ce dossier n’est pas une copie du dépôt de la pull request, rien n’a donc été lancé. Choisissez un autre dossier.",
+  "plugins.triage.surface.session.reviewFolderMismatch": "Ce dossier n’est pas une copie du dépôt de la pull request, rien n’a donc été lancé. Choisissez un autre dossier.",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "Happier ne peut pas trouver de copie de travail de ce dépôt tant que vous n’avez pas choisi de compte pour l’accès aux dépôts. Choisissez-en un, puis relancez.",
   "plugins.triage.surface.session.repositoryHostingSignIn": "Choisir un compte",
   "plugins.triage.surface.session.newSessionUnsupported": "Cet écran ne peut pas ouvrir l’écran Nouvelle session, rien n’a donc été lancé.",

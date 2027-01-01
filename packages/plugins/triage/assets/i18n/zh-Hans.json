@@ -132,7 +132,7 @@
   "plugins.triage.surface.session.workspaceUnavailable": "目前无法准备评审工作区。未创建任何内容。",
   "plugins.triage.surface.session.workspaceRefused": "无法为该条目准备评审工作区，因此未创建任何内容。",
   "plugins.triage.surface.session.pullRequestMoved": "此拉取请求有新的提交，因此未启动任何内容。请再次开始评审以评审这些提交。",
-  "plugins.triage.surface.session.workspaceMismatch": "此文件夹不是该拉取请求所属仓库的副本，因此未启动任何内容。请选择其他文件夹。",
+  "plugins.triage.surface.session.reviewFolderMismatch": "此文件夹不是该拉取请求所属仓库的副本，因此未启动任何内容。请选择其他文件夹。",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你为仓库访问选择账号之前，Happier 找不到此仓库的检出。请选择一个账号，然后重新开始。",
   "plugins.triage.surface.session.repositoryHostingSignIn": "选择账号",
   "plugins.triage.surface.session.newSessionUnsupported": "此界面无法打开新建会话界面，因此未启动任何内容。",

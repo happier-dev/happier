@@ -132,7 +132,7 @@
   "plugins.triage.surface.session.workspaceUnavailable": "Não foi possível preparar o espaço de revisão neste momento. Nada foi criado.",
   "plugins.triage.surface.session.workspaceRefused": "Não foi possível preparar um espaço de revisão para esta entrada, por isso nada foi criado.",
   "plugins.triage.surface.session.pullRequestMoved": "Este pull request tem novos commits, por isso nada foi iniciado. Inicie a revisão novamente para os rever.",
-  "plugins.triage.surface.session.workspaceMismatch": "Esta pasta não é uma cópia do repositório do pull request, por isso nada foi iniciado. Escolha outra pasta.",
+  "plugins.triage.surface.session.reviewFolderMismatch": "Esta pasta não é uma cópia do repositório do pull request, por isso nada foi iniciado. Escolha outra pasta.",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "O Happier não consegue encontrar uma cópia de trabalho deste repositório até escolher uma conta para o acesso aos repositórios. Escolha uma e comece de novo.",
   "plugins.triage.surface.session.repositoryHostingSignIn": "Escolher conta",
   "plugins.triage.surface.session.newSessionUnsupported": "Este ecrã não pode abrir o ecrã de nova sessão, por isso nada foi iniciado.",

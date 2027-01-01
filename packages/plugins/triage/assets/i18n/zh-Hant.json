@@ -132,7 +132,7 @@
   "plugins.triage.surface.session.workspaceUnavailable": "目前無法準備審查工作區。未建立任何內容。",
   "plugins.triage.surface.session.workspaceRefused": "無法為此項目準備審查工作區，因此未建立任何內容。",
   "plugins.triage.surface.session.pullRequestMoved": "此拉取請求有新的提交，因此未啟動任何內容。請再次開始審查以審查這些提交。",
-  "plugins.triage.surface.session.workspaceMismatch": "此資料夾不是該拉取請求所屬儲存庫的副本，因此未啟動任何內容。請選擇其他資料夾。",
+  "plugins.triage.surface.session.reviewFolderMismatch": "此資料夾不是該拉取請求所屬儲存庫的副本，因此未啟動任何內容。請選擇其他資料夾。",
   "plugins.triage.surface.session.repositoryHostingSignInRequired": "在你為儲存庫存取選擇帳號之前，Happier 找不到此儲存庫的簽出。請選擇一個帳號，然後重新開始。",
   "plugins.triage.surface.session.repositoryHostingSignIn": "選擇帳號",
   "plugins.triage.surface.session.newSessionUnsupported": "此畫面無法開啟新增工作階段畫面，因此未啟動任何內容。",
