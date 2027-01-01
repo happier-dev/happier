@@ -392,6 +392,11 @@ const RAIL_NOTE_STYLE = {
   paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
 } as const;
 
+/** A tree row brings its own padding but not its column's: with this its glyph and count stand on the rail's text edges. */
+const RAIL_TREE_STYLE = {
+  paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset - HAPPIER_COLLECTION_LIST_METRICS.rowInset,
+} as const;
+
 /** The rail (lab Home): All designs, then the person's folders as a tree with what each holds, then whose filing it is. */
 function HomeFolderRail(props: Readonly<{
   /** Absent until the designs are listed. */
@@ -458,23 +463,25 @@ function HomeFolderRail(props: Readonly<{
           <>
             {errorNotice}
             {items.length === 0 ? null : (
-              <Tree
-                items={items}
-                selectedKey={props.open}
-                onActivate={(key) => props.onOpen(key)}
-                onExpandedChange={(key, expanded) =>
-                  setCollapsed((current) => {
-                    const next = new Set(current);
-                    if (expanded) next.delete(key);
-                    else next.add(key);
-                    return next;
-                  })
-                }
-                expandLabel={(item) => say('plugins.design.ui.expand', 'Expand {title}', { title: item.title })}
-                collapseLabel={(item) => say('plugins.design.ui.collapse', 'Collapse {title}', { title: item.title })}
-                accessibilityLabel={say('plugins.design.ui.yourFolders', 'Your folders')}
-                testID="design.home.folders.tree"
-              />
+              <Stack style={RAIL_TREE_STYLE}>
+                <Tree
+                  items={items}
+                  selectedKey={props.open}
+                  onActivate={(key) => props.onOpen(key)}
+                  onExpandedChange={(key, expanded) =>
+                    setCollapsed((current) => {
+                      const next = new Set(current);
+                      if (expanded) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    })
+                  }
+                  expandLabel={(item) => say('plugins.design.ui.expand', 'Expand {title}', { title: item.title })}
+                  collapseLabel={(item) => say('plugins.design.ui.collapse', 'Collapse {title}', { title: item.title })}
+                  accessibilityLabel={say('plugins.design.ui.yourFolders', 'Your folders')}
+                  testID="design.home.folders.tree"
+                />
+              </Stack>
             )}
           </>
         )}
@@ -1279,6 +1286,10 @@ export function DesignHomePage({
               : { onPress: () => setChosenFolder(folder.id) }),
           })),
         ]}
+        separator={<Text variant="meta" tone="secondary" value="/" />}
+        renderLabel={(item) => item.onPress
+          ? <Text variant="meta" tone="secondary" value={item.label} numberOfLines={1} />
+          : <Text variant="meta" emphasis="semiBold" value={item.label} numberOfLines={1} />}
       />
     );
   const scopeControl = <HomeScopes scope={scope} onScope={setScope}
