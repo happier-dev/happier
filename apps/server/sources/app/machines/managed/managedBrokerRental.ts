@@ -16,6 +16,7 @@ import { routeHomeBrokerRentalHold } from '@/app/deployments/privateBroker/admit
 import { recordHomeBrokerRentalLease } from '@/app/deployments/privateBroker/homeBrokerRentalLifecycle';
 import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { deliverBrokerSignerChange } from '@/app/encryption/brokerSignerChange';
 import { beginHostedSandboxLeaseInTx, sandboxReserveTx } from '@/app/sandboxes/sandboxLedger';
 import { readBrokerRentalLeaseResource } from '@/app/sandboxes/homeComputeProviderStorage';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -92,6 +93,8 @@ export async function submitManagedBrokerRental(input: Readonly<{
     const { job, homeId, accountId, requestId, signal } = input;
     const { entries, funding } = job.input;
     const retention = BrokerRentalRetentionV1Schema.parse(job.input.retention);
+    const earlier = await deliverBrokerSignerChange(accountId, signal);
+    if (earlier && earlier.delivery.status !== 'delivered') throwRentalRefusal(earlier.response);
     const routed = await routeHomeBrokerRentalHold({ homeId, accountId, operationId: requestId, entries, funding, retention }, signal, {
         admitInTx: input.admitInTx,
         submit: rentalRouting => submitPrivateBrokerRequestWithStatus(BROKER_JOBS_PATH_V1,

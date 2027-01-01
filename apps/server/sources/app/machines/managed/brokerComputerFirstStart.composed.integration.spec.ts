@@ -94,7 +94,9 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { admitDueAutomationScheduleTriggerTx } from '@/app/automations/automationRunQueueService';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
-import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createBrokerTestDatabase, signBrokerSignerChange } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { adoptBrokerSignerChangeInTx, deliverBrokerSignerChange } from '@/app/encryption/brokerSignerChange';
 import { createPrivateProvisionBrokerReceipt } from '@/app/deployments/privateBroker/privateProvisionBrokerEffect';
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
@@ -297,7 +299,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'event' | 'event-overlap' | 'schedule' | 'schedule-delete' | 'schedule-spending-skip' | 'manual' | 'manual-signer-restored' | 'manual-signer-cut' | 'manual-renew' | 'manual-input-wake' | 'manual-gone-running' | 'manual-gone-parked' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-restored-home' | 'manual-lost' | 'manual-lost-computer' | 'manual-lost-computer-expired' | 'manual-lost-computer-canceled' | 'manual-unanswered-start' | 'manual-unanswered-start-and-pause' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-review-wake-reply' | 'manual-expired-wake-reply' | 'manual-stop-lost-wake' | 'manual-deadline-lost-wake' | 'manual-delete-lost-wake' | 'manual-review-stale-stop' | 'manual-review-start-reply' | 'manual-review-fallback' | 'manual-review-provider-archived-get' | 'manual-terms' | 'manual-ssh-restart' | 'manual-provider-refusal' | 'manual-cancel-bound' | 'manual-early-lost-pause' | 'schedule-hours' | 'schedule-spend' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee', interruptRunNow: boolean | 'refused-start' = false) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -324,6 +326,9 @@ describe('a Broker-made computer\'s first start', () => {
             const finiteFundingStop = mode === 'schedule-hours' || mode === 'schedule-spend';
             const scheduled = mode === 'schedule' || mode === 'schedule-delete' || spendingSkip || finiteFundingStop;
             const manual = mode.startsWith('manual');
+            const signerChangePending = mode === 'manual-signer-restored' || mode === 'manual-signer-cut';
+            let cutSignerChange = signerChangePending;
+            const brokerRequests: string[] = [];
             const signedEvent = mode === 'event' || mode === 'event-overlap';
             let subscribeOnMachine: ForwardManagedPluginWebhookOperation | undefined;
             const interruptedStart = mode === 'manual-start-interrupted';
@@ -482,12 +487,11 @@ describe('a Broker-made computer\'s first start', () => {
                 const guestMachineRegistrations: string[] = [];
                 let guestProfileId: string | undefined;
                 async function prepareBrokerProviders() {
-                    const operatorRecovery = randomBytes(32);
+                    const operatorRecovery = signerChangePending ? new Uint8Array(32).fill(81) : randomBytes(32);
                     const operatorSeed = deriveAccountSigningSeedV2(operatorRecovery);
                     const operatorPublicKey = await deriveAccountMlDsa65PublicKey(operatorSeed);
-                    const operator = await db.account.create({ data: { encryptionMode: 'e2ee',
+                    const operator = signerChangePending ? { id: accountId } : await db.account.create({ data: { encryptionMode: 'e2ee',
                         ...(mode === 'manual-terms' ? { homeRole: 'owner', pqSigningPublicKey: Buffer.from(operatorPublicKey) } : {}) } });
-                    expect(operator.id).not.toBe(accountId);
                     const operatorSigningPublicKey = base64(operatorPublicKey);
                     closeBroker.push(() => { operatorRecovery.fill(0); operatorSeed.fill(0); });
                     const wrapping = await createXWingDraft11Recipient(randomBytes(32));
@@ -578,7 +582,8 @@ describe('a Broker-made computer\'s first start', () => {
                     const submitToken = randomBytes(32).toString('base64url');
                     const broker = await createPrivateDeploymentBroker({
                         databaseUrl: store.url, brokerId, key, proofLifetimeMs: 55_000,
-                        submissionTokens: [{ homeId, token: submitToken }], rentalOperatorSigningPublicKey: operatorSigningPublicKey, rentalReceiptSeed,
+                        submissionTokens: [{ homeId, token: submitToken }], rentalReceiptSeed,
+                        ...(signerChangePending ? {} : { rentalOperatorSigningPublicKey: operatorSigningPublicKey }),
                         fetchProvider: async (url, init) => {
                             if (docker) {
                                 return new URL(String(url)).hostname === 'api.hetzner.cloud'
@@ -658,6 +663,10 @@ describe('a Broker-made computer\'s first start', () => {
                         droppedAnswer = true;
                         return true;
                     }, path => {
+                        if (signerChangePending && (path === BROKER_ENTRIES_PATH_V1 || path === BROKER_JOBS_PATH_V1)) {
+                            brokerRequests.push(path);
+                            if (cutSignerChange && path === BROKER_ENTRIES_PATH_V1) return true;
+                        }
                         if (path !== BROKER_RENTAL_HOME_PATH_V1 || cutRenewal !== 'request') return false;
                         cutRenewal = undefined;
                         return true;
@@ -747,7 +756,7 @@ describe('a Broker-made computer\'s first start', () => {
                                 },
                             };
                         };
-                    } else for (const offered of realSsh ? [provider] : [provider, fallbackProvider]) {
+                    } else for (const offered of signerChangePending ? [fallbackProvider] : realSsh ? [provider] : [provider, fallbackProvider]) {
                         const header = { v: 1, brokerId, homeId, accountId: operator.id, entryId: randomUUID(), entryVersion: 1,
                             ref: { service: { pluginId: offered.provider.pluginId, localId: realSsh ? 'hetzner-account' : 'boat-account' }, accountId: offered.id },
                             authenticationModeId: 'token', destination: null, ownerSigningPublicKey: operatorSigningPublicKey,
@@ -767,6 +776,20 @@ describe('a Broker-made computer\'s first start', () => {
                         vi.stubEnv('HAPPIER_COMPUTE_PROVIDERS', JSON.stringify(enrolledEntries));
                         vi.stubEnv('HAPPIER_COMPUTE_ACCESS', JSON.stringify({ who: 'everyone' }));
                         vi.stubEnv('HAPPIER_COMPUTE_PROVIDER_KEYS', '{}');
+                    }
+                    if (signerChangePending) {
+                        const { signerChange } = await signBrokerSignerChange({ brokerId, homeId, accountId,
+                            signingPublicKey: operatorSigningPublicKey, nextSigningPublicKey: accountSigningPublicKey, issuedAt: Date.now(),
+                        }, async bytes => base64(await signAccountMlDsa65(bytes, operatorSeed, randomBytes)));
+                        await inTx(async tx => {
+                            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, 'exclusive');
+                            await adoptBrokerSignerChangeInTx(tx, { accountId, change: signerChange });
+                        });
+                        expect(await deliverBrokerSignerChange(accountId, new AbortController().signal)).toMatchObject({
+                            delivery: { status: 'undelivered' },
+                            response: { status: 409, body: { ok: false, errorCode: 'broker_operation_outcome_uncertain' } },
+                        });
+                        expect(brokerRequests.splice(0)).toEqual([BROKER_ENTRIES_PATH_V1]);
                     }
                     return { key, origin, receiptPublicKey, enrolledEntries, operatorId: operator.id, store, editTerms, webhookAnswers,
                         setBeforeWebhookAnswer: (update?: () => Promise<void>) => { beforeWebhookAnswer = update; },
@@ -1166,7 +1189,7 @@ describe('a Broker-made computer\'s first start', () => {
                     try {
                         const { prepareUiBrokerRentalStart } = await import('../../../../../ui/sources/sync/api/machines/brokerRentalAccountStart');
                         const requestedRun = mode === 'manual-delete' || mode === 'manual-long' || mode === 'manual-early' || mode === 'manual-early-lost-pause' || mode === 'manual-restored-home' || mode === 'manual-lost';
-                        const job = requestedRun || mode === 'manual-provider-refusal' ? await prepareUiBrokerRentalStart({ account: firstAccount, operationId: requestId, funding,
+                        const job = requestedRun || mode === 'manual-provider-refusal' || signerChangePending ? await prepareUiBrokerRentalStart({ account: firstAccount, operationId: requestId, funding,
                             ...(requestedRun ? { retention: { kind: 'run', endsAt: Date.now() + 7_200_000 } as const } : {}) }) : null;
                         const start = job && BrokerRentalStartV1Schema.parse(job.input);
                         signedEnd = start && start.retention.kind === 'run' ? start.retention.endsAt : undefined;
@@ -1175,6 +1198,36 @@ describe('a Broker-made computer\'s first start', () => {
                             homeFunding: funding,
                             ...(job ? { brokerRental: job } : {}),
                         };
+                        if (signerChangePending) {
+                            expect(start && start.renterSigningPublicKey).toBe(accountSigningPublicKey);
+                            const readPendingChange = async () => (await db.account.findUniqueOrThrow({
+                                where: { id: accountId }, select: { brokerSignerChange: true },
+                            })).brokerSignerChange;
+                            expect(await readPendingChange()).toMatchObject([{ statement: { nextSigningPublicKey: accountSigningPublicKey } }]);
+
+                            cutSignerChange = mode === 'manual-signer-cut';
+                            const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
+                            const result = await executeManagedMachineNativeAction({
+                                account: firstAccount, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input,
+                                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId },
+                            });
+                            const holds = await db.hostedSandboxLease.count({ where: { accountId } });
+                            const rentals = await store.database.query('SELECT managed_id FROM broker_rental WHERE account_id = $1', [accountId]);
+
+                            if (cutSignerChange) {
+                                expect.soft(brokerRequests).toEqual([BROKER_ENTRIES_PATH_V1]);
+                                expect.soft(result).toMatchObject({ ok: false, errorCode: 'broker_operation_outcome_uncertain' });
+                                expect([holds, rentals.rows.length, providerResourceIds().length, readProviderCalls()]).toEqual([0, 0, 0, 0]);
+                                expect(await readPendingChange()).toMatchObject([{ statement: { nextSigningPublicKey: accountSigningPublicKey } }]);
+                            } else {
+                                expect.soft(brokerRequests).toEqual([BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1]);
+                                expect.soft(result).toMatchObject({ ok: true });
+                                expect([holds, await currentHolds(), rentals.rows.length, providerResourceIds().length, readProviderCreations?.()])
+                                    .toEqual([1, 1, 1, 1, 1]);
+                                expect(await readPendingChange()).toBeNull();
+                            }
+                            return;
+                        }
                         const acquire = async () => {
                             if (mode === 'manual' || (mode === 'manual-review-start-reply' || mode === 'manual-review-fallback') || interruptedStart || isChosenStop || lostComputer || mode === 'manual-pending-unused') {
                                 const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
@@ -3359,6 +3412,14 @@ describe('a Broker-made computer\'s first start', () => {
 
     it('starts on newly reviewed provider terms while the old rental renews, stops and wakes on its signed digest', async () => {
         await onBrokerGuest(async () => {}, [], 'manual-terms');
+    }, 120_000);
+
+    it('delivers the pending signer change before the first manual rental signed with the new key', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-signer-restored');
+    }, 120_000);
+
+    it('returns the signer delivery refusal without a hold when the first manual rental cannot send the change', async () => {
+        await onBrokerGuest(async () => {}, [], 'manual-signer-cut');
     }, 120_000);
 
     it('releases the hold when the Broker refuses before ordering a rental', async () => {
