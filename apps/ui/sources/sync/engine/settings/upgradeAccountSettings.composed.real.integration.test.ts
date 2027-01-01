@@ -44,7 +44,9 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { mutateConnectedAccountPurposeDefaultsInContext } from '@/sync/ops/connectedAccounts/connectedAccountPurposeDefaults';
 import { createUiProfileActionExecuteV1 } from '@/sync/ops/actions/profileActionDeps';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { storage } from '@/sync/domains/state/storage';
+import { upsertSessionTag } from '@/sync/ops/sessionOrganization/upsertSessionTag';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -692,6 +694,59 @@ describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a rea
             intercept = null;
             await closeApp();
         }
+    }, timeout);
+
+    it.each([
+        { remade: ['urgent'], kind: 'one of the tags' },
+        { remade: ['urgent', 'Launch plan'], kind: 'every tag' },
+    ])('brings what 0.2 failed to bring after the person made $kind again by hand', async ({ remade }) => {
+        const account = await createAccount(mode);
+        const [first, second] = await Promise.all(['a', 'b'].map(tag => db.session.create({ data: { accountId: account.id, tag: `${account.id}-${tag}`,
+            metadata: mode === 'plain' ? '{}' : 'sealed', encryptionMode: mode } })));
+        const forgetDevice = () => {
+            const kept = getPersistenceStorage();
+            const marks = kept.getAllKeys().filter(key => key.startsWith('session-organization:legacy-import:') && key.includes(account.id));
+            expect(marks).toHaveLength(1);
+            marks.forEach(key => kept.delete(key));
+        };
+        const readState = async () => ({
+            tags: (await db.sessionOrganizationTag.findMany({ where: { accountId: account.id }, select: { id: true } })).map(({ id }) => id).sort(),
+            assigned: (await db.sessionTagAssignment.findMany({ where: { accountId: account.id }, select: { sessionId: true, tagId: true } }))
+                .map(row => `${row.sessionId} ${row.tagId}`).sort(),
+            pins: await db.sessionPin.count({ where: { accountId: account.id } }),
+        });
+        await writeVersions(account, [{ analyticsOptOut: false }]);
+        await openApp(account);
+        const made: string[] = [];
+        for (const label of remade) {
+            const { tagId } = await upsertSessionTag({ credentials: account.credentials, serverId: connection!.serverId,
+                request: { tagId: `tag_by_hand_${made.length}_${account.id}`, tagKey: `tag_by_hand_${made.length}`, sortKey: null, display: { t: 'plain', v: { label } } } });
+            made.push(tagId);
+        }
+        await closeApp();
+        forgetDevice();
+        await db.accountSettingsSnapshot.deleteMany({ where: { accountId: account.id } });
+        await writeVersions(account, [{ sessionTagsV1: { [first!.id]: ['urgent', 'Launch plan'], [second!.id]: ['urgent'] }, pinnedSessionKeysV1: [second!.id] },
+            { analyticsOptOut: true }]);
+        await openApp(account);
+        await vi.waitFor(async () => expect(await readState()).toMatchObject({ tags: [expect.any(String), expect.any(String)],
+            assigned: [expect.any(String), expect.any(String), expect.any(String)], pins: 1 }), { timeout: 30_000 });
+        const brought = await readState();
+        expect(brought.tags).toEqual(expect.arrayContaining(made));
+        await closeApp();
+        // Accepted: with every tag made by hand nothing on the Home tells where they came from, so each further device brings the old choices once more.
+        if (remade.length === 2) return;
+        // Another device of the same person: what they took off since then stays off.
+        await db.sessionTagAssignment.deleteMany({ where: { accountId: account.id, sessionId: second!.id } });
+        await db.sessionPin.deleteMany({ where: { accountId: account.id } });
+        const changed = await readState();
+        forgetDevice();
+        await openApp(account);
+        await nextSync();
+        expect(await readState()).toEqual(changed);
+        // That device did look, and is finished.
+        forgetDevice();
+        await closeApp();
     }, timeout);
 
     it('applies the settings of the Home while the conversion still runs', async () => {

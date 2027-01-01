@@ -850,8 +850,8 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
                 throw new Error('Session tag names are not open yet');
             }
             const plan = buildLegacySessionOrganizationImportPlan({ serverId, rawSettings: legacySettings, existingSnapshot });
-            // Everything is brought in one step. Earlier Settings whose tags are on the Home, even one of them, were brought.
-            const alreadyBrought = fromHistory && plan.request.tags.length < initialPlan.request.tags.length;
+            // Everything is brought in one step, so one tag from the earlier Settings proves the rest was brought too.
+            const alreadyBrought = fromHistory && plan.tagsBroughtBefore;
             if (plan.hasImportableLegacyOrganization && !alreadyBrought) {
                 if (openingScope) await refreshWriteMaterial();
                 await importLegacySessionOrganizationOp({

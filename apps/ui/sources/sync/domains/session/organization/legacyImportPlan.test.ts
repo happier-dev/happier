@@ -38,6 +38,17 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
             sessionFoldersV1: { v: 1, folders: [{ ...folder, workspace: undefined }] },
         } }).request.folders).toEqual([]);
     });
+    it('marks a brought tag with the key prefix "from-0.2:", which 0.2 writes too: change it in both or not at all', () => {
+        const rawSettings = { sessionTagsV1: { 'srv_identity:session-a': ['urgent', 'review'] } };
+        const plan = (key?: string) => buildLegacySessionOrganizationImportPlan({ serverId: 'srv_identity', rawSettings, existingSnapshot: key === undefined ? null : {
+            schemaVersion: SESSION_ORGANIZATION_SNAPSHOT_VERSION, version: 1, pins: [], folders: [], folderAssignments: [], tagAssignments: [], orderEntries: [], labels: [],
+            tags: [{ tagId: 'tag_1', tagKey: key, sortKey: null, display: { t: 'plain', v: { label: 'urgent' } },
+                displayState: { status: 'available', value: { label: 'urgent' } }, archivedAt: null, createdAt: 1, updatedAt: 1 }],
+        } });
+        expect(plan().request.tags.map(tag => tag.tagKey)).toEqual([expect.stringMatching(/^from-0\.2:tag_/u), expect.stringMatching(/^from-0\.2:tag_/u)]);
+        // Released 0.2 used the name as the key. A tag made by hand has its own id there, whatever it is called.
+        expect(['from-0.2:tag_1', 'urgent', 'tag_1'].map(key => plan(key).tagsBroughtBefore)).toEqual([true, true, false]);
+    });
     it('converts current-server legacy account settings into a session organization import request', () => {
         const plan = buildLegacySessionOrganizationImportPlan({
             serverId: 'srv_identity',
@@ -130,8 +141,8 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
         ]);
         const [urgent, review] = plan.request.tags.map(tag => tag.tagId);
         expect(plan.request.tags).toEqual([
-            { tagId: urgent, tagKey: urgent, sortKey: '00000001', display: { t: 'plain', v: { label: 'urgent' } } },
-            { tagId: review, tagKey: review, sortKey: '00000002', display: { t: 'plain', v: { label: 'review' } } },
+            { tagId: urgent, tagKey: `from-0.2:${urgent}`, sortKey: '00000001', display: { t: 'plain', v: { label: 'urgent' } } },
+            { tagId: review, tagKey: `from-0.2:${review}`, sortKey: '00000002', display: { t: 'plain', v: { label: 'review' } } },
         ]);
         expect([urgent, review]).toEqual([expect.stringMatching(/^tag_[0-9a-f]+$/u), expect.stringMatching(/^tag_[0-9a-f]+$/u)]);
         expect(urgent).not.toBe(review);
@@ -265,7 +276,7 @@ describe('buildLegacySessionOrganizationImportPlan', () => {
         expect(tagId).not.toBe(longTagId);
         expect(tagId.length).toBeLessThanOrEqual(SESSION_ORGANIZATION_MAX_ID_LENGTH);
         expect(tag).toEqual(expect.objectContaining({
-            tagKey: tagId,
+            tagKey: `from-0.2:${tagId}`,
             display: { t: 'plain', v: { label: longTagId } },
         }));
         expect(plan.request.tagAssignments).toEqual([{ sessionId: 'session-a', tagIds: [tagId] }]);
