@@ -785,6 +785,16 @@ export function renderWorkflowSessionStepInput(params: WorkflowSessionStepPrompt
   return renderSessionStepPrompt(params, review, resolveWorkflowTryItViews(review, params.invocationRecordId));
 }
 
+const EXPLORE_APP_GUIDANCE = `
+
+Go through the whole app and find each distinct feature. As soon as you finish one, call session.update.post with a short summary and one appFeature, then go on with the next: ${JSON.stringify({
+  summary: 'Found: Filter invoices', appFeature: {
+    page: { name: 'filter-invoices', title: 'Filter invoices', way: ['Open Invoices', 'Choose Open'], worksWhen: 'Only open invoices are listed', tests: [] },
+    evidence: { requestId: '<automationRequestId of a successful action on the feature>', targetId: '<targetId>' },
+    picture: { kind: 'request', requestId: '<automationRequestId>', crop: { x: 0, y: 0, width: 1280, height: 800 } },
+  } })}
+Keep name lower-case with hyphens and use it as scenarioId in the final report, with the same request IDs in its steps. To correct a feature, post it again under the same name. Crop the picture to the feature, 16:10, in pixels of the page as it was shown. Leave picture out if it would show private or sensitive data. For a feature you can't reach, post its page with an empty way and a concrete notReached reason, without worksWhen and picture. Posting features never replaces the final report.`;
+
 const TRY_IT_AUTOMATION_FIELDS = { v: 1, automationRequestId: '<new ID>', browserSessionId: '<this Session ID>', viewId: '<viewId>', navigationGeneration: 0,
   requestedBy: 'agent', requesterRef: { kind: 'session', id: '<this Session ID>' }, actionKind: 'snapshot', timeoutMs: 30_000 };
 
@@ -852,7 +862,7 @@ function renderSessionStepPrompt(
 
 Try only these expectations on this retry. This list overrides any earlier list of what to try. Keep the person's other test instructions. Keep each scenarioId, targetId, row and stepId in the report. An entry with a reason and no steps is a first try of that feature on that target. Report the steps you try there under that scenarioId and targetId: ${JSON.stringify(review.tryItRetry)}`
     : params.input.text;
-  const featureGuidance = review?.tryItRetry ? '' : tryIt?.chosenFeatures?.length
+  const featureGuidance = review?.tryItRetry ? '' : tryIt?.exploreApp ? EXPLORE_APP_GUIDANCE : tryIt?.chosenFeatures?.length
     ? `\n\nTry these chosen features. Use each name without .md as scenarioId in the report: ${JSON.stringify(tryIt.chosenFeatures)}.`
     : review?.chooseFeatures
       ? '\n\nBefore the first Browser step, check if this project has feature pages under .happier/app/. Read the relevant pages only if any exist. Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.'

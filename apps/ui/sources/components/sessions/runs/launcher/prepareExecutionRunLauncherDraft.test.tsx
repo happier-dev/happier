@@ -149,10 +149,10 @@ it('opens global Review authoring in the existing modal and closes it when its A
         await vi.waitFor(() => expect(Modal.show).toHaveBeenCalled());
         expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
             props: { sessionId: null, serverId: scope.serverId, workspace: { machineId: 'qa-machine', cwd: '/checkout/ledger' },
-                draft: { ...input, scope: 'repository', cwd: '/checkout/ledger', instructions: expect.stringContaining('Start with payments.'),
-                    // The person's own words come first: the start shows only the beginning.
-                    steps: [expect.objectContaining({ kind: 'try', instructions: expect.stringMatching(/^Start with payments\.[^]*explore-app/),
-                        tryIt: expect.objectContaining({ app: { url: 'http://localhost:5173' } }) })] } },
+                draft: { ...input, scope: 'repository', cwd: '/checkout/ledger', instructions: 'Start with payments.',
+                    // The request holds only the person's words, so what they change is what the tester gets.
+                    steps: [expect.objectContaining({ kind: 'try', instructions: '',
+                        tryIt: expect.objectContaining({ app: { url: 'http://localhost:5173' }, exploreApp: true }) })] } },
         });
         expect(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })).toBeNull();
         publishAppliedActiveServerRuntimeAvailability(false);

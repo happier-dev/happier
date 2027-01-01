@@ -136,6 +136,8 @@ const reviewTryItFields = {
 export const ReviewTryItInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...reviewTryItFields,
   chosenFeatures: z.optional(ReviewTryItChosenFeaturesV1Schema),
+  /** The tester goes through the whole app and posts each feature it finds. */
+  exploreApp: z.optional(z.literal(true)),
 }));
 
 export type ReviewTryItInputV1 = z.infer<typeof ReviewTryItInputV1Schema>;

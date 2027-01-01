@@ -15,19 +15,16 @@ export function reviewQaStartSeed(args: Readonly<{
     exploreApp?: Readonly<{ machineId: string; cwd: string; workspaceId?: string }>;
 }>): ExecutionRunLauncherDraftSeed {
     const step = createReviewTryItStep();
-    const tryIt = args.address ? { ...step.tryIt, app: { url: args.address } } : step.tryIt;
-    const instructions = args.exploreApp
-        ? [args.instructions, 'Use the happier.qa explore-app skill and report each feature as you finish it.']
-            .filter(Boolean).join('\n\n')
-        : args.instructions ?? '';
-    const steps: ReviewDraftStep[] = [{ ...step, tryIt, ...(args.exploreApp ? { instructions } : {}) }];
+    const tryIt = { ...step.tryIt, ...(args.address ? { app: { url: args.address } } : {}),
+        ...(args.exploreApp ? { exploreApp: true as const } : {}) };
+    const steps: ReviewDraftStep[] = [{ ...step, tryIt }];
     if (args.includeReview) {
         steps.unshift({ kind: 'review', reviewers: [], instructions: '' });
     }
     const input = buildExecutionRunActionDraftInputForUi({
         actionId: REVIEW_START_ACTION_ID_V1,
         sessionId: args.sessionId,
-        instructions,
+        instructions: args.instructions ?? '',
         extra: {
             ...(args.sessionId === null ? { target: { kind: 'detached' } } : {}),
             ...(args.exploreApp ? { scope: 'repository', cwd: args.exploreApp.cwd } : {}),
