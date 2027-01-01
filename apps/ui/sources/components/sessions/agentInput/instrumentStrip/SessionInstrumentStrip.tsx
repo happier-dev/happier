@@ -96,6 +96,8 @@ export type SessionInstrumentStripConnectionStatus = Readonly<{
     action?: SessionInstrumentStripLineAction;
     /** A second way forward after the action (Sign in beside a connected account's one-tap switch); quiet. */
     secondaryAction?: SessionInstrumentStripLineAction;
+    /** Technical details after the recovery choices. */
+    detailsAction?: SessionInstrumentStripLineAction;
     /** The longer explanation behind a short line: the shared tooltip on hover/focus, and read with the line. */
     detail?: string;
     /** A coming stop (plan 50 G3-5): the text is followed by a countdown that ticks in its own leaf. */
@@ -216,6 +218,21 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const wrapsAction = props.connectionStatus?.wrapAction === true
         && availableWidth !== null && shouldCompactStatusRowActions(availableWidth);
     const isCollapsed = availableWidth !== null && availableWidth < COLLAPSE_WIDTH;
+    const recovery = props.connectionStatus?.action;
+    const connectionActions = recovery ? (
+        <>
+            <View style={recovery.truncates ? instrumentStripStyles.connectionActionHost : undefined}>
+                <TextLinkButton testID={recovery.testID ?? 'agent-input-connection-recovery'}
+                    tone="strong" size="meta" label={recovery.label} onPress={recovery.onPress} disabled={recovery.disabled} />
+            </View>
+            {[props.connectionStatus?.secondaryAction, props.connectionStatus?.detailsAction].map(action => action ? (
+                <View key={action.testID ?? action.label}>
+                    <TextLinkButton testID={action.testID ?? 'agent-input-connection-secondary'}
+                        tone="quiet" size="meta" label={action.label} onPress={action.onPress} disabled={action.disabled} />
+                </View>
+            ) : null)}
+        </>
+    ) : null;
 
     // Status-badge popover state (moved verbatim from the composer status container).
     const statusBadgeAnchorRef = React.useRef<any>(null);
@@ -477,7 +494,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
                     style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,
-                        wrapsAction ? instrumentStripStyles.connectionGroupWrapping : null]}
+                        (wrapsAction || props.connectionStatus.detailsAction) ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     {props.connectionStatus.working ? (
                         <ActivitySpinner size={12} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} color={props.connectionStatus.color} />
@@ -525,30 +542,11 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         props.connectionStatus,
                     )}
                     {/* The status line's one recovery ends its sentence (lab `b-ask E`), drawn by the shared text link. */}
-                    {props.connectionStatus.action ? (
-                        <View style={props.connectionStatus.action.truncates ? instrumentStripStyles.connectionActionHost : undefined}>
-                            <TextLinkButton
-                                testID={props.connectionStatus.action.testID ?? 'agent-input-connection-recovery'}
-                                tone="strong"
-                                size="meta"
-                                label={props.connectionStatus.action.label}
-                                onPress={props.connectionStatus.action.onPress}
-                                disabled={props.connectionStatus.action.disabled}
-                            />
+                    {props.connectionStatus.detailsAction ? (
+                        <View style={[instrumentStripStyles.connectionActions, wrapsAction ? instrumentStripStyles.connectionActionsStacked : null]}>
+                            {connectionActions}
                         </View>
-                    ) : null}
-                    {props.connectionStatus.action && props.connectionStatus.secondaryAction ? (
-                        <View>
-                            <TextLinkButton
-                                testID={props.connectionStatus.secondaryAction.testID ?? 'agent-input-connection-secondary'}
-                                tone="quiet"
-                                size="meta"
-                                label={props.connectionStatus.secondaryAction.label}
-                                onPress={props.connectionStatus.secondaryAction.onPress}
-                                disabled={props.connectionStatus.secondaryAction.disabled}
-                            />
-                        </View>
-                    ) : null}
+                    ) : connectionActions}
                     {/* Work items stand beside the status they qualify (0.2); the gauges keep the right. They give way
                         before the sentence, so a long side question never squeezes the Session's own status. */}
                     {workBadges.map((badge) => (

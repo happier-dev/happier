@@ -143,7 +143,7 @@ export type NewSessionSimplePanelProps = Readonly<{
      */
     renderComposerHeader?: (trailingActions: React.ReactNode) => React.ReactNode;
     composerPickerRequest?: Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>
-        | Readonly<{ kind: 'chip'; key: string; chipKey: string }>;
+        | (Readonly<{ kind: 'chip' }> & NonNullable<React.ComponentProps<typeof AgentInput>['openActionChipRequest']>);
     /** A seeded draft's first screen (its intro), above the composer: in the composer column when centred, in the page when bottom-anchored. */
     intro?: React.ReactNode;
     /** What the empty composer asks for; defaults to the ordinary session prompt. */

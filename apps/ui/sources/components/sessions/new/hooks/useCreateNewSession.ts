@@ -111,7 +111,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { prepareComposerTaskStartV1 } from '../prepareComposerTaskStart';
-import { internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1 } from '@happier-dev/protocol/actions/internalTaskActions';
+import { internalTaskBaseUnavailableV1, type InternalTaskStartAdmissionV1, type InternalTaskStartChoiceV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
 import { isRpcMachineAdmissionUnavailable, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -326,6 +326,7 @@ export type TemporaryComputerCreatorSettlement = Readonly<{
 }>;
 
 export type HandleCreateSessionOptions = Readonly<{
+    taskBase?: Extract<InternalTaskStartChoiceV1, { kind: 'default' }>;
     useOwnAccountForPurpose?: QualifiedConnectedAccountPurposeV1;
     /** Create the reviewed Machine and keep this composer draft without starting a Session. */
     managedMachineOnly?: boolean;
@@ -398,6 +399,8 @@ type LaunchErrorScopeParams = Readonly<{
     draftScope?: ServerAccountScope | null;
     botDraftConfigurationKey?: string;
     selectedMachineId: string | null;
+    selectedPath: string;
+    checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     targetServerId?: string | null;
     allowedTargetServerIds?: ReadonlyArray<string>;
     agentType: string;
@@ -424,7 +427,7 @@ type ProfileLaunchFailure = Readonly<{
     }>;
 }>;
 
-type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' | 'model' }>;
+type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' | 'model' | 'taskBase' }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
@@ -579,7 +582,8 @@ function buildLaunchErrorScopeKey(
     kind: NewSessionLaunchFailure['kind'] = 'provider',
 ): string {
     const modelRef = params.authoringDraft?.modelSelection?.ref ?? null;
-    const checkout = params.authoringDraft?.checkoutCreationDraft ?? null;
+    const checkout = params.checkoutCreationDraft === undefined
+        ? params.authoringDraft?.checkoutCreationDraft : params.checkoutCreationDraft;
     const backendTarget = params.backendTarget
         ?? params.spawnBackendTarget
         ?? { kind: 'backend' as const, backendId: params.agentType };
@@ -591,8 +595,9 @@ function buildLaunchErrorScopeKey(
         normalizeLaunchScopePart(params.selectedProfileId),
         ...(kind === 'preparation' || kind === 'agent' || kind === 'start' || kind === 'connectedAccount' || kind === 'botStart' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'botStart' ? [params.botDraftConfigurationKey] : []),
-        // A start refused for the worktree the person named says nothing about another one.
-        ...(kind === 'start' && checkout && !checkout.automatic ? [checkout.displayName, checkout.baseRef, checkout.branchMode] : []),
+        // A start refusal belongs to this folder and checkout choice. A generated name can also carry a chosen branch.
+        ...(kind === 'start' ? [params.selectedPath, checkout?.baseRef, checkout?.branchMode,
+            checkout?.automatic ? null : checkout?.displayName] : []),
         // Nor does one refused for the model, or for having none, about the one chosen since.
         ...(kind === 'start' && modelRef ? [sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef))] : []),
         ...(kind === 'provider' ? [modelRef
@@ -1566,6 +1571,7 @@ export function useCreateNewSession(params: Readonly<{
                 entryRef: intentInput.entryRef,
                 accountId: executionScope.accountId,
                 take: intentInput.take,
+                base: opts?.taskBase,
                 checkoutCreation,
                 execute: (actionId, input) => createDefaultActionExecutor().execute(actionId, input, {
                     authority: 'present_user', actionCaller: { kind: 'host' }, surface: 'ui',
@@ -3522,7 +3528,7 @@ export function useCreateNewSession(params: Readonly<{
                         spawnInput.checkoutCreationDraft ?? { kind: 'git_worktree', displayName: 'session', baseRef: null, automatic: true },
                         executionAccountScope, sourceDraftCancellation.signal,
                     );
-                    if (prepared && (prepared.base || spawnInput.checkoutCreationDraft)) {
+                    if (prepared && (spawnInput.checkoutCreationDraft || (prepared.base && prepared.base.source !== 'project'))) {
                         spawnInput = { ...spawnInput, checkoutCreationDraft: prepared.checkoutCreation };
                     }
                 }
@@ -4867,6 +4873,11 @@ export function useCreateNewSession(params: Readonly<{
         if (kind !== 'provider' && kind !== 'start' && kind !== 'botStart') return;
         await handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
+    const retryFromProjectBranch = React.useCallback(async () => {
+        const failure = readCurrentLaunchFailure(launchFailure, latestParamsRef.current);
+        if (failure?.kind !== 'start' || failure.failure.code !== 'task_base_unavailable') return;
+        await handleCreateSession({ ...lastCreateOptionsRef.current, taskBase: { kind: 'default' } });
+    }, [handleCreateSession, launchFailure]);
     const refusedSetting = visibleLaunchFailure?.kind === 'start' || visibleLaunchFailure?.kind === 'botStart' ? visibleLaunchFailure.setting : null;
     const refusedStartSetting = React.useMemo(() => refusedSetting && { setting: refusedSetting, retry: retryProviderLaunch }, [refusedSetting, retryProviderLaunch]);
     const showStartFailureDetails = React.useMemo(() => {
@@ -4889,6 +4900,16 @@ export function useCreateNewSession(params: Readonly<{
         const { code } = failure;
         const details = showStartFailureDetails ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
             onPress: showStartFailureDetails } : undefined;
+        if (code === 'task_base_unavailable') {
+            return {
+                refusalSource: 'taskBase',
+                text: failure.reason ?? t('newSession.failedToStart'),
+                wrapText: true,
+                action: { label: t('plugins.triage.tasks.give.base.useProject'),
+                    testID: 'new-session-start-failure-use-project-branch', onPress: retryFromProjectBranch },
+                detailsAction: details,
+            };
+        }
         const uncertain = code !== null && isActionOutcomeUnknownErrorCodeV1(code);
         const causeCode = failure.failureCause && 'errorCode' in failure.failureCause ? failure.failureCause.errorCode : null;
         // The same start asks the same question again: only a model answers it, and the screen leads there.
@@ -4902,7 +4923,7 @@ export function useCreateNewSession(params: Readonly<{
             text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
             action: action ?? details,
             secondaryAction: poolRecovery?.secondaryAction ?? (action ? details : undefined) };
-    }, [retryProviderLaunch, showStartFailureDetails, visibleLaunchFailure]);
+    }, [retryFromProjectBranch, retryProviderLaunch, showStartFailureDetails, visibleLaunchFailure]);
 
     const retryWithOwnAccount = React.useCallback(() => {
         const current = latestParamsRef.current;

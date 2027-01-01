@@ -8,28 +8,28 @@ const entryRef = {
 };
 
 describe('prepareComposerTaskStartV1', () => {
-    it.each([undefined, true] as const)('uses the branch chip as a base choice with automatic=%s', async (automatic) => {
+    it.each([
+        { displayName: 'session', baseRef: 'chosen' },
+        { displayName: 'session', baseRef: 'chosen', automatic: true },
+        { displayName: 'chosen', baseRef: null, branchMode: 'existing' },
+    ] as const)('honors the picked branch for %o', async (choice) => {
         const scope = { accountId: 'owner', serverId: 'home' };
         const task = { ownerAccountId: 'owner', taskId: 'task-1' };
-        const refusal = { status: 'refused', reason: 'task_base_unavailable',
-            baseUnavailable: { predecessor: { ownerAccountId: 'owner', taskId: 'predecessor' }, choices: ['branch', 'default'] } };
         const execute = vi.fn(async (_id: 'tasks.internal.read', input: unknown) => ({
             ok: true as const,
             result: (input as { start: { base?: { kind: string; ref: string } } }).start.base?.ref === 'chosen'
                 ? { status: 'applied', scope, todo: { ...createTodoItemV1({ id: task.taskId, title: 'Task' }, 1), version: 4 },
                     start: { task, scope, version: 4, base: { source: 'composer', ref: 'chosen' } } }
-                : refusal,
+                : { status: 'applied', scope, todo: { ...createTodoItemV1({ id: task.taskId, title: 'Task' }, 1), version: 4 },
+                    start: { task, scope, version: 4, base: { source: 'predecessor', ref: 'earlier-branch',
+                        predecessor: { ownerAccountId: 'owner', taskId: 'predecessor' } } } },
         }));
         const result = await prepareComposerTaskStartV1({
             entryRef, accountId: scope.accountId, take: { expectedVersion: 4 },
-            checkoutCreation: { kind: 'git_worktree', displayName: 'session', baseRef: 'chosen', automatic }, execute,
+            checkoutCreation: { kind: 'git_worktree', ...choice }, execute,
         });
-        if (automatic) {
-            expect(result).toEqual({ ok: false, refusal });
-        } else {
-            expect(result).toMatchObject({ ok: true, checkoutCreation: { baseRef: 'chosen' } });
-            expect(execute.mock.calls[0]?.[1]).toHaveProperty('start', { expectedVersion: 4, base: { kind: 'branch', ref: 'chosen' } });
-        }
+        expect(result).toMatchObject({ ok: true, checkoutCreation: { ...choice, required: true } });
+        expect(execute.mock.calls[0]?.[1]).toHaveProperty('start', { expectedVersion: 4, base: { kind: 'branch', ref: 'chosen' } });
     });
 
     it('starts anew after changes were asked for', async () => {

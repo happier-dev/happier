@@ -15,14 +15,15 @@ export type AgentSessionStartBlockLine = Readonly<{
     wrapText?: boolean;
     action?: SessionInstrumentStripLineAction;
     secondaryAction?: SessionInstrumentStripLineAction;
+    detailsAction?: SessionInstrumentStripLineAction;
 }>;
 
 /** The line as the status strip draws it, the same above New Session's composer and above an editor's own controls. */
 export function presentAgentSessionStartBlockLine(line: AgentSessionStartBlockLine,
     colors: Readonly<{ foreground: string; textForeground: string }>): SessionInstrumentStripConnectionStatus {
-    const { text, detail, wrapText, action, secondaryAction } = line;
+    const { text, detail, wrapText, action, secondaryAction, detailsAction } = line;
     // A sentence that wraps keeps a readable width on a phone; its actions go below it.
-    return { text, detail, wrapText, wrapAction: wrapText, action, secondaryAction, isPulsing: false, color: colors.textForeground, dotColor: colors.foreground };
+    return { text, detail, wrapText, wrapAction: wrapText, action, secondaryAction, detailsAction, isPulsing: false, color: colors.textForeground, dotColor: colors.foreground };
 }
 
 /**

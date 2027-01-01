@@ -2167,6 +2167,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const promptStore = createNewSessionPromptStore(editedRequest);
       const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
         ...(task || outsideIssue ? { promptStore } : {}),
+        ...(missingMachineRef ? { checkoutCreationDraft: {
+          kind: 'git_worktree' as const, displayName: 'task-worktree', baseRef: null, automatic: true,
+        } } : {}),
         ...(outsideIssue ? { allowedTargetServerIds: [scope.serverId] } : {}),
         onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
         ...(docked ? { launchUserAttemptId: createRequestId, selectedMachineId: composerMachineId, selectedMachine: createMachineFixture({ id: composerMachineId,
@@ -2248,6 +2251,15 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(admittedMessages).toEqual([]);
           expect(promptStore.getPrompt()).toBe(editedRequest);
           expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
+          const failure = hook.getCurrent().startFailureLine;
+          expect(failure?.action?.label).toBe('plugins.triage.tasks.give.base.useProject');
+          expect(failure?.detailsAction?.label).toBe('approvals.technicalDetails');
+          await act(async () => { await failure?.action?.onPress(); });
+          expect(sessionSpawnNewRpcSpy).toHaveBeenCalledOnce();
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].checkoutCreationDraft).toBeUndefined();
+          expect(admittedMessages).toHaveLength(1);
+          expect(JSON.stringify(admittedMessages[0])).toContain(editedRequest);
+          expect(hook.getCurrent().startFailureLine).toBeNull();
           return;
         }
         if (missingMachineRef) {
@@ -2265,9 +2277,16 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(admittedMessages).toEqual([]);
           expect(promptStore.getPrompt()).toBe(editedRequest);
           expect(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction).toEqual(postCreateAction);
-          await act(async () => { await hook.getCurrent().handleCreateSession(openSend); });
+          const failure = hook.getCurrent().startFailureLine;
+          expect(failure?.action?.label).toBe('plugins.triage.tasks.give.base.useProject');
+          expect(failure?.detailsAction?.label).toBe('approvals.technicalDetails');
+          await act(async () => { await failure?.action?.onPress(); });
           expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(2);
           expect(sessionSpawnNewRpcSpy.mock.calls[1]?.[0].creationKey).not.toBe(first?.creationKey);
+          expect(sessionSpawnNewRpcSpy.mock.calls[1]?.[0].checkoutCreationDraft)
+            .toMatchObject({ baseRef: null, displayName: 'task-worktree', required: true });
+          expect(admittedMessages).toHaveLength(1);
+          expect(JSON.stringify(admittedMessages[0])).toContain(editedRequest);
           expect(taskRows.get('todo.task-1')?.value, JSON.stringify({
             alerts: modalAlertSpy.mock.calls, settlement: reportSettlement.mock.calls,
           })).toMatchObject({ attemptBinding: { sessionId: 'sess_new' } });
@@ -3553,7 +3572,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
     // The refusal keeps its Technical details action (e5c68e969e6), on the line above the composer.
     expect(startFailureLine).toMatchObject({ text: 'newSession.daemonRpcUnavailableBody',
-      secondaryAction: { label: 'approvals.technicalDetails' } });
+      action: { label: 'common.retry' }, secondaryAction: { label: 'approvals.technicalDetails' } });
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(await TokenStorage.removeCredentialsForServerUrl(
       activeServer.serverUrl,

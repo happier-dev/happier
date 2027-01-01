@@ -669,6 +669,31 @@ describe('AgentInput (action menu popover props)', () => {
         expect(onIntent).toHaveBeenCalledTimes(1);
     });
 
+    it('opens an overflow picker at the requested branch of its live list', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        setComposerPlacements({ capabilities: 'overflow' });
+        capturedSelectionListPopover.last = null;
+        const branches = { id: 'branches', sections: [] };
+        const root = { id: 'checkout', sections: [{ kind: 'static' as const, id: 'entries', options: [
+            { id: 'new-worktree', label: 'New worktree', openStep: branches },
+        ] }] };
+        const props = { value: '', placeholder: 'Type', onChangeText: () => {}, onSend: () => {}, autocompleteKinds: [],
+            autocompleteSuggestions: async () => [], agentType: 'codex' as const, onAgentClick: () => {},
+            onMachineClick: () => {}, machineName: 'Builder' };
+        const chipKey = 'test-checkout';
+        const extraActionChips = [{
+            key: chipKey,
+            controlId: 'capabilities' as const,
+            placement: { id: 'capabilities' as const, title: 'Worktree', defaultPlacement: 'overflow' as const },
+            collapsedOptionsPopover: { presentation: 'list' as const, title: 'Worktree', label: 'Worktree', rootStep: root, onSelect: () => {} },
+            render: () => React.createElement('View'),
+        }];
+        const screen = await renderScreen(<AgentInput {...props} extraActionChips={extraActionChips} />);
+        const request = { chipKey, key: 'branch-repair', openAtOptionId: 'new-worktree' };
+        await screen.update(<AgentInput {...props} extraActionChips={extraActionChips} openActionChipRequest={request} />);
+        expect(capturedSelectionListPopover.last).toMatchObject({ rootStep: root, openAt: branches });
+    });
+
     it('toggles a visible extra-chip content popover closed when the chip is pressed twice', async () => {
         captured.last = null;
         capturedActionMenuContent.last = null;

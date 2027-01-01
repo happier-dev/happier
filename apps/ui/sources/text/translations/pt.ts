@@ -3170,8 +3170,8 @@ export const pt: TranslationStructure = {
             dismiss: "Dispensar",
             followUpNeedsAttention: "Sessão criada; a configuração precisa de atenção",
             taskAlreadyClaimed: "Já tem alguém trabalhando nesta tarefa. Nada foi enviado.",
-            taskBaseUnavailable: "O branch em que esta tarefa se baseia não pode ser usado aqui. Nada foi enviado. Escolha o branch de partida e envie de novo.",
-            taskBaseUnavailableNamed: ({ name }: { name: string }) => `“${name}” não tem um branch para servir de base. Nada foi enviado. Escolha o branch de partida e envie de novo.`,
+            taskBaseUnavailable: "O branch em que esta tarefa se baseia não pode ser usado aqui. Nada foi enviado.",
+            taskBaseUnavailableNamed: ({ name }: { name: string }) => `“${name}” não tem um branch para servir de base. Nada foi enviado.`,
             observation: {
                 reconnecting: "Reconectando",
                 unavailable: "Estado indisponível",

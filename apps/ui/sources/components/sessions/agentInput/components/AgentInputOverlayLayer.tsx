@@ -15,7 +15,7 @@ import { PermissionModePicker, type PermissionModePickerOption } from './Permiss
 import type { PermissionModePickerStyles } from './permissionModePickerStyles';
 import type { AgentInputExtraActionChip, AgentInputPopoverAnchor } from '../agentInputContracts';
 import { agentInputChipPickerHasDetailPane, type AgentInputChipPickerOption } from './AgentInputChipPickerTypes';
-import type { SelectionListStep } from '@/components/ui/selectionList';
+import { findStaticSelectionListOption, type SelectionListStep } from '@/components/ui/selectionList';
 import { DROPDOWN_MENU_MAX_WIDTH_PX } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AgentInputActionMenuSubmenuContext } from '../selection/agentInputActionMenuSubmenu';
 import { useAgentInputActionMenuSubmenu } from './useAgentInputActionMenuSubmenu';
@@ -209,6 +209,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     activeExtraCollapsedPopoverAnchor: AgentInputPopoverAnchor;
     /** A request from outside the composer (the Goal row in the Work tab) hangs the popover from its own view. */
     activeExtraCollapsedPopoverExternalAnchorRef?: React.RefObject<View | null> | null;
+    activeExtraCollapsedPopoverOptionId?: string;
     extraChipAnchorRefsByKey: Readonly<Record<string, React.RefObject<View | null>>>;
     onActiveExtraCollapsedPopoverChipClose: () => void;
 
@@ -544,13 +545,15 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     // Calling `deferAgentInputPopoverClose(...)` here as well
                     // would schedule a duplicate close on top of the
                     // wrapper's own deferred close.
+                    const optionId = props.activeExtraCollapsedPopoverOptionId;
+                    const requestedStep = optionId ? findStaticSelectionListOption(rootStep, optionId)?.openStep : undefined;
                     return place(props.activeExtraCollapsedPopoverAnchor,
                         <AgentInputSelectionListPopover
                             open
                             onOpen={popover.onOpen}
                             anchorRef={anchorRef}
                             rootStep={rootStep}
-                            openAt={popover.openAt}
+                            openAt={requestedStep ?? popover.openAt}
                             selectedOptionId={popover.selectedOptionId ?? null}
                             {...(popover.selection ? { selection: popover.selection } : {})}
                             onSelect={() => {

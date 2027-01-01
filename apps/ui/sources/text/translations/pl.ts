@@ -2970,8 +2970,8 @@ export const pl: TranslationStructure = {
             dismiss: "Ukryj",
             followUpNeedsAttention: "Utworzono sesję; konfiguracja wymaga uwagi",
             taskAlreadyClaimed: "Ktoś już pracuje nad tym zadaniem. Nic nie zostało wysłane.",
-            taskBaseUnavailable: "Gałęzi, na której opiera się to zadanie, nie można tu użyć. Nic nie wysłano. Wybierz gałąź początkową i wyślij ponownie.",
-            taskBaseUnavailableNamed: ({ name }: { name: string }) => `„${name}” nie ma gałęzi, na której można budować. Nic nie wysłano. Wybierz gałąź początkową i wyślij ponownie.`,
+            taskBaseUnavailable: "Gałęzi, na której opiera się to zadanie, nie można tu użyć. Nic nie wysłano.",
+            taskBaseUnavailableNamed: ({ name }: { name: string }) => `„${name}” nie ma gałęzi, na której można budować. Nic nie wysłano.`,
             observation: {
                 reconnecting: "Ponowne łączenie",
                 unavailable: "Stan niedostępny",

@@ -47,6 +47,7 @@ export {
     type SelectionListDynamicSectionCache,
 } from './selectionListDynamicSectionCache';
 export { filterSelectionListSections } from './filterSelectionListSections';
+export { findStaticSelectionListOption } from './findStaticSelectionListOption';
 export { renderSelectionListAccessory } from './renderSelectionListAccessory';
 export { resolvePopoverSelectionListHeightBehavior } from './resolvePopoverSelectionListHeightBehavior';
 export {

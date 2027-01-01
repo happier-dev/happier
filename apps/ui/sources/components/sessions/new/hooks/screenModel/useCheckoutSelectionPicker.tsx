@@ -92,14 +92,15 @@ export function useCheckoutSelectionPicker(params: Readonly<{
     } = params;
 
     const createWorktree = creation?.onCreateWorktree;
+    const pendingBaseRef = creation?.pendingWorktree?.baseRef ?? null;
     const renamedBaseRef = creation?.pendingNameTaken && creation.pendingWorktree
-        ? creation.pendingWorktree.baseRef ?? repoScmSnapshot?.branch.head ?? null : null;
+        ? pendingBaseRef ?? repoScmSnapshot?.branch.head ?? null : null;
     // Its own memo: a list the person went back from stays there when the folder is read again.
     const renameStep = React.useMemo(() => renamedBaseRef && createWorktree ? {
         ...buildWorktreeNameStep({ baseRef: renamedBaseRef, sourceKind: 'local', worktreeNameSuggestion, rowIconColor,
-            onCreateWorktreeWithName: createWorktree }),
+            onCreateWorktreeWithName: (selection) => createWorktree({ ...selection, baseRef: pendingBaseRef }) }),
         backLabel: t('newSession.worktree.backToRoot'),
-    } : undefined, [createWorktree, renamedBaseRef, rowIconColor, worktreeNameSuggestion]);
+    } : undefined, [createWorktree, pendingBaseRef, renamedBaseRef, rowIconColor, worktreeNameSuggestion]);
 
     return React.useMemo<CheckoutSelectionPicker | null>(() => {
         const supportsRepoWorktreePicker = repoScmSnapshot?.repo.isRepo === true

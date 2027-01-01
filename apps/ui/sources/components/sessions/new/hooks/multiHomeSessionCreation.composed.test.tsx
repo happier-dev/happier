@@ -7654,6 +7654,47 @@ describe('multi-Home Session creation composition', () => {
             } finally { await composer.hook.unmount(); }
         });
 
+        it.each([true, false])('offers useful Task base recovery in the draft (Git=%s)', async (git) => {
+            const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+            const { WORKSPACE_NEW_WORKTREE_OPTION_ID } = await import('./screenModel/buildWorktreeSelectionListSteps');
+            const { findCheckoutChip, findCheckoutChipOptionFromChip } = await import('./__tests__/checkoutChipSelectors');
+            const { t } = await import('@/text');
+            const composer = await openWorktreeComposer({ git });
+            try {
+                socketBoundary.refusal = createActionExecuteFailureError({
+                    ok: false, errorCode: 'task_base_unavailable', error: 'task_base_unavailable',
+                });
+                await composer.start(composer.hook);
+                const simple = () => {
+                    const model = composer.hook.getCurrent();
+                    if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                    return model.simpleProps;
+                };
+                const project = t('plugins.triage.tasks.give.base.useProject');
+                await vi.waitFor(() => expect(simple().connectionStatus?.action?.label).toBe(project));
+                expect(simple().connectionStatus?.detailsAction?.label).toBe(t('approvals.technicalDetails'));
+                const choose = simple().connectionStatus?.secondaryAction;
+                expect(choose?.label).toBe(git ? t('plugins.triage.tasks.give.base.choose') : undefined);
+                if (git) {
+                    await act(async () => { choose?.onPress(); });
+                    expect(simple().composerPickerRequest).toMatchObject({
+                        kind: 'chip', openAtOptionId: WORKSPACE_NEW_WORKTREE_OPTION_ID,
+                    });
+                    const createStep = findCheckoutChipOptionFromChip(
+                        findCheckoutChip(composer.hook.getCurrent()), 'worktree:quick-actions', WORKSPACE_NEW_WORKTREE_OPTION_ID,
+                    )?.openStep;
+                    const local = createStep?.sections.find(section => section.id === 'worktree:branches:local');
+                    if (local?.kind !== 'dynamic') throw new Error('Expected the local branches section');
+                    const nameStep = local.projectOptions?.([{ id: 'branch:local:walk', label: 'walk' }])[0]?.openStep;
+                    const suggested = nameStep?.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+                        .find(option => option.id === 'worktree-name-suggested');
+                    expect(suggested?.onSelect).toBeTypeOf('function');
+                    await act(async () => { await suggested?.onSelect?.(); });
+                    await vi.waitFor(() => expect(simple().connectionStatus?.action?.label).not.toBe(project));
+                }
+            } finally { await composer.hook.unmount(); }
+        });
+
         it('opens Options at the fixed setting a start was refused for, keeps the draft, and tries again from there', async () => {
             const { createLeveledSettingStartErrorV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
             const composer = await openWorktreeComposer({ git: true });

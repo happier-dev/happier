@@ -31,9 +31,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 installNewSessionScreenModelCommonModuleMocks();
 
 const pullRequestBoundary = vi.hoisted(() => ({ read: vi.fn(), execute: vi.fn() }));
+const branchList = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/ops/scm/machineScm', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/ops/scm/machineScm')>(),
     machineScmPullRequestGet: pullRequestBoundary.read,
+    machineScmBranchList: branchList,
 }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
@@ -225,7 +227,7 @@ describe('useNewSessionCheckoutActionChip', () => {
         await act(async () => quickCreateWorktreeRef.current?.());
         expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
         const update = setCheckoutCreationDraft.mock.calls[0]?.[0] as (current: null) => unknown;
-        expect(update(null)).toMatchObject({ kind: 'git_worktree', baseRef: 'main', branchMode: 'new', automatic: true });
+        expect(update(null)).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new', automatic: true });
     });
 
     it('emits a SelectionList collapsedOptionsPopover routing the worktree picker through presentation: list', async () => {
@@ -328,8 +330,11 @@ describe('useNewSessionCheckoutActionChip', () => {
         expect(setCheckoutPickerOpen).toHaveBeenCalledWith(false);
     });
 
-    it('drills into the create-worktree substep via the openStep on the New Worktree row', async () => {
+    it('sends the branch chosen from New Worktree with the suggested name', async () => {
+        branchList.mockResolvedValueOnce({ success: true, branches: [{ name: 'walk', type: 'local', upstream: null }] });
+        const setCheckoutCreationDraft = vi.fn();
         const chip = await renderCheckoutChip({
+            setCheckoutCreationDraft,
             repoScmSnapshot: makeSnapshot([
                 { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
             ]),
@@ -347,6 +352,27 @@ describe('useNewSessionCheckoutActionChip', () => {
         const sectionIds = createStep.sections.map((section) => section.id);
         expect(sectionIds).toContain('worktree:branches:local');
         expect(sectionIds).toContain('worktree:branches:remote');
+
+        const local = createStep.sections.find(section => section.id === 'worktree:branches:local');
+        if (local?.kind !== 'dynamic') throw new Error('Missing local branches');
+        const { options } = await local.resolve('', new AbortController().signal);
+        const nameStep = expectDrillDownOption(local.projectOptions?.(options).find(option => option.label === 'walk'));
+        const suggested = nameStep.sections.flatMap(section => section.kind === 'static' ? section.options : [])
+            .find(option => option.id === 'worktree-name-suggested');
+        await act(async () => suggested?.onSelect?.());
+
+        expect(setCheckoutCreationDraft).toHaveBeenCalledOnce();
+        const checkoutCreation = setCheckoutCreationDraft.mock.calls[0]?.[0](null);
+        const { prepareComposerTaskStartV1 } = await import('../../prepareComposerTaskStart');
+        const execute = vi.fn(async () => ({ ok: true as const, result: { status: 'unavailable' } }));
+        await prepareComposerTaskStartV1({
+            entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task',
+                collisionScope: 'account:owner', entryId: 'task-1' },
+            accountId: 'owner', checkoutCreation, execute,
+        });
+        expect(execute).toHaveBeenCalledWith('tasks.internal.read', expect.objectContaining({
+            start: { base: { kind: 'branch', ref: 'walk' } },
+        }));
     });
 
     it('themes worktree picker row icons from the effective Unistyles theme', async () => {

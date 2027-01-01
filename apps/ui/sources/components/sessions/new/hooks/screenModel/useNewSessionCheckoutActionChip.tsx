@@ -241,16 +241,16 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingGitWorktreeSourceKindRef,
         setCheckoutCreationDraft,
     ]);
-    const quickBaseRef = params.repoScmSnapshot?.repo.isRepo === true
+    const canQuickCreate = params.repoScmSnapshot?.repo.isRepo === true
         && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId)
-        ? params.repoScmSnapshot.branch.head : null;
+        && Boolean(params.repoScmSnapshot.branch.head);
     React.useEffect(() => {
-        const quickCreate = quickBaseRef
-            ? () => createWorktree({ baseRef: quickBaseRef, sourceKind: 'local', name: generateWorktreeName(), automatic: true })
+        const quickCreate = canQuickCreate
+            ? () => createWorktree({ baseRef: null, sourceKind: 'local', name: generateWorktreeName(), automatic: true })
             : null;
         if (params.quickCreateWorktreeRef) params.quickCreateWorktreeRef.current = quickCreate;
         return () => { if (params.quickCreateWorktreeRef?.current === quickCreate) params.quickCreateWorktreeRef.current = null; };
-    }, [createWorktree, params.quickCreateWorktreeRef, quickBaseRef]);
+    }, [canQuickCreate, createWorktree, params.quickCreateWorktreeRef]);
 
     // A pending git-worktree creation (chosen but not yet materialized) is
     // surfaced as a selected "New worktree: <name>" row so the choice is

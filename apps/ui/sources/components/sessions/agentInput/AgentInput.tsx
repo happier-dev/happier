@@ -634,7 +634,7 @@ interface AgentInputProps {
      * A new `key` opens that action chip's popover for an explicit request from another surface (the
      * Work tab opening the Goal control). Collapsed chips open from the action menu's anchor.
      */
-    openActionChipRequest?: Readonly<{ chipKey: string; key: string; anchorRef?: React.RefObject<View | null> }> | null;
+    openActionChipRequest?: Readonly<{ chipKey: string; key: string; anchorRef?: React.RefObject<View | null>; openAtOptionId?: string }> | null;
     metadata?: Metadata | null;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     onAbort?: () => void | Promise<void>;
@@ -4123,7 +4123,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             const id = chip?.placement?.id;
             const inRow = id !== undefined && (resolvedControls.header.includes(id) || resolvedControls.primary.includes(id) || resolvedControls.secondary.includes(id));
             chip?.onIntent?.();
-            openSelectionOverlay('collapsedExtra', inRow ? 'chip' : 'actionMenu', openActionChipRequest.chipKey);
+            openSelectionOverlay('collapsedExtra', inRow ? 'chip' : 'actionMenu', openActionChipRequest.chipKey,
+                openActionChipRequest.openAtOptionId);
         }, [extraActionChips, openActionChipRequest, openSelectionOverlay, resolvedControls]),
     });
     const showPromptLibraryButton = !fullScreenLandscapeKeyboard && resolvedControls.accessories.includes('promptLibrary');
@@ -4785,6 +4786,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             activeExtraCollapsedPopoverChip={activeExtraCollapsedPopoverChip}
             activeExtraCollapsedPopoverAnchor={activeExtraCollapsedPopoverAnchor}
             activeExtraCollapsedPopoverExternalAnchorRef={externalChipAnchorRef}
+            activeExtraCollapsedPopoverOptionId={activeSelectionOverlay?.id === 'collapsedExtra' ? activeSelectionOverlay.openAtOptionId : undefined}
             extraChipAnchorRefsByKey={extraChipAnchorRefsByKey}
             onActiveExtraCollapsedPopoverChipClose={closeActiveExtraCollapsedPopoverChip}
             showMachinePopover={showMachinePopover}

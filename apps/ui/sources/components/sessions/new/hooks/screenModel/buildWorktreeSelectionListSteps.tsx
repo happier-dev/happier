@@ -66,7 +66,7 @@ export type WorktreeBranchSourceKind = 'local' | 'remote';
  * `branchMode: 'existing'` opens the branch `name` itself instead of a new one.
  */
 export type WorktreeCreateSelection = Readonly<{
-    baseRef: string;
+    baseRef: string | null;
     sourceKind: WorktreeBranchSourceKind;
     name: string;
     branchMode?: 'existing';
@@ -717,7 +717,7 @@ export function buildWorktreeSelectionListSteps(params: WorktreeSelectionListBui
             onSelect: params.workflowScope.newWorktree.onSelect,
         }]),
         ...(createStep === null || params.workflowScope !== undefined ? [] : [{
-            id: 'create_git_worktree',
+            id: WORKSPACE_NEW_WORKTREE_OPTION_ID,
             label: t('newSession.checkout.newWorktree'),
             subtitle: t('newSession.checkout.newWorktreeSubtitle'),
             icon: <Icon name="plus-circle" size={WORKTREE_ROW_ICON_SIZE} color={params.rowIconColor} />,

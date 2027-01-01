@@ -252,6 +252,8 @@ import { readWorkspacePathSpellingV1, resolveWorkspacePathBasenameV1 } from '@ha
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolvePromptLinkCheckoutHint } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import { NEW_SESSION_CHECKOUT_CHIP_KEY, type NewSessionPullRequestReview } from './screenModel/useNewSessionCheckoutActionChip';
+import { WORKSPACE_NEW_WORKTREE_OPTION_ID } from './screenModel/buildWorktreeSelectionListSteps';
+import { findStaticSelectionListOption } from '@/components/ui/selectionList';
 import { openProjectCloneDraft, useNavigateToProjectOpen } from '@/components/projects/activation/projectOpenPresentation';
 import { useNewSessionHappyRouteFlag } from '@/components/sessions/new/hooks/screenModel/useNewSessionHappyRouteFlag';
 import { useRouteBackendTargetSelectionSync } from '@/components/sessions/new/hooks/screenModel/useRouteBackendTargetSelectionSync';
@@ -6005,6 +6007,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [refusedSetting]);
     const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
         if (refusedSetting) return null;
+        if (actionStartFailureLine?.refusalSource === 'taskBase') {
+            const popover = agentInputExtraActionChips.find(chip => chip.key === NEW_SESSION_CHECKOUT_CHIP_KEY)?.collapsedOptionsPopover;
+            const canChooseBranch = popover?.presentation === 'list' && popover.rootStep
+                && findStaticSelectionListOption(popover.rootStep, WORKSPACE_NEW_WORKTREE_OPTION_ID)?.openStep;
+            return {
+                ...actionStartFailureLine,
+                secondaryAction: canChooseBranch ? {
+                    label: t('plugins.triage.tasks.give.base.choose'),
+                    testID: 'new-session-start-failure-choose-branch',
+                    onPress: () => setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: NEW_SESSION_CHECKOUT_CHIP_KEY,
+                        openAtOptionId: WORKSPACE_NEW_WORKTREE_OPTION_ID }),
+                } : undefined,
+            };
+        }
         if (actionStartFailureLine?.refusalSource === 'worktreeName' && checkoutCreationDraft && selectedMachineId) {
             const name = checkoutCreationDraft.displayName;
             const existing = checkoutChipModel.options.find(option => option.kind === 'linked_checkout'
@@ -6036,7 +6052,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 onPress: () => openProfileEdit({ profileId: profileLaunchFailure.profileId }) }, secondaryAction: failedProgram.details }
                 : { action: failedProgram.details }),
         };
-    }, [actionStartFailureLine, checkoutChipModel, checkoutCreationDraft, commitLinkedCheckout, failedPreset, failedProgram, openProfileEdit,
+    }, [actionStartFailureLine, agentInputExtraActionChips, checkoutChipModel, checkoutCreationDraft, commitLinkedCheckout, failedPreset, failedProgram, openProfileEdit,
         openRequiredModelPicker, ownsFailedPreset, profileLaunchFailure, refusedSetting, selectedMachineId]);
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
