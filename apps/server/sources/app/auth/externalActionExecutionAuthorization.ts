@@ -340,7 +340,8 @@ import { isSessionInputSourceCurrentInTx, readSessionMessageReplyInTx } from '@/
 import { auth, type VerifiedApiTokenPrincipal } from "./auth";
 import { readExternalActionNativeCredentialSpawnChildInTx } from './externalActionNativeCredentialChild';
 import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTriggerCauseChain';
-import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOriginInTx, type DeploymentWorkflowOriginInput, type MachineWorkflowOriginPhase } from './deploymentWorkflowOrigin';
+import { hasCurrentDeploymentWorkflowOriginInTx, readCurrentMachineWorkflowOriginInTx, readDeploymentWorkflowOriginInTx,
+    type DeploymentWorkflowOriginInput, type MachineWorkflowOriginPhase, type WorkflowOriginAdmission } from './deploymentWorkflowOrigin';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedProviderAccountUsageWriteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -1678,9 +1679,16 @@ function isAdmittedWorkflowOriginAction(input: Pick<DeploymentWorkflowOriginInpu
         && isReviewedSetupAgentInstall(input.actionId, input.workflowActionOrigin);
 }
 
-export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, input: DeploymentWorkflowOriginInput
-    & Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowSessionStartAdmission'>,
+type ExternalActionWorkflowOriginInput = DeploymentWorkflowOriginInput
+    & Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowSessionStartAdmission'>;
+
+export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, input: ExternalActionWorkflowOriginInput,
     continuation?: DeploymentReceiptContinuation, phase: MachineWorkflowOriginPhase = 'admission'): Promise<boolean> {
+    return await readExternalActionWorkflowOriginInTx(reader, input, continuation, phase) === true;
+}
+
+export async function readExternalActionWorkflowOriginInTx(reader: Tx, input: ExternalActionWorkflowOriginInput,
+    continuation?: DeploymentReceiptContinuation, phase: MachineWorkflowOriginPhase = 'admission'): Promise<WorkflowOriginAdmission> {
     const origin = input.workflowActionOrigin;
     if (!origin || origin.requestId !== input.requestId) return false;
     const sessionStart = origin.sessionStartLeaf ? input.workflowSessionStartAdmission : undefined;
@@ -1732,7 +1740,9 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
     }
     const managed = ManagedMachineActionIdV1Schema.safeParse(input.actionId).success;
     if (!managed && isExternalActionMachineWorkflowActionIdV1(input.actionId)) {
-        return hasCurrentDeploymentWorkflowOriginInTx(reader, input, continuation, phase);
+        return phase === 'admission'
+            ? readDeploymentWorkflowOriginInTx(reader, input, continuation, phase)
+            : hasCurrentDeploymentWorkflowOriginInTx(reader, input, continuation, phase);
     }
     if (managed) {
         if (input.target.kind !== 'machine') return false;

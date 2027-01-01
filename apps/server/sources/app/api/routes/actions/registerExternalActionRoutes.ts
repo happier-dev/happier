@@ -137,7 +137,7 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     readExternalActionSessionSpawnAdmission,
     readCurrentExternalActionHandoffBindingInTx, hasCurrentExternalActionSessionSource,
     isExternalActionAuthorizationBoundToEnvelope, projectExternalActionBoundPrincipal, readExternalActionBindingAuthority,
-    hasCurrentExternalActionWorkflowOriginInTx,
+    readExternalActionWorkflowOriginInTx,
     verifyWorkflowExternalActionRequesterAuthorization,
     projectExternalActionMachineAdmissionRefusalCause, refuseExternalActionExecutionRequest,
     projectExternalActionMintInput, admitReviewApplyTask, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
@@ -275,7 +275,7 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
     body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
     principal: ExternalActionServerPrincipalV1, signInMachineId: string | undefined,
 ): Promise<Readonly<{ principal: ExternalActionServerPrincipalV1; workflowAdmission?: WorkflowExternalActionAdmission;
-    workflowSessionStart?: WorkflowSessionStartSelection }> | 'target_unavailable' | null> {
+    workflowSessionStart?: WorkflowSessionStartSelection }> | 'target_unavailable' | 'deployment_unavailable' | null> {
     const origin = body.workflowActionOrigin;
     if (!origin || !body.installationProof || !('authentication' in principal)) return null;
     const homeId = await getOrCreateServerIdentityId();
@@ -337,7 +337,8 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
         ...(actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 && body.envelope.v === 1 ? { deploymentDeployInput: body.envelope.input } : {}),
     }) : null;
     const requester = workflowAdmission?.principal ?? (body.executionAuthorization ? null : principal);
-    if (!requester || !await hasCurrentExternalActionWorkflowOriginInTx(db, { accountId: requester.accountId, machineId: body.machineId,
+    if (!requester) return null;
+    const originAdmission = await readExternalActionWorkflowOriginInTx(db, { accountId: requester.accountId, machineId: body.machineId,
             contributedActionId,
             serverIdentityId: homeId, authentication: principal.authentication,
             ...(workflowAdmission ? { admittedMachineRole: workflowAdmission.binding.admittedMachineRole } : {}),
@@ -353,7 +354,8 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
             requestEnvelopeDigest,
             ...(body.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.envelope.idempotencyKey }),
             actionId, requestId: body.envelope.requestId!, workflowActionOrigin: origin,
-            target: body.envelope.target ?? { kind: 'machine', machineId: body.machineId } })) return null;
+            target: body.envelope.target ?? { kind: 'machine', machineId: body.machineId } });
+    if (originAdmission !== true) return originAdmission || null;
     if (workflowAdmission) return { principal: requester, workflowAdmission };
     return { principal: workflowPrincipal };
 }
@@ -1197,7 +1199,7 @@ export function registerExternalActionRoutes(
             let workflowSessionStart: WorkflowSessionStartSelection | undefined;
             if (body.data.workflowActionOrigin) {
                 const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, body.data, principal, request.authOtherComputer?.machineId);
-                if (installedWorkflow === 'target_unavailable') {
+                if (typeof installedWorkflow === 'string') {
                     return sendExternalActionHttpError(reply, installedWorkflow, body.data.envelope.requestId);
                 }
                 if (!installedWorkflow) return sendExternalActionCredentialScopeRefusal(reply, request,
@@ -2084,7 +2086,7 @@ export function registerExternalActionRoutes(
                     return sendExternalActionCredentialScopeRefusal(reply, request, 'workflow_run_purpose', wrapped.data.envelope.requestId);
                 }
                 const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, wrapped.data, principal, request.authOtherComputer?.machineId);
-                if (installedWorkflow === 'target_unavailable') {
+                if (typeof installedWorkflow === 'string') {
                     return sendExternalActionHttpError(reply, installedWorkflow, wrapped.data.envelope.requestId);
                 }
                 principal = installedWorkflow?.principal ?? null;

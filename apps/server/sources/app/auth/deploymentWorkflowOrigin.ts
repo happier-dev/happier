@@ -1,5 +1,6 @@
 import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { DeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
@@ -7,7 +8,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
     DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
-    isDeploymentBackupActionIdV1, isDeploymentNativeReadActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    isDeploymentBackupActionIdV1, isDeploymentMembershipActionIdV1, isDeploymentNativeReadActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTriggerCauseChain';
 import { canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentMachineInTx, isHostedDeploymentByOwner } from '@/app/deployments/deploymentAdmission';
@@ -19,6 +20,7 @@ import { hasAcceptedDeploymentReceiptInTx, type DeploymentReceiptContinuation } 
 import { isAdmittedTemplateInstantiationScopeCurrentInTx, isTemplateInstantiationAuthorizedInTx } from '@/app/deployments/deploymentPreparationAuthorization';
 
 export type MachineWorkflowOriginPhase = 'admission' | 'execution';
+export type WorkflowOriginAdmission = boolean | 'deployment_unavailable';
 
 export type DeploymentWorkflowOriginInput = Readonly<{
     accountId: string; machineId: string; actionId: string; requestId: string; target: ExternalActionTargetV1;
@@ -80,6 +82,11 @@ export async function readCurrentMachineWorkflowOriginInTx(reader: Tx, input: Re
 /** Installed Run provenance is not approval. The receiver owns materialization and consent. */
 export async function hasCurrentDeploymentWorkflowOriginInTx(reader: Tx, input: DeploymentWorkflowOriginInput,
     continuation?: DeploymentReceiptContinuation, phase: MachineWorkflowOriginPhase = 'admission'): Promise<boolean> {
+    return await readDeploymentWorkflowOriginInTx(reader, input, continuation, phase) === true;
+}
+
+export async function readDeploymentWorkflowOriginInTx(reader: Tx, input: DeploymentWorkflowOriginInput,
+    continuation?: DeploymentReceiptContinuation, phase: MachineWorkflowOriginPhase = 'admission'): Promise<WorkflowOriginAdmission> {
     const origin = input.workflowActionOrigin;
     if (!origin || origin.requestId !== input.requestId || !input.requestEnvelopeDigest || input.target.kind !== 'machine') return false;
     if (continuation) return hasAcceptedDeploymentReceiptInTx(reader, input, continuation);
@@ -144,11 +151,18 @@ export async function hasCurrentDeploymentWorkflowOriginInTx(reader: Tx, input: 
             authenticationAuthority: 'account_automation', authenticationEvidence: input.authentication?.evidence,
         }, phase === 'execution' ? { environmentId } : undefined);
     const teardown = input.actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1;
-    if (!environment.ok || !teardown && environment.row.deletedAt
-        || phase === 'admission' && !(teardown
-            ? canTeardownDeploymentEnvironment(environment.admission, environment.row)
-            : canDeployDeploymentEnvironment(environment.admission, environment.row))
-        || scope && (scope.source.id !== environment.admission.source.id || scope.source.revision !== environment.admission.source.revision)
+    const reportUnavailable = phase === 'admission' && isDeploymentMembershipActionIdV1(input.actionId);
+    if (!environment.ok) {
+        return reportUnavailable && environment.error === 'deployment_unavailable'
+            && readActionOutputDiagnostic(environment)?.causeKind === 'not_found' ? 'deployment_unavailable' : false;
+    }
+    if (!teardown && environment.row.deletedAt) return reportUnavailable ? 'deployment_unavailable' : false;
+    if (phase === 'admission' && !(teardown
+        ? canTeardownDeploymentEnvironment(environment.admission, environment.row)
+        : canDeployDeploymentEnvironment(environment.admission, environment.row))) {
+        return reportUnavailable && environment.row.deletedAt ? 'deployment_unavailable' : false;
+    }
+    if (scope && (scope.source.id !== environment.admission.source.id || scope.source.revision !== environment.admission.source.revision)
         || environment.row.controllerMachineId !== input.target.machineId
             && !isHostedDeploymentByOwner(environment.row, environment.admission.owner, input.accountId, input.actionId)) return false;
     if (!teardown) {

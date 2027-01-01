@@ -500,13 +500,14 @@ it('admits installed Workflow deployment provenance at current placement without
     const envelope: ExternalActionRequestEnvelopeV1 = { v: 1, requestId: `${runId}/${randomUUID()}/0`,
         target: { kind: 'machine', machineId: receiver.id }, input: childInput };
     const origin = { runId, requestId: envelope.requestId! };
-    const installed = (value = envelope, signer = publisher) => ({ v: 1, machineId: signer.id, envelope: value,
-        workflowActionOrigin: origin, installationProof: signMachineInstallationProof({ privateKey: signer.keys.secretKey,
+    const installed = (value = envelope, signer = publisher, workflowActionOrigin: NonNullable<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['workflowActionOrigin']> = origin) => ({ v: 1, machineId: signer.id, envelope: value,
+        workflowActionOrigin, installationProof: signMachineInstallationProof({ privateKey: signer.keys.secretKey,
             payload: { version: 1, accountId: server.accountId, machineId: signer.id, installationId: signer.installationId,
                 externalActionOrigin: { homeId: server.homeId, actionId, requestId: value.requestId!,
-                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(value), origin } } }) });
-    const mint = (value = envelope, signer = publisher) => fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`,
-        { method: 'POST', headers, body: JSON.stringify(installed(value, signer)) });
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(value), origin: workflowActionOrigin } } }) });
+    const mint = (value = envelope, signer = publisher, workflowActionOrigin: NonNullable<ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>['workflowActionOrigin']> = origin) =>
+        fetch(`${server.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1(actionId)}`,
+            { method: 'POST', headers, body: JSON.stringify(installed(value, signer, workflowActionOrigin)) });
     const response = await mint();
     expect(response.status).toBe(200);
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(await response.json());
@@ -646,9 +647,25 @@ it('admits installed Workflow deployment provenance at current placement without
     await expectWorkflowScopeDenied(mint());
     expect((await verify()).status).toBe(401);
     await db.machine.update({ where: { id: receiver.id }, data: { revokedAt: null } });
+    const wrongPurpose = { ...origin, sessionStartLeaf: { invocationId: randomUUID() } };
+    await expectWorkflowScopeDenied(mint(envelope, publisher, wrongPurpose));
+    await expectWorkflowScopeDenied(dispatch(installed(envelope, publisher, wrongPurpose)));
+    const expectEnvironmentUnavailable = async (pending: Promise<Response>) => {
+        const refused = await pending;
+        expect.soft(refused.status).toBe(403);
+        const body = await refused.json();
+        expect.soft(ExternalActionHttpErrorSchema.safeParse(body).success).toBe(true);
+        expect.soft(body).toEqual({ error: 'invalid_request', code: 'deployment_unavailable', requestId: envelope.requestId });
+    };
+    await db.deploymentEnvironment.update({ where: { id: created.environmentId }, data: { deletedAt: new Date() } });
+    await expectEnvironmentUnavailable(mint());
+    await expectEnvironmentUnavailable(dispatch(installed()));
+    await db.deploymentEnvironment.update({ where: { id: created.environmentId }, data: { deletedAt: null } });
     const foreign = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
     await db.projectSource.update({ where: { id: project.projectSourceId }, data: { owner: { kind: 'account', accountId: foreign.id } } });
-    await expectWorkflowScopeDenied(mint());
+    await expectEnvironmentUnavailable(mint());
+    await expectEnvironmentUnavailable(dispatch(installed()));
+    expect(deliveries).toBe(1);
     expect((await verify()).status).toBe(200);
     await db.projectSource.update({ where: { id: project.projectSourceId }, data: { owner: { kind: 'account', accountId: server.accountId } } });
     await db.automationRunAssignment.deleteMany({ where: { runId } });

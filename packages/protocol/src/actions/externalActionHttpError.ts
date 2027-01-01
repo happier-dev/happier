@@ -62,6 +62,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   'source_access_denied',
   'source_changed',
   'deployment_content_unavailable',
+  'deployment_unavailable',
   'present_user_required',
   'target_required',
   ...EXTERNAL_ACTION_TARGET_REFUSAL_CODES,
@@ -324,7 +325,7 @@ function isExternalActionHttpAuthenticationErrorCode(
 /** Maps a protocol transport failure to its complete HTTP representation. */
 function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 | 401 | 403 | 409 | 413 | 500 | 503 {
   if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'access_denied' || code === 'source_access_denied' || code === 'present_user_required'
-    || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED) return 403;
+    || code === 'deployment_unavailable' || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED) return 403;
   if (code === 'invalid_token') return 401;
   if (code === MACHINE_SHARE_SYNC_PENDING || code === 'auth_unavailable' || code === 'server_unavailable'
     || code === 'database_transaction_conflict_exhausted' || code === 'database_transaction_timeout' || code === 'database_connection_unavailable'
