@@ -1198,7 +1198,7 @@ describe('SessionsList (native virtualization)', () => {
             { type: 'session', session: sessionA, groupKind: 'folder', folderId, groupKey, serverId, workspace },
         ];
         const screen = await renderSessionsList();
-        const disclosure = `session-folder-header-${folderId}:open`;
+        const disclosure = `session-folder-header-${folderId}:fold`;
         try {
             expect(findSessionItem(screen, sessionA.id)).not.toBeNull();
             await screen.pressByTestIdAsync(disclosure);
