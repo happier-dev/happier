@@ -28122,7 +28122,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         unknown_field: 'Ce bloc a un réglage que ce flux de travail ne prend pas en charge.',
         invalid_id: 'Ce bloc a besoin d’un identifiant valide.',
         duplicate_id: 'Deux blocs partagent le même identifiant.',
-        missing_reference: 'Cette entrée pointe vers un bloc qui n’existe plus.',
+        missing_reference: 'Cette entrée pointe vers une étape ou un résultat introuvable.',
         invalid_reference_scope: 'Cette entrée pointe vers un bloc qui ne se termine pas avant.',
         referenced_step_did_not_run: 'Ce gestionnaire peut s’exécuter avant que l’étape qu’il lit ne soit exécutée.',
         legacy_run_when_requires_save: 'Enregistre pour mettre à niveau ce bloc de nettoyage avant de le modifier.',

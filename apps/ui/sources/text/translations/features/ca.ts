@@ -28062,7 +28062,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         unknown_field: 'Aquest bloc té una opció que aquest flux de treball no admet.',
         invalid_id: 'Aquest bloc necessita un identificador vàlid.',
         duplicate_id: 'Dos blocs comparteixen el mateix identificador.',
-        missing_reference: 'Aquesta entrada apunta a un bloc que ja no existeix.',
+        missing_reference: 'Aquesta entrada apunta a un pas o un resultat que no hi és.',
         invalid_reference_scope: 'Aquesta entrada apunta a un bloc que no acaba abans.',
         referenced_step_did_not_run: 'Aquest gestor pot executar-se abans que el pas del qual llegeix s’hagi executat.',
         legacy_run_when_requires_save: 'Desa per actualitzar aquest bloc de neteja abans d’editar-lo.',

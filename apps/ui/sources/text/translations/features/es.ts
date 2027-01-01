@@ -27984,7 +27984,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         unknown_field: 'Este bloque tiene un ajuste que este flujo de trabajo no admite.',
         invalid_id: 'Este bloque necesita un identificador válido.',
         duplicate_id: 'Dos bloques comparten el mismo identificador.',
-        missing_reference: 'Esta entrada apunta a un bloque que ya no existe.',
+        missing_reference: 'Esta entrada apunta a un paso o un resultado que no está.',
         invalid_reference_scope: 'Esta entrada apunta a un bloque que no termina antes.',
         referenced_step_did_not_run: 'Este manejador puede ejecutarse antes de que se haya ejecutado el paso del que lee.',
         legacy_run_when_requires_save: 'Guarda para actualizar este bloque de limpieza antes de editarlo.',

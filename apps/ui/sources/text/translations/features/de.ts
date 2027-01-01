@@ -27553,7 +27553,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         unknown_field: 'Dieser Block hat eine Einstellung, die dieser Workflow nicht unterstützt.',
         invalid_id: 'Dieser Block braucht eine gültige Kennung.',
         duplicate_id: 'Zwei Blöcke haben dieselbe Kennung.',
-        missing_reference: 'Diese Eingabe verweist auf einen Block, den es nicht mehr gibt.',
+        missing_reference: 'Diese Eingabe verweist auf einen Schritt oder ein Ergebnis, das es nicht gibt.',
         invalid_reference_scope: 'Diese Eingabe verweist auf einen Block, der nicht vorher fertig wird.',
         referenced_step_did_not_run: 'Dieser Handler kann laufen, bevor der Schritt, aus dem er liest, gelaufen ist.',
         legacy_run_when_requires_save: 'Speichere, um diesen Aufräumblock vor dem Bearbeiten zu aktualisieren.',

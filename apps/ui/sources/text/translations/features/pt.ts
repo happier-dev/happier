@@ -28030,7 +28030,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         unknown_field: 'Este bloco tem uma configuração que este fluxo de trabalho não suporta.',
         invalid_id: 'Este bloco precisa de um identificador válido.',
         duplicate_id: 'Dois blocos têm o mesmo identificador.',
-        missing_reference: 'Esta entrada aponta para um bloco que não existe mais.',
+        missing_reference: 'Esta entrada aponta para uma etapa ou um resultado que não existe.',
         invalid_reference_scope: 'Esta entrada aponta para um bloco que não termina antes.',
         referenced_step_did_not_run: 'Este manipulador pode ser executado antes de o passo de que ele lê ter sido executado.',
         legacy_run_when_requires_save: 'Salve para atualizar este bloco de limpeza antes de editá-lo.',

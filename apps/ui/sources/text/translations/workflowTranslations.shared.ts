@@ -1421,7 +1421,7 @@ export const en = {
         unknown_field: 'This block has a setting this workflow does not support.',
         invalid_id: 'This block needs a valid identifier.',
         duplicate_id: 'Two blocks share the same identifier.',
-        missing_reference: 'This input points at a block that no longer exists.',
+        missing_reference: 'This input points at a step or result that isn\'t there.',
         invalid_reference_scope: 'This input points at a block that does not finish first.',
         referenced_step_did_not_run: 'This handler can run before the step it reads from has run.',
         legacy_run_when_requires_save: 'Save to upgrade this cleanup block before editing it.',

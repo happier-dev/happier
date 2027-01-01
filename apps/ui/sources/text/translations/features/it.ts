@@ -28045,7 +28045,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         unknown_field: 'Questo blocco ha un’impostazione che questo flusso di lavoro non supporta.',
         invalid_id: 'Questo blocco ha bisogno di un identificatore valido.',
         duplicate_id: 'Due blocchi hanno lo stesso identificatore.',
-        missing_reference: 'Questo ingresso punta a un blocco che non esiste più.',
+        missing_reference: 'Questo ingresso punta a un passaggio o a un risultato che non c’è.',
         invalid_reference_scope: 'Questo ingresso punta a un blocco che non finisce prima.',
         referenced_step_did_not_run: 'Questo gestore può essere eseguito prima che il passaggio da cui legge sia stato eseguito.',
         legacy_run_when_requires_save: 'Salva per aggiornare questo blocco di pulizia prima di modificarlo.',

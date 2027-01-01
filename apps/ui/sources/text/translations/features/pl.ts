@@ -28073,7 +28073,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         unknown_field: 'Ten blok ma ustawienie, którego ten przepływ pracy nie obsługuje.',
         invalid_id: 'Ten blok potrzebuje prawidłowego identyfikatora.',
         duplicate_id: 'Dwa bloki mają ten sam identyfikator.',
-        missing_reference: 'To wejście wskazuje na blok, który już nie istnieje.',
+        missing_reference: 'To wejście wskazuje na krok lub wynik, którego nie ma.',
         invalid_reference_scope: 'To wejście wskazuje na blok, który nie kończy się wcześniej.',
         referenced_step_did_not_run: 'Ten program obsługi może uruchomić się, zanim wykona się krok, z którego czyta.',
         legacy_run_when_requires_save: 'Zapisz, aby zaktualizować ten blok czyszczenia przed jego edycją.',

@@ -27981,7 +27981,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         unknown_field: 'このブロックには、このワークフローが対応していない設定があります。',
         invalid_id: 'このブロックには有効な識別子が必要です。',
         duplicate_id: '2 つのブロックが同じ識別子を使っています。',
-        missing_reference: 'この入力は、すでに存在しないブロックを指しています。',
+        missing_reference: 'この入力は、存在しないステップまたは結果を指しています。',
         invalid_reference_scope: 'この入力は、先に終わらないブロックを指しています。',
         referenced_step_did_not_run: 'このハンドラーは、読み取り元のステップが実行される前に実行される可能性があります。',
         legacy_run_when_requires_save: 'このクリーンアップブロックを編集する前に、保存してアップグレードしてください。',

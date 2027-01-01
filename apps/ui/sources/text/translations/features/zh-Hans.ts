@@ -27921,7 +27921,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         unknown_field: '这个块有一项设置是这个工作流不支持的。',
         invalid_id: '这个块需要一个有效的标识符。',
         duplicate_id: '有两个块使用了相同的标识符。',
-        missing_reference: '这个输入指向了一个已经不存在的块。',
+        missing_reference: '这个输入指向的步骤或结果不存在。',
         invalid_reference_scope: '这个输入指向了一个不会先完成的块。',
         referenced_step_did_not_run: '这个处理程序可能会在它读取的步骤运行之前运行。',
         legacy_run_when_requires_save: '请先保存，以便在编辑之前升级这个清理块。',

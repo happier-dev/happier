@@ -27942,7 +27942,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         unknown_field: '這個區塊有一項設定是這個工作流程不支援的。',
         invalid_id: '這個區塊需要一個有效的識別碼。',
         duplicate_id: '有兩個區塊使用了相同的識別碼。',
-        missing_reference: '這個輸入指向一個已經不存在的區塊。',
+        missing_reference: '這個輸入指向的步驟或結果不存在。',
         invalid_reference_scope: '這個輸入指向一個不會先完成的區塊。',
         referenced_step_did_not_run: '這個處理程式可能會在它讀取的步驟執行之前執行。',
         legacy_run_when_requires_save: '請先儲存，以便在編輯之前升級這個清理區塊。',
