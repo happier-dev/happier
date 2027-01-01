@@ -2,7 +2,9 @@ import { ExecutionRunConnectedServicesCleanupReceiptV1Schema, ExecutionRunConnec
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import { isCatalogAgentId } from '@/agent/catalog/resolution';
+import { logger } from '@/ui/logger';
 
+import { sanitizeConnectedServiceDiagnosticError } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 import type { ExecutionRunConnectedServicesBridge } from './executionRunMaterialization';
 
 type CandidateMarker = Readonly<{
@@ -75,6 +77,35 @@ export async function reattestRunningExecutionRunConnectedServices(input: Readon
   });
 }
 
+/** Completes a terminal receipt after startup or a newly observed host loss. */
+export async function cleanupTerminalExecutionRunMaterialization(input: Readonly<{
+  marker: CandidateMarker;
+  cleanupTerminal?: ExecutionRunConnectedServicesBridge['cleanupTerminalMaterialization'];
+  clearTerminalCleanupReceipt?: (runId: string) => Promise<void>;
+}>): Promise<void> {
+  const { marker, cleanupTerminal, clearTerminalCleanupReceipt } = input;
+  const receipt = marker.executionRunConnectedServicesCleanupReceiptV1;
+  if (!receipt || !cleanupTerminal) return;
+  const materializedRoot = normalizePersistedExecutionRunConnectedServicesLaunchV1(
+    marker.executionRunConnectedServicesLaunchV1,
+  )?.registration.materializedRoot;
+  try {
+    const cleaned = await cleanupTerminal({
+      runId: marker.runId,
+      runnerPid: marker.pid,
+      sessionId: marker.happySessionId,
+      receipt,
+      ...(materializedRoot ? { materializedRoot } : {}),
+    });
+    if (cleaned) await clearTerminalCleanupReceipt?.(marker.runId);
+  } catch (error) {
+    logger.warn('[DAEMON RUN] Terminal materialization cleanup did not complete', {
+      runId: marker.runId,
+      error: sanitizeConnectedServiceDiagnosticError(error),
+    });
+  }
+}
+
 /**
  * Rebuilds daemon-local run distribution and cleanup ownership only after runner liveness is
  * independently proven. Persisted marker data never grants authority to launch, resume, replay,
@@ -105,18 +136,11 @@ export async function rehydrateLiveExecutionRunTargets(input: Readonly<{
     const { marker, normalized } = candidate;
     const isRunning = marker.status === 'running' && typeof marker.finishedAtMs !== 'number';
     if (!isRunning) {
-      if (marker.executionRunConnectedServicesCleanupReceiptV1 && input.cleanupTerminal) {
-        const cleaned = await input.cleanupTerminal({
-          runId: marker.runId,
-          runnerPid: marker.pid,
-          sessionId: marker.happySessionId,
-          receipt: marker.executionRunConnectedServicesCleanupReceiptV1,
-          ...(normalized?.registration.materializedRoot ? { materializedRoot: normalized.registration.materializedRoot } : {}),
-        });
-        if (cleaned) {
-          await input.clearTerminalCleanupReceipt?.(marker.runId);
-        }
-      }
+      await cleanupTerminalExecutionRunMaterialization({
+        marker,
+        cleanupTerminal: input.cleanupTerminal,
+        clearTerminalCleanupReceipt: input.clearTerminalCleanupReceipt,
+      });
       return { kind: 'inactive', runId: marker.runId };
     }
     // A detached running marker cannot re-create the lost daemon owner.

@@ -936,6 +936,7 @@ type RetainedExecutionRunReconciliation = Readonly<{
   isPidSafeHappyProcess?: (pid: number) => boolean | Promise<boolean>;
   onReconciled?: (record: RetainedExecutionRunRecord, restingWithoutHost?: true) => void;
   onRestingWithoutHost?: (record: RetainedExecutionRunRecord) => void;
+  cleanupLostRunMaterialization?: (marker: ExecutionRunMarkerPersistenceRead) => Promise<void>;
 }>;
 
 function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: RetainedExecutionRunReconciliation['scope']): boolean {
@@ -1028,7 +1029,8 @@ async function reconcileRetainedExecutionRunRecordInternal(
   }),
   onDirectoryMutated?: () => void,
 ): Promise<RetainedExecutionRunRecord | null | 'unavailable'> {
-  return await serializeRetainedStateWrite(runId, async () => {
+  let lostRunCleanupMarker: ExecutionRunMarkerPersistenceRead | undefined;
+  const result = await serializeRetainedStateWrite<RetainedExecutionRunRecord | null | 'unavailable'>(runId, async () => {
     // A checkpoint or acceptance ACK may have advanced the last observed state.
     let record: RetainedExecutionRunRecord | null;
     try {
@@ -1120,6 +1122,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
           ...(resolvedSelection ? { resolvedSelection } : {}),
           updatedAtMs: params.nowMs, finishedAtMs: run.finishedAtMs ?? params.nowMs, ...(run.error ? { errorCode: run.error.code } : {}),
         });
+        if (cleanupReceipt && previousMarker) lostRunCleanupMarker = previousMarker;
         onDirectoryMutated?.();
       }
     }
@@ -1142,6 +1145,9 @@ async function reconcileRetainedExecutionRunRecordInternal(
     params.onReconciled?.(next);
     return next;
   });
+  // Cleanup can use the retained state. Run it outside the per-Run write lock.
+  if (lostRunCleanupMarker) await params.cleanupLostRunMaterialization?.(lostRunCleanupMarker);
+  return result;
 }
 
 export async function reconcileRetainedExecutionRunRecord(
@@ -1946,6 +1952,7 @@ export async function gcExecutionRunMarkers(params: Readonly<{
   expiredEphemeralRunsOnly?: boolean;
   removeMemberReviewWork?: RemoveMemberReviewWork;
   sessionRequestCredentials?: StoredCredentials;
+  cleanupLostRunMaterialization?: (marker: ExecutionRunMarkerPersistenceRead) => Promise<void>;
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
 }>): Promise<{ removedRunIds: string[] }> {

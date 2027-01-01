@@ -42,7 +42,7 @@ type InstalledProjectAgentDaemonFixtureOwners = Readonly<{
   connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry;
   spawnAwaiterByKey: Map<SessionTrackingKey, (tracked: TrackedSession) => void>;
   daemon: Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>;
-  restartDaemonControl(): Promise<void>;
+  restartDaemonControl(whileStopped?: () => void): Promise<Awaited<ReturnType<typeof startDaemonSessionControlRuntime>>>;
   sessionsRoleFamily: MachineRpcLifecycleRegistration['sessionsRoleFamily'];
   resolveRequesterRuntime: ResolveRequesterSessionRuntimeContext;
   readRequesterRecoveryStage(): string;
@@ -281,8 +281,9 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
       isCurrent: async () => true, signal: callerSignal ? AbortSignal.any([signal, callerSignal]) : signal }));
   const operationBase = (invocationId = 'cold-invocation') => ({ invocationId, requestId: `request-${++sequence}` });
   return { ...fixture, signal, cwd, dispatch, operationBase, sessionId, retainedAgent, requester, runner, tracked, plugin, trackedSessionsByKey, connectedServiceRuntimeRegistry, spawnAwaiterByKey, daemon,
-    async restartDaemonControl() {
+    async restartDaemonControl(whileStopped) {
       await daemon.stopControlServer();
+      whileStopped?.();
       const replacementMachine = fixture.createMachine();
       daemon = await startDaemonSessionControlRuntime({
         ...daemonParams,
@@ -290,6 +291,7 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
         trackedSessionsByKey: new Map(trackedSessionsByKey),
         connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(),
       });
+      return daemon;
     },
     sessionsRoleFamily: machineRpcLifecycle.sessionsRoleFamily,
     resolveRequesterRuntime,

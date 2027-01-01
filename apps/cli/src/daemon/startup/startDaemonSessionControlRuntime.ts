@@ -451,6 +451,7 @@ import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAut
 import { readExecutionRunConnectedServiceGenerationCurrent } from '../connectedServices/runs/executionRunGenerationAdmission';
 import { createSpawnBindingAccountApi } from '../connectedServices/spawnBindingAccountApi';
 import {
+  cleanupTerminalExecutionRunMaterialization,
   rehydrateLiveExecutionRunTargets,
 } from '../connectedServices/runs/rehydrateExecutionRunTargets';
 import { createExecutionRunRequesterHomePreparer } from '../connectedServices/runs/requesterHome';
@@ -14082,7 +14083,14 @@ export async function startDaemonSessionControlRuntime(
         const retiredPids = await managedServiceDurabilityOwner!.retireEndedSessionRunnerOwnedProjections({ processOwnership: processOwnershipRuntime });
         if (retiredPids.length) logger.infoFile('[DAEMON RUN] Retired retained managed services of ended owners', { retiredPids });
       }
-      await collectEndedExecutionRunMarkers(params.trackedSessionsByKey, reason, params.credentials, params.removeMemberReviewWork);
+      await collectEndedExecutionRunMarkers(
+        params.trackedSessionsByKey, reason, params.credentials, params.removeMemberReviewWork,
+        marker => cleanupTerminalExecutionRunMaterialization({
+          marker,
+          cleanupTerminal: executionRunConnectedServicesBridge.cleanupTerminalMaterialization,
+          clearTerminalCleanupReceipt: clearExecutionRunConnectedServicesCleanupReceipt,
+        }),
+      );
     });
     endedRunnerStateRetirement = retirement.catch(() => undefined);
     return retirement;
