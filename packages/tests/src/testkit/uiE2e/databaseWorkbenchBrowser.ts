@@ -20,6 +20,7 @@ import { buildCredentialsAuthBootstrapStorageSnapshot } from './buildAuthBootstr
 import type { WorkbenchFixtureReply, WorkbenchFixtureRequest } from './databaseWorkbenchFixtureProcess';
 import { gotoDomContentLoadedWithRetries } from './pageNavigation';
 import { installAuthBootstrapStorageSnapshot } from './readLegacyAuthSecretFromLocalStorage';
+import { normalizeUiStorageScope, scopedUiStorageId } from './uiWebStorageContract';
 
 export async function startDatabaseWorkbenchBrowser(params: Readonly<{
   page: Page;
@@ -103,14 +104,43 @@ export async function startDatabaseWorkbenchBrowser(params: Readonly<{
       EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: storageScope,
     } });
     const { baseUrl } = ui;
-    await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
+    const snapshot = buildCredentialsAuthBootstrapStorageSnapshot({
       serverUrl: options.canonicalServerUrl, serverIdentityId: options.homeServerIdentityId,
       credentials: options.credentials, storageScope,
-    }));
+    });
+    if (params.launchPostgres) {
+      // The guest advertises a different address. Let the signed-in App resolve
+      // its Home before capturing the pairing target, keeping the resolved profile on navigation.
+      const bootstrapUrl = new URL('/__workbench_fixture_bootstrap', baseUrl).href;
+      await page.route(bootstrapUrl, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }), { times: 1 });
+      await page.goto(bootstrapUrl);
+      await page.evaluate(({ localStorage: local, sessionStorage: session }) => {
+        for (const [key, value] of Object.entries(local)) window.localStorage.setItem(key, value);
+        for (const [key, value] of Object.entries(session ?? {})) window.sessionStorage.setItem(key, value);
+      }, snapshot);
+      await gotoDomContentLoadedWithRetries(page, baseUrl);
+      await page.getByTestId('home-hub').waitFor({ state: 'visible', timeout: 60_000 });
+      const storageKey = `${scopedUiStorageId('server-profiles', normalizeUiStorageScope(storageScope))}:server-state-v1`;
+      await page.waitForFunction(({ storageKey, homeIdentity }) => {
+        const saved = window.localStorage.getItem(storageKey);
+        if (!saved) return false;
+        const state = JSON.parse(saved);
+        return state.servers[state.activeServerId]?.homeConnectionDescriptor?.homeServerIdentityId === homeIdentity;
+      }, { storageKey, homeIdentity: options.homeServerIdentityId }, { timeout: 60_000 });
+    } else {
+      await installAuthBootstrapStorageSnapshot(page, snapshot);
+    }
+
     const link = new URL(options.connectUrl);
     await page.goto(new URL(`${link.pathname}${link.search}${link.hash}`, baseUrl).href, { waitUntil: 'domcontentloaded' });
-    await approveTerminalConnect({ page });
-    await send({ kind: 'approved' });
+    if (params.launchPostgres) {
+      await send({ kind: 'observe-cli-authentication' });
+      const cliAuthentication = receive('cli-authenticated').then(() => {});
+      await approveTerminalConnect({ page, cliAuthentication });
+    } else {
+      await approveTerminalConnect({ page });
+      await send({ kind: 'approved' });
+    }
     const { scope, runtime, postgresService } = await receive('ready');
     let connectedDatabase: Readonly<{ label: string; subPath: string }> | undefined;
     return { ui, runtime, stop, postgresService,

@@ -17,6 +17,7 @@ type CompleteTerminalConnect = NonNullable<Parameters<typeof startDatabaseWorkbe
 export type WorkbenchFixtureRequest =
   | { kind: 'start'; testDir: string; workspaceDir: string; launchPostgres?: boolean }
   | { kind: 'approved' }
+  | { kind: 'observe-cli-authentication' }
   | { kind: 'connect'; label: string }
   | { kind: 'sql'; database: string; input: string }
   | { kind: 'ship-capture-and-deployment' }
@@ -26,6 +27,7 @@ export type WorkbenchFixtureRequest =
 
 export type WorkbenchFixtureReply =
   | { kind: 'pair'; options: Omit<Parameters<CompleteTerminalConnect>[0], 'waitForSuccess'> }
+  | { kind: 'cli-authenticated' }
   | { kind: 'ready'; scope: Fixture['scope']; runtime: Fixture['runtime']; postgresService?: { id: string } }
   | { kind: 'connected'; subPath: string }
   | { kind: 'ship-deployment'; address: { environmentId: string; projectSourceId: string }; view: string; subPath: string }
@@ -64,8 +66,12 @@ export async function serveDatabaseWorkbenchFixture(path: string) {
       },
       async completeTerminalConnect({ waitForSuccess, ...options }) {
         send({ kind: 'pair', options });
-        if ((await receive())?.kind !== 'approved') throw new Error('Browser closed during Terminal Connect');
+        const decision = await receive();
+        if (decision?.kind !== 'approved' && decision?.kind !== 'observe-cli-authentication') {
+          throw new Error('Browser closed during Terminal Connect');
+        }
         await waitForSuccess();
+        if (decision.kind === 'observe-cli-authentication') send({ kind: 'cli-authenticated' });
       },
     });
     let postgresService;
