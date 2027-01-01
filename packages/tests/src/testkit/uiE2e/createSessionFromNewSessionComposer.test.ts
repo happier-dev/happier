@@ -628,11 +628,13 @@ describe('createSessionFromNewSessionComposer', () => {
     let machineSelected = false;
 
     const machineChipClickSpy = vi.fn(async () => {});
-    const machineClickSpy = vi.fn(async () => {
-      if (!machineClickable) {
+    // A forced click can resolve on a disabled row without selecting the Machine.
+    const machineClickSpy = vi.fn(async (options?: { force?: boolean }) => {
+      if (machineClickable) {
+        machineSelected = true;
+      } else if (!options?.force) {
         throw new Error('element is not enabled');
       }
-      machineSelected = true;
     });
     const sendClickSpy = vi.fn(async () => {
       currentUrl = 'http://127.0.0.1:3000/session/session-789';

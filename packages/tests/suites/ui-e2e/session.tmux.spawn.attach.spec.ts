@@ -100,27 +100,18 @@ async function ensureTmuxSettingsInUi(params: {
 
     await page.goto(`${uiBaseUrl}/settings/session/runtime`, { waitUntil: 'domcontentloaded' });
 
-    const enabledItem = page.getByTestId('settings-session-tmux-enabled-item');
-    await expect(enabledItem).toHaveCount(1, { timeout: 60_000 });
-    await enabledItem.scrollIntoViewIfNeeded();
+    await page.getByTestId('settings-session-terminal-host:tmux').click({ timeout: 60_000 });
 
-    const sessionNameInput = page.getByTestId('settings-session-tmux-sessionName-input');
-    if ((await sessionNameInput.count()) === 0) {
-        await enabledItem.click();
-    }
-    await expect(sessionNameInput).toHaveCount(1, { timeout: 60_000 });
-    await sessionNameInput.fill(tmuxSessionName);
+    const sessionNameInput = page.getByTestId('settings-session-tmux-name');
+    await sessionNameInput.fill(tmuxSessionName, { timeout: 60_000 });
+    await sessionNameInput.blur();
 
-    const isolatedItem = page.getByTestId('settings-session-tmux-isolated-item');
-    await expect(isolatedItem).toHaveCount(1, { timeout: 60_000 });
-    await isolatedItem.scrollIntoViewIfNeeded();
-
-    const tmpDirInput = page.getByTestId('settings-session-tmux-tmpDir-input');
+    const tmpDirInput = page.getByTestId('settings-session-tmux-tmpdir');
     if ((await tmpDirInput.count()) === 0) {
-        await isolatedItem.click();
+        await page.getByTestId('settings-session-tmux-isolated').click();
     }
-    await expect(tmpDirInput).toHaveCount(1, { timeout: 60_000 });
-    await tmpDirInput.fill(tmuxTmpDir);
+    await tmpDirInput.fill(tmuxTmpDir, { timeout: 60_000 });
+    await tmpDirInput.blur();
 }
 
 test.describe('ui e2e: tmux spawn → attach', () => {
@@ -226,6 +217,7 @@ test.describe('ui e2e: tmux spawn → attach', () => {
         daemon = await startTestDaemon({
             testDir,
             happyHomeDir: cliHomeDir,
+            requireMachineControlReady: true,
             env: {
                 ...process.env,
                 HOME: cliHomeDir,
@@ -246,6 +238,7 @@ test.describe('ui e2e: tmux spawn → attach', () => {
         const session = await createSessionFromNewSessionComposer({
             page,
             uiBaseUrl,
+            newSessionUrl: `${uiBaseUrl}/new`,
             machineId,
             prompt: `hello ${run.runId}`,
             readiness: 'first-turn-reload-safe',
