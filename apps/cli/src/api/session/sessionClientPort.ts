@@ -108,7 +108,7 @@ export interface SessionClientPort {
   readQuestionWaitTurnId?(): string | null;
   /** Re-evaluates one completed-turn candidate on Home publication or reconnect. */
   observeFinishedTurn?(turnId: string, onFinished: () => void): () => void;
-  clearQuestionWaitTurn?(sourceTurnIds?: readonly string[], options?: Readonly<{ exact?: boolean }>): void | Promise<void>;
+  clearQuestionWaitTurn?(sourceTurnIds?: readonly string[], action?: 'complete' | 'cancel'): void | Promise<void>;
 
   enqueueSessionEventCommitted?(
     event: SessionEventMessage,

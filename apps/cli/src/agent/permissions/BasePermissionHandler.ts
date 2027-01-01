@@ -2003,7 +2003,7 @@ export abstract class BasePermissionHandler {
                 }, context?.signal);
                 const previousTurn = previous?.responseTarget?.sourceTurnId;
                 if (previousTurn && previousTurn !== origin.sourceTurnId) {
-                    await session.clearQuestionWaitTurn?.([previousTurn], { exact: true });
+                    await session.clearQuestionWaitTurn?.([previousTurn], 'complete');
                 }
             }
             if (yieldTurn && !await yieldTurn()) return { ok: false, errorCode: 'plan_offer_turn_yield_unavailable', offerId } as const;
@@ -2066,15 +2066,19 @@ export abstract class BasePermissionHandler {
             const canReleasePersonMode = status === 'started' && authorization?.kind === 'session.write'
                 && (authorization.authority === 'sessionOwner' || authorization.approveRuntimePermissions === true);
             const { hold, responseTarget, ...retained } = current;
-            const next: WaitingSessionPlanOfferV1 = { ...(status === 'changed' ? current : retained), offer: { ...current.offer, status, responseId } };
+            const next: WaitingSessionPlanOfferV1 = {
+                ...retained,
+                ...(status === 'changed' && hold ? { hold } : {}),
+                offer: { ...current.offer, status, responseId },
+            };
             if (!await this.requestStore.updateSessionPlanOffer(current, next)) {
                 return { ok: false, errorCode: 'plan_offer_stale' } as const;
             }
             if (status !== 'changed' && hold && (!hold.personOwned || canReleasePersonMode)) {
                 await session.updateMetadataAsCurrentPublisher(state => releaseSessionModeIntent(state, hold, Date.now()));
             }
-            if (status !== 'changed' && responseTarget) {
-                await session.clearQuestionWaitTurn([responseTarget.sourceTurnId], { exact: true });
+            if (responseTarget) {
+                await session.clearQuestionWaitTurn([responseTarget.sourceTurnId], 'complete');
             }
             return { ok: true } as const;
         });

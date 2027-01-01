@@ -46,7 +46,7 @@ export async function decideSessionTurnMutation(params: Readonly<{
     archiveWaitingTurn?: true;
     loadLatestTurn: (turnId: string) => Promise<Readonly<{ status: string; continuesTurnId?: string }> | null>;
     readWaitingAncestors: (continuesTurnId: string) => Promise<ReadonlyMap<string, readonly number[]>>;
-}>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean; cancelsCurrentRefusal: boolean }>> {
+}>): Promise<Refusal | Readonly<{ ok: true; updatesRollbackFacet: boolean; cancelsCurrentRefusal: boolean; completesWaitingTurn: boolean }>> {
     const { mutation, currentTurn, targetTurnId, requestedTurnId, latestTurnId, terminalStatus } = params;
     const terminal = (): Refusal => ({ ok: false, reason: 'terminal-turn', decision: 'stale-terminal' });
     if (mutation.action === 'begin' && currentTurn && isTerminal(currentTurn.status)) return terminal();
@@ -67,6 +67,7 @@ export async function decideSessionTurnMutation(params: Readonly<{
         if (Number.isFinite(startedAt) && startedAt > mutation.observedAt) return terminal();
     }
     const updatesRollbackFacet = mutation.action === 'mark_rollback_eligible' || mutation.action === 'mark_rolled_back';
+    const completesWaitingTurn = currentTurn?.status === 'waiting' && mutation.action === 'complete';
     const cancelsWaitingTurn = currentTurn?.status === 'waiting'
         && mutation.action === 'cancel'
         && (isExplicitStop || withdrawsQuestion || params.archiveWaitingTurn === true);
@@ -78,14 +79,15 @@ export async function decideSessionTurnMutation(params: Readonly<{
     // Late anchors may annotate a cancelled turn without reopening its lifecycle.
     const appendsCancelledTurnAnchors = currentTurn?.status === 'cancelled' && mutation.action === 'append_transcript_anchors';
     if (currentTurn && isTerminal(currentTurn.status)
-        && !updatesRollbackFacet && !cancelsWaitingTurn && !cancelsCurrentRefusal && !appendsCancelledTurnAnchors) {
+        && !updatesRollbackFacet && !cancelsWaitingTurn && !completesWaitingTurn && !cancelsCurrentRefusal && !appendsCancelledTurnAnchors) {
         return { ...terminal(), decision: isExitSettlement
             && requestedTurnId === targetTurnId && latestTurnId === targetTurnId
                 ? 'duplicate-terminal' : 'stale-terminal' };
     }
     if (!params.archiveWaitingTurn && terminalStatus && requestedTurnId && latestTurnId && requestedTurnId !== latestTurnId) {
         const latest = await params.loadLatestTurn(latestTurnId);
-        if (latest?.status === 'in_progress' && (!withdrawsQuestion || (
+        const settlesPreviousWait = withdrawsQuestion || completesWaitingTurn;
+        if (latest?.status === 'in_progress' && (!settlesPreviousWait || (
             latest.continuesTurnId !== undefined && (await params.readWaitingAncestors(latest.continuesTurnId)).has(targetTurnId)
         ))) return terminal();
     }
@@ -98,5 +100,5 @@ export async function decideSessionTurnMutation(params: Readonly<{
         && BigInt(Math.max(0, Math.floor(mutation.observedAt))) <= currentTurn.updatedAt) {
         return { ok: false, reason: 'stale-in-progress', decision: 'stale-in-progress' };
     }
-    return { ok: true, updatesRollbackFacet, cancelsCurrentRefusal };
+    return { ok: true, updatesRollbackFacet, cancelsCurrentRefusal, completesWaitingTurn };
 }

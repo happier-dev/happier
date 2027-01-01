@@ -3321,19 +3321,23 @@ export class ApiSessionClient extends EventEmitter {
 
     async clearQuestionWaitTurn(
         sourceTurnIds: readonly string[] = [],
-        options?: Readonly<{ exact?: boolean }>,
+        action: 'complete' | 'cancel' = 'cancel',
     ): Promise<void> {
         const turnIds = new Set(sourceTurnIds);
         const waitingTurnId = this.questionWaitTurnId;
         if (waitingTurnId) {
-            if (!options?.exact) turnIds.add(waitingTurnId);
+            // Stop also withdraws the local wait. A plan answer settles only its source.
+            if (action === 'cancel') turnIds.add(waitingTurnId);
             if (turnIds.has(waitingTurnId)) this.questionWaitTurnId = null;
         }
-        // The explicit cancellation mutation also settles an already ended wait.
         for (const turnId of turnIds) {
-            await this.enqueueSessionTurnMutation({ v: 1, sessionId: this.sessionId,
-                mutationId: randomUUID(), observedAt: Date.now(), action: 'cancel', turnId,
-                reason: 'explicit_stop' });
+            const mutation = { v: 1 as const, sessionId: this.sessionId,
+                mutationId: randomUUID(), observedAt: Date.now(), turnId };
+            if (action === 'complete') {
+                await this.enqueueWaitingTurnSettlement({ ...mutation, action });
+            } else {
+                await this.enqueueSessionTurnMutation({ ...mutation, action, reason: 'explicit_stop' });
+            }
         }
     }
 
@@ -6336,14 +6340,17 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
+    private enqueueWaitingTurnSettlement(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
+        // Home settles this exact wait and publishes the resulting Session state.
+        const update = this.durableMutationOutbox.enqueueSessionTurnMutation(mutation)
+            .then(() => this.durableMutationOutbox.flush('flush'));
+        this.trackPendingUpdate(this.pendingSessionTurnMutationUpdates, update);
+        return update;
+    }
+
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
-        // Withdrawing a waiting question never ends the host's foreground turn.
-        // Home applies the exact old turn and publishes the resulting Session state.
         if (mutation.action === 'cancel' && mutation.reason === 'question_withdrawn') {
-            const update = this.durableMutationOutbox.enqueueSessionTurnMutation(mutation)
-                .then(() => this.durableMutationOutbox.flush('flush'));
-            this.trackPendingUpdate(this.pendingSessionTurnMutationUpdates, update);
-            return update;
+            return this.enqueueWaitingTurnSettlement(mutation);
         }
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
         if (observed.isTerminal) {

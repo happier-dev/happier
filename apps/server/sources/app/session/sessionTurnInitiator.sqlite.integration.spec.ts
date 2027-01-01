@@ -114,6 +114,29 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
             .toMatchObject({ ok: true, didApply: true, latestTurnStatus: 'cancelled' });
     });
 
+    it('completes an answered wait without overwriting the next turn or counting time spent waiting', async () => {
+        const suffix = randomUUID();
+        const account = await db.account.create({ data: { publicKey: suffix, encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: suffix, metadata: '{}', encryptionMode: 'plain' } });
+        const turnId = `offered-${suffix}`;
+        const nextTurnId = `next-${suffix}`;
+        const base = { v: 1, sessionId: session.id, turnId };
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+            mutation: { ...base, action: 'begin', mutationId: `begin-${suffix}`, observedAt: 100 } }))
+            .toMatchObject({ ok: true, didApply: true });
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+            mutation: { ...base, action: 'wait', mutationId: `wait-${suffix}`, observedAt: 200 } }))
+            .toMatchObject({ ok: true, didApply: true });
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+            mutation: { ...base, turnId: nextTurnId, action: 'begin', mutationId: `next-${suffix}`, observedAt: 300 } }))
+            .toMatchObject({ ok: true, didApply: true });
+        expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
+            mutation: { ...base, action: 'complete', mutationId: `answer-${suffix}`, observedAt: 400 } }))
+            .toMatchObject({ ok: true, didApply: true, latestTurnId: nextTurnId, latestTurnStatus: 'in_progress' });
+        expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: { sessionId: session.id, turnId } } }))
+            .toMatchObject({ status: 'completed', terminalAt: 200n });
+    });
+
     it.each([0, 1])('accepts the first committed needs-you one-shot into Inbox without enrolling ongoing Follow or running a Habit (layout %s)', async layout => {
         vi.stubEnv('HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED', 'true');
         const suffix = randomUUID();

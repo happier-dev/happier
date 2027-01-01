@@ -287,7 +287,7 @@ it.each([
 ])('offers a $flavor plan through the Session tool (Home waiting support $supported, continuing $continuing)', async ({ flavor, supported, held, encrypted, continuing, planIsLive, personalDecision, exitEarly }) => {
     const sessionId = 'plan-offer-session';
     let turn = 'offer-turn';
-    const waitCleared: string[] = [];
+    const waitSettlements: { turnId: string; action: unknown }[] = [];
     const nativePrompts: string[] = [];
     const nativeModes: string[] = [];
     const offerRpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', encryptionMode: 'plain', logger: () => {} });
@@ -306,7 +306,9 @@ it.each([
         serverBinding: { serverId: 'offer-home', serverUrl: 'https://offer.test' },
         overrides: {
             rpcHandlerManager: offerRpc,
-            clearQuestionWaitTurn: async (turnIds = []) => { waitCleared.push(...turnIds); },
+            clearQuestionWaitTurn: async (turnIds = [], action) => {
+                waitSettlements.push(...turnIds.map(turnId => ({ turnId, action })));
+            },
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
                 features: {}, capabilities: { accountStoredContentCompatibility: { v: 1,
                     minimumProtocolVersion: 2, currentProtocolVersion: supported ? 4 : 3,
@@ -430,7 +432,7 @@ it.each([
             expect(yielded).toEqual([]);
             expect(await respond(second?.offerId, 'start')).toEqual({ ok: true });
             expect(hasWaitingSessionPlanOffer(session.getAgentStateSnapshot(), session.getMetadataSnapshot())).toBe(false);
-            expect(waitCleared).toEqual([]);
+            expect(waitSettlements).toEqual([]);
             const afterStart = await offer();
             expect(afterStart, JSON.stringify(afterStart)).not.toHaveProperty('isError', true);
             const settled = second && retained.get(second.offerId);
@@ -482,6 +484,7 @@ it.each([
                     ...(approver ? { approveRuntimePermissions: true as const } : {}) },
                 callerAuthority: 'present_user',
             }, undefined, 'authenticated_home_socket')).toEqual({ ok: true });
+            expect(waitSettlements).toEqual([{ turnId: 'offer-turn', action: 'complete' }]);
             expect(afterPublish).toMatchObject(original);
             const afterAnswer = readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {});
             if (decision === 'start' && (owner || approver)) expect(afterAnswer?.modeId ?? null).toBeNull();
@@ -501,7 +504,7 @@ it.each([
         expect(await respond(waiting?.offer.offerId, 'start', false)).toMatchObject({ ok: false, errorCode: 'plan_offer_response_forbidden' });
         expect(await respond(waiting?.offer.offerId, 'change')).toEqual({ ok: true });
         expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('changed');
-        expect(waitCleared).toEqual([]);
+        expect(waitSettlements).toEqual([{ turnId: 'offer-turn', action: 'complete' }]);
         expect(readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {})?.modeId).toBe('plan');
         for (const decision of ['start', 'change'] as const) {
             expect(await respond(waiting?.offer.offerId, decision)).toMatchObject({ ok: false, errorCode: 'plan_offer_stale' });
@@ -541,7 +544,11 @@ it.each([
         expect(rowStatuses).toEqual(['waiting', 'changed', 'waiting', 'replaced', 'waiting', 'replaced', 'started']);
         expect(session.getAgentStateSnapshot()?.waitingSessionPlanOfferV1?.offer.status).toBe('started');
         expect(readAcpSessionModeIntentFromMetadata(session.getMetadataSnapshot() ?? {})?.modeId ?? null).toBeNull();
-        expect(waitCleared).toEqual(['offer-turn', 'replacement-1', 'replacement-2']);
+        expect(waitSettlements).toEqual([
+            { turnId: 'offer-turn', action: 'complete' },
+            { turnId: 'replacement-1', action: 'complete' },
+            { turnId: 'replacement-2', action: 'complete' },
+        ]);
         expect(nativeModes).toEqual(['plan']);
         expect(nativePrompts).toEqual([]);
     } finally {

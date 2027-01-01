@@ -4261,7 +4261,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 reason: transition.reason, state: materializedSessionTurnState(session), receipt,
             });
         }
-        const { updatesRollbackFacet } = transition;
+        const { updatesRollbackFacet, completesWaitingTurn } = transition;
         if (transition.cancelsCurrentRefusal) {
             await holdUnreadPendingAfterRefusalStopInTx(tx, {
                 sessionId, turnId: targetTurnId, changedByAccountId: params.actorUserId, observedAt: params.turnMutation.observedAt,
@@ -4397,7 +4397,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     status: nextStatus,
                     ...(terminalStatus ? { helpersOut } : {}),
                     updatedAt: observedAt,
-                    ...(terminalStatus ? { terminalAt: observedAt } : {}),
+                    ...(terminalStatus && !completesWaitingTurn ? { terminalAt: observedAt } : {}),
                     ...usageWaitWrite,
                     ...(terminalStatus || keepsAcceptedCloudTurn ? { lastRuntimeIssueJson } : {}),
                     ...(terminalStatus ? { automationLifecycleFactsJson: 'automationLifecycleFacts' in params.turnMutation

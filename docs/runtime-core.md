@@ -5548,6 +5548,10 @@ Stop withdraws the question and settles the exact waiting turn; incidental
 process exit keeps it available for recovery. Loaded-runtime verification
 remains with the coordination program's composed journey.
 
+A held Session plan offer also yields as `waiting`. Start work, Change, and
+Don't do this complete that offer's source turn at its recorded yield time.
+An explicit Stop while the offer is open settles the wait as cancelled.
+
 In 0.3 development source, host-bound occurrence questions can ask for human input
 before an admitted turn exists. The host stamps that question origin; it never
 converts missing causal authority into permission to execute a tool. Claude's native

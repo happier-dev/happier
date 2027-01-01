@@ -209,15 +209,14 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         } });
         await expect(client.prepareQuestionTurnYield(latestTurnId)?.()).resolves.toBe(true);
 
-        await client.clearQuestionWaitTurn(['old-offer-turn'], { exact: true });
+        await client.clearQuestionWaitTurn(['old-offer-turn'], 'complete');
 
         expect(client.readQuestionWaitTurnId()).toBe(latestTurnId);
         const journal = await loadSessionClientDurableMutationOutbox(client.sessionId);
-        const cancellations = journal.flatMap(entry =>
-            entry.kind === 'session_turn_mutation' && entry.payload.action === 'cancel'
-                ? [entry.payload.turnId] : []);
-        expect(cancellations).toContain('old-offer-turn');
-        expect(cancellations).not.toContain(latestTurnId);
+        const settlements = journal.flatMap(entry =>
+            entry.kind === 'session_turn_mutation' ? [entry.payload] : []);
+        expect(settlements).toContainEqual(expect.objectContaining({ action: 'complete', turnId: 'old-offer-turn' }));
+        expect(settlements).not.toContainEqual(expect.objectContaining({ turnId: latestTurnId }));
     });
 
     it('durably cancels the exact yielded turn on explicit question withdrawal', async () => {
