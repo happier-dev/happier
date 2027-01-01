@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildHappierReplayPromptFromDialog } from '@happier-dev/agents';
 
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 
@@ -20,6 +21,34 @@ function encryptedRow(params: { seq: number; createdAt: number; value: unknown }
 }
 
 describe('decryptTranscriptReplayCore dialog', () => {
+  it('keeps assistant Markdown indentation in replay across an agent change', () => {
+    const example = '    <options><option>Literal</option></options>';
+    const choices = '<options>\n<option>Continue</option>\n</options>';
+    const message = `${example}\n\n${choices}`;
+    const dialog = readReplayDialog({
+      crypto: { mode: 'plain', ctx: null },
+      rows: [{
+        seq: 1,
+        createdAt: 1,
+        content: { t: 'plain', v: { role: 'agent', content: {
+          type: 'acp',
+          agentId: 'gemini',
+          data: { type: 'message', message },
+        } } },
+      }],
+    });
+    const replay = buildHappierReplayPromptFromDialog({
+      previousSessionId: 'session-1',
+      continuity: 'same_session_agent_change',
+      dialog,
+      strategy: 'recent_messages',
+      recentMessagesCount: 8,
+      maxPromptChars: 4_000,
+    });
+
+    expect(replay).toContain(`Assistant: ${example}\\n\\n${choices.replaceAll('\n', '\\n')}`);
+  });
+
   it('keeps the Work-save receipt out of resumed agent dialogue', () => {
     const out = readReplayDialog({
       crypto: { mode: 'plain', ctx: null },

@@ -147,7 +147,7 @@ export function decryptTranscriptReplayCore(params: Readonly<{
         if (isMemoryArtifactMeta(decryptedValue?.meta)) continue;
       }
 
-      const decoded = decodeTranscriptBody(decryptedValue);
+      const decoded = decodeTranscriptBody(decryptedValue, { assistantText: 'markdown' });
       if (!decoded) {
         // The semantic projection omits empty text, but a schema-admitted text
         // record is readable. Keep that distinct from an undecodable body.

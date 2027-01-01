@@ -47,33 +47,41 @@ function readNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function readFirstNonEmptyString(record: Record<string, unknown> | null, keys: readonly string[]): string | null {
+/** Leading indentation can turn an assistant message into a Markdown code block. */
+export function readTranscriptMarkdownText(value: unknown): string | null {
+  return typeof value === 'string' ? value.trimEnd() || null : null;
+}
+
+function readFirstNonEmptyString(
+  record: Record<string, unknown> | null,
+  keys: readonly string[],
+  readText = readNonEmptyString,
+): string | null {
   if (!record) return null;
   for (const key of keys) {
-    const text = readNonEmptyString(record[key]);
+    const text = readText(record[key]);
     if (text) return text;
   }
   return null;
 }
 
-function extractTextParts(value: unknown): string | null {
-  if (typeof value === 'string') return readNonEmptyString(value);
+function extractTextParts(value: unknown, readText = readNonEmptyString): string | null {
+  if (typeof value === 'string') return readText(value);
   if (!Array.isArray(value)) return null;
   const parts: string[] = [];
   for (const part of value) {
     if (typeof part === 'string') {
-      const text = readNonEmptyString(part);
+      const text = readText(part);
       if (text) parts.push(text);
       continue;
     }
     const record = asRecord(part);
     if (record?.type === 'text') {
-      const text = readNonEmptyString(record.text);
+      const text = readText(record.text);
       if (text) parts.push(text);
     }
   }
-  const joined = parts.join('\n').trim();
-  return joined.length > 0 ? joined : null;
+  return readText(parts.join('\n'));
 }
 
 function stringifyInline(value: unknown, maxChars: number): string | null {
@@ -109,6 +117,7 @@ function projectAcpLikeData(params: Readonly<{
   data: Record<string, unknown>;
   provider?: string;
   protocol: TranscriptBodySessionMessageProtocol;
+  readAssistantText: typeof readNonEmptyString;
 }>): TranscriptBodySemanticProjection | null {
   const type = typeof params.data.type === 'string' ? params.data.type : 'unknown_event';
   const sidechainId = readNonEmptyString(params.data.sidechainId);
@@ -118,10 +127,11 @@ function projectAcpLikeData(params: Readonly<{
   };
 
   if (type === 'text') {
-    const text = readNonEmptyString(params.data.text);
-    if (!text) return null;
     const role = readNonEmptyString(params.data.role);
     if (role === 'system') return null;
+    const readText = role === 'user' || role === 'reasoning' ? readNonEmptyString : params.readAssistantText;
+    const text = readText(params.data.text);
+    if (!text) return null;
     if (role === 'user') return { semanticRole: 'user', kind: 'user_message', text, ...commonFields };
     if (role === 'reasoning') return { semanticRole: 'reasoning', kind: 'reasoning', text, ...commonFields };
     if (role !== null && role !== 'assistant' && role !== 'agent') return null;
@@ -129,13 +139,14 @@ function projectAcpLikeData(params: Readonly<{
   }
 
   if (type === 'message' || type === 'agent_message') {
-    const text = readFirstNonEmptyString(params.data, ['message', 'text']);
     const messageRole = resolveTranscriptBodySessionMessageRole({
       protocol: params.protocol,
       body: params.data,
     });
-    if (!text) return null;
     const semanticRole = messageRole === 'user' ? 'user' : 'assistant';
+    const readText = semanticRole === 'assistant' ? params.readAssistantText : readNonEmptyString;
+    const text = readFirstNonEmptyString(params.data, ['message', 'text'], readText);
+    if (!text) return null;
     const peer = semanticRole === 'assistant' && params.data.peer !== undefined
       ? readTranscriptPeerSenderV1(params.data.peer) : null;
     return {
@@ -204,11 +215,14 @@ function projectAcpLikeData(params: Readonly<{
   return { semanticRole: 'event', kind: type || 'unknown_event', ...commonFields };
 }
 
-function projectOutputContent(content: Record<string, unknown>): TranscriptBodySemanticProjection | null {
+function projectOutputContent(
+  content: Record<string, unknown>,
+  readAssistantText: typeof readNonEmptyString,
+): TranscriptBodySemanticProjection | null {
   const data = asRecord(content.data);
   if (!data) return null;
   if (readNonEmptyString(data.parent_tool_use_id)) return null;
-  const directText = readNonEmptyString(data.text);
+  const directText = readAssistantText(data.text);
   const sidechainId = readNonEmptyString(data.sidechainId);
   const provider = readNonEmptyString(content.agentId) ?? 'claude';
   const commonFields = { provider, ...(sidechainId ? { sidechainId } : {}) };
@@ -244,7 +258,7 @@ function projectOutputContent(content: Record<string, unknown>): TranscriptBodyS
     ...(toolCalls.length ? { toolCalls } : {}),
     ...(toolResults.length ? { toolResults } : {}),
   };
-  const text = data.type === 'assistant' ? extractTextParts(message.content) : null;
+  const text = data.type === 'assistant' ? extractTextParts(message.content, readAssistantText) : null;
   if (text) return { semanticRole: 'assistant', kind: 'assistant_message', text, ...evidence, ...commonFields };
   const summary = summaries.join('\n').trim();
   if (!summary && toolResults.length === 0) return null;
@@ -258,20 +272,26 @@ function projectOutputContent(content: Record<string, unknown>): TranscriptBodyS
 }
 
 /** Canonical neutral semantic projection for supported persisted transcript bodies. */
-export function projectTranscriptBodySemanticContent(value: unknown): TranscriptBodySemanticProjection | null {
+export function projectTranscriptBodySemanticContent(
+  value: unknown,
+  options?: Readonly<{ assistantText?: 'markdown' }>,
+): TranscriptBodySemanticProjection | null {
   const row = asRecord(value);
   if (!row) return null;
   const role = typeof row.role === 'string' ? row.role : 'unknown';
   const content = asRecord(row.content) ?? row;
   const contentType = typeof content.type === 'string' ? content.type : 'unknown';
+  const readAssistantText = options?.assistantText === 'markdown' ? readTranscriptMarkdownText : readNonEmptyString;
 
   if (contentType === 'text') {
-    const text = readNonEmptyString(content.text);
+    const isAssistant = role === 'agent' || role === 'assistant';
+    const readText = isAssistant ? readAssistantText : readNonEmptyString;
+    const text = readText(content.text);
     if (!text) return null;
     const sidechainId = readNonEmptyString(row.sidechainId) ?? readNonEmptyString(content.sidechainId);
     const sidechainFields = sidechainId ? { sidechainId } : {};
     if (role === 'user') return { semanticRole: 'user', kind: 'user_message', text, ...sidechainFields };
-    if (role === 'agent' || role === 'assistant') {
+    if (isAssistant) {
       return { semanticRole: 'assistant', kind: 'assistant_message', text, ...sidechainFields };
     }
     return null;
@@ -283,7 +303,7 @@ export function projectTranscriptBodySemanticContent(value: unknown): Transcript
     return { semanticRole: 'event', kind: contentType, ...(text ? { text } : {}) };
   }
 
-  if (contentType === 'output') return projectOutputContent(content);
+  if (contentType === 'output') return projectOutputContent(content, readAssistantText);
 
   if (contentType === 'acp' || contentType === 'codex') {
     const data = asRecord(content.data);
@@ -294,14 +314,16 @@ export function projectTranscriptBodySemanticContent(value: unknown): Transcript
     return projectAcpLikeData({
       data,
       protocol: contentType,
+      readAssistantText,
       ...(provider ? { provider } : {}),
     });
   }
 
   if (contentType === 'message' || contentType === 'agent_message') {
-    const text = readFirstNonEmptyString(content, ['message', 'text']);
-    if (!text) return null;
     const semanticRole = readNonEmptyString(content.role) === 'user' ? 'user' : 'assistant';
+    const readText = semanticRole === 'assistant' ? readAssistantText : readNonEmptyString;
+    const text = readFirstNonEmptyString(content, ['message', 'text'], readText);
+    if (!text) return null;
     const sidechainId = readNonEmptyString(content.sidechainId);
     return {
       semanticRole,

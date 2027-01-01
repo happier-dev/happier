@@ -7,6 +7,7 @@ import {
   HAPPIER_REPLAY_MIN_TRANSCRIPT_LINE_CHARS,
 } from '@happier-dev/protocol/sessions/replay-seed-budget';
 import type { SessionWorkStateV1 } from '@happier-dev/protocol';
+import { readTranscriptMarkdownText } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
 
 export type HappierReplayStrategy = 'recent_messages' | 'summary_plus_recent';
 
@@ -106,6 +107,12 @@ function normalizeText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function readReplayDialogMessage(item: HappierReplayDialogItem | null | undefined): Pick<HappierReplayDialogItem, 'role' | 'text'> | null {
+  const role = item?.role === 'Assistant' ? 'Assistant' : 'User';
+  const text = role === 'Assistant' ? readTranscriptMarkdownText(item?.text) : normalizeText(item?.text);
+  return text === null ? null : { role, text };
 }
 
 /**
@@ -649,10 +656,8 @@ function buildLastUserInstructionBlock(
  * the double truncation the plan exists to prevent.
  */
 export function measureHappierReplayDialogLineChars(item: HappierReplayDialogItem): number {
-  const text = normalizeText((item as { text?: unknown } | null | undefined)?.text ?? null);
-  if (!text) return 0;
-  const role = (item as { role?: unknown } | null | undefined)?.role === 'Assistant' ? 'Assistant' : 'User';
-  return `${role}: `.length + escapeUntrustedHistoryText(text).length;
+  const message = readReplayDialogMessage(item);
+  return message === null ? 0 : renderTranscriptRoleLabel(message.role).length + escapeUntrustedHistoryText(message.text).length;
 }
 
 /**
@@ -1822,14 +1827,13 @@ export function buildHappierReplayPromptFromDialog(params: Readonly<{
   }> = [];
   for (const item of params.dialog ?? []) {
     if (!item) continue;
-    const text = normalizeText((item as any).text);
-    if (!text) continue;
-    const role = (item as any).role === 'Assistant' ? 'Assistant' : 'User';
+    const message = readReplayDialogMessage(item);
+    if (!message) continue;
     const createdAtRaw = Number((item as any).createdAt ?? 0);
     const createdAt = Number.isFinite(createdAtRaw) ? createdAtRaw : 0;
     const seqRaw = (item as any).seq;
     const seq = typeof seqRaw === 'number' && Number.isFinite(seqRaw) ? Math.floor(seqRaw) : null;
-    dialog.push({ role, createdAt, seq, sessionId: normalizeText((item as any).sessionId), text });
+    dialog.push({ ...message, createdAt, seq, sessionId: normalizeText(item.sessionId) });
   }
 
   dialog.sort((a, b) => a.createdAt - b.createdAt);

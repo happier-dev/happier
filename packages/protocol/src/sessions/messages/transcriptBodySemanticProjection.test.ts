@@ -81,4 +81,12 @@ describe('projectTranscriptBodySearchableText', () => {
       content: { type: 'acp', data: { type: 'text', role: 'system', text: 'hidden system prompt' } },
     })).toBe('');
   });
+
+  it('keeps normalized assistant text for existing consumers and preserves indentation for replay', () => {
+    const text = '    <options><option>Literal</option></options>';
+    const row = { role: 'agent', content: { type: 'text', text } };
+
+    expect(protocol.projectTranscriptBodySemanticContent(row)?.text).toBe(text.trim());
+    expect(protocol.projectTranscriptBodySemanticContent(row, { assistantText: 'markdown' })?.text).toBe(text);
+  });
 });
