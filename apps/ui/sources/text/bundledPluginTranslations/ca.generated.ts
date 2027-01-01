@@ -5637,6 +5637,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.cell": "{sheet}, {cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}, de {from} a {to}",
   "plugins.documentPreviews.officePage.change": "Canvi",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "Aquest fitxer s’ha canviat després d’aquesta edició. El veus tal com és ara.",
   "plugins.documentPreviews.officePage.checkAgain": "Torna a comprovar",
   "plugins.documentPreviews.officePage.clearSelection": "Treu la selecció",
   "plugins.documentPreviews.officePage.copied": "Copiat",

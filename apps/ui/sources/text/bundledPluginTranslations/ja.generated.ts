@@ -5637,6 +5637,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.cell": "{sheet}、{cell}",
   "plugins.documentPreviews.officePage.cells": "{sheet}、{from}～{to}",
   "plugins.documentPreviews.officePage.change": "変更",
+  "plugins.documentPreviews.officePage.changedSinceEdit": "この編集のあとで、ファイルが変更されました。表示しているのは現在の内容です。",
   "plugins.documentPreviews.officePage.checkAgain": "もう一度確認",
   "plugins.documentPreviews.officePage.clearSelection": "選択を解除",
   "plugins.documentPreviews.officePage.copied": "コピーしました",
