@@ -1035,9 +1035,10 @@ describe('scoped workflow claim admission', () => {
       return (harness.snapshots[0] as WorkflowAcceptedSnapshotV1).origin?.triggerAsks;
     };
     expect(await asks(['action-trigger'])).toBe(true);
-    // Another trigger's Ask and the person's own Run Now don't count.
+    // Another trigger's Ask doesn't count. Run now names no trigger, so any of them keeps the question.
     expect(await asks(['another-trigger'])).toBeUndefined();
-    expect(await asks(['action-trigger'], { kind: 'manual', invokedAt: 1 })).toBeUndefined();
+    expect(await asks(['action-trigger'], { kind: 'manual', invokedAt: 1 })).toBe(true);
+    expect(await asks([], { kind: 'manual', invokedAt: 1 })).toBeUndefined();
   });
 
   it('keeps in the Run that its owner pressed Run now, and only then lets their own step go without a question', async () => {

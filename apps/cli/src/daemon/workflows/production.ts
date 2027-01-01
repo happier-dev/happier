@@ -4191,7 +4191,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               ...(originSessionId ? { originSessionId } : {}),
               // A trigger set to Ask is about what its steps do, and nobody named one here, so any such choice keeps the question.
               ...(claim.invokedByOwner && !storedDefinition.data.actionAsks?.length ? { invokedByOwner: true as const } : {}),
-              ...(approvalCause.kind === 'trigger' && storedDefinition.data.actionAsks?.some(id => id === approvalCause.triggerId)
+              ...(approvalCause.kind === 'manual' && storedDefinition.data.actionAsks?.length
+                || approvalCause.kind === 'trigger' && storedDefinition.data.actionAsks?.includes(approvalCause.triggerId)
                 ? { triggerAsks: true as const } : {}),
               ...(approvalSelection.profileId === undefined ? {} : { actionPolicy: {
                 authority: 'account_automation', approvalProfileId: approvalSelection.profileId,

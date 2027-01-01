@@ -98,7 +98,7 @@ function pullRequestOccurrence(occurredAt: number, head: string, base: string | 
 let releaseHome = () => {};
 
 /** One enrolled computer of a Machine Pool, claiming the Runs that a guest's schedule or event trigger starts. */
-async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset'; choice?: object; guestAccounts?: readonly string[];
+async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'event' | 'preset' | 'runNow'; choice?: object; guestAccounts?: readonly string[];
   forgeAccepts?: string; refuse?: string; checkoutWorkflow?: true; inlineInCheckout?: true;
   encrypted?: true; realProjectTrust?: true; ownerComputer?: boolean; askBrowser?: boolean; triggerAsks?: boolean;
   revokeOnBrowserOpen?: string }>) {
@@ -271,7 +271,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurrenceId: `issue-${occurredAt}`, occurredAt,
       payload: { action: 'opened', issue: { number: 42 } } } as const;
     const byEvent = input.startedBy === 'event' && !asSchedule;
-    const cause = AutomationRunCauseSchema.parse(directPreset ? { kind: 'manual', invokedAt: occurredAt } : { kind: 'trigger', triggerId, triggerRevision: 1, occurredAt,
+    const cause = AutomationRunCauseSchema.parse(directPreset || input.startedBy === 'runNow' ? { kind: 'manual', invokedAt: occurredAt } : { kind: 'trigger', triggerId, triggerRevision: 1, occurredAt,
       ...(byEvent ? { triggerKind: 'pluginEvent', evidence: { eventRef: event.eventRef, sourceSelectorId: event.sourceSelectorId } }
         : { triggerKind: 'schedule', evidence: { scheduledFor: occurredAt } }),
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: byEvent ? event : { v: 1, kind: 'schedule', scheduledFor: occurredAt } }) });
@@ -358,6 +358,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       const authoredWorkspace = { directory: authoredCheckout.rootPath, workspaceRefId: authoredCheckout.id,
         ...(priorCheckout ? { sessionPlacement: { kind: 'machine', target: { serverId: homeId, machineId: authoredCheckout.machineId } } } : {}) };
       const claim = { runId, attempt: 1, expectedRevision: 0, accountCurrentness, automationId: 'nightly', automationCause: cause, causeWorkDepth: 0,
+        ...(input.startedBy === 'runNow' ? { invokedByOwner: true } : {}),
         automationEvidenceEnvelope, triggerDefinitionEnvelope,
         ...(input.checkoutWorkflow ? { workflowDefinitionId: material ? PRIVATE_REPOSITORY_WORKFLOW_BINDING_V1 : workflow } : {}),
         definitionEnvelope: seal('automation_template_payload', input.checkoutWorkflow ? {
@@ -396,7 +397,7 @@ async function createPoolComputer(input: Readonly<{ startedBy: 'schedule' | 'eve
       }
       const envelope = storage.acceptedEnvelope();
       const accepted = envelope && !material ? WorkflowRunAcceptedContentV1Schema.parse(JSON.parse(envelope).v.content) : undefined;
-      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source, envelope };
+      return { outcome, rows: storage.rows(), target: accepted?.workspaceTarget, source: accepted?.source, origin: accepted?.origin, envelope };
     } finally { await requester.dispose(); }
   } };
 }
@@ -598,6 +599,14 @@ describe.skipIf(process.platform === 'win32')('a schedule that reads the Workflo
 
     // This Home fixture has no approval transport. The refusal means the Action reached that boundary.
     expect((await computer.tick(1_000)).outcome).toMatchObject({ state: 'failed', reason: 'approvals_not_supported' });
+    expect(computer.openedViews).toEqual([]);
+  });
+
+  it('keeps the saved Ask choice in the accepted Run when the owner presses Run now', async () => {
+    const computer = await createPoolComputer({ startedBy: 'runNow', checkoutWorkflow: true, ownerComputer: true, triggerAsks: true });
+    await computer.edit('present_user', null, 'root', { blocks: [open('root-open')] });
+
+    expect((await computer.tick(1_000)).origin).toMatchObject({ triggerAsks: true });
     expect(computer.openedViews).toEqual([]);
   });
 
