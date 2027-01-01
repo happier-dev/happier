@@ -34,8 +34,8 @@ describe('resolveNewSessionFolderChipState', () => {
 
     it('stops loading after a failed directory read without overriding an explicit folder or No folder', () => {
         const input = { directoryKind: 'path' as const, selectedPath: '', machineUnavailableReason: null,
-            directoryReadFailure: 'Could not check your folders' };
-        expect(resolveNewSessionFolderChipState(input)).toEqual({ kind: 'failed', reason: input.directoryReadFailure });
+            missingFolderReason: 'Could not check your folders' };
+        expect(resolveNewSessionFolderChipState(input)).toEqual({ kind: 'failed', reason: input.missingFolderReason });
         expect(resolveNewSessionFolderChipState({ ...input, selectedPath: '/chosen' }))
             .toEqual({ kind: 'folder', path: '/chosen' });
         expect(resolveNewSessionFolderChipState({ ...input, directoryKind: 'managed' }))

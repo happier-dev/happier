@@ -2985,6 +2985,36 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         await secondHook.unmount();
     });
 
+    it('asks for a folder before sending a repository draft with no chosen path', async () => {
+        loadNewSessionDraftMock.mockImplementation(() => ({
+            ...JSON.parse(JSON.stringify(persistedDraft)),
+            selectedPath: '',
+            placementProjectQuery: {
+                kind: 'repository',
+                repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' },
+            },
+        }));
+        onTestFinished(() => {
+            loadNewSessionDraftMock.mockImplementation(() => JSON.parse(JSON.stringify(persistedDraft)));
+        });
+        settingsState.useEnhancedSessionWizard = false;
+
+        const hook = await renderNewSessionScreenModel(() => {}, { draftId: 'repository-draft' });
+        try {
+            const model = hook.getCurrent();
+            if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+            expect(model.simpleProps).toMatchObject({
+                selectedPath: '',
+                folderChipState: { kind: 'failed', reason: expect.any(String) },
+                canCreate: false,
+            });
+            const requestPath = useCreateNewSessionArgsRef.current?.getRequestedPath;
+            expect(typeof requestPath === 'function' && requestPath()).toBe('');
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('leaves an ambiguous seeded placement unresolved until the reader selects its normal route inputs', async () => {
         const draftId = 'draft-placement-candidates';
         const candidates = [{

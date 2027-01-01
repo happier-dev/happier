@@ -15,6 +15,7 @@ import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/
 import { DevcontainerChildProjectionV1Schema } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+import { applyNewSessionDraftSeedV1, type NewSessionDraftSeedV1 } from '../../newSessionDraftSeed';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -131,6 +132,73 @@ function publishMachinePathSnapshot(snapshot: Partial<ReturnType<typeof storage.
 }
 
 describe('useNewSessionMachinePathState', () => {
+    describe('folder defaults for a seeded New Session', () => {
+        const repositoryQuery = {
+            kind: 'repository',
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' },
+        } satisfies NonNullable<NewSessionDraftSeedV1['projectQuery']>;
+        const seedDraft = (seed: NewSessionDraftSeedV1) => applyNewSessionDraftSeedV1({
+            seed, existingDraft: null, updatedAt: 1,
+        });
+        const params = (draft: ReturnType<typeof seedDraft>) => ({
+            machines: toMachines({ id: 'laptop' }, { id: 'devbox' }),
+            recentMachinePaths: [
+                { machineId: 'laptop', path: '/laptop/elsewhere' },
+                { machineId: 'devbox', path: '/devbox/elsewhere' },
+            ],
+            machineIdParam: undefined,
+            pathParam: undefined,
+            placementProjectQuery: draft.placementProjectQuery,
+            persistedExecutionTarget: draft.executionTarget,
+            persistedPlacementExplicit: draft.placementExplicit,
+            persistedMachineId: draft.selectedMachineId,
+            persistedPath: draft.selectedPath,
+        });
+
+        it('leaves a repository draft without a folder before and after changing computers', async () => {
+            const draft = seedDraft({ projectQuery: repositoryQuery });
+            const hook = await renderMachinePathState(params(draft));
+            try {
+                expect.soft(hook.getCurrent()).toMatchObject({
+                    selectedMachineId: 'laptop', selectedPath: '', directoryKind: 'path', directoryIntent: null,
+                });
+
+                await act(async () => hook.getCurrent().setSelectedMachineId('devbox'));
+                const changed = hook.getCurrent();
+                expect.soft(changed).toMatchObject({
+                    selectedMachineId: 'devbox', selectedPath: '', directoryKind: 'path', directoryIntent: null,
+                });
+                expect.soft(changed.getRequestedPath()).toBe('');
+
+                await act(async () => hook.getCurrent().setSelectedPath('/devbox/example-app'));
+                const chosen = hook.getCurrent().placementForPersistence;
+                const reopened = await renderMachinePathState(params({
+                    ...draft,
+                    placementExplicit: chosen.placementExplicit,
+                    executionTarget: chosen.executionTarget,
+                    selectedMachineId: chosen.selectedMachineId,
+                    selectedPath: chosen.selectedPath,
+                }));
+                try {
+                    expect(reopened.getCurrent().directoryIntent).toEqual({ kind: 'path', path: '/devbox/example-app' });
+                } finally {
+                    await reopened.unmount();
+                }
+            } finally {
+                await hook.unmount();
+            }
+        });
+
+        it('still proposes the last-used folder for an ordinary New Session', async () => {
+            const hook = await renderMachinePathState(params(seedDraft({})));
+            try {
+                expect(getSelection(hook.getCurrent())).toEqual({ selectedMachineId: 'laptop', selectedPath: '/laptop/elsewhere' });
+            } finally {
+                await hook.unmount();
+            }
+        });
+    });
+
     it.each(['home', 'team', 'group'] as const)('retains a %s Machine default absent from inventory for the destination owner to explain', async layer => {
         const props: HookParams = {
             machines: toMachines({ id: 'member-machine' }), recentMachinePaths: [],

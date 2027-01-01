@@ -1169,6 +1169,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const placementDraft = useNewSessionMachinePathDraft({
         isBot: Boolean((hydratedTempAuthoringDraft?.initialSessionFacts ?? hydratedPersistedAuthoringDraft?.initialSessionFacts)?.bot),
         serverId: targetServerId,
+        placementProjectQuery,
         persistedPlacementExplicit: persistedDraft?.placementExplicit,
         persistedManagedMachineSelection: persistedTargetMatches ? persistedDraft?.managedMachineSelection : null,
         requestedManagedMachineSelection: tempSessionData?.managedMachineSelection,
@@ -1524,6 +1525,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setTemporaryComputerTarget,
         selectedPath: chosenPath,
         rememberedPath,
+        folderChoiceRequired,
         directoryKind: chosenDirectoryKind,
         authoredDirectoryIntent,
         offersDevcontainerWorkspace,
@@ -5894,13 +5896,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         directoryKind: launchDirectoryKind,
         devcontainerWorkspaceFolder,
         selectedPath,
-        lastKnownPath: rememberedPath || displayedMachineHomeDir,
+        lastKnownPath: folderChoiceRequired ? null : rememberedPath || displayedMachineHomeDir,
         machineHomeDir: displayedMachineHomeDir,
         machineRequired: !selectedMachineId && !cloudCode && !managedWake,
         machineUnavailableReason,
-        directoryReadFailure: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed') : null,
-        launchPreparable: ownIsolation.launchPreparable,
-    }), [cloudCode, cloudUsesCheckout, cloudUsesManagedDirectory, devcontainerWorkspaceFolder, launchDirectoryKind, displayedMachineHomeDir, machineUnavailableReason, managedWake, ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, resolvedCloudEnvironmentId, selectedMachineId, selectedPath]);
+        missingFolderReason: !managedWake && ownIsolation.failed ? t('newSession.requesterFoldersFailed')
+            : folderChoiceRequired && selectedMachineId ? t('newSession.noPathSelected') : null,
+        launchPreparable: ownIsolation.launchPreparable && !folderChoiceRequired,
+    }), [cloudCode, cloudUsesCheckout, cloudUsesManagedDirectory, devcontainerWorkspaceFolder, launchDirectoryKind,
+        displayedMachineHomeDir, folderChoiceRequired, machineUnavailableReason, managedWake,
+        ownIsolation.failed, ownIsolation.launchPreparable, rememberedPath, resolvedCloudEnvironmentId, selectedMachineId, selectedPath]);
     const removeFolder = offersNoFolder && !cloudSelected ? selectNoFolder : undefined;
 
     // Auto-persist watches the composer text out of render: a keystroke re-arms the debounce

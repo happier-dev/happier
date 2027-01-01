@@ -1,5 +1,6 @@
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import * as React from 'react';
+import type { PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type {
@@ -168,6 +169,7 @@ export type NewSessionPlacementForPersistence = Readonly<{
  */
 export function resolveNewSessionInitialPlacement(input: Readonly<{
     isBot?: boolean;
+    allowAutomaticFolder?: boolean;
     scope?: Parameters<typeof isMachineReachable>[0];
     serverId: string | null;
     machines: ReadonlyArray<Machine>;
@@ -199,11 +201,11 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
         path = persistedPath;
     } else if (!path) {
         path = readPersistedPathForMachine(input, machineId)
-            || resolveDefaultDirectoryForMachine({
+            || (input.allowAutomaticFolder === false ? '' : resolveDefaultDirectoryForMachine({
                 machineId,
                 machines: input.machines,
                 recentPaths: input.isBot ? [] : input.resolveRecentPathsForMachine(machineId),
-            });
+            }));
     }
     return { keepsPersistedTarget, machineId, path };
 }
@@ -211,6 +213,7 @@ export function resolveNewSessionInitialPlacement(input: Readonly<{
 type NewSessionMachinePathDraftParams = Readonly<{
     /** Creation kind from the ordinary seeded draft; Bots start at home rather than a recent folder. */
     isBot?: boolean;
+    placementProjectQuery?: PluginUiSessionPlacementProjectQueryV1 | null;
     serverId: string | null;
     persistedManagedMachineSelection?: ManagedMachineSelectionDraft | null;
     /** Reviewed intent from a fresh picker return, distinct from retained paid recovery. */
@@ -305,6 +308,7 @@ type NewSessionMachinePathState = Readonly<{
     ownIsolation: ReturnType<typeof useMachineOwnIsolationStatus>;
     /** The folder the draft remembers, kept while there is no folder so choosing it again restores it. */
     rememberedPath: string;
+    folderChoiceRequired: boolean;
     /** `managed`: no folder; the target machine keeps a private one for the session. */
     directoryKind: SessionDirectoryIntentV1['kind'];
     /** The intent the session is created with; `null` while a folder intent has no path yet. */
@@ -328,6 +332,9 @@ export type PickedNewSessionFolder = Readonly<{ scope: ServerAccountScope; machi
 
 /** Owns the editable placement before defaults are applied. A committed folder can supply its Project's defaults. */
 export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraftParams) {
+    // A repository seed may carry a matching folder. Without one, the person's
+    // unrelated recent folders and the Machine's home are not suggestions.
+    const allowAutomaticFolder = params.placementProjectQuery?.kind !== 'repository';
     const { binding } = useServerCredentialAccountScopeBinding(params.serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const liveInventory = typeof params.machines === 'function';
@@ -401,6 +408,7 @@ export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraft
     const [initialPlacement] = React.useState(() => resolveNewSessionInitialPlacement({
         scope,
         isBot: params.isBot,
+        allowAutomaticFolder,
         serverId: params.serverId,
         machines: readMachines(),
         recentMachinePaths,
@@ -462,7 +470,7 @@ export function useNewSessionMachinePathDraft(params: NewSessionMachinePathDraft
         authoredExecutionTarget, setExecutionTarget, managedMachineSelectionState, setManagedMachineSelection,
         fixedDirectoryIntent, directoryKindState, setDirectoryKindState, selectedPath, setSelectedPathState,
         selectedPathDraftRef, directoryChosen, setDirectoryChosen,
-        pickedNewSessionFolder,
+        pickedNewSessionFolder, allowAutomaticFolder,
     };
 }
 
@@ -480,7 +488,7 @@ export function useNewSessionMachinePathStateFromDraft(
         machineTarget, initialPlacement, hasUserSelectedMachineRef, hasCommittedExactTargetRef,
         authoredExecutionTarget, setExecutionTarget, managedMachineSelectionState, setManagedMachineSelection,
         fixedDirectoryIntent, directoryKindState, setDirectoryKindState, selectedPath, setSelectedPathState,
-        selectedPathDraftRef, directoryChosen, setDirectoryChosen,
+        selectedPathDraftRef, directoryChosen, setDirectoryChosen, allowAutomaticFolder,
     } = draft;
     const authoredPreset = managedMachineSelectionState?.selection.kind === 'preset'
         ? managedMachineSelectionState.selection : null;
@@ -542,11 +550,11 @@ export function useNewSessionMachinePathStateFromDraft(
         enabled: selectedMachine?.isShared === true || memberPlacement });
     const machineHomeDir = resolveMachineHomeDirectory({ machine: selectedMachine, ownStatus: ownIsolation.status });
     const getBestPathForMachine = React.useCallback((machineId: string | null): string => (
-        resolveDefaultDirectoryForMachine({ machineId, machines: readMachines(),
+        allowAutomaticFolder ? resolveDefaultDirectoryForMachine({ machineId, machines: readMachines(),
             recentPaths: params.isBot ? [] : resolveRecentPathsForMachine(machineId),
             ownStatus: machineId === selectedMachineId ? ownIsolation.status : undefined,
-        })
-    ), [params.isBot, readMachines, resolveRecentPathsForMachine, selectedMachineId, ownIsolation.status]);
+        }) : ''
+    ), [allowAutomaticFolder, params.isBot, readMachines, resolveRecentPathsForMachine, selectedMachineId, ownIsolation.status]);
     const selectedMachineDisplay = useNewSessionMachineDisplay(scope, scopedSelectedMachineId, selectedMachine);
     // A selected name can acquire a disambiguating suffix when another Machine
     // appears. Observe that one primitive, not the fleet objects, and schedule no
@@ -644,7 +652,7 @@ export function useNewSessionMachinePathStateFromDraft(
     // both are committed, later history is read only when another is chosen.
     const unresolvedPlacementHistory = useNewSessionPlacementSessions(typeof params.sessions === 'function' && (selectedMachineId === null
         ? executionTarget === null && managedMachineSelection === null && !managedPlacementPreset
-        : !fixedDirectoryIntent && selectedPath.trim().length === 0 && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)));
+        : allowAutomaticFolder && !fixedDirectoryIntent && selectedPath.trim().length === 0 && !hasUserEditedPathRef.current && !normalizePathParam(params.pathParam)));
     const lastAppliedMachineParamRef = React.useRef<Readonly<{ machineId: string; scopeKey: string | null }> | null>(null);
     const lastAppliedPathParamRef = React.useRef<string>('');
     const applyCommittedSelectedPath = React.useCallback((nextPath: string) => {
@@ -1149,6 +1157,7 @@ export function useNewSessionMachinePathStateFromDraft(
         setTemporaryComputerTarget,
         selectedPath: effectivePath,
         rememberedPath: selectedTargetInCurrentHome ? selectedPath : '',
+        folderChoiceRequired: !allowAutomaticFolder && directoryKind === 'path' && !effectivePath,
         directoryKind,
         directoryIntent,
         offersDevcontainerWorkspace,

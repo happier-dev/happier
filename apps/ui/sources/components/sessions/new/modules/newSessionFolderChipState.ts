@@ -42,8 +42,8 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     machineRequired?: boolean;
     /** The machine's own reason when it cannot start a session now, else null. */
     machineUnavailableReason: string | null;
-    /** The requester-directory owner's settled failure; the composer owns Retry. */
-    directoryReadFailure?: string | null;
+    /** The directory owner's reason when a folder is needed or its read has failed. */
+    missingFolderReason?: string | null;
     /** The directory owner says deliberate launch will prepare this requester. */
     launchPreparable?: boolean;
     /** What a computer that is created for this session brings along: a repository, a folder, or nothing yet. */
@@ -75,7 +75,7 @@ export function resolveNewSessionFolderChipState(params: Readonly<{
     if (params.directoryKind === 'managed') return { kind: 'none' };
     if (projectFolder) return projectFolder;
     if (params.launchPreparable) return { kind: 'launch_preparable' };
-    if (!path && params.directoryReadFailure) return { kind: 'failed', reason: params.directoryReadFailure };
+    if (!path && params.missingFolderReason) return { kind: 'failed', reason: params.missingFolderReason };
     if (!path && params.machineRequired) return { kind: 'machine_required' };
     return path ? { kind: 'folder', path } : { kind: 'resolving',
         lastKnownPath: lastKnownPath || null };
