@@ -162,6 +162,7 @@ export const viewChecks = createViewCheckTranslations({
     tellsYou: ({ name, side, limit, row }) => `Сообщает, когда ${name} ${side} ${limit}${row ? `, ${row}` : ''}`,
     crosses: ({ side }) => side === 'above' ? 'Поднимается выше' : 'Опускается ниже',
     pastOn: ({ value, day }) => `${value} (${day})`,
+    pastWeek: ({ value, week }) => week === null ? `${value} на прошлой неделе` : `${value} за неделю с ${week}`,
     firstLook: ({ date }) => `Первая проверка ${date}`,
     latestLimit: ({ side, limit }) => `последнее · предел ${side} ${limit}`,
     toldYou: 'Сообщений',

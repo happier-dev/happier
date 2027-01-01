@@ -58,7 +58,7 @@ import { CheckImproveOffer } from './CheckImproveOffer';
 import { CheckMessageCurve } from './CheckLimitChart';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckLooksChart, CheckToldChart } from './CheckToldChart';
-import { formatCheckNumber, sayWithComputer } from './checkFormat';
+import { formatCheckNumber, formatCheckPeriod, sayWithComputer } from './checkFormat';
 import { CheckTells } from './CheckTells';
 import { CheckTellsOthers } from './CheckTellsOthers';
 import { SharedChecksOfChart } from './SharedCheckRows';
@@ -355,7 +355,7 @@ export function NumberCheckDetail(props: Readonly<{
             title={(paused ? pausedUntil : null) ?? word(metric)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
         {past && saidAbove ? askWhy ? <ItemGroup surface="none"><View style={[styles.aligned, styles.next]}>{askWhy}</View></ItemGroup> : null : past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
-            title={sided && last.value.kind === 'available' ? t('viewChecks.pastOn', { value: numberText(last.value.value), day: weekdayOf(last, facts.unit) }) : word(metric, last)}
+            title={sided && last.value.kind === 'available' ? sayPast(numberText(last.value.value), last, facts.unit, nowMs) : word(metric, last)}
             description={sided ? [t('viewChecks.messageWords', sided), look?.words, look?.own?.returned].filter(Boolean).join(look?.own ? '\n' : ' ') : metricCheckByline(row)}
             action={look ? { testID: 'number-check.look', display: 'default', label: metricCheckLookAction(look), onPress: () => props.onOpenLook(look.route) } : null}
             control={improve ?? askWhy} />
@@ -450,9 +450,15 @@ const PageNotice = ({ action, control, ...props }: Omit<React.ComponentProps<typ
     </> : control} />
 </View></ItemGroup>;
 
-/** The day a daily number was counted for, as its message says it; any other number has the day it was read. */
-const weekdayOf = ({ at, period }: MetricCheckReading, unit: CheckUnit) => unit === 'day' && period
-    ? formatWithCachedDateTimeFormatter(period.from, undefined, { weekday: 'long', timeZone: 'UTC' }) : formatWithCachedDateTimeFormatter(at, undefined, { weekday: 'long' });
+/**
+ * "41 on Friday": a daily number has the day it was counted for, any other the day it was read. A whole week is
+ * "last week" until the next one is over, and an older one has the date it began.
+ */
+function sayPast(value: string, { at, period }: MetricCheckReading, unit: CheckUnit, nowMs: number): string {
+    if (unit === 'week' && period) return t('viewChecks.pastWeek', { value, week: nowMs - period.to < 7 * DAY_MS ? null : formatCheckPeriod(period.from, true, 'since') });
+    return t('viewChecks.pastOn', { value, day: unit === 'day' && period
+        ? formatWithCachedDateTimeFormatter(period.from, undefined, { weekday: 'long', timeZone: 'UTC' }) : formatWithCachedDateTimeFormatter(at, undefined, { weekday: 'long' }) });
+}
 
 const sayStartOnceOn = (name: string | null) => sayWithComputer(name ?? t('viewChecks.thisComputer'), computer => t('viewChecks.startOnceOn', { computer }));
 

@@ -160,6 +160,7 @@ export const viewChecks = createViewCheckTranslations({
     tellsYou: ({ name, side, limit, row }) => `当${name}${row ?? ''}${side} ${limit} 时告诉你`,
     crosses: ({ side }) => side === 'above' ? '升至高于' : '降至低于',
     pastOn: ({ value, day }) => `${day}为 ${value}`,
+    pastWeek: ({ value, week }) => week === null ? `上周为 ${value}` : `${week}那一周为 ${value}`,
     firstLook: ({ date }) => `首次检查 ${date}`,
     latestLimit: ({ side, limit }) => `最新 · 界限${side} ${limit}`,
     toldYou: '通知过你',

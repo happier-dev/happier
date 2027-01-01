@@ -211,6 +211,40 @@ it('writes a low number it fell back to beneath its point, not on the line', asy
     expect(parseFloat(word.style.top)).toBeGreaterThan(parseFloat(dot.style.top) + parseFloat(dot.style.height) / 2);
 });
 
+it('says last week only of the last whole week, and the date of an older one', async () => {
+    const { metricCheckListRows } = await import('@/components/projects/deployments/metricCheckRows');
+    const { NumberCheckDetail } = await import('@/components/workflows/checks/NumberCheckPage');
+    const WEEK = 7 * 86_400_000;
+    const monday = Date.UTC(2026, 3, 20);
+    const metric: MetricCheckRow = {
+        key: 'orders', automationId: 'orders-check', triggerId: 'weekly', name: 'Orders', projectId: null,
+        sourceKind: 'workflow_metric', looker: 'home', destination: { kind: 'workflow_trigger' },
+        lastValue: { kind: 'available', value: 41 }, unit: { kind: 'unavailable' }, limits: { kind: 'available', value: [{ value: 50, direction: 'below' }] },
+        lastReadingAt: null, state: { kind: 'crossed' }, canChange: true, setUpBy: null,
+        trigger: { kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1 } },
+    };
+    const readings: readonly MetricCheckReading[] = [62, 41].map((value, index) => {
+        const to = monday + index * WEEK;
+        return { runId: `week-${index}`, at: to + 3_600_000, period: { from: to - WEEK, to }, value: { kind: 'available', value }, state: value < 50 ? 'crossed' : 'fine' };
+    });
+    const [row] = metricCheckListRows({ serverId: 'home', accountId: 'viewer' }, [metric], new Map([[metric.key, readings]]));
+    const said = async (nowMs: number) => {
+        const page = await renderPage(<NumberCheckDetail row={row!}
+            looks={{ loaded: true, complete: true, reached: true, reading: false, failed: false, read: async () => {} }} crossing={null} onOpenCrossing={() => {}}
+            record={null} lifetime={null} change={null} sealed={false} viewTitle={null} looker={null}
+            channelOptions={null} onOpenView={null} onOpenLook={() => {}} onOpenWorkflow={() => {}} nowMs={nowMs} />);
+        const words = page.text('number-check.past');
+        await close?.();
+        close = null;
+        return words;
+    };
+    const counted = monday + WEEK;
+    expect(await said(counted + WEEK - 1)).toContain('41 last week');
+    const older = await said(counted + WEEK);
+    expect(older).toContain('41 in the week of April 20');
+    expect(older).not.toContain('last week');
+});
+
 it('tells when no number comes once somebody wants that', async () => {
     const page = await openPage('page-quiet');
     expect(page.find('number-check.submit')).toBeNull();

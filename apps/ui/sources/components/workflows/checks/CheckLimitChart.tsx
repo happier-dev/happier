@@ -16,8 +16,9 @@ import { checkDomain, checkLimitStep, isSecondLimitFurther, roundToStep, type Ch
 
 type Plot = Parameters<NonNullable<StackedSeriesChartProps['renderPlotOverlay']>>[0];
 
-export const CHECK_PLOT_HEIGHT_PX = 168;
-export const CHECK_PLOT_HEIGHT_PHONE_PX = 160;
+/** The window's chart (agents-at-work lab, story 9); the plot itself is 8 px lower. */
+export const CHECK_PLOT_HEIGHT_PX = 123;
+export const CHECK_PLOT_HEIGHT_PHONE_PX = 132;
 /** The limit's line and its wash run on after the last period, to where its tag stands. */
 const TAG_ROOM_PX = 58;
 const GUTTER_CHARACTER_PX = 7;

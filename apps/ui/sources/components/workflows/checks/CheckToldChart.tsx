@@ -9,7 +9,6 @@ import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemePro
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
-import { CHECK_PLOT_HEIGHT_PHONE_PX } from './CheckLimitChart';
 import { formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import { placeLimitMark, readCurveBeyondLimit, readCurveMarks, readCurveRange } from './checkCurve';
 import { checkDomain } from './viewCheck';
@@ -26,13 +25,14 @@ const VALUE_GAP_PX = 6;
 const VALUE_LEAST_GAP_PX = 2;
 /** How far a low number's line box may reach past the bottom of the plot: its digits still end above the dates. */
 const VALUE_BELOW_PLOT_PX = 6;
-/** What was told is a small picture under its sentence (agents-at-work lab, story 9), lower than the window's chart. */
+/** What was told is a small picture under its sentence (agents-at-work lab, story 9), with a height of its own. */
 const TOLD_HEIGHT_PX = 143;
 const TOLD_HEIGHT_PHONE_PX = 116;
 const LINE_PX = 2.25;
 const HOLLOW_PX = 14;
 const LATEST_PX = 10;
 const LOOKS_HEIGHT_PX = 210;
+const LOOKS_HEIGHT_PHONE_PX = 160;
 /** How much of the page's chart is kept for the looks still to come. */
 const AHEAD_SHARE = 0.14;
 const MARK_CHARACTER_PX = 7;
@@ -102,7 +102,7 @@ export const CheckLooksChart = React.memo(function CheckLooksChart(props: CurveP
     }, [ahead, daily, phone, points]);
     const renderOverlay = React.useCallback((plot: Plot) => <LooksOverlay testID={testID} plot={plot} curve={curve} told={told} />, [curve, testID, told]);
     return <CurveChart testID={testID} name={props.name} drawn={curve} onPress={props.onPress} ahead={ahead} variant="line" strokeWidth={LINE_PX} domain={domain} scaleTicks={NO_TICKS} axisTicks={axisTicks}
-        viewportHeight={phone ? CHECK_PLOT_HEIGHT_PHONE_PX : LOOKS_HEIGHT_PX} showGrid scaleGutter={0} renderPlotOverlay={renderOverlay} />;
+        viewportHeight={phone ? LOOKS_HEIGHT_PHONE_PX : LOOKS_HEIGHT_PX} showGrid scaleGutter={0} renderPlotOverlay={renderOverlay} />;
 });
 
 const isDaily = (points: WorkflowMetricNoticeCurveV1['points']) => points.every(({ periodStart, periodEnd }) => periodEnd - periodStart >= DAY_MS);

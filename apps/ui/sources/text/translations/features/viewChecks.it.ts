@@ -160,6 +160,7 @@ export const viewChecks = createViewCheckTranslations({
     tellsYou: ({ name, side, limit, row }) => `Ti avvisa quando ${name} è ${side} ${limit}${row ? `, ${row}` : ''}`,
     crosses: ({ side }) => side === 'above' ? 'Sale sopra' : 'Scende sotto',
     pastOn: ({ value, day }) => `${value} ${day}`,
+    pastWeek: ({ value, week }) => week === null ? `${value} la settimana scorsa` : `${value} nella settimana ${/^(8|11)\s/u.test(week) ? 'dell’' : 'del '}${week}`,
     firstLook: ({ date }) => `Primo controllo il ${date}`,
     latestLimit: ({ side, limit }) => `ultimo · limite ${side} ${limit}`,
     toldYou: 'Ti ha avvisato',

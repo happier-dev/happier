@@ -159,6 +159,7 @@ export const viewChecks = createViewCheckTranslations({
     tellsYou: ({ name, side, limit, row }) => `${name}が${row ? `${row}で` : ''}${limit}${side}らお知らせします`,
     crosses: ({ side }) => side === 'above' ? '上回ったら' : '下回ったら',
     pastOn: ({ value, day }) => `${day}は${value}`,
+    pastWeek: ({ value, week }) => week === null ? `先週は${value}` : `${week}の週は${value}`,
     firstLook: ({ date }) => `最初のチェック ${date}`,
     latestLimit: ({ side, limit }) => `最新 · しきい値 ${limit}より${side === 'above' ? '上' : '下'}`,
     toldYou: 'お知らせ',
