@@ -1,26 +1,12 @@
 import * as React from 'react';
 import { Banner, Button, HappierText, HappierTextLinkButton, Row, Stack, Status, usePluginHostApi, usePluginTheme, usePluginTranslation } from '@happier-dev/plugin-ui';
-import { TriageTaskWriteResultV1Schema, type TriageEntryLocatorV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { readTaskTakeRefusalCopyV1, TriageTaskWriteResultV1Schema, type TriageEntryLocatorV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { useLinkedSessionOpen } from './useLinkedSessionOpen.js';
-
-/** Why a Task was not given, in the words of the Task's own refusal. Nothing was sent in any of them. */
-const REFUSED: Readonly<Record<string, Readonly<{ key: string; title: string }>>> = Object.freeze({
-  task_claimed: { key: 'claimed', title: 'Someone else took this task first. Nothing was sent.' },
-  on_hold: { key: 'paused', title: 'New work is paused on this task. Nothing was sent.' },
-  task_not_ready: { key: 'waiting', title: 'This task still waits for another one. Nothing was sent.' },
-  task_version_conflict: { key: 'changed', title: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.' },
-});
-
-export function readTaskTakeRefusalCopyV1(code: string): Readonly<{ labelKey: string; label: string }> | undefined {
-  if (code === 'task_review_pending') return { labelKey: 'plugins.triage.status.readyForReview', label: 'Ready for review' };
-  const words = REFUSED[code];
-  return words === undefined ? undefined : { labelKey: `plugins.triage.tasks.give.refused.${words.key}`, label: words.title };
-}
 
 /** Holds the name's place while the sentence is split around it. */
 const NAME_PLACE = '\u0000';

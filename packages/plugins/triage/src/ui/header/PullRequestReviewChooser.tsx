@@ -3,7 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, TodoOutsideTakeFailureV1ProtocolSchema, type TodoOutsideTakeFailureV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
-  describeTriageSourceFailureV1, TRIAGE_SOURCE_FAILURE_COPY_V1, TriageSourceFailureV1Schema,
+  describeTriageSourceFailureV1, readTaskTakeRefusalCopyV1, TRIAGE_SOURCE_FAILURE_COPY_V1, TriageSourceFailureV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
@@ -23,7 +23,6 @@ import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actio
 import { prepareTriagePullRequestReviewContinuationV1, settleTriagePullRequestReviewContinuationV1, type TriagePullRequestReviewContinuationOutcomeV1 } from '../../sessions/pullRequestReviewContinuation.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
-import { readTaskTakeRefusalCopyV1 } from '../detail/taskGive.js';
 import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1 } from '../list/bulkSessionOutcome.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {

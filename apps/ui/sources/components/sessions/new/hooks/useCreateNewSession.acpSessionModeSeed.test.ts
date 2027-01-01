@@ -108,6 +108,11 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocke
 
 installNewSessionScreenModelCommonModuleMocks({
   routerConfig: { router: { push: newSessionPush } },
+  text: async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const { getTranslationValue } = await import('@/text/i18n');
+    return createTextModuleMock({ getTranslationValue });
+  },
   modal: async () => ({
     Modal: {
       alert: modalAlertSpy,
@@ -1571,7 +1576,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
 
   it.each([
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
-    'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-investigate', 'docked-refused', 'docked-plain',
+    'docked-fix-start', 'docked-add-instructions', 'docked-outside-issue', 'docked-outside-issue-source-refused', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
     'docked-task', 'docked-task-base-unavailable', 'docked-task-ref-unavailable', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
     'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
@@ -1580,7 +1585,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const task = scenario.startsWith('docked-task');
     const missingTaskBase = scenario === 'docked-task-base-unavailable';
     const missingMachineRef = scenario === 'docked-task-ref-unavailable';
-    const outsideIssue = scenario === 'docked-outside-issue';
+    const sourceRefused = scenario === 'docked-outside-issue-source-refused';
+    const outsideIssue = scenario === 'docked-outside-issue' || sourceRefused;
     const issueMachineId = outsideIssue ? 'issue-session-machine' : undefined;
     const composerMachineId = issueMachineId ?? 'm1';
     const homeId = scenario.startsWith('docked-task-home-') ? 'srv_composer_task' : undefined;
@@ -1598,8 +1604,12 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const alreadyClaimed = scenario === 'docked-task-claimed' || handoff !== undefined;
     const takeRefusal = alreadyClaimed ? 'task_claimed' : competingTake ? 'task_version_conflict'
       : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
-    const refusalLine = alreadyClaimed ? 'inbox.actionOperations.taskAlreadyClaimed'
-      : scenario === 'docked-task-hold' ? 'plugins.triage.tasks.hold.startDisabled' : 'inbox.actionOperations.followUpNeedsAttention';
+    const takeReasons = {
+      task_claimed: 'Someone else took this task first. Nothing was sent.',
+      task_version_conflict: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.',
+      on_hold: 'New work is paused on this task. Nothing was sent.',
+    };
+    const refusalLine = takeRefusal && `inbox.actionOperations.followUpNeedsAttention\n${takeReasons[takeRefusal]}`;
     const editedRequest = outsideIssue ? 'Fix issue 36 and explain the regression' : 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
@@ -1905,6 +1915,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         const request = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(input);
         expect(request).toMatchObject({ qualifiedActionId, machineId, input: { localRef } });
         sourceReads.push(machineId);
+        if (sourceRefused) return { ok: true, result: { kind: 'unresolved', localRef,
+          failure: { class: 'transient', code: 'github_server_error' } } };
         return { ok: true, result: { ...testkitPresentOutcome(), localRef } };
       };
       onTestFinished(() => { sourceMachineRpc.handle = undefined; outsideIssueHttp.handle = undefined; });
@@ -2368,6 +2380,20 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0]).toMatchObject({ executionTarget: { machineId: issueMachineId } });
           expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
           expect(cachedSpawnPlacement).toEqual([null]);
+          if (sourceRefused) {
+            expect(sourceReads).toEqual([issueMachineId]);
+            expect(admittedMessages).toEqual([]);
+            const failure = hook.getCurrent().startFailureLine;
+            expect(failure?.text).toBe('inbox.actionOperations.followUpNeedsAttention\nGitHub could not be read.');
+            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+            expect([...actionOperationStore.getSnapshot().followUpAttentionByRequestKey.values()]).toContain(failure?.text);
+            failure?.secondaryAction?.onPress();
+            expect(modalAlertSpy.mock.lastCall?.[0]).toBe('approvals.technicalDetails');
+            expect(modalAlertSpy.mock.lastCall?.[1]).toContain('github_server_error');
+            expect(modalAlertSpy.mock.lastCall?.[1]).toContain('retryable: true');
+            expect(modalAlertSpy.mock.lastCall?.[1]).toContain(':postCreate');
+            return;
+          }
           if (!admittedMessages.length) hook.getCurrent().startFailureLine?.secondaryAction?.onPress();
           expect(sourceReads, JSON.stringify({
             alerts: modalAlertSpy.mock.calls, failure: hook.getCurrent().startFailureLine,
@@ -2421,7 +2447,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
               const status = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession: router.push, openDraft }));
               try {
                 const failure = status.getCurrent();
-                expect(failure?.text.split('\n')[0]).toBe(refusalLine);
+                expect(failure?.text.split('\n').slice(0, 2).join('\n')).toBe(refusalLine);
                 expect(failure?.text).toContain(takeRefusal);
                 expect(failure?.secondaryAction?.testID).toBe('new-session-start-failure-open-session');
                 await act(async () => { failure?.secondaryAction?.onPress(); });

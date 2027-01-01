@@ -579,11 +579,11 @@ describe('Session start host-control preparation', () => {
 
     it.each([
         ['task_claimed', 'plugins.triage.tasks.ready.takenFirst'],
-        ['task_version_conflict', 'plugins.triage.tasks.ready.takenFirst'],
+        ['task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
         ['failed', 'plugins.triage.surface.session.handoffUncertain'],
         ['uncertain', 'plugins.triage.surface.session.handoffUncertain'],
         ['unavailable', 'plugins.triage.surface.session.handoffUncertain'],
-        ['on_hold', 'plugins.triage.surface.session.handoffUnavailable'],
+        ['on_hold', 'plugins.triage.tasks.give.refused.paused'],
     ] as const)('reports an outside Take outcome %s with the existing notice', (code, labelKey) => {
         const task = { ownerAccountId: 'account', taskId: 'task-a' };
         const outsideTake = code === 'on_hold' || code === 'task_version_conflict'

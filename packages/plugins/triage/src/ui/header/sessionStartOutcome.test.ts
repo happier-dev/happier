@@ -41,6 +41,18 @@ describe('a started Session whose message is still owed', () => {
     });
 });
 
+it.each([
+    ['task_access_forbidden', 'plugins.triage.internal.sharedViewOnly'],
+    ['task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
+])('says why an outside Take was refused (%s)', (reason, labelKey) => {
+    const result = TriageStartEntrySessionResultV1Schema.parse({
+        v: 1, type: 'linkPending', sessionId, disposition: 'created',
+        outsideTake: { status: 'refused', reason },
+    });
+    expect(describeTriageEntrySessionPhaseV1({ kind: 'settled', result }))
+        .toMatchObject({ labelKey, failureCode: reason });
+});
+
 it('offers the Tasks from a late Take choice and keeps the unused Session available', () => {
     const choices = [
         { task: { ownerAccountId: 'owner-a', taskId: 'task-a' }, title: 'First Task' },

@@ -13,7 +13,7 @@ import * as React from 'react';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-import { t } from '@/text';
+import { getTranslationValue, t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { Modal } from '@/modal';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -107,7 +107,7 @@ import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultA
 import { executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import { bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, rearmPluginUiNewSessionStartPrerequisiteV1 } from '@happier-dev/protocol/plugins/ui';
 import {
-    readTriageEntryComposerAttachmentRefV1, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
+    describeTriageSourceFailureV1, readTaskTakeRefusalCopyV1, readTriageEntryComposerAttachmentRefV1, TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1,
     TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageEntryRefV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -469,9 +469,21 @@ function startFailureTitle(code: string): Readonly<{ title?: string }> {
     return isActionOutcomeUnknownErrorCodeV1(code) ? {} : { title: t('session.startFailure.title') };
 }
 
-function resolvePostCreateFollowUpMessage(error: unknown): string {
+function resolvePostCreateFollowUpMessage(error: unknown, triageCode?: string): string {
     const fallback = t('inbox.actionOperations.followUpNeedsAttention');
-    return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
+    if (triageCode === undefined) {
+        return resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true, outcomeUnknownMessage: fallback });
+    }
+    const task = readTaskTakeRefusalCopyV1(triageCode);
+    const reason = (task && readPostCreateReasonTranslation(task.labelKey))
+        || describeTriageSourceFailureV1({ code: triageCode }, '', readPostCreateReasonTranslation)
+        || resolveActionExecutionErrorMessage(error, '', { closedCodesOnly: true, outcomeUnknownMessage: '' });
+    return reason ? `${fallback}\n${reason}` : fallback;
+}
+
+function readPostCreateReasonTranslation(key: string, fallback = ''): string {
+    const translation = getTranslationValue(key);
+    return typeof translation === 'string' ? translation : fallback;
 }
 
 /** A refusal carries only its code as message: the person reads the code owner's words. */
@@ -1507,6 +1519,7 @@ export function useCreateNewSession(params: Readonly<{
         let createdSessionPrerequisiteRefusal: Readonly<{
             session: ServerAccountScope & { sessionId: string };
             failure: ReturnType<typeof createActionExecuteFailureError>;
+            reason: string;
         }> | undefined;
         type StartPrerequisite = Readonly<{
             releaseStartPrerequisite?: () => Promise<boolean>;
@@ -1614,17 +1627,24 @@ export function useCreateNewSession(params: Readonly<{
             }
             if (beforeFirstMessage) input.signal.throwIfAborted();
             if (!failureCode || input.signal.aborted) return prerequisite;
+            const isTriageTake = beforeFirstMessage && 'intent' in seededAction
+                && seededAction.intent.action.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1
+                && seededAction.intent.action.localId === TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1
+                && seededAction.intent.input.take !== undefined;
+            const reason = resolvePostCreateFollowUpMessage(
+                (isTriageTake ? actionFailure : undefined) ?? { errorCode: failureCode }, isTriageTake ? failureCode : undefined,
+            );
             const message = [
-                resolvePostCreateFollowUpMessage({ errorCode: failureCode }),
+                reason,
                 failureMessage,
                 formatActionFailureDetails({ code: failureCode, context: { requestId: actionRequestId ?? null } }),
             ].filter(Boolean).join('\n');
-            actionOperationStore.markFollowUpNeedsAttention({ ...input.scope, requestId: input.requestId, message });
+            actionOperationStore.markFollowUpNeedsAttention({ ...input.scope, requestId: input.requestId, message: isTriageTake ? reason : message });
             if (beforeFirstMessage) {
                 const failure = createActionExecuteFailureError({ ...actionFailure, ok: false, errorCode: failureCode,
                     error: message }, actionRequestId);
                 if (input.sessionAlreadyCreated && !isActionOutcomeUnknownErrorCodeV1(failureCode)) {
-                    createdSessionPrerequisiteRefusal = { session: { ...input.scope, sessionId: input.sessionId }, failure };
+                    createdSessionPrerequisiteRefusal = { session: { ...input.scope, sessionId: input.sessionId }, failure, reason };
                     preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                         scope: input.scope, sessionId: input.sessionId, draftText: submittedPrompt, composer: submittedComposer,
                     });
@@ -2447,7 +2467,7 @@ export function useCreateNewSession(params: Readonly<{
         };
         const showCreatedSessionPrerequisiteRefusal = (error: unknown): boolean => {
             if (!createdSessionPrerequisiteRefusal || createdSessionPrerequisiteRefusal.failure !== error) return false;
-            const { session: { sessionId, serverId, accountId }, failure } = createdSessionPrerequisiteRefusal;
+            const { session: { sessionId, serverId, accountId }, failure, reason } = createdSessionPrerequisiteRefusal;
             const recovery = {
                 label: t('runs.openSession'),
                 onPress: () => {
@@ -2477,7 +2497,7 @@ export function useCreateNewSession(params: Readonly<{
                 return true;
             }
             showStartFailure({
-                reason: resolvePostCreateFollowUpMessage(failure),
+                reason,
                 code: failure.errorCode, requestId: failure.requestId, failureCause: failure.failureCause,
                 context: readSafeFailureDetails(failure.details),
                 recovery,
@@ -4807,7 +4827,8 @@ export function useCreateNewSession(params: Readonly<{
                             accountId: executionAccountScope.accountId,
                             requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
                                 ?? launchAttempt.attemptId,
-                            message: resolvePostCreateFollowUpMessage(postSpawnFollowUpError),
+                            message: createdSessionPrerequisiteRefusal?.failure === postSpawnFollowUpError
+                                ? createdSessionPrerequisiteRefusal.reason : resolvePostCreateFollowUpMessage(postSpawnFollowUpError),
                         });
                     }
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);

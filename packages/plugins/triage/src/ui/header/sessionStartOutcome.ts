@@ -1,6 +1,6 @@
 import { defineProtocolJsonValue, type ProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
-import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
+import { readTaskTakeRefusalCopyV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
 import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, readTriageTaskChoicesV1, wasTriageTaskTakenFirstV1 } from '../list/bulkSessionOutcome.js';
@@ -328,6 +328,8 @@ function outsideTakeNotice(
   take: NonNullable<Extract<TriageStartEntrySessionResultV1, { type: 'linkPending' }>['outsideTake']>,
 ): TriageEntrySessionNoticeV1 {
   const failureCode = 'reason' in take ? take.reason : take.status;
+  const reason = take.status === 'refused' ? readTaskTakeRefusalCopyV1(failureCode) : undefined;
+  if (reason) return Object.freeze({ ...notice('warning', reason.labelKey, reason.label, result.failure), failureCode });
   const copy = wasTriageTaskTakenFirstV1(result)
     ? TRIAGE_TASK_TAKEN_FIRST_COPY_V1
     : take.status === 'task_choices'
