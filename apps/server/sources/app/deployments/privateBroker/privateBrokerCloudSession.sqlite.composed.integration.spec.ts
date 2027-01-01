@@ -346,6 +346,10 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         return Response.json({ access_token: accessToken, refresh_token: providerRefreshToken, expires_in: 3600,
                             account: { uuid: providerAccountId }, organization: { uuid: organizationUuid } });
                     }
+                    // Claude refuses a profile read with the expired access token that this renewal replaces.
+                    if (options?.ownDelivery === 'claude' && url.href === 'https://api.anthropic.com/api/oauth/profile') {
+                        return Response.json({ type: 'error' }, { status: 401 });
+                    }
                     expect(url.origin).toBe('https://api.cursor.com');
                     providerPaths.push(url.pathname);
                     expect(new Headers(init?.headers).get('authorization')).toBe(`Basic ${Buffer.from('cursor-private-boundary-key:').toString('base64')}`);

@@ -1,5 +1,5 @@
 import { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type LoggerService } from '@happier-dev/plugin-sdk';
 import { computeConnectedAccountAccessTokenFingerprint, type ConnectedAccountReadContext, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '@happier-dev/protocol';
 import { projectConnectedAccountLendableMaterialV1, readPersonalConnectedAccountSessionRefusalV1, type CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
@@ -13,6 +13,9 @@ export type HostedBrokerConnectedAccounts = Readonly<{
     manifest: unknown;
     refreshByService: Readonly<Record<string, ConnectedAccountRuntime['refresh']>>;
 }>;
+
+/** Service logs carry no plugin-controlled text; a provider's note about its own renewal must not stop it. */
+const silentLogger: LoggerService = { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} };
 
 type SelectedEntry = Pick<BrokerEntryRow, 'scope' | 'entry_digest'>;
 export type BrokerPersonalSessionCredentialRequest = Readonly<{
@@ -66,7 +69,7 @@ export function createBrokerPersonalSessionCredential(
                 (options?.signal ?? signal).throwIfAborted();
                 return Object.hasOwn(values, field) ? values[field] ?? null : null;
             };
-            const services = createUnavailablePluginServices();
+            const services = createUnavailablePluginServices({ bindings: { logger: silentLogger } });
             return refresh({
                 signal, invokedAtMs: Date.now(), surface: 'agent',
                 plugin: { id: manifest.id, version: manifest.version },
