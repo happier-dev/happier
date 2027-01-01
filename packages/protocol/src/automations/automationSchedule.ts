@@ -3,6 +3,15 @@ import type { AutomationRunCause } from './automationRunCause.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
+export const AUTOMATION_OVERLAP_POLICIES_V1 = [
+  'skip_duplicate',
+  'keep_latest',
+  'queue_all',
+  'allow_concurrent',
+] as const;
+export const AutomationOverlapPolicyV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_OVERLAP_POLICIES_V1));
+export type AutomationOverlapPolicyV1 = z.infer<typeof AutomationOverlapPolicyV1Schema>;
+
 export const AutomationOnceScheduleSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('once'),
   scheduledAt: z.number().check(z.int(), z.nonnegative(), z.refine(value => Number.isFinite(new Date(value).getTime()), 'Invalid schedule instant')),

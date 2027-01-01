@@ -45,17 +45,8 @@ import { AutomationActionTriggerSchema, AutomationActionEncryptedTriggerSchema, 
 export * from './automationActionTriggerV1.js';
 export * from './automationRunLifecycle.js';
 
-import { AutomationOnceScheduleSchema, AutomationScheduleSchema, hasSameAutomationScheduleFields, type AutomationScheduleFields } from './automationSchedule.js';
-export { AutomationOnceScheduleSchema } from './automationSchedule.js';
-
-export const AUTOMATION_OVERLAP_POLICIES_V1 = [
-  'skip_duplicate',
-  'keep_latest',
-  'queue_all',
-  'allow_concurrent',
-] as const;
-export const AutomationOverlapPolicyV1Schema = lazyZodSchema(() => z.enum(AUTOMATION_OVERLAP_POLICIES_V1));
-export type AutomationOverlapPolicyV1 = z.infer<typeof AutomationOverlapPolicyV1Schema>;
+import { AutomationOnceScheduleSchema, AutomationOverlapPolicyV1Schema, AutomationScheduleSchema, type AutomationOverlapPolicyV1, hasSameAutomationScheduleFields, type AutomationScheduleFields } from './automationSchedule.js';
+export { AUTOMATION_OVERLAP_POLICIES_V1, AutomationOnceScheduleSchema, AutomationOverlapPolicyV1Schema, type AutomationOverlapPolicyV1 } from './automationSchedule.js';
 
 /** Scheduled checks default to `keep_latest` (coalesce overlaps); event triggers queue per distinct subject. */
 export function resolveDefaultAutomationOverlapPolicyV1(triggerKind: string): AutomationOverlapPolicyV1 {
