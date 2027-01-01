@@ -2994,9 +2994,10 @@ it.each(['cooldown', 'recovery', 'retargeting', 'recovery from cooldown', 'faile
     const beforeRecovery = send.mock.calls.length;
     const { storage, observations } = await runAt(normalPeriod, 10, scenario === 'recovery');
     expect(send).toHaveBeenCalledTimes(beforeRecovery + 1);
+    const recoveryDay = normalPeriod === 7 ? 'Thursday' : 'Friday';
     expect(send.mock.lastCall?.[0]).toMatchObject({
       channelId: send.mock.calls[0]?.[0].channelId, title: 'Back to normal: Metric changed',
-      body: "It's 10.",
+      body: `Back to 10 on ${recoveryDay}.`,
     });
     expect(observations).toBe(3);
     const completedRecovery = storage.rows().some(({ index, contentEnvelope }) => {

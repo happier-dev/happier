@@ -1379,7 +1379,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           const expectedNotice = ({
             3: ['Orders alert', 'Order count is 44. The team is watching.'],
             4: ['Orders alert', "Order count is 28. The team is watching. It's also below 30."],
-            5: ['Back to normal: Orders alert', "It's 62."],
+            5: ['Back to normal: Orders alert', 'Back to 62 at 11:00 UTC.'],
             6: ['Orders alert', 'Order count is 44. The team is watching.'],
             9: ['Orders alert', 'Order count is 40. The team is watching.'],
           } as Record<number, readonly [string, string]>)[offset]!;
@@ -1393,10 +1393,10 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         } else if (scenario.kind === 'streak' && offset === 0) {
           expect(sentMessage).toBe(authoredMessage);
         } else if (scenario.kind === 'streak') {
-          expect(sentMessage).toBe("It's 10.");
+          expect(sentMessage).toBe('Back to 10 on Tuesday.');
         } else if (scenario.kind === 'ordered') {
           if (offset === 1 || offset === 15) expect(sentMessage).toBe(authoredMessage);
-          if (offset === 13) expect(sentMessage).toBe("It's 10.");
+          if (offset === 13) expect(sentMessage).toBe('Back to 10 on Saturday.');
         } else if (scenario.kind === 'catch-up') {
           expect(sentMessage).toBe('Order count is 40. The team is watching.');
           expect(mail).toContain('Subject: Orders alert');
@@ -1405,7 +1405,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         if (!ordered) {
           const recovery = isChannelRetry || (emailRecovery && index === 6);
           expect(mail).toContain(recovery ? 'Subject: Back to normal: Orders alert' : 'Subject: Orders alert');
-          expect(mail).toContain(recovery ? "It's 10." : authoredMessage);
+          const recoveryDay = isChannelRetry ? 'Tuesday' : 'Thursday';
+          expect(mail).toContain(recovery ? `Back to 10 on ${recoveryDay}.` : authoredMessage);
         }
       }
       lastDue = due;

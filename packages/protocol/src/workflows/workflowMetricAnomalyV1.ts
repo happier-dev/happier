@@ -761,9 +761,10 @@ export function formatWorkflowRecoveryNoticeTitle(name?: string): string {
 }
 
 export function formatWorkflowThresholdNoticeBody(
-  { value, side, limit }: WorkflowThresholdNoticeLimit & { value: string },
+  { value, side, limit, when }: WorkflowThresholdNoticeLimit & { value: string; when?: string },
 ): string {
-  return `It's ${value}. You wanted to know ${side} ${limit}.`;
+  const opening = when ? `${value} ${when}` : `It's ${value}`;
+  return `${opening}. You wanted to know ${side} ${limit}.`;
 }
 
 const WorkflowNoticeReadingV1Schema = lazyZodSchema(() => z.strictObject({
@@ -781,11 +782,45 @@ export const WorkflowMetricNoticeCopyV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type WorkflowMetricNoticeCopyV1 = z.infer<typeof WorkflowMetricNoticeCopyV1Schema>;
 
+function formatWorkflowNoticePeriod(
+  { periodStart, periodEnd }: WorkflowMetricNoticeCopyV1['latest'],
+  now: number,
+  earlier?: { latestPeriodEnd: number; clock: WorkflowMetricNoticeCopyV1['clock'] },
+): string {
+  const duration = periodStart === undefined ? 0 : periodEnd - periodStart;
+  if (periodStart !== undefined) {
+    if (duration === DAY_MS) {
+      return `on ${new Date(periodStart).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}`;
+    }
+    if (duration === WEEK_MS) {
+      if (periodEnd === deriveLatestCompleteMetricPeriod(now, 'week').to) return 'last week';
+      return `in the week of ${new Date(periodStart).toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })}`;
+    }
+    if (earlier && duration > DAY_MS && duration % DAY_MS === 0) {
+      return `on ${new Date(periodStart).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}`;
+    }
+  }
+
+  const shortPeriod = duration > 0 && duration < DAY_MS;
+  if (!earlier && !shortPeriod) return '';
+  const utc = shortPeriod || earlier?.clock === 'utc';
+  const timeZone = utc ? 'UTC' : undefined;
+  const end = new Date(periodEnd);
+  const hour = end.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
+  const calendarDay = (instant: Date) => utc ? instant.toISOString().slice(0, 10) : instant.toDateString();
+  if (earlier && calendarDay(end) !== calendarDay(new Date(earlier.latestPeriodEnd))) {
+    const date = end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone });
+    return `at ${hour}${shortPeriod ? ' UTC' : ''} on ${date}`;
+  }
+  return `at ${hour}${utc ? ' UTC' : ''}`;
+}
+
 export function formatWorkflowMetricNotice({
-  name, kind, latest, earlier = [], threshold, secondThreshold, clock, saved,
+  name, kind, latest, earlier = [], threshold, secondThreshold, clock, saved, now = Date.now(),
 }: Readonly<Omit<WorkflowMetricNoticeCopyV1, 'earlier'> & {
   earlier?: readonly WorkflowMetricNoticeCopyV1['latest'][];
   saved?: { title?: string; body?: string };
+  now?: number;
 }>): { title: string; body: string } {
   const recovered = kind === 'recovery';
   const noticeName = name || 'Your alert';
@@ -796,27 +831,14 @@ export function formatWorkflowMetricNotice({
         ? formatWorkflowThresholdNoticeTitle({ name: noticeName, ...threshold })
         : name || 'Your alert was reached');
   const savedBody = earlier.length === 0 && !recovered ? saved?.body : undefined;
+  const when = savedBody === undefined ? formatWorkflowNoticePeriod(latest, now) : '';
   let body = savedBody ?? (hasThreshold
-    ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold })
-    : `It's ${latest.value}.`);
+    ? formatWorkflowThresholdNoticeBody({ value: latest.value, ...threshold, when })
+    : when ? `${recovered ? 'Back to ' : ''}${latest.value} ${when}.` : `It's ${latest.value}.`);
 
   if (earlier.length) {
-    const timeZone = clock === 'utc' ? 'UTC' : undefined;
-    const date = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone });
-    const periodDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-    const time = new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone });
-    const day = (instant: Date) => clock === 'utc' ? instant.toISOString().slice(0, 10) : instant.toDateString();
-    const newestDay = day(new Date(latest.periodEnd));
-    const listed = earlier.slice(-3).map(({ value, periodStart, periodEnd }) => {
-      const duration = periodStart === undefined ? 0 : periodEnd - periodStart;
-      if (periodStart !== undefined && duration >= DAY_MS && duration % DAY_MS === 0) {
-        return `${value} on ${periodDate.format(periodStart)}`;
-      }
-      const end = new Date(periodEnd);
-      const hour = time.format(end);
-      const when = day(end) !== newestDay ? `${hour} on ${date.format(end)}` : clock === 'utc' ? `${hour} UTC` : hour;
-      return `${value} at ${when}`;
-    });
+    const listed = earlier.slice(-3).map(reading =>
+      `${reading.value} ${formatWorkflowNoticePeriod(reading, now, { latestPeriodEnd: latest.periodEnd, clock })}`);
     if (earlier.length > listed.length) listed.push(`${earlier.length - listed.length} more`);
     const summary = listed.length > 1 ? `${listed.slice(0, -1).join(', ')} and ${listed.at(-1)}` : listed[0];
     body += recovered ? ` It was ${summary}.` : ` Also ${summary}.`;

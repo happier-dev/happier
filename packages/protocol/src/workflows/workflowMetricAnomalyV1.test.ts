@@ -16,6 +16,32 @@ test.each([
   assert.equal(formatWorkflowMetricAlertPeriod(Date.parse(to), 13, Date.parse(from)), `${label}. Observed value: 13.`);
 });
 
+test.each([
+  ['2026-04-21T00:00:00Z', '2026-04-22T00:00:00Z', '41 on Tuesday'],
+  ['2026-04-20T00:00:00Z', '2026-04-27T00:00:00Z', '41 last week'],
+  ['2026-04-13T00:00:00Z', '2026-04-20T00:00:00Z', '41 in the week of April 13'],
+  ['2026-04-28T04:00:00Z', '2026-04-28T05:00:00Z', '41 at 05:00 UTC'],
+  ['2026-04-28T04:45:00Z', '2026-04-28T05:00:00Z', '41 at 05:00 UTC'],
+  [undefined, '2026-04-28T06:00:00Z', "It's 41"],
+])('a threshold notice names the reading period from %s to %s', (from, to, opening) => {
+  assert.equal(formatWorkflowMetricNotice({
+    kind: 'threshold',
+    latest: { value: '41', periodStart: from === undefined ? undefined : Date.parse(from), periodEnd: Date.parse(to) },
+    threshold: { side: 'below', limit: '50' }, clock: 'utc', now: Date.parse('2026-04-28T06:00:00Z'),
+  }).body, `${opening}. You wanted to know below 50.`);
+});
+
+test('a recovery and its earlier breach use the weekday of each period', () => {
+  const tuesday = Date.UTC(2026, 3, 21);
+  const wednesday = Date.UTC(2026, 3, 22);
+  const thursday = Date.UTC(2026, 3, 23);
+  assert.equal(formatWorkflowMetricNotice({
+    kind: 'recovery',
+    latest: { value: '240', periodStart: wednesday, periodEnd: thursday },
+    earlier: [{ value: '1240', periodStart: tuesday, periodEnd: wednesday }], clock: 'utc',
+  }).body, 'Back to 240 on Wednesday. It was 1240 on Tuesday.');
+});
+
 test('a weekly notice dates the last three earlier readings by their starting days', () => {
   const end = Date.parse('2026-12-28T00:00:00Z');
   const week = 7 * 24 * 60 * 60 * 1_000;
@@ -24,10 +50,10 @@ test('a weekly notice dates the last three earlier readings by their starting da
   }));
   assert.deepEqual(formatWorkflowMetricNotice({
     name: 'Orders', kind: 'threshold', latest: { value: '41', periodEnd: end + week },
-    earlier, threshold: { side: 'below', limit: '50' }, clock: 'utc',
+    earlier, threshold: { side: 'below', limit: '50' }, clock: 'utc', now: end + week,
   }), {
     title: 'Orders is below 50',
-    body: "It's 41. You wanted to know below 50. Also 40 on Dec 7, 41 on Dec 14, 42 on Dec 21 and 5 more.",
+    body: "It's 41. You wanted to know below 50. Also 40 in the week of December 7, 41 in the week of December 14, 42 in the week of December 21 and 5 more.",
   });
 });
 

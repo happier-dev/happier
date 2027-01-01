@@ -324,6 +324,7 @@ it.each([
         const observedValue = 641927;
         const limit = 753891;
         const hourMs = 3_600_000;
+        const utcTime = (instant: number) => new Date(instant).toISOString().slice(11, 16);
         const correctClosedPeriod = inboxOnly && fullInbox === undefined && !timedPause;
         const analyticsCadence = correctClosedPeriod ? hourMs / 3 : inboxOnly ? hourMs / 2 : 4 * hourMs;
         let correctedPreviousPeriod = false;
@@ -2074,7 +2075,7 @@ it.each([
             const source = { kind: 'host', topic: 'notify_me', open: { kind: 'data_view', ...dataView },
                 check: { automationId: analyticsAutomation, triggerId: analyticsTrigger } };
             const crossingTitle = 'Orders per day is below 753,891';
-            const crossingBody = "It's 641927. You wanted to know below 753,891.";
+            const crossingBody = `641927 at ${utcTime(fellAt)} UTC. You wanted to know below 753,891.`;
             const recoveryTitle = 'Orders per day is back to normal';
             const crossingPush = encryptionMode === 'plain'
                 ? { to: pushToken, title: crossingTitle, body: crossingBody }
@@ -2122,6 +2123,7 @@ it.each([
                 await runDue(analyticsAutomation, fellAt + 2 * analyticsCadence, 'succeeded');
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
                 const recoveredAt = fellAt + hourMs;
+                const recoveryText = `Back to ${limit + 1} at ${utcTime(recoveredAt)} UTC.`;
                 failPhone = encryptionMode === 'e2ee';
                 const recoveredRun = await runDue(analyticsAutomation, recoveredAt, 'succeeded');
                 if (failPhone) {
@@ -2152,7 +2154,7 @@ it.each([
                 expect(phoneAlerts()).toEqual([
                     expect.objectContaining(crossingPush),
                     expect.objectContaining(encryptionMode === 'plain'
-                        ? { to: pushToken, title: recoveryTitle, body: `It's ${limit + 1}.` }
+                        ? { to: pushToken, title: recoveryTitle, body: recoveryText }
                         : { to: pushToken, title: 'Happier', body: 'Your alert is back to normal.' }),
                 ]);
                 expect(readPushTapRouteV1(phoneAlerts()[1]?.data)).toEqual({
@@ -2160,7 +2162,7 @@ it.each([
                         numberCheck: source.check, crossing: recoveredAt },
                 });
                 if (encryptionMode === 'plain') {
-                    expect(recoveredNotice.body).toMatchObject({ body: expect.stringContaining(`It's ${limit + 1}.`) });
+                    expect(recoveredNotice.body).toMatchObject({ body: expect.stringContaining(recoveryText) });
                     expect(recoveredNotice.body).not.toMatchObject({ body: expect.stringContaining('You wanted to know') });
                 } else {
                     expect(recoveryResult).not.toHaveProperty('result.facts');
@@ -2359,7 +2361,7 @@ it.each([
             expect(stillBelowNotices).toHaveLength(1);
             const stillBelowNotice = await openNotice(stillBelowNotices[0]!);
             if (encryptionMode === 'plain') {
-                const body = "It's 641924. You wanted to know below 753,891. Also 641927 at 05:00 UTC. It's also below 641,925.";
+                const body = `641924 at ${utcTime(stillBelowAt)} UTC. You wanted to know below 753,891. Also 641927 at 05:00 UTC. It's also below 641,925.`;
                 expect(stillBelowNotice.header).toMatchObject({ title: crossingTitle, source });
                 expect(stillBelowNotice.body).toMatchObject({ body: expect.stringContaining(body) });
                 expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: crossingTitle, body });
@@ -2822,7 +2824,7 @@ it.each([
                 signal: 'active', lastObservedPeriodTo: startsAt,
             } });
             expect(outgoingAlerts).toHaveLength(1);
-            expect(outgoingAlerts[0]).toBe("It's 13. You wanted to know above 10.");
+            expect(outgoingAlerts[0]).toBe(`13 at ${utcTime(startsAt)} UTC. You wanted to know above 10.`);
             const noticesBeforeRecovery = await inbox();
             expect(noticesBeforeRecovery).toHaveLength(inboxBeforeDatabaseAlert.length + 1);
             if (firstBadInvestigationId) expect(await investigationPeriods(firstBadInvestigationId)).toEqual([]);
@@ -2861,7 +2863,8 @@ it.each([
                 signal: 'recovered', lastObservedPeriodTo: startsAt + 2 * hour, lastDeliveredAt: cooled.observation?.lastDeliveredAt,
             } });
             expect(outgoingAlerts).toHaveLength(2);
-            expect(outgoingAlerts[1]).toBe("It's 2.");
+            const recoveryText = `Back to 2 at ${utcTime(startsAt + 2 * hour)} UTC.`;
+            expect(outgoingAlerts[1]).toBe(recoveryText);
             const recoveryNotices = (await inbox()).filter(notice => !noticesBeforeRecovery.some(before => before.id === notice.id));
             expect(recoveryNotices).toHaveLength(1);
             const recoveredNotice = await openNotice(recoveryNotices[0]!);
@@ -2878,10 +2881,10 @@ it.each([
                 await db.accountPushToken.deleteMany({ where: { accountId, token: recoveryPhone } });
             }
             if (encryptionMode === 'plain') {
-                expect(recoveryBody.body).toBe("It's 2.");
+                expect(recoveryBody.body).toBe(recoveryText);
                 expect(recovered.metricCurve?.points[recovered.metricCurve.pointIndex]?.value).toBe(2);
                 expect(recoveryBody.metricCurve).toEqual(recovered.metricCurve);
-                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, body: "It's 2." });
+                expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, body: recoveryText });
             } else {
                 expect(recovered).not.toHaveProperty('facts');
                 expect(recoveryBody).not.toHaveProperty('metricCurve');
