@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t } from '@/text';
@@ -22,4 +22,11 @@ it('formats unknown Agent ids into readable names', () => {
     expect(formatAgentLikeIdForDisplay('acme.review-backend.v2')).toBe('Acme Review Backend V2');
     expect(formatAgentLikeIdForDisplay('  plugin_backend  ')).toBe('Plugin Backend');
     expect(formatAgentLikeIdForDisplay('')).toBe('Unknown Backend');
+});
+
+it('names an Agent a 0.2 draft still holds without its registry id', () => {
+    const target = readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'goose' });
+    if (target.kind !== 'backend') throw new Error('Expected the configured Goose definition');
+    expect(formatAgentLikeIdForDisplay(target.backendId)).toBe('Goose');
+    expect(resolveAgentCatalogTitle(target.backendId)).toBe('Goose');
 });

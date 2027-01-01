@@ -3,6 +3,7 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, isCustomAcpAgentContribution
 import { readLegacyCustomAcpAgentCarrier } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { isBackendTargetKeyV2, parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readAcpDefinitionDisplayIdV1 } from '@happier-dev/protocol/registries/registrySourcesV1';
 
 import { t } from '@/text';
 
@@ -18,5 +19,5 @@ export function formatAgentLikeIdForDisplay(id: string | null | undefined): stri
     if (identity ? isCustomAcpAgentContributionIdentityV1(identity) : value === CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.localId) {
         return t('crews.customAgent');
     }
-    return formatAgentId(identity?.localId ?? (target?.kind === 'backend' ? target.backendId : value));
+    return formatAgentId(readAcpDefinitionDisplayIdV1(identity?.localId ?? (target?.kind === 'backend' ? target.backendId : value)));
 }
