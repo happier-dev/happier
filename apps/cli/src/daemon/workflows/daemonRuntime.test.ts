@@ -37,7 +37,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { API_TOKEN_FULL_GRANT_V1, ExecutionRunStartResponseSchema, freezeActionCompletionContractV1, getActionSpec,
+import { API_TOKEN_FULL_GRANT_V1, ExecutionRunStartResponseSchema, WorkflowActionOutputSchemasV1, freezeActionCompletionContractV1, getActionSpec,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
@@ -58,7 +58,9 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import { SessionMessageReplyCapabilityV1Schema, SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import { WorkflowRuntimeInterruption } from './coordinator';
+import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { SessionActivityChangedResponseSchema } from '@/daemon/sessions/sessionActivityChangedContract';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol';
@@ -3211,13 +3213,30 @@ describe('production daemon Workflow policy-only context preparation', () => {
 describe('production daemon Workflow plugin approval composition', () => {
   afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-  it.each(['person', 'person-without-session', 'missing', 'wrong', 'admitted'] as const)('binds the %s starter for an Agent-only plugin leaf across approval and coordinator reconstruction', async requester => {
+  it.each([
+    { requester: 'person' }, { requester: 'person-without-session' }, { requester: 'missing' },
+    { requester: 'wrong' }, { requester: 'admitted' },
+    { requester: 'person', originReadFailure: 502 }, { requester: 'person', originReadFailure: 503 },
+    { requester: 'person', originReadFailure: 504 }, { requester: 'person', originReadFailure: 'ECONNRESET' },
+    { requester: 'person', originReadFailure: 401 }, { requester: 'person', originReadFailure: 403 },
+    { requester: 'person', originReadFailure: 404 },
+  ] as const)('binds the starter for an Agent-only plugin leaf across approval and coordinator reconstruction ($requester, $originReadFailure)', async scenario => {
+    const { requester } = scenario;
+    let originReadFailure = 'originReadFailure' in scenario ? scenario.originReadFailure : undefined;
+    const originSessionUnavailable = originReadFailure === 401 || originReadFailure === 403 || originReadFailure === 404;
+    const originSessionId = 'c111111111111111111111111';
+    const { fetchSessionById } = await vi.importActual<typeof import('@/session/transport/http/sessionsHttp')>('@/session/transport/http/sessionsHttp');
+    mocks.fetchSessionById.mockImplementation(fetchSessionById);
     const accountId = 'workflow-plugin-owner';
     const machineId = 'workflow-plugin-machine';
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const pluginId = 'acme.workflow-approval';
     const localId = 'update';
     const actionId = `${pluginId}/actions/${localId}`;
+    // The full token still asks. For the admitted-effect case the person
+    // explicitly named both the Workflow start and the contributed Action.
+    const grant = requester === 'admitted' ? { ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: ['workflow.run.start', actionId] } } : API_TOKEN_FULL_GRANT_V1;
     const credentialId = '8f250f0e-4f31-4f7d-8f68-61638b73b526';
     const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     let originalPrincipalRevoked = requester === 'admitted';
@@ -3250,11 +3269,15 @@ describe('production daemon Workflow plugin approval composition', () => {
     try {
       const readCalls = fixture.modulesByPluginId.get(pluginId)?.readCalls;
       if (typeof readCalls !== 'function') throw new Error('Missing physical plugin effect observation');
-      const settings = AccountSettingsSchema.parse(requester === 'admitted' ? {
-        actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } },
-      } : {});
+      const settings = AccountSettingsSchema.parse({});
       vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
         capabilities: { serverIdentity: { serverIdentityId: 'srv_workflow_plugin' } } })), { status: 200 }));
+      const originSession = V2SessionByIdResponseSchema.parse({ session: createSessionRecordFixture({
+        id: originSessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: tmpdir() }),
+      }) });
+      let originReads = 0;
+      let sessionListReads = 0;
+      let approvalCreates = 0;
       const artifacts = new Map<string, { id: string } & Record<string, unknown>>();
       const blocks = [{ kind: 'action' as const, id: 'update', actionId, input: { enabled: { kind: 'literal' as const, value: false } } },
         ...(requester === 'admitted' ? [{ kind: 'action' as const, id: 'update-again', actionId,
@@ -3267,11 +3290,11 @@ describe('production daemon Workflow plugin approval composition', () => {
             executionTarget: { kind: 'session' as const }, authoredWorkspace: { kind: 'inherit' as const }, actionInput: {}, actionContract: { inputSchema, outputSchema } })),
           source: { kind: 'inline' }, executionTarget: { kind: 'session' },
           workspaceTarget: { project: { machineId, directory: tmpdir(), checkoutRootPath: tmpdir() } },
-          origin: { kind: 'direct', ...(hasOriginSession ? { originSessionId: 'person-origin-session' } : {}),
+          origin: { kind: 'direct', ...(hasOriginSession ? { originSessionId: originSessionId } : {}),
             ...(requester === 'missing' ? {} : { authenticatedStarterV1: starter }) },
           authorization: { ...(requester === 'person' || requester === 'admitted' ? {
             externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'accepted-workflow-root', binding: {
-              serverIdentityId: 'srv_workflow_plugin', accountId, principalId: accountId, credentialId, grant: API_TOKEN_FULL_GRANT_V1,
+              serverIdentityId: 'srv_workflow_plugin', accountId, principalId: accountId, credentialId, grant, patSurface: 'api',
               custodianAccountId: accountId, machineId, installationId: 'workflow-installation', actionId: 'workflow.run.start',
               requestId: starter.requestRef, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
               admittedMachineRole: 'manage',
@@ -3284,6 +3307,16 @@ describe('production daemon Workflow plugin approval composition', () => {
       // Workflow composition, plugin loading, policy, approvals and codecs run.
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
+        if (path === '/v2/sessions') sessionListReads++;
+        if (path === `/v2/sessions/${originSessionId}`) {
+          originReads++;
+          if (originReadFailure === 'ECONNRESET') throw Object.assign(new Error('Connection reset'), { code: originReadFailure });
+          if (originReadFailure === 401) return { status: 401, data: { error: 'not_authenticated' } };
+          if (originReadFailure === 403) return { status: 403, data: { error: 'session_access_denied' } };
+          if (originReadFailure === 404) return { status: 404, data: { error: 'Session not found' } };
+          if (originReadFailure !== undefined) return { status: originReadFailure, data: 'Home unavailable' };
+          return { status: 200, data: originSession };
+        }
         if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
         if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -3309,6 +3342,7 @@ describe('production daemon Workflow plugin approval composition', () => {
         if (path === '/v1/artifacts/read') return artifactReadResponse(body, id => artifacts.get(id) ?? null);
         if (!body || typeof body !== 'object') throw new Error('Invalid Artifact request');
         if (path === '/v1/artifacts' && 'id' in body && typeof body.id === 'string') {
+          approvalCreates++;
           artifacts.set(body.id, { ...body, id: body.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
           return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1 } };
@@ -3335,8 +3369,8 @@ describe('production daemon Workflow plugin approval composition', () => {
         if (request.method === 'POST' && path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
           authorityReads++;
           return { status: 200, data: { tokens: originalPrincipalRevoked ? [] : [{ tokenId: credentialId,
-            label: 'Workflow starter', displayPrefix: 'hap_v1_8f250f0e', createdAt: new Date(1).toISOString(), lastUsedAt: null,
-            expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1,
+            label: { content: { t: 'plain', v: 'Workflow starter' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_8f250f0e', createdAt: new Date(1).toISOString(), lastUsedAt: null,
+            expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant,
             parentTokenId: null, activeChildCount: 0, embedConfig: null }] } };
         }
         throw new Error(`Unexpected Workflow HTTP request ${path}`);
@@ -3355,13 +3389,61 @@ describe('production daemon Workflow plugin approval composition', () => {
         machineId, machineAdmissionTransport: unavailable, machineActionDirectTargetTransport: { machineId, invoke: unavailable },
         serverIdentityId: 'srv_workflow_plugin',
         installationIdentity: { installationId: 'workflow-installation', privateKey: installationKeys.secretKey } });
-      const claim = () => ({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope,
-        accountCurrentness: { mode: 'plain' as const, version: 1, contentKeyFingerprint: null } });
-      const initial = coordinate()({ ...claim(), signal: observation.signal });
+      let attempt = 0;
+      const currentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+      const claim = () => ({ runId, attempt, expectedRevision: storage.run().revision, acceptedEnvelope,
+        accountCurrentness: currentness });
+      const activeLeaves = () => storage.rows().filter(row => row.index.parentRecordId !== null
+        && row.index.attempt === String(attempt));
+      let initial = coordinate()({ ...claim(), signal: observation.signal });
       coordinating = initial;
       void initial.catch(() => undefined);
+      if (originReadFailure !== undefined && !originSessionUnavailable) {
+        expect(await initial).toMatchObject({ state: 'interrupted', reason: 'server_unreachable' });
+        expect(approvalCreates).toBe(0);
+        expect(artifacts.size).toBe(0);
+        expect(readCalls()).toBe(0);
+        expect(originReads).toBe(1);
+        expect(sessionListReads).toBe(0);
+
+        // The automation worker persists the coordinator's parent Run outcome.
+        await storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+          expectedRevision: storage.run().revision, state: 'interrupted', checkpointEnvelope: storage.checkpointEnvelope()! });
+        const invocation = activeLeaves()[0];
+        if (!invocation) throw new Error('Missing interrupted invocation');
+        const owner = createWorkflowRunActionOwner({
+          resolveAccountId: async () => accountId,
+          storage: createWorkflowRunStorageClient({ token: credentials.token, serverHttpBaseUrl: home }),
+          definitions: { get: unavailable },
+          resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+          isAcceptedAuthorizationCurrent: runtime.isAcceptedAuthorizationCurrent,
+          observeRecovery: ({ progress }) => observeWorkflowInvocationRecoveryEvidence({
+            runId, credentials, machineId, progress, getRun: unavailable,
+          }),
+        });
+        const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default' } as const;
+        const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await owner.execute({
+          actionId: 'workflow.run.invocations.get', input: { runId, invocationId: invocation.index.id }, context,
+        }));
+        const retry = details.invocation.recoveryAvailability?.retry;
+        if (retry?.kind !== 'available') throw new Error(`The interrupted invocation must offer Try again: ${JSON.stringify(retry)}`);
+        originReadFailure = undefined;
+        await expect(owner.execute({ actionId: 'workflow.run.invocations.retry', context, input: {
+          runId, expectedRevision: storage.run().revision, invocation: { recordId: invocation.index.id },
+          causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' },
+        } })).resolves.toMatchObject({ disposition: 'accepted', run: { state: 'queued' } });
+        expect(authorityReads).toBe(1);
+        authorityReads = 0;
+        attempt = 1;
+        await storage.execute({ operation: 'transition', runId, parentAttempt: attempt,
+          expectedRevision: storage.run().revision, state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+        initial = coordinate()({ ...claim(), signal: observation.signal });
+        coordinating = initial;
+        void initial.catch(() => undefined);
+      }
       if (requester === 'admitted') {
-        expect(await initial).toMatchObject({ state: 'succeeded' });
+        const admitted = await initial;
+        expect(admitted, JSON.stringify(admitted)).toMatchObject({ state: 'succeeded' });
         expect(authorityReads).toBe(0);
         expect(readCalls()).toBe(2);
         expect(artifacts.size).toBe(0);
@@ -3383,17 +3465,22 @@ describe('production daemon Workflow plugin approval composition', () => {
         return;
       }
       await vi.waitFor(() => {
-        expect(storage.rows().filter(row => row.index.parentRecordId !== null))
+        expect(activeLeaves())
           .toMatchObject([{ index: { lifecycle: 'waiting_for_approval' } }]);
         expect(artifacts.size).toBe(1);
       });
+      if (originSessionUnavailable) {
+        expect(originReads).toBe(1);
+        expect(sessionListReads).toBe(0);
+        expect(approvalCreates).toBe(1);
+      }
       expect(authorityReads).toBe(0);
       expect(readCalls()).toBe(0);
       // Losing this claim interrupts observation, not the admitted Action or its
       // durable approval. Reconstruct from that retained state after the decision.
       observation.abort();
       await expect(initial).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
-      expect(storage.rows().filter(row => row.index.parentRecordId !== null))
+      expect(activeLeaves())
         .toMatchObject([{ index: { lifecycle: 'waiting_for_approval' } }]);
       const artifactId = [...artifacts.keys()][0]!;
       const store = createCliApprovalsArtifactStore({ credentials });
@@ -3402,7 +3489,7 @@ describe('production daemon Workflow plugin approval composition', () => {
         replayPlacement: { serverId, machineId }, executionOriginV1: { serverId, serverIdentityId: 'srv_workflow_plugin', machineId,
           caller: { kind: 'workflowRun', runId, authenticatedStarterV1: starter },
           ...(hasOriginSession ? { actionRequestAttributionV1: { ...starter,
-            persona: { serverId, sessionId: 'person-origin-session' }, origin: null } } : {}) } });
+            persona: { serverId, sessionId: originSessionId }, origin: null } } : {}) } });
       if (!hasOriginSession) expect(approval?.executionOriginV1).not.toHaveProperty('actionRequestAttributionV1');
       expect(artifacts.size).toBe(1);
       expect(readCalls()).toBe(0);
@@ -3458,8 +3545,13 @@ describe('production daemon Workflow plugin approval composition', () => {
         expect(reclaimed, JSON.stringify({ reclaimed, authorityReads, effects: readCalls() })).toMatchObject({ state: 'succeeded' });
         expect(authorityReads).toBe(0);
         expect(readCalls()).toBe(1);
+        expect(approvalCreates).toBe(1);
         expect(artifacts.size).toBe(1);
-        expect(storage.rows().filter(row => row.index.parentRecordId !== null)).toMatchObject([{ index: { lifecycle: 'completed', attempt: '0' } }]);
+        if (originSessionUnavailable) {
+          expect(originReads).toBe(1);
+          expect(sessionListReads).toBe(0);
+        }
+        expect(activeLeaves()).toMatchObject([{ index: { lifecycle: 'completed' } }]);
       } finally { await daemon.dispose(); await removeTempDir(startupHome); }
     } finally {
       await drainObservation();

@@ -92,7 +92,8 @@ import { NotificationsDataViewOpenV1Schema, NotificationsNotifyMeInputV1Schema, 
 import type { HealthCheckAlertChannelV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { WorkflowRunAlertConditionStateV1, WorkflowMetricInvestigationEvidenceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { prepareActionCompletionV1, projectSettledActionReadingV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionRunObservation, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionApprovalRequestCreatedResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_ORIGIN_SESSION_READ_PHASE } from '@/session/transport/cliActionTransport';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, isActionRefusedBeforeEffectV1, parseActionExecuteFailure, projectActionFailureCauseV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionApprovalRequestCreatedResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -6067,6 +6068,13 @@ async function executeActionBlock(
       paidSourceUsage = (await Promise.all(boardSourceReceipts)).filter(usage => usage !== undefined);
     }
     const settlingStoppedCreation = settleCreateOnStop && stopsWorkflowOwnedWork(context.signal);
+    if (!settlingStoppedCreation && !recordedNativeApprovalId && !invoked.ok
+      && invoked.failureCause?.phase === APPROVAL_ORIGIN_SESSION_READ_PHASE && isActionRefusedBeforeEffectV1(invoked)) {
+      // Recovery reads the same pre-effect fact from the retained Action output.
+      return await fail(invoked.errorCode, 'failed', true, undefined, invoked.failureCause, invoked.error, {
+        ok: false, errorCode: invoked.errorCode, error: invoked.error, effectAttempted: false,
+      });
+    }
     if (!settlingStoppedCreation && !invoked.ok && invoked.errorCode === 'action_failed') {
       // A failed read cannot leave an unknown mutation. Keep it interrupted so
       // the person can Retry, while writes retain their no-replay uncertainty.

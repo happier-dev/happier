@@ -949,7 +949,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   };
   const approvalActionDeps = createCliApprovalActionDeps(params, { approvalsStore, managedMachineReferences, normalizeStringValue, pluginInstallApprovalChangeServices, readPackageScriptName, readRecord, resolvePluginInstallWorkspaceRoot, resolvePluginInstallRegistry });
   const artifactApprovalStore = approvalActionDeps.artifactApprovalStore;
-  const { sessionRpcAuthority, readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc } = createCliSessionActionTransport(params, { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
+  const { sessionRpcAuthority, readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, readCurrentMachineControlIdentity, resolveTransportForSession, readApprovalOriginSessionTransport, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc } = createCliSessionActionTransport(params, { callMachineAction, normalizeStringValue, readCurrentSessionMetadata, readServerFeaturesSnapshot, resolveCurrentSessionValue, resolveServerRequestHeaders, withProjectHome });
 
 
   const resolveSessionSpawnAgentInventorySelection: NonNullable<
@@ -1869,7 +1869,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ? normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? params.rawSession?.projectKey) ?? undefined
         : undefined;
       if (!isBoundSession && targetSessionId && params.credentials) {
-        const transport = await withProjectHome(() => resolveTransportForSession(targetSessionId, signal));
+        const transport = await readApprovalOriginSessionTransport(targetSessionId, signal);
         if (transport.ok && transport.rawSession.id === targetSessionId) {
           rawSession = transport.rawSession;
           metadata = readTransportSessionOwnerMetadata(transport);

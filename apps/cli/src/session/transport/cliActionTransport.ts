@@ -8,11 +8,12 @@ import { type SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { resolveSessionRoleRpcOrigin } from '../actions/sessionRoleRpcOrigin';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorContext } from '@happier-dev/protocol';
 import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRefusal';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isAuthenticationError, readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { isAuthenticationError, isHomeGatewayPageStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import type { getPreferredHostName } from '@/daemon/machine/metadata';
 import { createCliBoundSessionMetadataReader } from '../actions/resolveCliActionCallerSession';
@@ -41,6 +42,8 @@ import type { CliProjectAdmission } from '@/session/actions/cliActionDeps/projec
 import type { InactiveSessionResumeResult } from '@/session/services/requestInactiveSessionResume';
 import { readOwnEmbedComposerCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readActionSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+
+export const APPROVAL_ORIGIN_SESSION_READ_PHASE = 'approval_origin.session_read';
 
 export function projectSessionResumeActionFailure(failure: Extract<InactiveSessionResumeResult, { ok: false }>) {
   return {
@@ -86,6 +89,7 @@ export type CliSessionActionTransport = Readonly<{
   readTransportSessionOwnerMetadataForResume: (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => Promise<Record<string, unknown> | null>;
   readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
   resolveTransportForSession: (idOrPrefix: string, signal?: AbortSignal, caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>, expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']) => Promise<SessionActionTransportResolution>;
+  readApprovalOriginSessionTransport: (sessionId: string, signal?: AbortSignal) => Promise<SessionActionTransportResolution>;
   resumeInactiveSessionTransport: (input: Readonly<{
     transport: ResolvedSessionTransport;
     localId: string;
@@ -176,7 +180,8 @@ export function createCliSessionActionTransport(
 
   const resolveTransportForSession = async (idOrPrefix: string, operationSignal?: AbortSignal,
     caller?: Readonly<{ context: ActionExecutorContext; actionId: ActionId }>,
-    expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress']): Promise<SessionActionTransportResolution> => {
+    expectedSessionAddress?: ActionExecutorContext['expectedSessionAddress'],
+    options?: Readonly<{ exact: true }>): Promise<SessionActionTransportResolution> => {
     const signal = operationSignal ?? caller?.context.signal;
     signal?.throwIfAborted();
     const requester = credentialsForRequester(caller?.context);
@@ -207,6 +212,7 @@ export function createCliSessionActionTransport(
       reason: 'session-action',
       credentials,
       idOrPrefix: normalized,
+      ...(options?.exact ? { exact: true as const } : {}),
       ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
       ...(exactSessionAddress ? { expectedSessionAddress: exactSessionAddress } : {}),
       ...(caller?.context.actionRequestId ? { actionRequestId: caller.context.actionRequestId } : {}),
@@ -255,6 +261,24 @@ export function createCliSessionActionTransport(
       ...(held?.keptForReopen ? { heldSessionKeptForReopen: true as const } : {}),
       ...(held?.personStoppedAt === undefined ? {} : { heldSessionPersonStoppedAt: held.personStoppedAt }),
     };
+  };
+
+  const readApprovalOriginSessionTransport = async (sessionId: string, signal?: AbortSignal) => {
+    try {
+      return await resolveTransportForSession(sessionId, signal, undefined, undefined, { exact: true });
+    } catch (error) {
+      signal?.throwIfAborted();
+      const { kind, statusCode } = classifyServerEndpointError(error, {
+        allowMessageHeuristics: false, allowRetryableHint: false,
+      });
+      const gatewayPage = statusCode !== undefined
+        && isHomeGatewayPageStatus(statusCode) && readHomeRefusalCode(error) === null;
+      if (kind !== 'network' && kind !== 'timeout' && !gatewayPage) throw error;
+      // This exact lookup precedes both approval creation and Action dispatch.
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable', effectAttempted: false,
+        failureCause: { ...projectActionFailureCauseV1(error, APPROVAL_ORIGIN_SESSION_READ_PHASE),
+          phase: APPROVAL_ORIGIN_SESSION_READ_PHASE } });
+    }
   };
 
   const readResumeOwnerMetadata = async (transport: ResolvedSessionTransport, credentials: CliActionDepsParams['credentials'] | null) => {
@@ -638,5 +662,5 @@ export function createCliSessionActionTransport(
     if (transport.sessionId !== sessionId) return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
     return await callSessionActionRpc(transport, method, request, context);
   };
-  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, readCurrentMachineControlIdentity, resolveTransportForSession, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
+  return { sessionRpcAuthority: createSessionRpcAuthority(params), readTransportSessionOwnerMetadata, readTransportSessionOwnerMetadataForResume, readCurrentMachineControlIdentity, resolveTransportForSession, readApprovalOriginSessionTransport, resumeInactiveSessionTransport, callSessionRpcForTransport, readSessionActionRpcOrigin, callSessionActionRpc, dispatchSessionLifecycleHookEvent, callResolvedSessionRpc, callLiveSessionActionRpc };
 }
