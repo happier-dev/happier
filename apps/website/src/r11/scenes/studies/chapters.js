@@ -8,7 +8,7 @@ import {
   pc,
   per,
   plain,
-  ref,
+  played,
   shown,
   times,
   told,
@@ -21,13 +21,13 @@ export const MANY = {
   split: chapter(
     [
       shown('google-scaling', FINANCE),
-      shown('google-scaling', PLANNING),
+      shown('google-scaling', PLANNING, 2),
     ],
     [
       shown('subagents-parallel-pitfalls', {
         title: 'Coding tasks solved by Claude Code',
         unit: per,
-        sum: 'Helpers harmed the short ones and helped the very long ones. Of those there were only 28.',
+        sum: 'Helpers harmed the short ones and helped the very long ones, and of those there were only 28. In another 150 long tasks, they harmed, too: 27 solved out of 100 instead of 43.',
         arms: [
           [
             'alone',
@@ -67,8 +67,8 @@ export const MANY = {
       }),
       told(
         'anthropic-research',
-        'On broad research, a team did 90% better',
-        'A lead with helpers searched the web side by side, in its maker’s own test. Such teams use about 15 times the tokens of a chat, a single agent four times.',
+        'A team did 90% better',
+        'A lead with helpers searched the web at the same time, in the maker’s own test. Such teams use about 15 times the tokens of a chat, a single agent four times.',
       ),
     ],
     'An agent does small things itself. It brings in helpers for parts that don’t wait for each other, or that need another skill, another computer or a check.',
@@ -110,7 +110,7 @@ export const MANY = {
             '1,024 agents: 55.1%. The paper doesn’t say what that cost.', 'yes'],
         ],
         max: 60,
-      }),
+      }, 2),
     ],
     [
       shown('cooperbench', {
@@ -161,10 +161,10 @@ export const MANY = {
             'The same five have to agree among themselves: 0.83 times as fast, with 4.65 times the tokens.', 'no'],
         ],
       }),
-      shown('cooperbench', CONFLICT),
+      shown('cooperbench', CONFLICT, 2),
     ],
     [
-      shown('cursor-self-driving', TWENTY),
+      shown('cursor-self-driving', TWENTY, 2),
       told(
         'anthropic-compiler',
         'Sixteen equals built a compiler',
@@ -202,9 +202,9 @@ export const MANY = {
         ],
       }),
       shown('cooperbench', {
-        title: 'Features finished, two agents in the same code',
+        title: 'Pairs of features finished, two agents in the same code',
         unit: per,
-        sum: '<b>Talking made no clear difference.</b> Up to a fifth of their steps went into messages.',
+        sum: '<b>Talking made no clear difference to what got finished.</b> Their changes did collide less often. Up to a fifth of their steps went into messages.',
         arms: [
           [
             'apart',
@@ -215,14 +215,14 @@ export const MANY = {
           ['equals', 2, 'May talk', 17.1, 'With messages: 17.1%.', 'same'],
         ],
         max: 24,
-      }),
+      }, 3),
     ],
     [
       shown('letta', LETTA),
       shown('delm', {
         title: 'Two agents: how much faster than one',
         unit: times,
-        sum: 'What counted was seeing who does what. Ten long tasks.',
+        sum: 'Ten long tasks. Without common notes, or without sharing a find at once, the gain was nearly gone as well.',
         arms: [
           [
             'apart',
@@ -240,8 +240,8 @@ export const MANY = {
       }),
       told(
         'scalemas',
-        'Reading everything is what makes it dear',
-        'When 16 agents read all the others wrote, a web question took 48.5 million tokens. With two it was 5.6. In another test, where they looked up only what they needed, a group still got better at 128.',
+        'Reading everything didn’t make the answers better',
+        'When 16 agents read all the others wrote, a web question took 48.5 million tokens, and with two it was 5.6. They hardly got more right. In another test, where they looked up only what they needed, a group still got better at 128.',
       ),
     ],
     'Results go to the lead. Helpers of one lead can also find each other and write to each other.',
@@ -283,7 +283,7 @@ export const MANY = {
             18.32,
             'With helpers: $18.32 and 40 minutes.', 'no'],
         ],
-      }),
+      }, 2),
     ],
     [
       shown('cursor-economics', {
@@ -318,7 +318,7 @@ export const MANY = {
 };
 
 export const SECOND = {
-  review: `<div class="sy"><div class="sy-pz">${puzzles.html}${ref('cross-model-claude-codex')}</div>${others(
+  review: `<div class="sy">${played('cross-model-claude-codex', `<div class="sy-pz">${puzzles.html}</div>`)}${others(
     [
       shown('self-attribution', KINDER),
       shown('when-second-model-helps', {
@@ -343,7 +343,7 @@ export const SECOND = {
       shown('human-ai-review', {
         title: 'Suggested code that was really taken over',
         unit: per,
-        sum: 'In 300 open projects. Some were wrong, many got no answer.',
+        sum: 'In 300 open projects, and not about the same code.',
         arms: [
           [
             'person',
@@ -368,7 +368,7 @@ export const SECOND = {
       shown('not-all-flips', {
         title: 'An agent among four others: how often it ends up right',
         unit: per,
-        sum: '<b>One colleague who’s right helps a little. Two help a lot.</b> The ones who are right are green here.',
+        sum: '<b>One who’s right helps a little. Two help a lot.</b> The ones who are right are green here. The agent had been wrong at first every time.',
         arms: [
           ['among', 0, 'Nobody is right',
             5.6,
@@ -385,7 +385,7 @@ export const SECOND = {
       shown('debate-du', {
         title: 'Arithmetic: a debate against one agent',
         unit: per,
-        sum: 'The paper that began it all, in 2023, with a model of that time.',
+        sum: 'A well-known test from 2023, with a model of that time.',
         arms: [
           ['alone', 1, 'One agent', 67, 'One agent: 67% right.', 'base'],
           [
@@ -483,7 +483,7 @@ export const SECOND = {
       shown('agent-tests-value', {
         title: 'Bugs repaired out of 500, when an agent writes its own tests',
         unit: plain,
-        sum: 'The same number, but other bugs: 27 were won and 27 lost.',
+        sum: 'The same number, but other bugs: 27 were won and 27 lost. Each was run only once, so that can be chance.',
         arms: [
           [
             'alone',
@@ -503,7 +503,7 @@ export const SECOND = {
       told(
         'done-still-working',
         '42% of the cost came after its tests had passed',
-        'Agents mostly handed in what they already had by then. Stopping once the same code had passed twice saved 23%, for about one point. But a pass is no proof: in about 30% of such runs, a hidden test still failed.',
+        'That’s one model in one setup, and only the runs whose tests passed. Agents mostly handed in what they already had by then. Stopping once the same code had passed twice saved 23%, for about one point. But a pass is no proof: in about 30% of such runs, a hidden test still failed.',
       ),
     ],
     'With Parallel implementations, each agent works in a copy of the project. One of them compares the results and recommends one. You decide.',

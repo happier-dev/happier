@@ -15,7 +15,7 @@ const [site, ...only] = process.argv.slice(2), root = new URL('../public/', impo
 mkdirSync(`${root}r11/studies`, { recursive: true });
 for (const theme of ['light', 'dark']) {
   const p = await b.newPage({ viewport: { width: 1300, height: 900 }, deviceScaleFactor: 1.5 }); await p.addInitScript((t) => localStorage.setItem('happier:theme', t), theme); await p.goto(`${site}/studies`, { waitUntil: 'load', timeout: 120000 }); await p.waitForTimeout(1500);
-  await p.addStyleTag({ content: '.wy-v, .nav, header { visibility: hidden !important; }' });
+  await p.addStyleTag({ content: '.wy-v, .wy-g, .nav, header { visibility: hidden !important; }' });
   for (const [id, [what, way, s]] of Object.entries(AT)) {
     if (only.length && !only.includes(id)) continue; const box = p.locator(`#${id} ${what === '.wy' ? '.wy-s' : what}`), keys = p.locator(`#${id} .wy .ac-k button`);
     await box.evaluate((e) => { const r = e.getBoundingClientRect(); scrollTo({ top: r.top + scrollY - 90, behavior: 'instant' }); }); await p.waitForTimeout(300); if (what === '.wy') await keys.nth(way).click(); await p.waitForTimeout(s * 1000);

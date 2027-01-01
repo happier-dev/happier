@@ -19,8 +19,8 @@ const show = (v, u) => `${v < 0 ? '−' : ''}${u === '$' ? '$' : ''}${Math.abs(v
 const pairs = (list) => (list.length ? `<div class="sh-n">${list.map(([what, v, u, than, w]) => { const top = Math.max(Math.abs(v), Math.abs(w)) || 1, bar = (name, x, cls) => `<p class="${cls}"><span>${name}</span><i style="--v:${((Math.abs(x) / top) * 100).toFixed(1)}%"></i><b>${show(x, u)}</b></p>`; return `<div>${bar(what, v, 'sh-v')}${bar(`${than[0].toUpperCase()}${than.slice(1)}`, w, 'sh-w')}</div>`; }).join('')}</div>` : '');
 
 const size = (s) => (s[6] >= 100 ? 'c' : s[6] >= 10 ? 'b' : s[6] ? 'a' : '');
-/** `questions`: for a study's id, the section that plays its experiment and what that one asks. */
-export function shelf(library, questions) {
+/** `questions`: for a study's id, the section that plays its experiment and what that one asks. `take`: what to take from it (takes.js). */
+export function shelf(library, questions, take) {
   const by = Object.fromEntries(library.map((s) => [s[0], s]));
   const entry = (s) => {
     const [
@@ -41,7 +41,7 @@ export function shelf(library, questions) {
       headline,
       numbers,
     ] = s, q = questions[id];
-    return `<details class="sh-i" id="s-${id}" data-g="${group}" data-n="${size(s)}"${/\bpeople\b/.test(large) ? ' data-p' : ''}><summary><span><b>${headline}</b><small>${title}. ${who}, ${when}</small></span><em>${agents || large.split(' · ')[0] || ''}</em></summary>${pairs(numbers)}<dl>${part('What they tried', tried)}${part('What came out', found)}${part('What surprises', surprise)}${part('How large', [agents, large].filter(Boolean).join(' · '))}${part('Keep in mind', mind)}${part('On this page', q && `<a href="#${q[0]}">${q[1]}</a>`)}${part('Others found', against.map(([a, how]) => `<a href="#s-${a}">${by[a][1]}</a>: ${how.replace(/[.;]$/, '')}.`).join('<br>'))}</dl><p><a href="${href}" target="_blank" rel="noopener">Read it yourself →</a></p></details>`;
+    return `<details class="sh-i" id="s-${id}" data-g="${group}" data-n="${size(s)}"${/\bpeople\b/.test(large) ? ' data-p' : ''}><summary><span><b>${headline}</b><small>${title}. ${who}, ${when}</small></span><em>${agents || large.split(' · ')[0] || ''}</em></summary><p class="sh-t"><b>Take this with you</b>${take(id)}</p>${pairs(numbers)}<dl>${part('What they tried', tried)}${part('What came out', found)}${part('What surprises', surprise)}${part('How large', [agents, large].filter(Boolean).join(' · '))}${part('Keep in mind', mind)}${part('On this page', q && `<a href="#${q[0]}">${q[1]}</a>`)}${part('Others found', against.map(([a, how]) => `<a href="#s-${a}">${by[a][1]}</a>: ${how.replace(/[.;]$/, '')}.`).join('<br>'))}</dl><p><a href="${href}" target="_blank" rel="noopener">Read it yourself →</a></p></details>`;
   };
   return `<div class="sh"><div class="sh-f"><div class="ac-k" role="group" aria-label="What it is about"><button type="button" data-g="" aria-pressed="true">All ${library.length}</button>${GROUPS.map(([g, name]) => `<button type="button" data-g="${g}" aria-pressed="false">${name}</button>`).join('')}</div>
     <div class="ac-k" role="group" aria-label="How many took part"><button type="button" data-n="a" aria-pressed="false">Up to 9 agents</button><button type="button" data-n="b" aria-pressed="false">10 to 99</button><button type="button" data-n="c" aria-pressed="false">100 and more</button><button type="button" data-n="p" aria-pressed="false">With people</button></div></div>

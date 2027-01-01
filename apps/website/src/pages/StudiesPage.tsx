@@ -2,11 +2,14 @@ import { EditorialFeaturePage } from '../r11/components/EditorialFeaturePage';
 import studies from '../r11/data/studies.js';
 import { MANY, SECOND } from '../r11/scenes/studies/chapters.js';
 import { ONE, YOU } from '../r11/scenes/studies/chapters-you.js';
+import { choices } from '../r11/scenes/studies/choices.js';
 import { LIBRARY } from '../r11/scenes/studies/library.js';
+import { sprite } from '../r11/scenes/studies/mini.js';
 import { tips } from '../r11/scenes/studies/parts.js';
 import { hall } from '../r11/scenes/studies/room.js';
 import { share } from '../r11/scenes/studies/share.js';
 import { GROUPS, overview, shelf } from '../r11/scenes/studies/shelf.js';
+import { take } from '../r11/scenes/studies/takes.js';
 import { untested } from '../r11/scenes/orchestration/evidence.js';
 
 type Section = { id: string; title: string; html?: string };
@@ -38,13 +41,13 @@ const chapters: Record<string, Record<string, string>> = { many: MANY, second: S
 const questions: Record<string, [string, string]> = {};
 for (const [id, html] of Object.values(chapters).flatMap((chapter) => Object.entries(chapter)))
     for (const [, study] of html.matchAll(/class="sy-ref"><a href="#s-([a-z0-9-]+)"/g)) questions[study] ??= [id, ANSWERS[id][0]];
-/** Every chapter, with what anybody can do with it right before how Happier does it. */
-const withTips = Object.fromEntries(Object.values(chapters).flatMap((chapter) => Object.entries(chapter)).map(([id, html]) => [id, html.replace('<dl class="sy-us">', `${tips(id)}<dl class="sy-us">`)]));
+/** Every chapter, with what anybody can do with it and with Happier's way in pictures right before the same in words. */
+const withTips = Object.fromEntries(Object.values(chapters).flatMap((chapter) => Object.entries(chapter)).map(([id, html]) => [id, html.replace('<dl class="sy-us">', () => `${tips(id)}<h3 class="sy-but">Happier, your choice</h3>${choices(id)}<dl class="sy-us">`)]));
 const parts: Record<string, string> = {
     ...withTips, untested,
-    'how-large': hall(LIBRARY, questions),
+    'how-large': sprite + hall(LIBRARY, questions),
     questions: overview(GROUPS.map(([id, name]: [string, string]) => [name, Object.keys(chapters[id]).map((key) => [key, ...ANSWERS[key]])])) + share(LIBRARY.length),
-    all: shelf(LIBRARY, questions),
+    all: shelf(LIBRARY, questions, take),
 };
 /** The texts and the library are filled in here, on the server, so that they stay out of the page's scripts. */
 const fill = (html: string) =>

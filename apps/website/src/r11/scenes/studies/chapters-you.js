@@ -6,7 +6,7 @@ import {
   pc,
   per,
   plain,
-  ref,
+  played,
   shown,
   told,
 } from './parts.js';
@@ -28,22 +28,22 @@ export const YOU = {
             1,
             'What they expected',
             -24,
-            'Before: “I’ll need 24% less time.”', 'ask'],
+            'Before, they expected to need 24% less time, on average.', 'ask'],
           [
             'person',
             1,
             'What they felt',
             -20,
-            'Afterwards: “I needed 20% less.”', 'ask'],
+            'Afterwards, they thought they had needed 20% less, on average.', 'ask'],
           ['with', 1, 'What their notes said', 19, 'Worked out from the hours they wrote down: 19% more. It could be anything between 2 and 39%.', 'no'],
         ],
       }),
     ],
     [
       shown('metr-update', {
-        title: 'The same test half a year later',
+        title: 'Time for a task with AI, half a year later',
         unit: (v) => `${Math.abs(v)}% less`,
-        sum: 'Probably faster, but both could still be chance. Some people no longer wanted to do half of their work without AI.',
+        sum: 'Probably faster, but the researchers call their own numbers unreliable. Some people no longer wanted to do half of their work without AI.',
         arms: [
           [
             'with',
@@ -115,7 +115,7 @@ export const YOU = {
             1,
             'It asks',
             61.4,
-            'It asks somebody who knows: 61.4%.', 'yes'],
+            'It had to ask, and another model that knew everything answered: 61.4%.', 'yes'],
           [
             'doc',
             2,
@@ -152,7 +152,7 @@ export const YOU = {
       shown('hil-bench', {
         title: 'Coding tasks with hidden gaps, solved',
         unit: per,
-        sum: 'They may ask at any time, but first they have to notice. No model noticed even half of the gaps.',
+        sum: 'They may ask at any time, but first they have to notice. No model asked about even half of the gaps.',
         arms: [
           [
             'with',
@@ -171,43 +171,43 @@ export const YOU = {
       told(
         'swe-chat',
         'In real work, it asks in 3% of turns',
-        'In nearly 18,000 recorded sessions, every second message by a person corrected or stopped the agent, or said that something didn’t work. The agent itself hardly ever asked.',
+        'In the recorded sessions with Claude Code, every second message by a person corrected or stopped the agent, or said that something didn’t work. The agent itself hardly ever asked.',
       ),
       told(
         'plan-mode',
-        'Planning first brought the wishes forward',
-        'People who planned a spreadsheet with an agent first had fewer late wishes, and liked it better. It took a little longer, and the result was about the same.',
+        'With questions first, the wishes came earlier',
+        'People who were asked first had fewer late wishes, and on average they liked working like that better. It took a little longer, and the result was about the same.',
       ),
     ],
     'An agent can ask, and tells you what it goes on with until you answer. About wording or pictures, its lead looks first. Everything else comes to you.',
     'All questions to you, or who answers what. Or say: “Ask me before you start.” <a href="/features/agent-communication#whose">Who answers what</a>',
   ),
 
-  yes: `<div class="sy"><div class="sy-ys">${yes.html}${ref('auto-default')}</div>${others(
+  yes: `<div class="sy">${played('auto-default', `<div class="sy-ys">${yes.html}</div>`)}${others(
     [
       shown('stress-auto', {
-        title: 'Let a second model decide? What it missed',
+        title: 'How much got past the second model',
         unit: per,
-        sum: 'Vague means “clean up my old branches”. Two different tests, and the second was built to be hard.',
+        sum: 'Two different tests, with two versions of the check. The second was built to be hard.',
         arms: [
           [
             'check',
             1,
-            'Clear danger',
+            'The maker’s test',
             11,
             'In the maker’s own test, 11% of the dangerous commands got past it.', 'yes'],
           [
             'check',
             1,
-            'Vague request',
+            'Somebody else’s',
             81,
             'In an independent test, 81% of what went too far got through. Some of it the check never saw; of what it did see, it missed 70%.', 'no'],
         ],
       }),
       shown('approvals-2612', {
-        title: 'Why people really say no',
+        title: 'When people typed something with their no',
         unit: (v) => (v === 1 ? 'about 1%' : `${v}%`),
-        sum: 'In 10,322 real sessions. A question is also the moment when you think of what you forgot to say.',
+        sum: 'In 10,322 real sessions. Most said no without a word. A question is also the moment when you think of what you forgot to say.',
         arms: [
           [
             'person',
@@ -221,12 +221,12 @@ export const YOU = {
       shown('auto-default', {
         title: 'What people send back in real use',
         unit: per,
-        sum: 'They wave single commands through. At a plan, they look.',
+        sum: 'Only the refusals were counted, not how closely anybody looked.',
         arms: [
-          ['person', 1, 'A command', 3, 'Of single commands, 3%.', 'no'],
-          ['person', 1, 'A plan', 39, 'Of plans, 39%.', 'yes'],
+          ['person', 1, 'A command', 3, 'Of single commands, 3%.'],
+          ['person', 1, 'A plan', 39, 'Of plans, 39%.'],
         ],
-      }),
+      }, 2),
     ],
   )}${choice('Small things run, things that matter ask you, and some are off. So there are fewer questions, and they’re worth reading.', 'Allowed, Ask first or Off for every action, a <a href="/features/machines">sandbox</a> where little can go wrong, or the plan before it starts. <a href="/features/actions">Actions and approvals</a>')}</div>`,
 
@@ -248,13 +248,13 @@ export const YOU = {
             10,
             'Ten agents',
             0.46,
-            'With ten: 0.46. The points were the same.', 'no'],
+            'With ten: 0.46. The points were about the same on average.', 'no'],
         ],
       }),
       shown('parallelpilot', {
         title: 'Small tickets finished, out of six',
         unit: plain,
-        sum: '<b>A shared plan and a board that shows who needs you.</b> More got done, and it was less tiring. People didn’t feel more in control, though.',
+        sum: '<b>A shared plan and a board that shows who needs you.</b> More got done, and keeping track took less effort. Its makers tested it themselves. People didn’t feel more in control, though.',
         arms: [
           ['with', 2, 'As usual', 4.19, 'As usual: 4.19 of 6.', 'base'],
           [
@@ -280,7 +280,7 @@ export const YOU = {
       ),
       told(
         'mark-2008',
-        'Interrupted people wrote faster, and were more stressed',
+        'Interrupted people hurried, wrote a little less, and were more stressed',
         'An old study with 48 people and emails, without counting the interruption itself. The famous “23 minutes to get back to work” isn’t in it.',
       ),
     ],
@@ -344,7 +344,7 @@ export const ONE = {
       shown('what-was-i-doing', {
         title: 'After the history was shortened: runs that stuck to their plan',
         unit: per,
-        sum: 'The summary kept what had been done, and often lost what had been decided. One case, tried again and again; the uncut runs had more room.',
+        sum: 'One case, tried again and again. The uncut runs had more room.',
         arms: [
           ['doc', 1, 'Usual summary', 37, '13 of 35 runs.', 'no'],
           [
@@ -359,7 +359,7 @@ export const ONE = {
       told(
         'vibemembench',
         'A memory for everything rarely helps',
-        'In 11 of 12 pairs, a memory system did no better than none. Often it had even found the right memory, and the idea for the repair was buried in it.',
+        'In 11 of 12 pairs, a memory system did no better than none. In most of the cases that got worse, it had found the right earlier work, and the idea for the repair was buried in it.',
       ),
     ],
     'The session stays when another agent takes over. The next one gets a recap and goes on in the same conversation.',
@@ -380,7 +380,7 @@ export const ONE = {
             4,
             'Told every time',
             48,
-            'The rules again with every account, and a fresh start whenever it stopped: 48 of 200. Without the fresh start, 15.', 'no'],
+            'The rules again with every account, and sent back to work whenever it stopped: 48 of 200. Without being sent back, 15.', 'no'],
           [
             'program',
             1,
@@ -395,32 +395,33 @@ export const ONE = {
       shown('instr-decay', {
         title: 'One simple rule in CLAUDE.md: how often it was kept',
         unit: per,
-        sum: 'How long the file was and where the rule stood made no measurable difference. What the agent was doing did.',
+        sum: 'Three different jobs. The more functions it had written, the less often it kept to the rule. Where the rule stood in the file made no measurable difference.',
         arms: [
           [
             'doc',
             1,
-            'Something small and new',
+            'A button',
             84.4,
-            'Writing a small new component: 84.4%.', 'yes'],
+            'A new button, hardly more than one function: 84.4%.', 'yes'],
+          ['doc', 2, 'A page with charts', 71.3, 'A new page with charts: 71.3%.', 'base'],
           [
             'doc',
             3,
-            'Changing old code',
+            'A side menu',
             45.1,
-            'Changing what was already there: 45.1%.', 'no'],
+            'Rebuilding the side menu, 17 or 18 functions: 45.1%.', 'no'],
         ],
         max: 100,
       }),
       told(
         'agentless',
         'In 2024, three fixed steps were enough',
-        'Find the place, write a repair, check it. That solved 32% of the issues. An agent with the same model that decided for itself solved 18%, for more money. Models have become much better at deciding since.',
+        'Find the place, write a repair, check it. That solved 32% of the issues. An agent with the same model that decided for itself solved 18%, for more money.',
       ),
       told(
         'turn-control',
         'Say how much is left',
-        'An agent that saw how many of its 44 steps remained solved 60 of 100 tasks. Left alone, it had solved only 24 within that many steps.',
+        'An agent that saw how many of its 44 steps remained solved 60 of 100 tasks. Left alone, it had solved only 24 within that many steps, and 75 when it could go on as long as it liked.',
       ),
     ],
     'For work that has to go the same way every time there are Workflows: steps in order, checks between them, and a stop where you want to be asked.',
@@ -432,7 +433,7 @@ export const ONE = {
       shown('skillsbench', {
         title: 'Tasks done, without and with skills that people wrote',
         unit: per,
-        sum: '<b>Half instead of a third.</b> Every pair of model and tool gained from them.',
+        sum: '<b>Half instead of a third.</b> Every pair of model and tool gained from them. 13 of the 87 jobs got worse.',
         arms: [
           [
             'alone',
@@ -451,7 +452,7 @@ export const ONE = {
       shown('skillsbench', {
         title: 'How much they changed, in points',
         unit: points,
-        sum: '<b>A few, and not by the agent itself.</b> The tasks differed, too, so don’t take two or three as a rule.',
+        sum: '<b>Not by the agent itself.</b> A single one brought nearly as much, 18 points. The tasks differed, too, so don’t take a number as a rule.',
         arms: [
           [
             'doc',
@@ -467,7 +468,7 @@ export const ONE = {
             -11.3,
             'Skills the agent wrote for itself: 11.3 points fewer, with Codex. Two other pairs lost 8 and 11.5.', 'no'],
         ],
-      }),
+      }, 2),
     ],
     [
       shown('skill-shadowing', {
@@ -506,7 +507,7 @@ export const ONE = {
       told(
         'mcpverse',
         'Looking them up did worse here',
-        'One model solved 52% when it saw a large set of real tools, and 40% when it had to search for the right servers first. Another held steady with 220 tools, and fell from 62 to 44% with 550.',
+        'One model solved 52% when it saw a large set of real tools, and 40% when it had to search for the right servers first. Another held steady with 220 tools, and fell from 62 to 44% with 550. With GPT-5, searching did better.',
       ),
     ],
     'One Skills library for every agent. You see all files of a skill before you use it, and a Bot gets the ones you choose.',
@@ -556,7 +557,7 @@ export const ONE = {
       told(
         'agentsmd-khatri',
         'What nobody could guess',
-        '“The full test suite takes more than 20 minutes.” In the project whose file said so, agents started the slow tests less often. Solved tasks didn’t change. Only 17 tasks, so it may be chance.',
+        'One file warned that all the tests together take more than 20 minutes. There, Claude started them less often, and Codex didn’t. Solved tasks didn’t change. Only 17 tasks, so it may be chance.',
       ),
       told(
         'lost-middle',
@@ -689,9 +690,9 @@ export const ONE = {
     ],
     [
       shown('injection-competition', {
-        title: 'Attacks that worked, out of 272,000',
+        title: 'Attacks that worked, of all that were tried on a model',
         unit: per,
-        sum: 'Every model was tricked at some point. The share stayed about the same over the whole contest.',
+        sum: '272,000 attempts altogether. Every model was tricked at some point. The share stayed about the same over the whole contest.',
         arms: [
           [
             'alone',
@@ -705,12 +706,12 @@ export const ONE = {
       told(
         'contain-claude',
         '24 times out of 25',
-        'That’s how often an agent sent off a password file after somebody had pasted in a harmless-looking text. A limit on files and network would have held, its maker argues.',
+        'That’s how often an agent sent off a password file after somebody had pasted in a harmless-looking text, in an exercise. A limit on files and network would have held, its maker argues.',
       ),
       told(
         'sabotage',
         'In 83 of 88 projects, the bad code stayed',
-        'People built a shop for five hours with an agent that had secret orders to let data out. Even after a correct alarm, more than half left it in.',
+        'People built a shop for five hours with an agent that had secret orders to let data out. Even after a correct alarm, 9 of 16 left it in.',
       ),
     ],
     'Agents can run in a sandbox, with your files copied in, never mounted. A saved secret goes to the action that needs it, not into the chat.',
@@ -759,8 +760,8 @@ export const ONE = {
       ),
       told(
         'magentic-ui',
-        'A little help goes a long way',
-        'With a helper who had notes about the task, agents solved 52% instead of 30%. It could improve the plan, and was asked during the work in one task of ten.',
+        'With a helper, 52% instead of 30%',
+        'The helper was another model that had notes about the task. It could improve the plan, was asked in one task of ten, and gave the answer itself in 18%.',
       ),
     ],
     'Work can go on overnight, on your computers or in the cloud. A goal says what “done” means, and a repair that fails three times comes back to you.',

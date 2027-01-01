@@ -1,6 +1,8 @@
 // What the chapters of /studies are made of. An experiment always names who ran it and how many took part, and leads to its entry in the library.
 import { LIBRARY } from './library.js';
 import { replay } from './replay.js';
+import { STORIES } from './stories.js';
+import { PICTURES } from './tips-pictures.js';
 import { TIPS } from './tips.js';
 
 export { pc, per, plain, times, usd } from './units.js';
@@ -24,16 +26,23 @@ const SHORT = {
   'metr-q4': ['METR', '258 tasks'], 'anthropic-autonomy': ['Anthropic, about its own product', '500,000 sessions'], 'long-running-harness': ['Anthropic, about its own product', '1 agent', 'No numbers given'], 'magentic-ui': ['Microsoft, testing its own tool', 'A team of agents', '162 questions'],
 };
 export const ref = (id) => { const [who, ...size] = SHORT[id]; return `<p class="sy-ref"><a href="#s-${id}">${who}</a><span>${[...size, BY[id][3].replace(/ \(v\d+\)$/, '')].join(' · ')}</span></p>`; };
-/** An experiment played again, or one told in two or three sentences. */
-export const shown = (id, experiment) =>
-  `<div class="sy-x">${replay(experiment)}${ref(id)}</div>`;
+const part = (cls, name, text) => `<div class="sy-p ${cls}"><b>${name}</b><p>${text}</p></div>`;
+const BULB = '<svg viewBox="0 0 30 30" aria-hidden="true"><path d="M11 24h8M12.500 27.500h5" stroke="currentColor" stroke-width="2.200" stroke-linecap="round"/><path d="M11 20.500q0-3-2.600-5.200-2.400-2.600-1.200-6.300Q9 3.500 15 3.500T22.800 9q1.200 3.700-1.200 6.300-2.600 2.200-2.600 5.200z" fill="#ffd34d" stroke="currentColor" stroke-width="1.800"/></svg>';
+/** An experiment as a story (stories.js): the question, the job in a picture, what came out, why, and what to take from it. */
+const story = (key, result, source) => { const [q, art, job, why, take] = STORIES[key]; return `<h4>${q}</h4><div class="sy-j">${art}</div>${part('sy-p1', 'The job', job)}<div class="sy-o">${result}</div>${part('sy-p2', 'Why is that?', why)}<div class="sy-e"><p class="sy-take">${BULB}<span><b>Take this with you</b>${take}</span></p>${source}</div>`; };
+/** An experiment played again, or one told in two or three sentences. `k`: the second or third one from the same study. */
+export const shown = (id, experiment, k = 1) =>
+  `<div class="sy-x">${story(k > 1 ? `${id}:${k}` : id, replay(experiment), ref(id))}</div>`;
 export const told = (id, title, text) =>
-  `<div class="sy-x sy-x--t"><h4>${title}</h4><p>${text}</p>${ref(id)}</div>`;
+  `<div class="sy-x sy-x--t">${story(id, `<h5>${title}</h5><p>${text}</p>`, ref(id))}</div>`;
+/** The story of an experiment that you play yourself (`html`: puzzles.js, yes.js). */
+export const played = (id, html) =>
+  `<div class="sy-row"><div class="sy-x sy-x--p">${story(id, html, ref(id))}</div></div>`;
 export const others = (list) =>
   `<h3 class="sy-but">What others found</h3><div class="sy-row sy-row--o" data-k="${list.length}">${list.join('')}</div>`;
 export const choice = (us, you) =>
   `<dl class="sy-us"><div><dt>In Happier</dt><dd>${us}</dd></div><div><dt>Your choice</dt><dd>${you}</dd></div></dl>`;
 /** What anybody can do with it (tips.js), each with the study it comes from. */
-export const tips = (id) => `<h3 class="sy-but">Try this</h3><ul class="sy-tip">${TIPS[id].map(([what, why, study]) => `<li><b>${what}</b><span>${why}</span><a href="#s-${study}">${SHORT[study][0].replace(/, (about|testing) .*/, '')}</a></li>`).join('')}</ul>`;
+export const tips = (id) => `<h3 class="sy-but">Try this</h3><ul class="sy-tip">${TIPS[id].map(([what, why, study], i) => `<li>${PICTURES[id][i]}<b>${what}</b><span>${why}</span><a href="#s-${study}">${SHORT[study][0].replace(/, (about|testing) .*/, '')}</a></li>`).join('')}</ul>`;
 export const chapter = (lead, rest, us, you) =>
   `<div class="sy"><div class="sy-row" data-k="${lead.length}">${lead.join('')}</div>${others(rest)}${choice(us, you)}</div>`;

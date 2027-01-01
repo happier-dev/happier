@@ -27,6 +27,18 @@ it('fills in every chapter and leads every experiment to its study', () => {
     for (const a of all<HTMLAnchorElement>('a[href^="#s-"]')) expect(document.getElementById(a.hash.slice(1)), a.hash).toBeTruthy();
 });
 
+it('tells every experiment from the question to what you can take from it, and gives every study a lesson', () => {
+    const experiments = all('.sy-x');
+    expect(experiments.length).toBeGreaterThan(80);
+    for (const x of experiments) expect([all('h4', x).length, all('.sy-j > svg', x).length, all('.sy-p p', x).length, all('.sy-take', x).length], x.textContent!.slice(0, 60)).toEqual([1, 1, 2, 1]);
+    for (const study of all('.sh-i')) expect(study.querySelector('.sh-t')!.textContent!.length, study.id).toBeGreaterThan(30);
+    for (const list of all('.sy-tip, .sy-ch')) for (const li of all('li', list)) expect(all('svg.mi', li), li.textContent!).toHaveLength(1);
+});
+
+it('uses only parts that are in the box of small pictures', () => {
+    for (const use of all('.mi use')) expect(document.getElementById(use.getAttribute('href')!.slice(1)), use.getAttribute('href')!).toBeTruthy();
+});
+
 it('says beside every experiment how Happier does it and what can be changed', () => {
     for (const chapter of all('.sy')) expect(all('.sy-us dt', chapter).map((dt) => dt.textContent)).toEqual(['In Happier', 'Your choice']);
 });
@@ -36,6 +48,7 @@ it('asks every question with a picture that plays each way and says how it went'
         const id = chapter.closest('section')!.id, host = document.getElementById(id)!; WAYS[id].mount(host);
         const el = host.querySelector<HTMLElement>('.wy')!, keys = all<HTMLButtonElement>('.ac-k button', el);
         expect(keys.length, id).toBeGreaterThan(1);
+        expect(all('.wy-h p', el), id).toHaveLength(keys.length);
         expect(all('.wy-v', el).filter((v) => v.textContent!.trim()), id).toHaveLength(keys.length);
         keys.forEach((key, i) => { key.click(); expect([el.dataset.at, key.getAttribute('aria-pressed')], id).toEqual([String(i), 'true']); });
     }
