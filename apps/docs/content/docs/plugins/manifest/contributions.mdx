@@ -1256,6 +1256,8 @@ widget consumer and returns the viewer's active qualified accounts for the
 declared Resource purpose's permitted services. These choices contain references,
 not credentials. Personal pins do not require a current purpose selection;
 viewer bindings use that existing selection, and shared Boards reject pins.
+The declared Resource names its `connectedAccounts` request in `hostAccess` and
+must use `scope: 'surface'`; the manifest is refused with any other scope.
 
 `definePlugin` projects these descriptors. Register executable Resource and
 renderer leaves through their ordinary activation owners; `inputTypes` adds no

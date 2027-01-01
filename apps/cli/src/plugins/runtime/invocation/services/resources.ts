@@ -1300,10 +1300,9 @@ async function createStablePluginResourcesOwnerFromNormalized(
                     'Dynamic resource has no registered runtime producer',
                 );
             }
-            const hostAccessRequests = Object.freeze([...(producer.hostAccessRequests ?? [])]);
+            const hostAccessRequests = producer.hostAccessRequests ?? [];
             if (
-                hostAccessRequests.some((entry) => entry.request.capability !== 'storage.account')
-                || hostAccessRequests.length !== contribution.hostAccess.length
+                hostAccessRequests.length !== contribution.hostAccess.length
                 || hostAccessRequests.some((entry, index) => (
                     entry.request.id !== contribution.hostAccess[index]
                 ))
@@ -1324,7 +1323,8 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 scope: contribution.scope ?? fail('plugin_resource_declaration_invalid', 'Resource declaration is invalid'),
                 occurrenceId: dynamicOccurrenceIdsByPluginId.get(contribution.pluginId)
                     ?? fail('plugin_resource_generation_invalid', 'Resource occurrenceId is unavailable'),
-                hostAccessRequests,
+                // Connected Account purpose authority is projected from the manifest by its existing owner.
+                hostAccessRequests: Object.freeze(hostAccessRequests.filter(entry => entry.request.capability === 'storage.account')),
                 runtime: producer.runtime,
                 ...(producer.prepareRuntime ? { prepareRuntime: producer.prepareRuntime } : {}),
                 preparation: null,

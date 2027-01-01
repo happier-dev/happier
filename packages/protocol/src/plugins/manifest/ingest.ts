@@ -739,10 +739,12 @@ function readDynamicResourceHostAccessDiagnostics(
       const request = requestsById.get(requestId);
       // Generic reference diagnostics own absent request ids.
       if (!request || request.capability === 'storage.account') return;
+      // Only a mounted surface carries its viewer; other scopes share one snapshot between people.
+      if (request.capability === 'connectedAccounts' && resource.scope === 'surface') return;
       diagnostics.push({
         code: 'plugin_manifest_invalid',
         path: ['contributes', 'resources', resourceIndex, 'hostAccess', requestIndex],
-        message: `Dynamic Resource HostAccess request '${requestId}' must use the storage.account capability.`,
+        message: `Dynamic Resource HostAccess request '${requestId}' must use the storage.account capability, or connectedAccounts on a Resource with scope 'surface'.`,
       });
     });
   });
