@@ -575,11 +575,11 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
   assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
-  const files = run('--target=w', '--large', '--', 'node', 'apps/cli/scripts/typesOfFiles.mjs', 'src/a.slow.e2e.test.ts');
+  const files = run('--target=w', '--large', '--', 'node', './apps/cli/scripts/typesOfFiles.mjs', 'src/a.slow.e2e.test.ts');
   assert.match(files.stdout, /\/runs\/small-1(?:\.own)?\n/, files.stderr);
   // So does a script that only sorts what this check says; one that also builds does not.
   for (const [before, size] of [['', 'small'], ['pnpm --version; ', 'large']]) {
-    const sorted = run('--target=w', '--large', '--', 'bash', '-c', `${before}node apps/cli/scripts/typesOfFiles.mjs "$@" | tail -n 1`, 'x', 'src/a.slow.e2e.test.ts');
+    const sorted = run('--target=w', '--large', '--', 'bash', '-c', `${before}node ./apps/cli/scripts/typesOfFiles.mjs "$@" | tail -n 1`, 'x', 'src/a.slow.e2e.test.ts');
     assert.match(sorted.stdout, new RegExp(`/runs/${size}-1(?:\\.own)?\n`), sorted.stderr);
   }
   const marker = 300_000 + process.pid;

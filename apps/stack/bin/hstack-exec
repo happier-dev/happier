@@ -823,7 +823,7 @@ run_there() {
   size=large brief=''; [ -z "$base" ] || size=small
   # A script around the types of a few files that only sorts their output needs no more than they do: at 19:05 UTC on
   # 1 January 2027 seven of the 65 runs that waited for a large place were such scripts.
-  what="$folder $*"; rest=${what//node apps\/cli\/scripts\/typesOfFiles.mjs /}
+  what="$folder $*"; what=${what//node .\/apps/node apps}; rest=${what//node apps\/cli\/scripts\/typesOfFiles.mjs /}
   [ "$rest" = "$what" ] || [[ "$rest" =~ (^|[^A-Za-z0-9_./-])(node|pnpm|npx|npm|bun|docker)\  ]] || what='types of files'
   case "$what" in
     # 193 builds and type checks of the protocol package took 5.9 GB at most in two days, and those of a plugin less.
