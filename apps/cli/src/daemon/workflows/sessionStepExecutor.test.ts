@@ -2877,6 +2877,35 @@ describe('workflow Session step executor', () => {
     })]);
   });
 
+  it('keeps the launched provider for the first input of a new Workflow Session', async () => {
+    const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    const credentials = { token: 'token', encryption: null };
+    const pending: unknown[] = [];
+    const execute = createProductionWorkflowSessionStepExecutor({
+      credentials, machineId: 'machine-1', machineAdmissionTransport: vi.fn(),
+      createFreshConversation: async () => ({ sessionId: 'pool-session', machineId: 'machine-1', directory: '/repo' }),
+      resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+      resolveExistingSessionConversation: async () => null,
+      sessionInput: { enqueue: async (request) => { pending.push(request); return { status: 'accepted', localId: 'input' }; },
+        observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }),
+      },
+    });
+    const result = await execute({ runId: 'run',
+      step: { kind: 'step', id: 'work', document: { text: 'work', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
+      invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: 'logical' },
+      input: { text: 'work', references: [], attachments: [], values: [] },
+      execution: { conversation: { kind: 'fresh' }, agentTarget: target, permissionMode: 'default',
+        modelSelection: { v: 2, updatedAt: 200, ref: { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'offered-model' } } },
+      executionTarget: { kind: 'session' }, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
+    });
+    expect(result).toEqual({ kind: 'completed', result: 'done' });
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).not.toHaveProperty('modelSelectionInput');
+    expect(pending[0]).not.toHaveProperty('incomingResumeOptions.modelSelection');
+  });
+
   it.each(['native', 'team-sidecar'] as const)('admits input with the newer Team model retained by the existing Session over %s', async authored => {
     const admitted: unknown[] = [];
     const credentials = { token: 'token', encryption: null };

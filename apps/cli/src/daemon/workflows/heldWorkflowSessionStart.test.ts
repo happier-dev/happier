@@ -2754,6 +2754,23 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
+  it.each(['pool', 'account'] as const)('refuses a plain pressed step whose selected %s was never delivered', async choice => {
+    await withGuestRun('guest', async f => {
+      const currentness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+      const connectedServices: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': choice === 'pool'
+          ? { source: 'connected', selection: 'group', groupId: 'not-lent' }
+          : { source: 'connected', selection: 'profile', profileId: 'not-lent' },
+      } };
+      await expect(f.prepare({ ...f.guest, token: token('alice') }, undefined, connectedServices, undefined, teamModelAgent,
+        undefined, undefined, undefined, undefined, undefined, { runId, accountCurrentness: currentness })).rejects.toMatchObject({
+        code: 'connected_account_not_lendable',
+      });
+      expect(f.births).toEqual([]);
+      expect(f.nativeLaunches).toEqual([]);
+    });
+  });
+
   it.each(['plain', 'e2ee'] as const)('refuses a late custom Agent named by a %s pressed Run before minting the Session', async mode => {
     await withGuestRun('guest', async f => {
       const currentness = mode === 'plain' ? { mode, version: 1, contentKeyFingerprint: null } : {

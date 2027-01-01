@@ -362,6 +362,46 @@ describe('reopening a stopped Session of another person', () => {
   });
 
   it.each([
+    { label: 'an unresolved pool beside an unrelated shared model', appliedProfileId: undefined, shared: true },
+    { label: 'the old member after the pool moved to another account', appliedProfileId: 'old-account', shared: false },
+  ])('refuses to reopen an ordinary guest Session with $label', async ({ appliedProfileId, shared }) => {
+    const { readKeptScopedSession, readKeptScopedSessionConnectedServices } = await import('../sessionRegistry');
+    const { resolveScopedSessionCredentialRefusal } = await import('../spawn/scopedSessionLaunch');
+    const serviceId = 'happier.voice.openai/openai';
+    const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const connectedServices = { v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool',
+        ...(appliedProfileId ? { appliedProfileId } : {}) },
+    } };
+    const { installationId } = await stopGuestSession({ place: {
+      connectedServices, agentTarget,
+      ...(shared ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team',
+        resourceId: 'unrelated-anthropic-model', expectedResourceRevision: 1, deliveryMode: 'brokered', agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+        modelId: 'unrelated-model' } } } : {}),
+    } });
+    const kept = await readKeptScopedSession(sessionId);
+    expect(kept).not.toBeNull();
+    if (!kept) throw new Error('The ordinary guest Session was not kept');
+    const launchBindings = readKeptScopedSessionConnectedServices(kept);
+    expect(launchBindings).toEqual(connectedServices);
+    expect(await resolveScopedSessionCredentialRefusal({
+      connectedServices: launchBindings, agentId: null,
+      registry: { get contributes(): never { throw new Error('The Agent must not be resolved'); } },
+      environmentVariables: {}, suppliedProvider: shared, startsSession: false,
+      mayUsePreviouslyLentAccounts: true, grantedSecrets: undefined, teamCredentialBindings: undefined,
+    })).toMatchObject({ type: 'error',
+      errorDetail: { code: 'connected_account_session_binding_unavailable' } });
+    answer = () => detail({
+      ownerMetadata: { t: 'plain', v: { v: 1, connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool', appliedProfileId: 'present-account' },
+      } } } },
+      pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started).toEqual([expect.objectContaining({ connectedServices })]);
+  });
+
+  it.each([
     ['moved here', 'with the conversation its Agent has here', 'answered', { movedAtSeq: 8 }, 9, 'stored-conversation'],
     ['moved here', 'from the messages again', 'not answered', { movedAtSeq: 8 }, 8, undefined],
     ['is a copy', 'with the conversation its Agent has here', 'answered', { copies: true }, 2, 'stored-conversation'],

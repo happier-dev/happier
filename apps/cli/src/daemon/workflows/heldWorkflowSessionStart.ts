@@ -51,7 +51,7 @@ import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSession
 
 import { deriveHeldWorkflowStepSessionId, readHeldWorkflowStartEnvironments, refreshHeldWorkflowStepPools, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import type { PressedWorkflowRunAdmission } from './heldWorkflowAction';
-import { WorkflowSessionCompositionError } from './workflowConversation';
+import { retainWorkflowStepPoolChoices, WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
 
 type StepAdmission = NonNullable<Parameters<WorkflowSessionStartup>[0]['actionAdmission']>;
@@ -67,9 +67,10 @@ function prepareWorkflowStepSignIn(
   start: StepAdmission['input'],
 ) {
   const authoredModel = readAuthoredSessionModelSelection(start);
+  const requestedAccounts = readWorkflowStepAccountsV1(start, signIns);
   const projected = projectWorkflowStepPoolSignInV1(signIns, {
     agentTarget: start.agentTarget,
-    connectedServices: readWorkflowStepAccountsV1(start, signIns),
+    connectedServices: requestedAccounts,
     modelRef: authoredModel?.ref,
   });
   if (!projected.ok) throwStepSignInFailure(projected);
@@ -83,7 +84,9 @@ function prepareWorkflowStepSignIn(
   const selection = { connectedServices, teamCredentialBindings: start.teamCredentialBindings, modelSelection };
   const teamModel = readTeamCredentialProviderModelSelection(selection);
   const teamModelPick = readRestrictedSpawnTeamSelectionV1(selection)?.find(({ pick }) => pick.slot.kind === 'provider_model')?.pick;
-  return { connectedServices, modelSelection, poolName, teamModel, teamModelPick };
+  const retainedConnectedServices = retainWorkflowStepPoolChoices(requestedAccounts, projected.connectedServices,
+    projected.sharedPoolServiceId) ?? undefined;
+  return { connectedServices, retainedConnectedServices, modelSelection, poolName, teamModel, teamModelPick };
 }
 
 function describeUnavailableStepTeamModel(modelId: string): string {
@@ -385,6 +388,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
         sessionMessageCollect: collect,
         startSettingsApplied: input.admission.startSettingsApplied,
       }),
+      ...(selection.retainedConnectedServices ? { connectedServices: selection.retainedConnectedServices } : {}),
       ...(ownAgent ? { acpConfiguredBackendV1: buildAcpConfiguredBackendV1({
         backendId: ownAgent.definition.id,
         title: ownAgent.definition.title,
@@ -442,6 +446,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
+        retainedConnectedServices: selection.retainedConnectedServices,
         ...(enrolled && heldWorkflowRun.birth.sessionStartRules ? { sessionStartRules: heldWorkflowRun.birth.sessionStartRules } : {}),
         sealOwnerMetadata: (dataKey, selected) => {
           const startSettings = selected.work?.sessionStartSettingsV1;
@@ -503,7 +508,7 @@ async function preparePlainPressedWorkflowSessionStart(
   const sessionInput = { ...start, ...(!carried && secretReferenceOverlay ? { secretReferenceOverlay } : {}),
     ...(connectedServices === undefined ? {} : { connectedServices }),
     ...(modelSelection === undefined ? {} : { modelSelection }) };
-  const lent = selectWorkflowStepSignInGrantsV1(signIns, signIns ? connectedServices : undefined);
+  const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
   if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
   const named = selectHeldWorkflowStepProvider(input.credentials, sessionInput.modelSelection, machineId);
   if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
@@ -557,6 +562,7 @@ async function preparePlainPressedWorkflowSessionStart(
       ...(brought?.skillsIncomplete || (!brought && signIns?.startContentOmissions?.includes('skill')) ? { skillsIncomplete: true } : {}), ...(brought?.prompts ? { prompts: brought.prompts } : {}),
       ...(brought?.mcp ? { mcp: brought.mcp } : {}), ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) },
     workflowStep: { runId, workDepth: input.workDepth, ...(publish ? { publish } : {}),
+      retainedConnectedServices: selection.retainedConnectedServices,
       ...(signIns?.sessionStartRules ? { sessionStartRules: signIns.sessionStartRules } : {}),
       ...(projectLeftOut ? { startContentNotice: { v: 1, items: [{ kind: 'project_setup',
         name: 'Project variables and setup', code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 }] } } : {}) },

@@ -1,3 +1,4 @@
+import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { OpenedActionTriggerV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
@@ -14,6 +15,7 @@ export type SessionStartApprovalProfile = Pick<NonNullable<SessionOwnerMetadataV
 type WorkflowStepOrigin = Readonly<{
   runId: string;
   workDepth: number;
+  retainedConnectedServices?: ConnectedServiceBindingsV2;
   sessionStartRules?: readonly OpenedActionTriggerV1[];
   startContentNotice?: SessionCapabilityNoticeV1;
   publish?: (sessionId: string) => Promise<void>;

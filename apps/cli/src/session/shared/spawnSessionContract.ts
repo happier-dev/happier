@@ -322,6 +322,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   environmentVariables?: Record<string, string>;
   /** Secret-free bindings resolved and materialized by the daemon. */
   connectedServices?: unknown;
+  /** Host-only Workflow conversation metadata from the prepared Start or its kept Session. */
+  workflowConnectedServices?: import('@happier-dev/protocol/connect/connectedServiceBindings').ConnectedServiceBindingsV2;
   connectedServicesUpdatedAt?: number;
   connectedServiceMaterializationIdentityV1?: ConnectedServiceMaterializationIdentityV1;
   capabilitySelection?: SessionCapabilitySelectionV1;

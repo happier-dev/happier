@@ -2245,6 +2245,8 @@ export async function executeSpawnSessionRequest(
             const retainedAutomaticBindings = requestedScopedBindings
                 && Object.values(requestedScopedBindings.bindingsByServiceId).some(binding => binding.source === 'native')
                 ? requestedScopedBindings : undefined;
+            const workflowConnectedServices = scopedStartAuthorization && readRestrictedSessionWorkflowStep(scopedStartAuthorization)?.retainedConnectedServices
+                || (scopedSessionRequester && options.scopedSessionReopen ? options.workflowConnectedServices : undefined);
             const childEnvironment = await prepareDaemonSpawnChildEnvironment({
                 signal: params.signal,
                 admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),
@@ -2275,6 +2277,7 @@ export async function executeSpawnSessionRequest(
                 connectedServiceMaterializationIdentity,
                 providerBindingAttempt,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
+                workflowConnectedServices,
                 retainedConnectedServices: retainedAutomaticBindings
                     ?? ((poolTeamLaunch && poolConnectedServices) || daemonProviderLaunch.retainedConnectedServices)
                     ?? connectedServiceAuth?.retainedConnectedServices,

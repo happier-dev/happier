@@ -1,3 +1,4 @@
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { SessionApprovalProfilePolicyV1Schema } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
 import { AccountEncryptionModeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
@@ -400,6 +401,8 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     environmentVariables: z.optional(z.record(z.string(), z.string())),
     sealedEnvironmentVariables: z.optional(SealedRespawnEnvironmentVariablesSchema),
     connectedServices: z.optional(z.unknown()),
+    // The Workflow's choice is used to continue its conversation. Launch uses connectedServices.
+    workflowConnectedServices: z.optional(ConnectedServiceBindingsV2Schema),
     connectedServiceMaterializationIdentityV1: z.optional(ConnectedServiceMaterializationIdentityV1Schema),
     capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema),
     runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
@@ -703,6 +706,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     ...(safeEnvironmentVariables ? { environmentVariables: safeEnvironmentVariables } : {}),
     ...(sealedEnvironmentVariables ? { sealedEnvironmentVariables } : {}),
     ...(spawnOptions.connectedServices ? { connectedServices: spawnOptions.connectedServices } : {}),
+    ...(spawnOptions.workflowConnectedServices ? { workflowConnectedServices: spawnOptions.workflowConnectedServices } : {}),
     ...(spawnOptions.connectedServiceMaterializationIdentityV1
       ? { connectedServiceMaterializationIdentityV1: spawnOptions.connectedServiceMaterializationIdentityV1 }
       : {}),
@@ -825,6 +829,7 @@ function buildSpawnSessionOptions(
     ...(descriptor.nativeSandbox !== undefined ? { nativeSandbox: descriptor.nativeSandbox } : {}),
     ...(environmentVariables ? { environmentVariables } : {}),
     ...(descriptor.connectedServices ? { connectedServices: descriptor.connectedServices } : {}),
+    ...(descriptor.workflowConnectedServices ? { workflowConnectedServices: descriptor.workflowConnectedServices } : {}),
     ...(descriptor.connectedServiceMaterializationIdentityV1
       ? { connectedServiceMaterializationIdentityV1: descriptor.connectedServiceMaterializationIdentityV1 }
       : {}),

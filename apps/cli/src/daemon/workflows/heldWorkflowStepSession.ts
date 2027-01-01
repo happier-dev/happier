@@ -3,7 +3,7 @@ import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/ac
 import { deriveWorkflowStepSessionSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { listSessionMarkers, readKeptScopedSession } from '@/daemon/sessionRegistry';
+import { listSessionMarkers, readKeptScopedSession, readKeptScopedSessionConnectedServices } from '@/daemon/sessionRegistry';
 import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import type { StoredCredentials } from '@/persistence';
 import type { WorkflowRunAcceptedContentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -147,6 +147,7 @@ async function readStoppedHeldSession(sessionId: string, accountId: string | nul
     metadata: {
       machineId: scopedSessionRequester.attribution.machineId,
       path: directory,
+      connectedServices: kept.respawn.workflowConnectedServices ?? readKeptScopedSessionConnectedServices(kept),
       ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
       ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
     },
@@ -180,7 +181,9 @@ export async function readHeldWorkflowStepSession(input: Readonly<{
   const metadata: unknown = marker.metadata;
   if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
   return {
-    metadata: metadata as Record<string, unknown>,
+    metadata: { ...(metadata as Record<string, unknown>),
+      ...(marker.respawn?.workflowConnectedServices ? { connectedServices: marker.respawn.workflowConnectedServices } : {}),
+    },
     ...(marker.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }),
   };
 }

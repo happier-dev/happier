@@ -1335,7 +1335,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     }
     // What a Session says about itself comes back through the Home. On a cold computer the sealed step alone decides.
     const runtime = isEnrolledRunCredentials(deps.credentials) ? undefined : prepared.existing?.runtimeSnapshot;
-    const modelSelection = readAuthoredSessionModelSelection(params.execution);
+    // The first input uses the selection applied when this Session was started.
+    const modelSelection = prepared.freshSession ? undefined : readAuthoredSessionModelSelection(params.execution);
     const trackedTeamModelSelection = runtime?.teamModelSelection;
     const selectedControls = runtime ? resolveSessionRuntimeSnapshot({
       incomingOptions: { directory: params.workspace.directory,
@@ -1607,7 +1608,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ...sidecars,
       machineAdmissionTransport: conversation.machineAdmissionTransport,
       permissionMode,
-      incomingResumeOptions: workflowSessionResumeOptions(params.execution, modelSelection),
+      ...(prepared.freshSession ? {} : { incomingResumeOptions: workflowSessionResumeOptions(params.execution, modelSelection) }),
       ...(params.authorization.sourceAuthority
         ? { sourceAuthority: params.authorization.sourceAuthority }
         : {}),
@@ -1828,7 +1829,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
       if (params.invocation.execution?.kind === 'action'
         && (params.invocation.execution.actionId === 'session.spawn_new'
           || (params.invocation.execution.actionId === 'discussion.invite' && params.participant?.kind === 'model'))) {
-        return { kind: 'workflow_session_conversation', existing: null };
+        return { kind: 'workflow_session_conversation', existing: null, freshSession: true };
       }
       const isOrigin = params.conversationBinding?.kind === 'origin_session'
         || params.execution.conversation?.kind === 'origin_session';

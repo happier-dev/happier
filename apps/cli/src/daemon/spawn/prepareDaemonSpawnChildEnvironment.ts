@@ -83,6 +83,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     managedPurpose?: PreparedManagedPurposeLaunch;
     /** The accounts the Session keeps when the Agent itself is not signed in with all of them. */
     retainedConnectedServices?: ConnectedServiceBindingsV2;
+    workflowConnectedServices?: ConnectedServiceBindingsV2;
     managedTarget?: Pick<ManagedSessionTarget, 'home' | 'holderPath' | 'openChannel' | 'lifetime'>;
     providerAgentTargetKey: string | null;
     providerDiagnosticRedactionLease: ProviderRedactionLease;
@@ -137,7 +138,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
         options: input.options,
-        retainedConnectedServices,
+        retainedConnectedServices: input.workflowConnectedServices ?? retainedConnectedServices,
         ...(existingSessionMetadata ? { existingSessionMetadata } : {}),
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
@@ -331,6 +332,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         modelSelection: _requestedModelSelection,
         providerBindingMetadataV1: _priorProviderBindingMetadataV1,
         connectedAccountProviderAdmissionV1: _priorConnectedAccountProviderAdmissionV1,
+        workflowConnectedServices: _priorWorkflowConnectedServices,
         ...trackedSpawnOptionsBase
     } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
@@ -338,6 +340,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         sessionEncryptionMode: input.sessionAttachPayload?.encryptionMode,
         // A respawn needs the model's account too, not only those the Agent signs in with.
         ...(retainedConnectedServices ? { connectedServices: retainedConnectedServices } : {}),
+        ...(input.workflowConnectedServices ? { workflowConnectedServices: input.workflowConnectedServices } : {}),
         // The protected attach is the accepted source, not the caller's old
         // pre-create intent. Keep all other purpose slots at their own owner.
         ...(input.sessionAttachPayload?.snapshot ? { teamCredentialBindings: [
