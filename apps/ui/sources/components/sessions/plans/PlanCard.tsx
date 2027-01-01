@@ -553,14 +553,23 @@ function PlanFooter(props: Readonly<{
 }>) {
     const { model, phone, testID, saved } = props;
     const styles = stylesheet;
+    // What went wrong and its way out stand together, also while the person's words are still open.
+    const stateNote = (note: string | null) => note || model.onRetry ? (
+        <View style={styles.noteRow}>
+            {note ? <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.noteWords, model.state.kind === 'notSent' ? styles.attention : styles.quiet]}>{note}</Text> : null}
+            {model.onRetry ? <RoundButton testID={`${testID}-retry`} size="small" display="secondary" title={t('common.retry')} onPress={model.onRetry} /> : null}
+        </View>
+    ) : null;
     if (props.editing) {
-        return (
+        const footer = (
             <View style={styles.footer}>
                 <View style={styles.grow} />
                 <RoundButton testID={`${testID}-edit-cancel`} size="small" display="ghost" title={t('common.cancel')} onPress={props.editing.onCancel} />
-                <RoundButton testID={`${testID}-edit-done`} size="small" title={t('common.done')} disabled={!props.editing.ready} action={async () => props.editing?.onDone()} />
+                <RoundButton testID={`${testID}-edit-done`} size="small" title={t('common.done')} disabled={!props.editing.ready || !model.onEdit} action={async () => props.editing?.onDone()} />
             </View>
         );
+        const note = model.state.kind === 'notSent' ? stateNote(model.state.reason) : null;
+        return note ? <View style={styles.footerBlock}>{note}{footer}</View> : footer;
     }
     const state = model.state;
     const decidable = state.kind === 'waiting' || state.kind === 'continuing' || state.kind === 'notSent' || state.kind === 'sending';
@@ -593,9 +602,7 @@ function PlanFooter(props: Readonly<{
     const hasActions = Boolean(start || save || wait || edit || openCurrent || hide || (!phone && declinable(model)));
     return (
         <View style={styles.footerBlock}>
-            {note ? (
-                <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={state.kind === 'notSent' ? styles.attention : styles.quiet}>{note}</Text>
-            ) : null}
+            {stateNote(note)}
             {hasActions ? (
                 <View style={[styles.footer, phone ? styles.footerPhone : null, edit ? styles.footerFromWords : null]}>
                     {edit}
@@ -675,6 +682,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     editWords: { gap: theme.space.s6 },
     addRow: { flexDirection: 'row' },
     footerBlock: { gap: theme.space.s8 },
+    noteRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+    noteWords: { flexShrink: 1 },
     // A button without a face starts with its words at the card's text edge.
     footerFromWords: { marginLeft: -theme.space.s10 },
     footer: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },

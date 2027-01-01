@@ -1645,10 +1645,10 @@ it('sends the entire edited offer once and leaves only Decline on the changed ca
     });
     refuseReferences(true);
     await screen.pressByTestIdAsync('plan-card-edit-done');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-offer-input-retry')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
     expect(pending.enqueued.size).toBe(0);
     refuseReferences(false);
-    await screen.pressByTestIdAsync('plan-offer-input-retry');
+    await screen.pressByTestIdAsync('plan-card-retry');
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
     expect(deliveries().map(request => Reflect.get(request.input as object, 'localId')))
         .toEqual(['plan-offer-change:published-offer', 'plan-offer-change:published-offer']);
@@ -1697,8 +1697,8 @@ it('retries an unconfirmed Start with the same response identity and saved paylo
         graph: tasks, receiveReferences: true, offer: true, offerReply: 'lost-before-answer',
     });
     await screen.pressByTestIdAsync('plan-card-start');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-offer-input-retry')).toBeTruthy());
-    await screen.pressByTestIdAsync('plan-offer-input-retry');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-card-retry');
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
     expect(replies).toHaveLength(2);
     expect(replies[0]?.params).toMatchObject({ responseId: expect.any(String) });
@@ -1713,11 +1713,15 @@ it('keeps the edited Change when a retry returns stale without a status', async 
     await screen.pressByTestIdAsync('plan-card-edit');
     await act(async () => { screen.changeTextByTestId('plan-card-edit-step-task:verify:title-detail', 'My retained edit'); });
     await screen.pressByTestIdAsync('plan-card-edit-done');
-    await screen.pressByTestIdAsync('plan-offer-input-retry');
+    // The words stay open and say what went wrong. Only Retry sends them, so Done can't close them unsent.
+    expect(screen.findByTestId('plan-card-edit-step-task:verify:title-detail')).toBeTruthy();
+    expect(collectHostText(screen.tree)).toContain('errors.permissionAnswerUnconfirmed');
+    expect(screen.findHostByTestId('plan-card-edit-done')?.props.accessibilityState).toMatchObject({ disabled: true });
+    await screen.pressByTestIdAsync('plan-card-retry');
     expect(replies).toHaveLength(2);
     expect(pending.enqueued.size).toBe(0);
-    expect(screen.findByTestId('plan-offer-input-retry')).toBeTruthy();
-    await screen.pressByTestIdAsync('plan-offer-input-retry');
+    expect(screen.findByTestId('plan-card-retry')).toBeTruthy();
+    await screen.pressByTestIdAsync('plan-card-retry');
     await waitForHomeGovernance(() => expect(pending.enqueued.size).toBe(1));
     expect(replies).toHaveLength(3);
     expect(replies[0]?.params).toMatchObject({ responseId: expect.any(String) });
@@ -1731,13 +1735,13 @@ it('reconciles a lost Start input reply against the delivered Home record', asyn
         await renderPlan({ graph: tasks, receiveReferences: true, offer: true });
     refuseReferences(true);
     await screen.pressByTestIdAsync('plan-card-start');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-offer-input-retry')).toBeTruthy());
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-retry')).toBeTruthy());
     storeReferences(true);
     conflictOnReferences();
-    await screen.pressByTestIdAsync('plan-offer-input-retry');
+    await screen.pressByTestIdAsync('plan-card-retry');
     await waitForHomeGovernance(() => expect(arrivalReads()).toHaveLength(1));
     await waitForHomeGovernance(() => expect(collectHostText(screen.tree)).toContain('session.planOutput.youStarted'));
-    expect(screen.findByTestId('plan-offer-input-retry')).toBeNull();
+    expect(screen.findByTestId('plan-card-retry')).toBeNull();
     expect(deliveries().map(entry => entry.input)).toEqual([
         expect.objectContaining({ localId: 'plan-offer-start:published-offer' }),
         expect.objectContaining({ localId: 'plan-offer-start:published-offer' }),

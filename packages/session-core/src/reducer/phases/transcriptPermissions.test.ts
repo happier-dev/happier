@@ -149,6 +149,19 @@ describe('permission rows in the transcript', () => {
         ]);
     });
 
+    it.each([
+        { stored: 'The person changed your plan.', read: 'The person changed your plan.' },
+        { stored: 'Private words of the answer', read: undefined },
+    ])('tell everybody in the Session that a plan was changed, and no other stored words ($stored)', ({ stored, read }) => {
+        const plan = (seq: number, status: 'pending' | 'denied') => row(seq, { type: 'tool-call', callId: 'plan',
+            id: `permission-request:plan:100:${status === 'pending' ? 'pending' : 'settled'}`, name: 'ExitPlanMode', input: { plan: 'Summer sale' },
+            permission: { id: 'plan', status, turnId: 'native-turn', toolCallId: 'elicitation', nativeChoices,
+                ...(status === 'denied' ? { decision: 'denied', reason: stored } : {}) } });
+        const [message] = apply([[plan(1, 'pending')], [plan(2, 'denied')]]);
+        expect(message!.tool.permission).toMatchObject({ status: 'denied' });
+        expect(message!.tool.permission?.reason).toBe(read);
+    });
+
     it('finish an approved request that belongs to no call', () => {
         expect(apply([[pending(1)], [settled(2)]])).toMatchObject([{ tool: { id: 'write', state: 'completed', permission: { status: 'approved' } } }]);
     });

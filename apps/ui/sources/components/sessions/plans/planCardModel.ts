@@ -88,4 +88,6 @@ export type PlanCardModel = Readonly<{
     onEdit?: (content: PlanCardContent) => void | Promise<boolean | void>;
     onCancelEdit?: () => void;
     onDecline?: () => void | Promise<void>;
+    /** Sends the same answer again after it didn't get there. */
+    onRetry?: () => void;
 }>;

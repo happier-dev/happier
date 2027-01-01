@@ -18,7 +18,7 @@ import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/m
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { CHANGED_PLAN_OPENING, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ToolCall } from '../messages/messageTypes.js';
 import { z } from 'zod/mini';
 
@@ -1244,7 +1244,9 @@ function normalizeParsedRawRecord(
                 const link = typeof ownPermission?.toolCallId === 'string' && ownPermission.toolCallId
                     && (turnId || structuredSidechain.sidechainId)
                     ? { toolCallId: ownPermission.toolCallId, ...(turnId ? { turnId } : {}) } : {};
-                const reason = outcome === 'denied' ? readWorkspaceWriteRefusalReasonV1(ownPermission?.reason) : undefined;
+                const reason = outcome !== 'denied' ? undefined
+                    : ownPermission?.reason === CHANGED_PLAN_OPENING ? CHANGED_PLAN_OPENING
+                    : readWorkspaceWriteRefusalReasonV1(ownPermission?.reason);
                 const revisesPlanRequestId = ownPermission?.revisesPlanRequestId;
                 const revision = typeof revisesPlanRequestId === 'string' && revisesPlanRequestId.length > 0
                     ? { revisesPlanRequestId } : {};

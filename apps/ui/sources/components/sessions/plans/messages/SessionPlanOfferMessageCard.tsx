@@ -17,7 +17,6 @@ import { usePlanStart, type PlanSubmission } from '@/components/sessions/plans/u
 import { usePlanStepAgentDraft } from '@/components/sessions/plans/usePlanStepAgents';
 import { usePlanTaskSave } from '@/components/sessions/plans/usePlanTaskSave';
 import { useSharedSessionTaskItems } from '@/components/sessions/work/sessionWorkTaskItems';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -182,6 +181,7 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
         onWait: offerActions && continuing ? async () => { await decide('wait'); } : undefined,
         onSave: offerActions && tasks.length > 0 && canSavePlanTasks(taskSave.state) ? () => { void taskSave.save(undefined, stepAgents.draftTasks); } : undefined,
         onEdit: offerActions ? edited => decide('change', edited) : undefined,
+        onRetry: retry,
         onDecline: canDecide && !delivery && !continuing ? async () => { await decide('decline'); } : undefined,
     };
     return <PlanCard
@@ -200,9 +200,6 @@ export function SessionPlanOfferMessageCard({ offer, sessionId, serverId, canSen
             </PlanCardRule> : null}
             {offer.status === 'waiting' && notice ? <Fact icon="warning-circle">{notice}</Fact> : null}
         </>}
-        settlementNotice={retry ? <View>
-            <RoundButton testID="plan-offer-input-retry" size="small" display="ghost" title={t('common.retry')} onPress={retry} />
-        </View> : null}
     />;
 }
 
