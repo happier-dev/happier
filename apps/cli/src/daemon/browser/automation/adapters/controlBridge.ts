@@ -150,18 +150,14 @@ declare const CSS: Readonly<{ escape(value: string): string }>;
 declare const Element: Readonly<{ prototype: Readonly<{ getAttribute(this: PageElement, name: string): string | null }> }>;
 
 function readPortableCredentialLocator(element: PageElement, resolve: typeof resolveBrowserPointerTarget): string | null {
-  const names = (selector: string) => {
+  // This function runs from its serialized source in the page. A named local
+  // function can acquire a source-loader helper that exists only in the host.
+  for (const attribute of ['id', 'data-testid']) {
+    const value = attribute === 'id' ? element.id : Element.prototype.getAttribute.call(element, attribute);
+    if (!value) continue;
+    const selector = attribute === 'id' ? '#' + CSS.escape(value) : '[data-testid="' + CSS.escape(value) + '"]';
     const target = resolve(Array.from(document.querySelectorAll(selector)), el => getComputedStyle(el).visibility, 'allowHidden');
-    return 'element' in target && target.element === element;
-  };
-  if (element.id) {
-    const selector = '#' + CSS.escape(element.id);
-    if (names(selector)) return selector;
-  }
-  const id = Element.prototype.getAttribute.call(element, 'data-testid');
-  if (id) {
-    const selector = '[data-testid="' + CSS.escape(id) + '"]';
-    if (names(selector)) return selector;
+    if ('element' in target && target.element === element) return selector;
   }
   return null;
 }

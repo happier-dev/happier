@@ -148,7 +148,7 @@ it.each(['plain', 'e2ee'] as const)('keeps Ledger checks, recording and finding 
     }
     const protectedActions = report?.steps.find(step => step.stepId === 'protected-pin')?.actions ?? [];
     expect(protectedActions).toEqual(expect.arrayContaining([expect.objectContaining({
-      actionId: 'browser.automation.type', withheldOperand: { protection: 'protected' },
+      actionId: 'browser.automation.type', withheldOperand: { protection: 'protected', locator: '#private-pin' },
     })]));
     for (const action of protectedActions) expect(action.input).toBeUndefined();
     const privateActions = report?.steps.find(step => step.stepId === 'private-input')?.actions;
