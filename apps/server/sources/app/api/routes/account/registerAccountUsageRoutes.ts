@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate } from 'node:timers/promises';
 import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryBatchResponseSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema, UsageEventHttpIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema, UsageNativeEventIngestBatchResponseSchema, UsageNativeHistoryDeleteRequestSchema, USAGE_EVENT_INGEST_REFUSALS, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { FastifyReply } from 'fastify';
@@ -6,6 +7,7 @@ import { z } from "zod/mini";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { log } from "@/utils/logging/log";
+import { isWebLatencyTraceEnabled, recordWebLatencyPhase } from "@/utils/webLatencyTrace";
 import { queryUsageAnalytics } from "@/app/usage/usageQueryService";
 import { recordLegacyUsageReport, deleteNativeUsageHistory } from "@/app/usage/usageWriteService";
 import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
@@ -244,6 +246,18 @@ export function registerAccountUsageRoutes(app: Fastify): void {
                         }
                     }
                 })();
+                if (isWebLatencyTraceEnabled()) {
+                    const deliveryStartedAt = performance.now();
+                    // Headers carry partial timings. Finish runs after the final frame is written.
+                    reply.raw.once('finish', AsyncLocalStorage.bind(() => {
+                        const delivery = performance.now() - deliveryStartedAt;
+                        if (running) copyUsageBatchProjectionTiming(running.timing, timing);
+                        const { read, fold, price, project } = timing.durations;
+                        for (const [phase, elapsed] of Object.entries({ read, fold, price, project, delivery })) {
+                            recordWebLatencyPhase(`usage.query-batch.${phase}`, elapsed);
+                        }
+                    }));
+                }
                 return reply.header('Server-Timing', timing.header({ streaming: true }))
                     .type(retained ? `application/x-ndjson; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/x-ndjson').send(Readable.from(lines));
             }

@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { request as requestHttp } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { UsageAnalyticsQueryBatchResponseSchema, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { enableMonitoring } from '@/app/api/utils/enableMonitoring';
+import { logger } from '@/utils/logging/log';
 import { db } from '@/storage/db';
 import { seedCountedUsageFacts as seedCountedFacts } from '@/testkit/countedUsageFacts';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -26,6 +28,51 @@ describe('counted Usage evidence delivery', () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'usage-counted-evidence-', initAuth: false });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('records final phase timings after a streamed Usage response has been sent', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        await seedCountedFacts(account.id, 'outside', [{ id: 'streamed-timing', observedAtMs: 1 }]);
+        const originalFlag = process.env.HAPPIER_WEB_LATENCY_TRACE;
+        const originalLevel = logger.level;
+        const records: { phase: string; elapsedMs: number; requestId: string }[] = [];
+        process.env.HAPPIER_WEB_LATENCY_TRACE = '1';
+        logger.level = 'debug';
+        const debug = vi.spyOn(logger, 'debug').mockImplementation((fields: unknown) => {
+            if (typeof fields === 'object' && fields !== null && 'phase' in fields
+                && typeof fields.phase === 'string' && fields.phase.startsWith('usage.query-batch.')
+                && 'elapsedMs' in fields && typeof fields.elapsedMs === 'number'
+                && 'requestId' in fields && typeof fields.requestId === 'string') {
+                records.push({ phase: fields.phase, elapsedMs: fields.elapsedMs, requestId: fields.requestId });
+            }
+        });
+        try {
+            await withAuthenticatedTestApp(app => {
+                enableMonitoring(app);
+                app.addHook('onSend', async () => { expect(records).toEqual([]); });
+                registerAccountUsageRoutes(app);
+            }, async app => {
+                const address = await app.listen({ host: '127.0.0.1', port: 0 });
+                const response = await fetch(address + '/v2/usage/query-batch', { method: 'POST',
+                    headers: { 'x-test-user-id': account.id, accept: acceptEvidence, 'content-type': 'application/json' },
+                    body: JSON.stringify(payload) });
+                expect(response.status).toBe(200);
+                const frames = (await response.text()).trim().split('\n').map(parseLine);
+                expect(frames.flatMap(frame => frame.results)).toMatchObject([{ value: { totals: { eventCount: 1 } } }]);
+                expect(records.map(record => record.phase)).toEqual(['read', 'fold', 'price', 'project', 'delivery']
+                    .map(phase => `usage.query-batch.${phase}`));
+                expect(response.headers.get('x-request-id')).toBeTruthy();
+                expect(new Set(records.map(record => record.requestId))).toEqual(new Set([response.headers.get('x-request-id')]));
+                expect(records.every(record => Number.isFinite(record.elapsedMs) && record.elapsedMs >= 0)).toBe(true);
+                expect(records.find(record => record.phase === 'usage.query-batch.fold')?.elapsedMs).toBeGreaterThan(0);
+                expect(records.at(-1)?.elapsedMs).toBeGreaterThan(0);
+            });
+        } finally {
+            debug.mockRestore();
+            logger.level = originalLevel;
+            if (originalFlag === undefined) delete process.env.HAPPIER_WEB_LATENCY_TRACE;
+            else process.env.HAPPIER_WEB_LATENCY_TRACE = originalFlag;
+        }
+    });
 
     it('sends the full summary and zero detail records for a large outside history', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });

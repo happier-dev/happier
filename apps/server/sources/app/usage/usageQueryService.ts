@@ -203,9 +203,9 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
             contributions: totalContributions, coverageReasons: population.coverageReasons, evidenceRows,
             coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(evidenceRows, request.dateRange, snapshot.nativeCoverage, request.filters),
             request, scope, dimensionRows: population.dimensionRows,
-        }, shouldYield));
+        }, shouldYield), timing);
     const totals = yield* inUsageAnalyticsSlices(shouldYield =>
-        projectUsageContributionTotalsSteps(rows, createEmptyUsageCost(), shouldYield, population.contextRows));
+        projectUsageContributionTotalsSteps(rows, createEmptyUsageCost(), shouldYield, population.contextRows), timing);
     yield;
     const sessionIds = population.sessionIds ?? [...new Set(rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]))];
     // Whole-Session counts cannot prove membership in a selected execution population.
