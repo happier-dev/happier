@@ -493,7 +493,7 @@ export async function assembleTriageListPass(
             for (const [task, { task: job, ...jobTasks }] of projectInternalTaskJobsV1(loadedTaskList)) {
                 const jobRef = refOf(job);
                 jobFactsByEntry.set(keyOf(refOf(task)), { job: jobRef });
-                jobFactsByEntry.set(keyOf(jobRef), { jobTasks: { ...jobTasks, sessionIds: [...jobTasks.sessionIds] } });
+                jobFactsByEntry.set(keyOf(jobRef), { jobTasks: { ...jobTasks, claims: [...jobTasks.claims] } });
             }
         }
         if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {

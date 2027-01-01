@@ -197,6 +197,10 @@ it('stops a claimed piece after the Session turn settles and keeps working while
   const status = { rested: ['finished_unseen', 'finished', true], leading: ['finished_unseen', 'finished', false],
     asleep: ['disconnected', 'offline', false], limited: ['usage_limited', 'idle', false],
     ended: ['archived', 'idle', false] } as const;
+  let finishWatch!: () => void;
+  let finishRead!: () => void;
+  const watchPending = new Promise<void>(resolve => { finishWatch = resolve; });
+  const readPending = new Promise<void>(resolve => { finishRead = resolve; });
   let current: ReturnType<typeof useTriageJob>;
   function Probe() {
     const inventory = useTriageTaskInventory('job');
@@ -214,7 +218,8 @@ it('stops a claimed piece after the Session turn settles and keeps working while
     surfaceContext: createSurfaceContextFixture(),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: {
-      readSession: ({ sessionId, includeArchivedStop }) => {
+      readSession: async ({ sessionId, includeArchivedStop }) => {
+        if (sessionId === 'rested') await readPending;
         const [state, bucket, settled] = status[sessionId as keyof typeof status];
         return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' },
           ...(sessionId === 'ended' ? { lifecycle: 'archived', runtime: 'offline', operational: 'pending_input' }
@@ -222,13 +227,16 @@ it('stops a claimed piece after the Session turn settles and keeps working while
           ...(sessionId === 'ended' && includeArchivedStop ? { archivedStopWord: 'Stopped' } : {}),
           workStatus: { state, bucket, tone: 'neutral', attentionType: null, word: '' }, ...(settled ? { settled: true } : {}), pendingPermissions: [] };
       },
+      watchSession: ({ sessionId }) => sessionId === 'rested' ? watchPending : undefined,
       executeAction: async () => list,
     },
   }); });
   try {
+    expect(current!.model!.pieces.find(piece => piece.ref.entryId === 'back')).toMatchObject({ group: 'waiting', sessionLoading: true });
+    await act(async () => { finishRead(); });
     expect(current!.model!.pieces.map(piece => [piece.ref.entryId, piece.group]))
       .toEqual([['back', 'stopped'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting'], ['told', 'stopped'], ['alone', 'stopped']]);
-  } finally { await act(async () => { await fixture.dispose(); }); }
+  } finally { await act(async () => { finishRead(); finishWatch(); await fixture.dispose(); }); }
 });
 
 it('uses the real source child evidence, reads once on presentation, and retains the graph until a pushed refresh settles', async () => {

@@ -761,7 +761,7 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             expect(new Set(firstPage.window.rows.map(row => row.entryRef.entryId))).toEqual(new Set(['job', 'part', 'alone']));
             const result = await list(10);
             const entry = (id: string) => result.window.taskProjection?.entries.find(value => value.entryRef.entryId === id);
-            expect(entry('job')?.jobTasks).toEqual({ total: 3, ...(partial ? {} : { completed: 1 }), sessionIds: ['worker'] });
+            expect(entry('job')?.jobTasks).toEqual({ total: 3, ...(partial ? {} : { completed: 1 }), claims: [{ sessionId: 'worker' }] });
             expect(['finished', 'taken', 'build'].map(id => entry(id)?.job?.entryId)).toEqual(['job', 'job', 'job']);
             expect(entry('build')).not.toHaveProperty('jobTasks');
             expect(entry('part')).not.toHaveProperty('job');

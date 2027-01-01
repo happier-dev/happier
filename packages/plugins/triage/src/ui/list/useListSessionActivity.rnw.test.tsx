@@ -443,7 +443,7 @@ describe('the list relationship join', () => {
         await act(async () => { admitProjection(); });
         expect(current?.linkedSessions.get(taskKey)).toEqual([sessionId]);
         expect(current?.agentStates.get(taskKey)).toHaveLength(1);
-        expect(current?.readStartedTaskGroup(taskKey, undefined)).toBe('stopped');
+        expect(current?.readStoppedTaskWorker(taskKey, undefined)?.sessionId).toBe(sessionId);
         expect(selectedBatches).toEqual([]);
 
         await act(async () => { closeDetail(); });

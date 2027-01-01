@@ -59,7 +59,7 @@ function SessionTasksWidget(): React.ReactElement {
     && !(state.readingSources && state.failure === null);
   const stale = readWarning || outage.settled;
   const entryRefs = React.useMemo(() => tasks.map(task => task.entryRef), [tasks]);
-  const { agentStates, readStartedTaskGroup } = useTriageListSessionActivityV1({
+  const { agentStates, readStoppedTaskWorker } = useTriageListSessionActivityV1({
     entryRefs, active, acquisition: window.snapshot.passes, sourceAcquisitions: window.snapshot.sourcePasses,
     taskProjection: window.snapshot.taskProjection,
   });
@@ -79,7 +79,7 @@ function SessionTasksWidget(): React.ReactElement {
     locale,
     display: { text, stale },
     agentStatesOf: key => agentStates.get(key) ?? [],
-    readStartedTaskGroup,
+    readStoppedTaskWorker,
     workflowSubjectOf: ref => projectTriageSourceWorkflowSubjectV1(readSourceDescriptor(ref.source), ref.kindId),
     tasks: {
       audience: 'everyone',
@@ -87,7 +87,7 @@ function SessionTasksWidget(): React.ReactElement {
       hasSessions: hasSession,
       capabilitiesOf: ref => readSourceDescriptor(ref.source)?.kinds.find(kind => kind.id === ref.kindId)?.taskCapabilities,
     },
-  }), [tasks, locale, text, stale, readSourceDescriptor, agentStates, readStartedTaskGroup, writes, writeRevision]);
+  }), [tasks, locale, text, stale, readSourceDescriptor, agentStates, readStoppedTaskWorker, writes, writeRevision]);
 
   const workers = React.useMemo(() => [...new Set(items.flatMap(item => {
     const assignee = assigneeOf(item);

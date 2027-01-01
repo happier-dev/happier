@@ -14,6 +14,8 @@ export type PieceGroupInput = Readonly<{
   held?: boolean;
   /** The current Session claimant is at rest. The Task is still taken. */
   atRest?: boolean;
+  /** The current claimant's first Session read is pending. */
+  sessionLoading?: true;
 }>;
 
 /** What the agent on a piece says about it. Nothing where its state isn't known, so a missing answer never counts as a result. */
@@ -33,7 +35,7 @@ export function readPieceAgentFacts(status: Readonly<{ state: string; bucket: st
 }
 
 export function resolvePieceGroup(input: PieceGroupInput): PieceGroup | null {
-  const { state, readiness, running, questionWaiting, lastAttempt, held, atRest } = input;
+  const { state, readiness, running, questionWaiting, lastAttempt, held, atRest, sessionLoading } = input;
   if (readiness?.ready === false && readiness.reason === 'task_group') return null;
   if (state === 'canceled') return 'canceled';
   if (questionWaiting) return 'needs_you';
@@ -44,7 +46,8 @@ export function resolvePieceGroup(input: PieceGroupInput): PieceGroup | null {
   if (state === 'unstarted' && readiness?.ready === true) return 'can_start';
   if (state === 'started') {
     if (held || readiness?.ready === false && (readiness.reason === 'on_hold' || readiness.reason === 'blocker_not_terminal')) return 'waiting';
-    return atRest ? 'stopped' : 'working';
+    if (atRest) return 'stopped';
+    return sessionLoading ? 'waiting' : 'working';
   }
   return 'waiting';
 }

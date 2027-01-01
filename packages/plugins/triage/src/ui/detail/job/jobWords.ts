@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { PieceGroup, PiecePictureMark } from '@happier-dev/plugin-ui/components';
+import { useSessionReadTitle, type PieceGroup, type PiecePictureMark } from '@happier-dev/plugin-ui/components';
 import { usePluginTranslation, useSurfaceContext, type TaskStatusCategory } from '@happier-dev/plugin-ui';
 import { describeTriageStoppedTask } from '../agentState.js';
 import { formatTriageDateTime } from '../../triageIntlCache.js';
@@ -112,6 +112,7 @@ export function readTriageTaskWaitLabelV1(
 
 export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
   const text = usePluginTranslation();
+  const nameSession = useSessionReadTitle();
   const count = useTriagePluralCount();
   const { locale } = useSurfaceContext();
   return React.useMemo(() => {
@@ -151,7 +152,8 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         const readiness = piece.readiness ?? (piece.waitsFor.some(wait => wait.kind === 'unreadable')
           ? { ready: false, reason: 'blocker_unreadable' }
           : names.length === 0 ? undefined : { ready: false, reason: 'blocker_not_terminal' });
-        return readTriageTaskWaitLabelV1(readiness, text, count, names);
+        return readTriageTaskWaitLabelV1(readiness, text, count, names)
+          ?? (piece.sessionLoading === true ? nameSession({ status: 'loading' }, undefined) : undefined);
       }
       return FINISHED.has(piece.group) || piece.heldCount === 0 ? undefined
         : count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' });
@@ -207,5 +209,5 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
         }
       },
     };
-  }, [count, locale, model, text]);
+  }, [count, locale, model, nameSession, text]);
 }

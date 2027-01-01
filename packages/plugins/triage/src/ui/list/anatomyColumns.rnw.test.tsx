@@ -67,6 +67,7 @@ describe('Task list status', () => {
     const settled = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'settled' });
     const unknown = { ...settled, entryId: 'unknown' };
     const phase = { ...settled, entryId: 'phase' };
+    const job = { ...settled, entryId: 'job' };
     const handedOver = { ...settled, entryId: 'handed-over' };
     const stopped = { ...settled, entryId: 'stopped' };
     const released = { ...settled, entryId: 'released' };
@@ -80,6 +81,7 @@ describe('Task list status', () => {
       { entryRef: unknown, title: 'Check the sale dates', sessionId: 'unreadable', sourceInstanceId: base.sourceInstanceId },
       { entryRef: github, title: 'Update the GitHub issue', sessionId: 'answered', sourceInstanceId: githubInstanceId },
       { entryRef: phase, title: 'Prepare the release', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
+      { entryRef: job, title: 'Open the shop', sessionId: 'answered', sourceInstanceId: base.sourceInstanceId },
       { entryRef: handedOver, title: 'Finish the migration', sessionId: 'worker', sourceInstanceId: base.sourceInstanceId },
       { entryRef: stopped, title: 'Write the banner words', sessionId: 'stopped-worker', sourceInstanceId: base.sourceInstanceId },
       ...(presentation === 'board' ? [{ entryRef: released, title: 'Released banner task', sessionId: 'stopped-worker', sourceInstanceId: base.sourceInstanceId }] : []),
@@ -107,7 +109,7 @@ describe('Task list status', () => {
     });
     const taskProjection = {
       sourceInstanceId: base.sourceInstanceId,
-      entries: [...entries.filter(({ entryRef }) => entryRef !== github && entryRef !== phase).map(entry => {
+      entries: [...entries.filter(({ entryRef }) => entryRef !== github && entryRef !== phase && entryRef !== job).map(entry => {
         const { entryRef, sessionId } = entry;
         const link = relationOf(entry).links[0]!;
         if (entryRef === released) return { entryRef, result: { kind: 'complete' as const, links: [link] } };
@@ -126,7 +128,9 @@ describe('Task list status', () => {
             { ...link, sessionId: entryRef === handedOver ? 'stopped-worker' : 'former', linkedAtMs: 1 },
             { ...link, linkedAtMs: 2 },
           ] } };
-      }), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const }],
+      }), { entryRef: phase, result: { kind: 'complete' as const, links: [] }, groupTask: true as const },
+      { entryRef: job, result: { kind: 'complete' as const, links: [] }, groupTask: true as const,
+        jobTasks: { total: 6, completed: 0, claims: [{ sessionId: 'answered' }] } }],
     };
     const reads: string[] = [];
     const watches: string[] = [];
@@ -146,10 +150,11 @@ describe('Task list status', () => {
           const items = planTriageListItemsV1({
             rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
             agentStatesOf: key => activity.agentStates.get(key) ?? [],
-            readStartedTaskGroup: activity.readStartedTaskGroup,
+            readStoppedTaskWorker: activity.readStoppedTaskWorker,
             tasks: { audience: 'everyone', isTask: () => true, hasSessions: key => activity.linkedSessions.has(key),
               urgency: { nowMs: base.observedAtMs, locale: 'en', text },
               isGroupTask: key => taskProjection.entries.some(entry => 'groupTask' in entry && entry.groupTask && triageEntryRowKey(entry.entryRef) === key),
+              jobTasksOf: key => taskProjection.entries.find(entry => triageEntryRowKey(entry.entryRef) === key)?.jobTasks,
               capabilitiesOf: ref => isInternalTaskReferenceV1(ref) ? INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities : undefined },
           }, previousItems.current);
           previousItems.current = items;
@@ -228,6 +233,9 @@ describe('Task list status', () => {
     workerStopped = true;
     await act(async () => { fixture.invalidateSession('stopped-worker', `sha256:${'1'.repeat(64)}`); });
     await vi.waitFor(() => expect(row('Write the banner words').textContent).toContain('Stopped'));
+    expect(row('Open the shop').textContent).toContain('Stopped');
+    if (presentation !== 'table') expect(row('Open the shop').textContent).toContain('0 of 6');
+    expect(row(entries[0]!.title).textContent).toContain('Stopped');
     expect(row('Finish the migration').textContent).toContain('Working');
     expect(row('Finish the migration').textContent).not.toContain('Stopped');
     expect(row('Review the migration').querySelector('[aria-label="Change status, Ready for review"]')).not.toBeNull();

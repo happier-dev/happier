@@ -1,5 +1,5 @@
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
-import type { PieceGroup, PieceGroupInput } from '@happier-dev/plugin-ui/components';
+import type { PieceGroupInput } from '@happier-dev/plugin-ui/components';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { readTriageTaskDueV1 } from './taskDue.js';
 import type { TriageEntryLocatorV1, TriageEntryRelationsV1, TriageEntryStateV1, TriageSourceWorkflowSubjectV1, TriageTaskCapabilitiesV1,
@@ -253,7 +253,7 @@ export function planTriageListItemsV1(input: Readonly<{
    * column are read from it, so they cannot disagree about one entry.
    */
   agentStatesOf?: (key: string) => readonly TriageAgentStateV1[];
-  readStartedTaskGroup?: (key: string, readiness: PieceGroupInput['readiness']) => PieceGroup | null;
+  readStoppedTaskWorker?: (key: string, readiness: PieceGroupInput['readiness']) => TriageAgentStateV1 | undefined;
   /** How the rows say the words this plugin authors, and whether the window they came from is current. */
   display?: TriageListRowProjectionOptionsV1;
   tasks?: Readonly<{
@@ -324,7 +324,8 @@ export function planTriageListItemsV1(input: Readonly<{
       workflowSubject: input.workflowSubjectOf(row.entryRef),
       agentActive: agentStatesOf(key).some((state) => state.workStatus.bucket === 'working'),
     }));
-  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null, settled: TriageListRowV1 | null) => {
+  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null, settled: TriageListRowV1 | null,
+    agent: TriageAgentStatusV1 | null) => {
     const internal = isInternalTaskReferenceV1(row.entryRef);
     if (input.tasks === undefined && !internal) return { row };
     const facts = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
@@ -337,11 +338,18 @@ export function planTriageListItemsV1(input: Readonly<{
         ...(jobTasks.completed === undefined ? {} : { completed: jobTasks.completed, complete: true as const }) } },
         ...(jobTasks.completed === undefined ? {} : { jobProgress: { completed: jobTasks.completed, total: jobTasks.total } }) });
     if (!internal || task === null) return { row, task };
-    if (input.tasks?.isGroupTask?.(row.key) === true
-      || task.statusLabel !== internalTaskStateV1('started').nativeLabel) return { row, task };
-    const attempt = input.readStartedTaskGroup?.(row.key, task.readiness);
-    const stoppedWord = attempt === 'stopped' ? describeTriageStoppedTask(agentStatesOf(row.key)[0]?.workerStopWord, input.display?.text) : undefined;
-    return { row, task: stoppedWord === undefined ? task : Object.freeze({ ...task, stoppedWord }) };
+    if (jobTasks === undefined) {
+      if (input.tasks?.isGroupTask?.(row.key) === true
+        || task.statusLabel !== internalTaskStateV1('started').nativeLabel) return { row, task };
+    } else {
+      if (task.category === 'completed' || task.category === 'canceled'
+        || task.statusLabel === internalTaskStateV1('ready_for_review').nativeLabel) return { row, task };
+      // The job still speaks first for anyone at work or asking the reader.
+      if (agent !== null && agent.kind !== 'ready' && agent.kind !== 'archived') return { row, task };
+    }
+    const worker = input.readStoppedTaskWorker?.(row.key, task.readiness);
+    return { row, task: worker === undefined ? task
+      : Object.freeze({ ...task, stoppedWord: describeTriageStoppedTask(worker.workerStopWord, input.display?.text) }) };
   };
   const items: TriageListItemV1[] = input.pins.filter((pin) => {
     const key = triageEntryRowKey(pin.entryRef);
@@ -352,7 +360,8 @@ export function planTriageListItemsV1(input: Readonly<{
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
     const displayed = projected === null ? null : input.projectDisplayedRow?.(projected) ?? projected;
     const row = projectTriagePinnedRow(pin, displayed, input.display);
-    const shown = projectTaskRow(row, displayed, projected);
+    const agent = agentOf(row.key);
+    const shown = projectTaskRow(row, displayed, projected, agent);
     return Object.freeze({
       key: row.key,
       ...shown,
@@ -361,7 +370,7 @@ export function planTriageListItemsV1(input: Readonly<{
       statusGroup: projected === null ? 'everythingElse' : statusGroupOf(projected, row.key),
       summary: projected?.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(projected, input.locale ?? 'en', input.display?.text),
-      agent: agentOf(row.key),
+      agent,
       locator: projected === null ? null : readTriageSelectedObservationV1(projected)?.observation.locator ?? null,
     });
   });
@@ -374,7 +383,8 @@ export function planTriageListItemsV1(input: Readonly<{
     if (row.pinned || input.removedKeys?.includes(row.key)) continue;
     const inListedJob = standsInListedJob(row.key, windowRow);
     if (inListedJob && outsideWorkOf?.(row.key)?.about === undefined) continue;
-    const shown = projectTaskRow(row, displayed, windowRow);
+    const agent = agentOf(row.key);
+    const shown = projectTaskRow(row, displayed, windowRow, agent);
     const statusGroup = statusGroupOf(windowRow, row.key);
     (inListedJob ? workInListedJobs : items).push(Object.freeze({
       key: row.key,
@@ -383,7 +393,7 @@ export function planTriageListItemsV1(input: Readonly<{
       statusGroup,
       summary: windowRow.content?.outcome.snapshot.summary ?? null,
       signal: readSignal(windowRow, input.locale ?? 'en', input.display?.text),
-      agent: agentOf(row.key),
+      agent,
       locator: readTriageSelectedObservationV1(windowRow)?.observation.locator ?? null,
     }));
   }

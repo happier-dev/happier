@@ -371,7 +371,8 @@ function indexChildren(list: TaskList, parents: readonly Task[]): ReadonlyMap<st
   return childrenByParent;
 }
 
-export type InternalTaskJobV1 = Readonly<{ task: Task; total: number; completed?: number; sessionIds: readonly string[] }>;
+export type InternalTaskJobV1 = Readonly<{ task: Task; total: number; completed?: number;
+  claims: readonly Readonly<{ sessionId: string; readiness?: Task['readiness'] }>[] }>;
 
 /** Every Task inside a job, by the outermost job the reader can open. A cycle or an ordinary parent makes no job. */
 export function projectInternalTaskJobsV1(list: TaskList): ReadonlyMap<Task, InternalTaskJobV1> {
@@ -400,7 +401,10 @@ export function projectInternalTaskJobsV1(list: TaskList): ReadonlyMap<Task, Int
     const facts: InternalTaskJobV1 = { task: job, total: pieces.length,
       ...(membership.get(taskKey(job.id, ownerOf(job, list)))?.complete === true
         ? { completed: pieces.filter(task => task.done).length } : {}),
-      sessionIds: [...new Set(pieces.flatMap(task => readInternalTaskStatusFacts(task).takenBySessionId ?? []))] };
+      claims: pieces.flatMap(task => {
+        const sessionId = task.state === 'started' ? readTodoClaimedSessionIdV1(task) : undefined;
+        return sessionId === undefined ? [] : [{ sessionId, ...(task.readiness === undefined ? {} : { readiness: task.readiness }) }];
+      }) };
     for (const task of inside) jobs.set(task, facts);
   }
   return jobs;

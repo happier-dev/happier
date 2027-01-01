@@ -148,6 +148,7 @@ export function useSessionStates<T>(
       if (activeReaders.has(sessionId)) continue;
       const cancellation = new AbortController();
       let subscription: Readonly<{ dispose(): void }> | undefined;
+      let snapshotSettled = false;
       const publish = (read: Read): void => {
         if (cancellation.signal.aborted) return;
         // A watch can invalidate on fields the selector omits. Keep the published
@@ -164,6 +165,8 @@ export function useSessionStates<T>(
           publish(state ? Object.freeze({ status: 'ready', state: select === undefined ? state : select(state) }) : MISSING);
         } catch (error) {
           publish(isPluginError(error) && !error.retryable ? NON_RETRYABLE : UNAVAILABLE);
+        } finally {
+          snapshotSettled = true;
         }
       };
       const scheduler = createCoalescedScheduler({ drain: refresh });
@@ -172,25 +175,30 @@ export function useSessionStates<T>(
         scheduler.dispose();
         subscription?.dispose();
       });
-      void (async () => {
-        if (canWatch) {
-          try {
-            const established = await host.watchSession(sessionId, () => {
-              // A terminated watch establishes no snapshot fact. Read once to distinguish
-              // terminal absence from a failed read, without reopening the watch or polling.
-              scheduler.trigger();
-            }, { signal: cancellation.signal, includeActivity, includeArchivedStop, includeWaitingAnswer });
-            if (cancellation.signal.aborted) {
-              established.dispose();
-              return;
-            }
-            subscription = established;
-          } catch {
-            // An unreachable Session refuses its watch; the read below reports it.
-          }
-        }
+      if (!canWatch) {
         scheduler.trigger();
+        continue;
+      }
+      void (async () => {
+        try {
+          const established = await host.watchSession(sessionId, () => {
+            // A terminated watch establishes no snapshot fact. Read once to distinguish
+            // terminal absence from a failed read, without reopening the watch or polling.
+            scheduler.trigger();
+          }, { signal: cancellation.signal, includeActivity, includeArchivedStop, includeWaitingAnswer });
+          if (cancellation.signal.aborted) {
+            established.dispose();
+            return;
+          }
+          subscription = established;
+          // Reconcile a snapshot already delivered while the watch was still opening.
+          if (snapshotSettled) scheduler.trigger();
+        } catch {
+          // The independent read reports an unreachable Session.
+        }
       })();
+      // A pending watch must not hold up the first snapshot.
+      scheduler.trigger();
     }
 
     // The key encodes the deduplicated set, so equivalent input arrays do not

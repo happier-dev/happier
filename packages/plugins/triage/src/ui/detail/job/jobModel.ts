@@ -7,7 +7,7 @@ import { internalTaskBlockerRef, internalTaskRef, internalTaskSessionLinks, orde
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 
 type Task = TaskList['todos'][number];
-export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest'>>;
+export type TriageJobActivity = Readonly<Pick<PieceGroupInput, 'running' | 'questionWaiting' | 'lastAttempt' | 'held' | 'atRest' | 'sessionLoading'>>;
 export type TriageJobWait = Readonly<{ kind: 'outside'; ref: TriageEntryRefV1 }> | Readonly<{ kind: 'unreadable' }>;
 export type TriageJobTask = Readonly<{
   key: string;
@@ -48,6 +48,7 @@ export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   linkedSessionIds: readonly string[];
   /** The Session that took it; the other linked ones only belong to it. */
   takenBySessionId?: string;
+  sessionLoading?: true;
   /** A worker returned it or handed it over. */
   hasEarlierWork?: true;
   /** Given to this Session, which has not taken it yet. */
@@ -417,6 +418,7 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     const childCount = complete ? node.row.children.length : null;
     const { links, assignedSessionId, takenBySessionId, hasEarlierWork } = internalTaskSessionLinks(node.row.task, list.scope);
     const linkedSessionIds = links.size === 0 ? NO_LINKS : [...links.keys()];
+    const sessionLoading = options.activity?.get(task.key)?.sessionLoading;
     const prior = previousPieces.get(task.key);
     let count: number | undefined;
     const piece = prior !== undefined && !affectedCounts.has(task.key)
@@ -428,12 +430,13 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
       && statusEqual(prior.assignee, task.assignee) && statusEqual(prior.readiness, task.readiness)
       && keysEqual(prior.after, node.after) && keysEqual(prior.before, node.before)
       && keysEqual(prior.linkedSessionIds, linkedSessionIds) && prior.assignedSessionId === assignedSessionId
-      && prior.takenBySessionId === takenBySessionId && prior.hasEarlierWork === hasEarlierWork
+      && prior.takenBySessionId === takenBySessionId && prior.sessionLoading === sessionLoading && prior.hasEarlierWork === hasEarlierWork
       && keysEqual(prior.blockers.map(triageEntryRowKey), task.blockers.map(triageEntryRowKey))
       && JSON.stringify(prior.waitsFor) === JSON.stringify(node.waitsFor)
       ? prior : { ...task, group, phaseKey: node.phaseKey, column: node.column, childCount, linkedSessionIds,
         ...(assignedSessionId === undefined ? {} : { assignedSessionId }),
         ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
+        ...(sessionLoading === undefined ? {} : { sessionLoading }),
         ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
         after: node.after, before: node.before, waitsFor: node.waitsFor,
         get heldCount() { return count ??= heldCount(graph, task.key); } };

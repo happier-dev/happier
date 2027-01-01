@@ -46,7 +46,8 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
       ...(model === null ? [] : readTriageJobProgressPieces(model).map(piece => piece.key))]);
     const addressedBySession = new Map<string, ReadonlySet<string> | null>();
     const addressed = new Map<string, TriageJobPieceActivity>();
-    const readState = (sessionId: string) => (listReads?.get(sessionId) ?? sessions.get(sessionId))?.state;
+    const readSession = (sessionId: string) => listReads?.get(sessionId) ?? sessions.get(sessionId);
+    const readState = (sessionId: string) => readSession(sessionId)?.state;
     const questionScope = (sessionId: string, state: ReturnType<typeof readState>) => {
       const prior = addressedBySession.get(sessionId);
       if (prior !== undefined) return prior;
@@ -87,6 +88,8 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         agentName: state?.agent?.displayName,
         brandPluginId: state?.agent?.brand?.pluginId,
         ...taken,
+        ...(piece.takenBySessionId !== undefined && readSession(piece.takenBySessionId)?.status === 'loading'
+          ? { sessionLoading: true } : {}),
         running: states.some(other => other.pieceFacts.running === true
           || other.scope !== null && other.operational === 'action_required' && other.lifecycle === 'active' && other.runtime === 'working'),
         questionWaiting: state?.operational === 'permission_required'

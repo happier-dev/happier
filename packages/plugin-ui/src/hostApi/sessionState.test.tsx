@@ -182,7 +182,7 @@ describe('useSessionStates', () => {
     expect(watchers.size).toBe(0);
   });
 
-  it.each(['established', 'refused'] as const)('retires a late %s watch without starting a read', async (settlement) => {
+  it.each(['established', 'refused'] as const)('retires a late %s watch without reading again', async (settlement) => {
     const base = createHostApiStub();
     const dispose = vi.fn();
     let establishWatch!: (subscription: { dispose(): void }) => void;
@@ -200,13 +200,38 @@ describe('useSessionStates', () => {
     let tree!: renderer.ReactTestRenderer;
     try {
       await act(async () => { tree = renderer.create(view(true)); });
+      const initialSignal = readSession.mock.calls[0]?.[1]?.signal;
       await act(async () => { tree.update(view(false)); });
+      expect(initialSignal?.aborted).toBe(true);
       await act(async () => {
         if (settlement === 'established') establishWatch({ dispose });
         else refuseWatch(new Error('host watch unavailable'));
       });
       if (settlement === 'established') expect(dispose).toHaveBeenCalledOnce();
-      expect(readSession).not.toHaveBeenCalled();
+      expect(readSession).toHaveBeenCalledOnce();
+    } finally {
+      act(() => tree?.unmount());
+    }
+  });
+
+  it('shows the initial snapshot before the watch answers and picks up a change made during setup', async () => {
+    const base = createHostApiStub();
+    let establishWatch!: (subscription: { dispose(): void }) => void;
+    let snapshot = WORKING;
+    const hostApi = createHostApiStub(undefined, {
+      version: () => ({ ...base.version(), methods: ['readSession', 'watchSession'] }),
+      readSession: async () => snapshot,
+      watchSession: () => new Promise(resolve => { establishWatch = resolve; }),
+    });
+    let current: SessionStateReadV1 | undefined;
+    function Probe() { current = useSessionState('first'); return null; }
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      await act(async () => { tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe /></PluginHostApiProvider>); });
+      expect(current?.state).toEqual(WORKING);
+      snapshot = { ...WORKING, title: 'Changed before the watch could notify' };
+      await act(async () => { establishWatch({ dispose() {} }); });
+      expect(current?.state?.title).toBe(snapshot.title);
     } finally {
       act(() => tree?.unmount());
     }
