@@ -86,6 +86,15 @@ describe('teamCredentialStatusPresentation', () => {
       cause: 'This shared connection is turned off. Ask Rina Okafor to turn it on.', handoff: null, recovery: null });
   });
 
+  it('tells somebody who still waits for the value that they can’t use it and who has to share it', () => {
+    const waiting = { ...recipientEntry('retry'), readiness: { kind: 'source_unavailable', reason: 'share_again_required' },
+      recoveryAction: 'source_owner_action', mayReceiveDirect: true, sourceOwnerDisplayName: 'Rina Okafor' } as const;
+    expect(teamCredentialStatusPresentation(waiting)).toEqual({
+      cause: 'You can’t use this right now.', handoff: 'Ask Rina Okafor to share it again.', recovery: null });
+    // Once they hold the value, the same reason means the share itself stopped for the Team.
+    expect(teamCredentialStatusPresentation({ ...waiting, directMaterialState: 'current' }).cause).toBe('Your Team can’t use this right now.');
+  });
+
   it('keeps a repair anyone can make as the viewer’s own action', () => {
     const member = teamCredentialStatusPresentation(recipientEntry('retry'));
     expect(member.recovery?.destination).toBe('retry');

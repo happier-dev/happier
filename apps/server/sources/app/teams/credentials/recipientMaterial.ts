@@ -2,7 +2,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/con
 import { projectTeamCredentialBrokerAccountSource } from './sourceResolution';
 import {
     teamCredentialBrokerRecipientKeySelect,
-    brokerPermissionWithdrawalRowSelect, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
+    brokerPermissionWithdrawalRowSelect, readActiveTeamCredentialBrokerPermission, readStoredTeamCredentialBrokerPermission, readTeamCredentialBrokerRecipientKey,
     removeTeamCredentialRecipientRowsInTx, writeTeamCredentialBrokerPermissionsInTx,
 } from './privateBrokerRecipient';
 import {
@@ -236,6 +236,33 @@ export async function prepareTeamCredentialBrokerPermissionsInTx(tx: Tx, input: 
     return { ok: true as const, ending, value: { resourceRevision: resource.revision, sourceMemberKey, sourceVersion, recipients, nextCursor } };
 }
 
+/**
+ * People the sharer's next Share would serve: they have the key Share signs for, and
+ * lack their permission, or the copy the Broker can seal for them.
+ */
+async function countTeamCredentialBrokerShareWaitersInTx(
+    tx: Tx,
+    { resource, brokerSource }: Extract<Awaited<ReturnType<typeof readTeamCredentialCensusBasisInTx>>, { ok: true }>,
+    recipients: readonly Readonly<{ recipientAccountId: string; readiness: "ready" | "preparing" | "recipient_binding_changed" }>[],
+) {
+    if (!brokerSource || recipients.length === 0) return 0;
+    const accountIds = recipients.map(({ recipientAccountId }) => recipientAccountId);
+    const [accounts, rows] = await Promise.all([
+        tx.account.findMany({
+            where: { id: { in: accountIds } }, select: { id: true, ...teamCredentialBrokerRecipientKeySelect },
+        }),
+        tx.teamCredentialRecipientMaterial.findMany({
+            where: { resourceId: resource.id, sourceMemberKey: brokerSource.sourceMemberKey, recipientAccountId: { in: accountIds } },
+            select: { ...brokerPermissionWithdrawalRowSelect, recipientContentPublicKeyFingerprint: true },
+        }),
+    ]);
+    const keys = new Map(accounts.map(account => [account.id, readTeamCredentialBrokerRecipientKey(account)]));
+    const permitted = new Set(rows.flatMap(row => readActiveTeamCredentialBrokerPermission(row)
+        && row.recipientContentPublicKeyFingerprint === keys.get(row.recipientAccountId)?.fingerprint ? [row.recipientAccountId] : []));
+    return recipients.filter(({ recipientAccountId, readiness }) => keys.get(recipientAccountId)
+        && (readiness === "preparing" || !permitted.has(recipientAccountId))).length;
+}
+
 async function readTeamCredentialCensusPageInTx(
     tx: Tx,
     basis: Extract<Awaited<ReturnType<typeof readTeamCredentialCensusBasisInTx>>, { ok: true }>,
@@ -275,7 +302,10 @@ async function readTeamCredentialCensusPageInTx(
     const entitlements = await resolveTeamCredentialEntitlementsForResourceInTx(tx, {
         resource, accountIds: page.map(membership => membership.accountId),
     });
+    const brokerHeld = [...sourceVersions.values()].some(member => member.brokerHeld);
     const entitled = page.filter(membership => {
+        // A Share of a value the Broker holds makes no copy for its own sharer.
+        if (brokerHeld && membership.accountId === resource.custodianAccountId) return false;
         const entitlement = entitlements.get(membership.accountId);
         return entitlement?.ok === true && entitlement.mayReceiveDirect;
     });
@@ -283,7 +313,8 @@ async function readTeamCredentialCensusPageInTx(
     const recipients = [];
     for (const membership of entitled) {
         const binding = bindings.get(membership.accountId);
-        if (!binding) {
+        // The Broker seals its value only to an encryption key.
+        if (!binding || (brokerHeld && binding.format === "plain")) {
             recipients.push({ recipientAccountId: membership.accountId, readiness: "recipient_binding_changed" as const });
             continue;
         }
@@ -306,6 +337,12 @@ async function readTeamCredentialCensusPageInTx(
         resourceRevision: resource.revision,
         sourceOwner: true as const,
         recipients,
+        pending: brokerHeld
+            ? await countTeamCredentialBrokerShareWaitersInTx(tx, basis, recipients.filter(({ recipientAccountId }) => {
+                const entitlement = entitlements.get(recipientAccountId);
+                return entitlement?.ok === true && entitlement.mayBroker;
+            }))
+            : recipients.filter(({ readiness }) => readiness !== "ready").length,
         nextCursor: candidateRows.length > 100 ? page.at(-1)?.id ?? null : null,
     };
 }
@@ -319,7 +356,9 @@ export async function readTeamCredentialDirectMaterialCensusInTx(
     input: TeamCredentialCensusInput & Readonly<{ cursor: string | null }>,
 ) {
     const basis = await readTeamCredentialCensusBasisInTx(tx, input);
-    return basis.ok ? readTeamCredentialCensusPageInTx(tx, basis, input.cursor) : basis;
+    if (!basis.ok) return basis;
+    const { pending: _pending, ...census } = await readTeamCredentialCensusPageInTx(tx, basis, input.cursor);
+    return census;
 }
 
 /** Aggregate the existing census decisions without exporting recipient bindings. */
@@ -333,9 +372,7 @@ export async function readTeamCredentialPreparationInTx(
     let pending = 0;
     do {
         const census = await readTeamCredentialCensusPageInTx(tx, basis, cursor);
-        for (const recipient of census.recipients) {
-            if (recipient.readiness !== 'ready') pending += 1;
-        }
+        pending += census.pending;
         cursor = census.nextCursor;
     } while (cursor !== null);
     const observation: TeamCredentialPreparationOutputV1 = pending === 0

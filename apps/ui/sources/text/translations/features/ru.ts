@@ -22609,6 +22609,8 @@ const russian: TeamsTranslationRoot = {
                 againGroup: "Ждут вас",
                 againNewAccounts: ({ names }: { names: string }) => `Ещё не открыты: ${names}`,
                 againWaiting: "Сейчас ваша команда не может этим пользоваться.",
+                valueWaiting: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} человек ждёт, пока вы поделитесь` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} человека ждут, пока вы поделитесь` : `${count} человек ждут, пока вы поделитесь`,
+                valueMissing: "Сейчас вы не можете этим пользоваться.",
                 askAgain: "Попросите того, кто поделился, сделать это снова.",
                 askAgainNamed: ({ name }: { name: string }) => `Попросите ${name} поделиться этим снова.`,
                 againSettling: "Вы поделились снова. Всё будет готово, когда ваша машина это проверит.",

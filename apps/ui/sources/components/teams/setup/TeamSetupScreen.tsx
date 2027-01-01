@@ -29,8 +29,9 @@ import {
   deliveryModeLabel,
   recipientDeliveryMode,
   resourceSharerLabel,
-  resourceStateLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { teamCredentialStatusPresentation } from '@/components/settings/teams/credentials/credentialStatusPresentation';
+import { resourceCauseLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { TeamSection } from '@/components/settings/teams/TeamSection';
 import { teamPageHeaderMeta, type TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
 import { teamNewMembersPath } from '@/components/settings/teams/teamsRoutes';
@@ -1064,7 +1065,8 @@ export function TeamSetupPageView(
             const mode = recipientDeliveryMode(resource);
             // Without its name, a key says who shared it.
             const sharer = props.keyDisplayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
-            const subtitle = [sharer, mode ? deliveryModeLabel(mode) : null, resourceStateLabel(resource.readiness)]
+            const subtitle = [sharer, mode ? deliveryModeLabel(mode) : null, resourceCauseLabel(resource),
+              teamCredentialStatusPresentation(resource).handoff]
               .filter((part): part is string => Boolean(part)).join(' · ');
             return (
               <Item

@@ -524,6 +524,15 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                         if (testOtherAccount) expect((await openWith(later)) === null).toBe(true);
                     };
                     const receivedValue = { source: 'team_resource', resourceId, deliveryMode: 'direct', disclosedMember: ref };
+                    const readWaiting = async () => {
+                        const reply = await homeApi.inject({ method: 'GET',
+                            url: `/v2/teams/${team.id}/credential-resources/${resourceId}/direct-material?view=readiness`,
+                            headers: { authorization: `Bearer ${token}` } });
+                        expect(reply.statusCode).toBe(200);
+                        return reply.json().counts.pending;
+                    };
+                    // Everybody has the value: its sharer doesn't wait for themselves.
+                    expect(await readWaiting()).toBe(0);
                     expect(valuePresses).toBe(1);
                     expect(await readSelections(initialToken)).toContainEqual(receivedValue);
                     await openAs(initial, true);
@@ -531,6 +540,12 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     await app.reconcilePermissions();
                     expect(await readSelections(laterToken)).toEqual([]);
                     expect(valuePresses).toBe(1);
+                    expect(await readWaiting()).toBe(1);
+                    const waiting = await postHome(listEntitled, { teamId: team.id, resourceId }, laterToken);
+                    expect(waiting.resources[0]).toMatchObject({
+                        readiness: { kind: 'source_unavailable', reason: 'share_again_required' }, mayReceiveDirect: true,
+                    });
+                    expect(waiting.resources[0].directMaterialState).not.toBe('current');
                     const setEnabled = async (enabled: boolean, expectedRevision: number) => z.object({ revision: z.number() })
                         .parse(await postHome(homeDomainActionTransportV1('teams.credentials.update').path,
                             { resourceId, expectedRevision, enabled })).revision;
@@ -544,12 +559,33 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                     await app.share(renewed, true);
                     expect(valuePresses).toBe(2);
                     expect(await readSelections(laterToken)).toContainEqual(receivedValue);
+                    expect(await readWaiting()).toBe(0);
                     await openAs(later, false);
                     const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
                     await db.teamMembership.create({ data: { teamId: team.id, accountId: plain.id, role: 'member' } });
                     await expect(app.share({ ...renewed, selectedAccountIds: [plain.id] }))
                         .rejects.toMatchObject({ code: 'recipient_binding_changed' });
                     expect(valuePresses).toBe(2);
+                    // Without a key another Share can't give them anything, so they aren't waiting for one.
+                    expect(await readWaiting()).toBe(0);
+                    const plainWithKey = await db.account.create({ data: { encryptionMode: 'plain',
+                        plainBrokerSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(randomBytes(32))) } });
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: plainWithKey.id, role: 'member' } });
+                    const plainToken = await createAccountTokenForTests(plainWithKey.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    const readPlain = async () => (await postHome(listEntitled, { teamId: team.id, resourceId }, plainToken)).resources[0].readiness;
+                    expect(await readPlain()).toMatchObject({ reason: 'share_again_required' });
+                    expect(await readWaiting()).toBe(1);
+                    // A Share signs nothing for people who may only receive a copy, so its count would never fall.
+                    const { allMembersDeliveryMode } = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resourceId } });
+                    await db.teamCredentialResource.update({ where: { id: resourceId }, data: { allMembersDeliveryMode: 'direct' } });
+                    expect(await readWaiting()).toBe(0);
+                    await db.teamCredentialResource.update({ where: { id: resourceId }, data: { allMembersDeliveryMode } });
+                    // Their permission is saved, although the Broker can seal no copy for them.
+                    await expect(app.share({ ...renewed, selectedAccountIds: [plainWithKey.id] }))
+                        .rejects.toMatchObject({ code: 'recipient_binding_changed' });
+                    expect(await readPlain()).not.toMatchObject({ reason: 'share_again_required' });
+                    expect(valuePresses).toBe(2);
+                    expect(await readWaiting()).toBe(0);
 
                     if (!lastValuePress) throw new Error('Expected the signed value press');
                     const { recipients } = TeamCredentialBrokerShareValueInputV1Schema.parse(JSON.parse(lastValuePress).input);

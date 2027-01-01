@@ -1269,6 +1269,8 @@ export const english = {
                 againGroup: "Waiting for you",
                 againNewAccounts: ({ names }: { names: string }) => `Not shared yet: ${names}`,
                 againWaiting: "Your Team can’t use this right now.",
+                valueWaiting: ({ count }: { count: number }) => `${count} waiting for you to share`,
+                valueMissing: "You can’t use this right now.",
                 askAgain: "Ask the person who shared this to share it again.",
                 askAgainNamed: ({ name }: { name: string }) => `Ask ${name} to share it again.`,
                 againSettling: "Shared again. It’s ready once your machine has checked it.",

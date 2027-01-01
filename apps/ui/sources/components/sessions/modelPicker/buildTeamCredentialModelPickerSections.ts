@@ -16,7 +16,8 @@ import { describeSharedUnreadableKey, type SharedConnectionName } from '@/provid
 import { readAccountProviderDeclaration, resolveAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
 import { deliveryModeLabel as teamCredentialDeliveryLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { teamCredentialDeliveryLabel };
-import { resourceShortUnavailableLabel, resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
+import { resourceCauseLabel, resourceShortUnavailableLabel, resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
+import { teamCredentialStatusPresentation } from '@/components/settings/teams/credentials/credentialStatusPresentation';
 import { teamCredentialCatalogConfidenceLabel } from '@/components/settings/teams/credentials/catalogConfidencePresentation';
 import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import { formatLimitResetUtc, limitMetricLabel, resourceSharerLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
@@ -69,7 +70,7 @@ export function teamCredentialUnavailableReason(
     switch (readiness.kind) {
         case 'available': return null;
         case 'broker_unavailable': return t('teams.credentials.errors.brokerUnavailable');
-        case 'source_unavailable': return resourceStateLabel(readiness);
+        case 'source_unavailable': return resourceCauseLabel(resource);
         case 'update_required': return t('teams.unavailable.updateRequired');
         case 'policy_denied': return t('teams.credentials.forbidden');
         case 'limit_reached': return [
@@ -275,7 +276,7 @@ export function buildTeamCredentialModelPickerSections(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
             const recovery = recoveryPresentation === null || needsLenderComputer || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
-                ? null : teamCredentialRecoveryLabel(recoveryPresentation);
+                ? null : teamCredentialStatusPresentation(resource).handoff ?? teamCredentialRecoveryLabel(recoveryPresentation);
             options.push({
                 value: null,
                 key: `team-resource:${resource.teamId}:${resource.id}`,

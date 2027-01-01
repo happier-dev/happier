@@ -22583,6 +22583,8 @@ const catalan: TeamsTranslationRoot = {
                 againGroup: "Pendents de tu",
                 againNewAccounts: ({ names }: { names: string }) => `Encara no compartits: ${names}`,
                 againWaiting: "El teu equip no la pot fer servir ara mateix.",
+                valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 persona espera que la comparteixis" : `${count} persones esperen que la comparteixis`,
+                valueMissing: "Ara mateix no la pots fer servir.",
                 askAgain: "Demana a qui la va compartir que la torni a compartir.",
                 askAgainNamed: ({ name }: { name: string }) => `Demana a ${name} que la torni a compartir.`,
                 againSettling: "S’ha tornat a compartir. Estarà a punt quan la teva màquina l’hagi comprovat.",

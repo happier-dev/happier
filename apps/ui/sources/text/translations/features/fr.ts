@@ -22643,6 +22643,8 @@ const french: TeamsTranslationRoot = {
                 againGroup: "En attente de ta part",
                 againNewAccounts: ({ names }: { names: string }) => `Pas encore partagés : ${names}`,
                 againWaiting: "Ton équipe ne peut pas utiliser cet identifiant pour le moment.",
+                valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 personne attend que tu le partages" : `${count} personnes attendent que tu le partages`,
+                valueMissing: "Tu ne peux pas utiliser cet identifiant pour le moment.",
                 askAgain: "Demande à la personne qui l’a partagé de le partager à nouveau.",
                 askAgainNamed: ({ name }: { name: string }) => `Demande à ${name} de le partager à nouveau.`,
                 againSettling: "Partagé à nouveau. Il sera prêt dès que ta machine l’aura vérifié.",

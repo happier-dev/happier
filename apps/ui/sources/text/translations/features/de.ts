@@ -22367,6 +22367,8 @@ const german: TeamsTranslationRoot = {
                 againGroup: "Wartet auf dich",
                 againNewAccounts: ({ names }: { names: string }) => `Noch nicht geteilt: ${names}`,
                 againWaiting: "Dein Team kann dies gerade nicht nutzen.",
+                valueWaiting: ({ count }: { count: number }) => count === 1 ? "1 Person wartet darauf, dass du teilst" : `${count} Personen warten darauf, dass du teilst`,
+                valueMissing: "Du kannst dies gerade nicht nutzen.",
                 askAgain: "Bitte die Person, die dies geteilt hat, es erneut zu teilen.",
                 askAgainNamed: ({ name }: { name: string }) => `Bitte ${name}, es erneut zu teilen.`,
                 againSettling: "Erneut geteilt. Es ist bereit, sobald dein Rechner es geprüft hat.",

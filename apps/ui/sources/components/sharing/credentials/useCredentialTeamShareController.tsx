@@ -49,7 +49,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { deleteTeamCredentialResource, getTeamCredentialResource, listTeamCredentialSourceResources, setTeamCredentialAudience, updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
+import { deleteTeamCredentialResource, getTeamCredentialPreparation, getTeamCredentialResource, listTeamCredentialSourceResources, setTeamCredentialAudience, updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -137,9 +137,11 @@ function brokerMemberShare(row: TeamShareRow) {
     if (row.principal.ref.kind !== 'team' || row.phase.kind !== 'shared') return null;
     const candidate = row.phase.shared.offer?.candidate.candidate;
     if (candidate?.secretLocation !== 'broker' || candidate.source.kind !== 'connected_account') return null;
-    const { resourceId, revision, routes } = row.phase.shared;
+    const { resourceId, revision, routes, audience } = row.phase.shared;
+    // A share with chosen Groups or members keeps its level on the audience the sheet shows.
+    const givesValue = routes ? routes.includes('direct') : audience?.value === 'edit';
     return { source: candidate.source, teamId: row.principal.ref.teamId, resourceId,
-        ...(routes?.includes('direct') ? { giveValue: { resourceRevision: revision } } : {}) };
+        ...(givesValue ? { giveValue: { resourceRevision: revision } } : {}) };
 }
 
 function accountGrantRowKey(resourceId: string, accountId: string): string {
@@ -911,6 +913,25 @@ export function useCredentialTeamShareController(input: Readonly<{
             ? [[row.principal.key, row.phase.saving === null] as const] : []
     )), [rows]);
 
+    // The Home counts who still has to get the value. Each finished change on a row asks it again.
+    const valueShares = JSON.stringify([...rows.values()].flatMap((row) => {
+        const share = row.phase.kind === 'shared' && row.phase.saving === null ? brokerMemberShare(row) : null;
+        return share?.giveValue ? [[row.principal.key, share.teamId, share.resourceId, share.giveValue.resourceRevision]] : [];
+    }));
+    const [waitingPeople, setWaitingPeople] = React.useState<ReadonlyMap<string, number>>(() => new Map());
+    React.useEffect(() => {
+        const abort = new AbortController();
+        for (const [key, teamId, resourceId] of JSON.parse(valueShares) as readonly (readonly [string, string, string, number])[]) {
+            void getTeamCredentialPreparation({ scope, teamId, resourceId, signal: abort.signal }).catch(() => null).then((outcome) => {
+                if (abort.signal.aborted) return;
+                // An unread count says nothing rather than an old number.
+                const count = outcome?.kind === 'succeeded' ? outcome.value.counts.pending : 0;
+                setWaitingPeople((current) => (current.get(key) ?? 0) === count ? current : new Map(current).set(key, count));
+            });
+        }
+        return () => abort.abort();
+    }, [scope, valueShares]);
+
     const managedAccounts = React.useMemo(() => new Map([...rows.values()].flatMap((row) => {
         if (row.phase.kind !== 'shared' || !row.phase.shared.accountShare?.capabilities.manageLimits) return [];
         const { resourceId, revision } = row.phase.shared;
@@ -944,6 +965,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         placementRows,
         audienceDrafts,
         brokerMemberShares,
+        waitingPeople,
         chooseMember,
         removeMember,
         chooseEveryone,
@@ -958,7 +980,7 @@ export function useCredentialTeamShareController(input: Readonly<{
         remove,
         retry,
         setConfirmingRemove,
-    }), [add, audienceDrafts, brokerMemberShares, chooseEveryone, chooseMember, choosePlacement, grants, managedAccounts, openRowRequest, placementRows, readableCopies, remove, removeMember, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel, setReadableCopies]);
+    }), [add, audienceDrafts, brokerMemberShares, chooseEveryone, chooseMember, choosePlacement, grants, managedAccounts, openRowRequest, placementRows, readableCopies, remove, removeMember, requestRemove, resolve, resolving, retry, setConfirmingRemove, setLevel, setReadableCopies, waitingPeople]);
 }
 
 const NO_PROVIDER_MACHINES: readonly ProviderSettingsMachineRowV1[] = Object.freeze([]);

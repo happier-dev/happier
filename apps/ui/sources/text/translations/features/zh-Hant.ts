@@ -22467,6 +22467,8 @@ const traditionalChinese: TeamsTranslationRoot = {
                 againGroup: "等待你處理",
                 againNewAccounts: ({ names }: { names: string }) => `尚未共用：${names}`,
                 againWaiting: "你的團隊目前無法使用它。",
+                valueWaiting: ({ count }: { count: number }) => `${count} 人正在等待你共用`,
+                valueMissing: "你目前無法使用它。",
                 askAgain: "請讓共用者再次共用。",
                 askAgainNamed: ({ name }: { name: string }) => `請讓 ${name} 再次共用。`,
                 againSettling: "已再次共用。你的機器檢查後即可使用。",

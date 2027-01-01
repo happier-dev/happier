@@ -16,12 +16,13 @@ import { teamCredentialCatalogStatusLabel } from './catalogStatusPresentation';
 import {
     deliveryModeLabel,
     recipientDeliveryMode,
-    resourceStateLabel,
     resourceSharerLabel,
     resourceSourceLabel,
     teamCredentialRecoveryLabel,
     teamCredentialRecoveryPresentation,
 } from './teamCredentialPresentation';
+import { resourceCauseLabel } from './readinessPresentation';
+import { teamCredentialStatusPresentation } from './credentialStatusPresentation';
 import { CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 
 export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCredentialCatalogSettingsGroup(props: Readonly<{
@@ -102,12 +103,12 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         const teamName = resource.teamId === null ? null : props.catalog.teamNameById[resource.teamId] ?? t('teams.title');
         const state = teamCredentialCatalogStatusLabel(status)
             // A list asks no computer, so a connection nobody was asked about has no state to report.
-            ?? (isTeamCredentialSourceUnobserved(resource) ? null : resourceStateLabel(resource.readiness));
+            ?? (isTeamCredentialSourceUnobserved(resource) ? null : resourceCauseLabel(resource));
         // A disabled row must still say why it cannot open and what its
         // recovery is; an openable row's destination is the recovery, so
         // the state alone is enough.
         const recoveryLabel = resourceCurrent && recovery !== null
-            ? teamCredentialRecoveryLabel(recovery)
+            ? teamCredentialStatusPresentation(resource).handoff ?? teamCredentialRecoveryLabel(recovery)
             : null;
         const mode = recipientDeliveryMode(resource);
         const delivery = mode ? deliveryModeLabel(mode) : null;

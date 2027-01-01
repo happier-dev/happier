@@ -5,7 +5,7 @@ import type {
 } from '@happier-dev/protocol/teams';
 
 import { t } from '@/text';
-import { resourceStateLabel } from './readinessPresentation';
+import { resourceCauseLabel, resourceStateLabel } from './readinessPresentation';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { isTeamCredentialShareAgainReason, teamCredentialConnectionChangedMessage, teamCredentialConnectionOffMessage, teamCredentialOwnerHandoffLabel, teamCredentialShareAgainHandoff } from './sourceHealthPresentation';
 
@@ -134,7 +134,7 @@ export function teamCredentialStatusPresentation(
     if (resource.readiness.kind === 'source_unavailable' && isTeamCredentialShareAgainReason(resource.readiness.reason)) {
         if (share?.kind === 'shared') return { cause: t('teams.credentials.share.againSettling'), handoff: null, recovery: null };
         return {
-            cause: resourceStateLabel(resource.readiness),
+            cause: resourceCauseLabel(resource),
             handoff: share !== null ? null : teamCredentialShareAgainHandoff(resource.sourceOwnerDisplayName),
             recovery: null,
         };
