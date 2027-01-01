@@ -35,33 +35,32 @@ function mysqlReleaseLessDeclarationIdentitySql() {
             ELSE NULL END)`;
 }
 
-/**
- * SQLite form of the same storage projection. Machine entries are addressed
- * through the root JSON document so that any
- * element type projects like PostgreSQL's `->` (non-objects yield null fields).
- */
+/** SQLite form of the same storage projection, with Machine fields read from each array entry. */
 function sqliteReleaseLessDeclarationIdentitySql() {
     const prisma = getActivePrismaRuntime();
     // SQLite drops the JSON subtype across the scalar subquery. Reparse the
     // aggregate so the outer json_object embeds an array instead of a string.
-    const identityMembers = (path: string) => `
-        'manifestDigestSha256', d.v -> (${path} || '.manifestDigestSha256'),
+    const identityMembers = (value: string, path: string) => `
+        'manifestDigestSha256', ${value} -> (${path} || '.manifestDigestSha256'),
         'manifest', json_object(
-            'schemaVersion', d.v -> (${path} || '.manifest.schemaVersion'),
-            'id', d.v -> (${path} || '.manifest.id'),
-            'version', d.v -> (${path} || '.manifest.version'),
-            'contributes', CASE WHEN json_type(d.v, ${path} || '.manifest.contributes') = 'object'
+            'schemaVersion', ${value} -> (${path} || '.manifest.schemaVersion'),
+            'id', ${value} -> (${path} || '.manifest.id'),
+            'version', ${value} -> (${path} || '.manifest.version'),
+            'contributes', CASE WHEN json_type(${value}, ${path} || '.manifest.contributes') = 'object'
                 THEN json('{}') ELSE NULL END)`;
+    // json_each exposes string elements as SQL text. Only objects can supply
+    // fields, including when a string happens to contain JSON that parses.
     return prisma.sql`(
-        SELECT json_object(${prisma.raw(identityMembers("'$'"))},
+        SELECT json_object(${prisma.raw(identityMembers("d.v", "'$'"))},
             'schemaVersion', CASE WHEN CAST(d.v -> '$.schemaVersion' AS TEXT) = '3' THEN 2 ELSE d.v -> '$.schemaVersion' END,
-            'legacyDeclaration', json_object(${prisma.raw(identityMembers("'$.legacyDeclaration'"))}),
+            'legacyDeclaration', json_object(${prisma.raw(identityMembers("d.v", "'$.legacyDeclaration'"))}),
             'machines', json(CASE WHEN json_type(d.v, '$.machines') = 'array'
                 THEN (SELECT json_group_array(json_object(
-                    'machineId', d.v -> ('$.machines[' || e.key || '].machineId'),
-                    'machineInstallationId', d.v -> ('$.machines[' || e.key || '].machineInstallationId'),
-                    'declaration', json_object(${prisma.raw(identityMembers("('$.machines[' || e.key || '].declaration')"))})))
-                    FROM (SELECT key FROM json_each(d.v, '$.machines') ORDER BY key) e)
+                    'machineId', e.v -> '$.machineId',
+                    'machineInstallationId', e.v -> '$.machineInstallationId',
+                    'declaration', json_object(${prisma.raw(identityMembers("e.v", "'$.declaration'"))})))
+                    FROM (SELECT CASE WHEN type = 'object' THEN value ELSE '{}' END AS v
+                        FROM json_each(d.v, '$.machines') ORDER BY key) e)
                 ELSE NULL END))
         FROM (SELECT CASE WHEN json_valid(i."releaseLessDeclaration") AND json_type(i."releaseLessDeclaration") = 'object'
             THEN json(i."releaseLessDeclaration") ELSE json('{}') END AS v) d

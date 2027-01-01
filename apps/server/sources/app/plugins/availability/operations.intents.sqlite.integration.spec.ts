@@ -294,7 +294,8 @@ describe("Availability intent reads on SQLite", () => {
                 publisher: { machineId: publisher, installationId: `${publisher}-installation` } }).stored;
         }
         const cases: unknown[] = [declaration,
-            { schemaVersion: 2, machines: [null, "malformed", invalid, machine], legacyDeclaration: null },
+            { schemaVersion: 2, machines: [null, "malformed", JSON.stringify({ ...machine, machineId: "string-machine" }),
+                [machine], invalid, machine], legacyDeclaration: null },
             { schemaVersion: 2, machines: [invalid], legacyDeclaration: declaration },
             { schemaVersion: 2, machines: [machine, { ...machine, machineId: "divergent-machine",
                 declaration: createReleaseLessDeclarationV1({ ...declaration.manifest, version: "2.0.0" }) }], legacyDeclaration: declaration },
