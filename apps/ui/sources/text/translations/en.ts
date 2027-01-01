@@ -105,6 +105,8 @@ import { reviewTests } from './features/reviewTests.en';
 import { viewChecks } from './features/viewChecks.en';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.en';
+import { keepAsBot } from './features/keepAsBot.en';
+import type { KeepAsBotCopy } from './keepAsBotTranslations.shared';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
 import { sharedCheckTranslations } from './sharedCheckTranslations';
@@ -28624,6 +28626,7 @@ export const en: TranslationStructure = {
     // The row of Bot faces at the top of the session list, and its View menu switch.
     rail: 'Bots rail',
     promote: 'Make this a bot',
+    keep: keepAsBot,
     demote: 'Make a regular session',
     menu: {
         toolsSubtitle: 'Show or hide tool details',
@@ -28937,6 +28940,7 @@ type EnglishNamespaces0 = {
     };
     readonly rail: string;
     readonly promote: 'Make this a bot';
+    readonly keep: KeepAsBotCopy;
     readonly demote: 'Make a regular session';
     readonly menu: {
       readonly toolsSubtitle: 'Show or hide tool details';

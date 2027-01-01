@@ -42,7 +42,7 @@ import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadD
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MAKE_REGULAR_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MAKE_BOT_ID, SESSION_ACTION_MAKE_REGULAR_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
 import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
 import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
@@ -1055,6 +1055,67 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 expect(restoredMetadata.bot, `Undo notice: ${readPresentationNotice()?.message ?? 'none'}; Home requests: ${recentRequests}`).toEqual(metadata.bot);
             });
             expect(row.botPausedAt).toBe(pausedAt);
+        } finally {
+            retirePresentationNotice(noticeKey);
+            await screen.unmount();
+        }
+    });
+
+    it('shows what a chat keeps before Make this a bot writes its marker once, and writes nothing on Cancel', async () => {
+        const original = storage.getState().sessions.sess_1!;
+        const metadata = { ...original.metadata!, path: '/work/little-kiln' };
+        const session = createSessionFixture({ ...original, metadata, metadataVersion: 4 });
+        let row: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> =
+            createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata, metadataVersion: 4 });
+        const writes: unknown[] = [];
+        sessionMetadataReply = (method, body) => {
+            if (method === 'GET') return Response.json({ session: row });
+            if (method !== 'PATCH') return undefined;
+            const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
+            writes.push(JSON.parse(patch.sharedMetadata.ciphertext).bot);
+            row = { ...row, metadata: patch.sharedMetadata.ciphertext, metadataVersion: row.metadataVersion + 1, ownerMetadata: patch.ownerMetadata };
+            return Response.json({ success: true, metadataLayoutVersion: 1,
+                sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
+        };
+        storage.getState().applySessions([session]);
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const requestOffset = homes.requests.length;
+        boundary.socket.emitWithAck.mockClear();
+        /** The window as the host draws it: its body, and the footer it hands to its card. */
+        const openWindow = async () => {
+            modalShow.mockClear();
+            await act(async () => { screen.findByType(DropdownMenu).props.onSelect(SESSION_ACTION_MAKE_BOT_ID); });
+            await vi.waitFor(() => expect(modalShow).toHaveBeenCalledOnce());
+            const { component: Window, props } = modalShow.mock.calls[0]![0] as {
+                component: React.ComponentType<import('@/modal/types').CustomModalInjectedProps>; props: Record<string, unknown>;
+            };
+            const onClose = vi.fn();
+            function Host() {
+                const [chrome, setChrome] = React.useState<import('@/modal/types').CustomModalChromeConfig | null>(null);
+                return <><Window {...props} onClose={onClose} setChrome={setChrome} />{chrome?.kind === 'card' ? chrome.footer : null}</>;
+            }
+            const view = await renderScreen(<Host />);
+            await vi.waitFor(() => expect(view.findByTestId('keep-as-bot.make')).toBeTruthy());
+            return { view, onClose };
+        };
+        const noticeKey = `session-bot:${session.serverId}:${session.id}`;
+        try {
+            const first = await openWindow();
+            await vi.waitFor(() => expect(first.view.getTextContent(first.view.findByTestId('keep-as-bot.stays')!)).toContain('little-kiln'));
+            await first.view.pressByTestIdAsync('keep-as-bot.cancel');
+            expect(first.onClose).toHaveBeenCalledOnce();
+            await first.view.unmount();
+            expect(writes).toEqual([]);
+
+            const second = await openWindow();
+            await second.view.pressByTestIdAsync('keep-as-bot.make');
+            await vi.waitFor(() => expect(second.onClose).toHaveBeenCalledOnce());
+            await second.view.unmount();
+            expect(writes).toEqual([{ kind: 'bot' }]);
+            expect(readPresentationNotice()).toMatchObject({ key: noticeKey, undo: { run: expect.any(Function) } });
+            const changed = homes.requests.slice(requestOffset).filter(request => request.method !== 'GET').map(request => request.path);
+            expect(changed.filter(path => /trigger|automation|message|pending/i.test(path))).toEqual([]);
+            expect(boundary.socket.emitWithAck.mock.calls.filter(([event]) => event === 'message')).toEqual([]);
         } finally {
             retirePresentationNotice(noticeKey);
             await screen.unmount();

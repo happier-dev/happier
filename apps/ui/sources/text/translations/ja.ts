@@ -56,6 +56,7 @@ import { reviewTests } from './features/reviewTests.ja';
 import { viewChecks } from './features/viewChecks.ja';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.ja';
+import { keepAsBot } from './features/keepAsBot.ja';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
 import { sharedCheckTranslations } from './sharedCheckTranslations';
@@ -25034,6 +25035,7 @@ settingsSession: {
         },
         // The row of Bot faces at the top of the session list, and its View menu switch.
         rail: 'Bot バー',
+        keep: keepAsBot,
         promote: 'ボットにする', demote: '通常のセッションにする',
         menu: {
             toolsSubtitle: 'ツールの詳細を表示または非表示にする',

@@ -56,6 +56,7 @@ import { reviewTests } from './features/reviewTests.ru';
 import { viewChecks } from './features/viewChecks.ru';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.ru';
+import { keepAsBot } from './features/keepAsBot.ru';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
 import { sharedCheckTranslations } from './sharedCheckTranslations';
@@ -25065,6 +25066,7 @@ settingsSession: {
         },
         // The row of Bot faces at the top of the session list, and its View menu switch.
         rail: 'Панель ботов',
+        keep: keepAsBot,
         promote: 'Сделать ботом', demote: 'Сделать обычной сессией',
         menu: {
             toolsSubtitle: 'Показать или скрыть подробности инструментов',

@@ -56,6 +56,7 @@ import { reviewTests } from './features/reviewTests.es';
 import { viewChecks } from './features/viewChecks.es';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.es';
+import { keepAsBot } from './features/keepAsBot.es';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
 import { sharedCheckTranslations } from './sharedCheckTranslations';
@@ -25119,6 +25120,7 @@ settingsSession: {
         },
         // The row of Bot faces at the top of the session list, and its View menu switch.
         rail: 'Barra de bots',
+        keep: keepAsBot,
         promote: 'Convertir en un bot', demote: 'Convertir en una sesión normal',
         menu: {
             toolsSubtitle: 'Mostrar u ocultar los detalles de las herramientas',

@@ -56,6 +56,7 @@ import { reviewTests } from './features/reviewTests.ca';
 import { viewChecks } from './features/viewChecks.ca';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.ca';
+import { keepAsBot } from './features/keepAsBot.ca';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
 import { sharedCheckTranslations } from './sharedCheckTranslations';
@@ -23991,6 +23992,7 @@ La meva pregunta: `,
         },
         // The row of Bot faces at the top of the session list, and its View menu switch.
         rail: 'Barra de bots',
+        keep: keepAsBot,
         promote: 'Converteix en un bot', demote: 'Converteix en una sessió normal',
         menu: {
             toolsSubtitle: 'Mostra o amaga els detalls de les eines',

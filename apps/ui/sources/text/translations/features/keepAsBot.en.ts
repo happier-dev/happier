@@ -1,0 +1,26 @@
+import type { KeepAsBotCopy } from '../keepAsBotTranslations.shared';
+
+export const keepAsBot: KeepAsBotCopy = {
+    title: 'Keep it as a Bot?',
+    body: 'It gets a face and a place among your Bots. The chat goes on as it is.',
+    name: 'Its name',
+    anotherFace: 'Another face',
+    paper: 'What this chat keeps as a Bot',
+    nextAsk: 'what you ask next',
+    stays: 'Stays',
+    staysBody: ({ parts }) => `${parts}.`,
+    history: 'Everything said here',
+    instructions: 'its instructions',
+    project: ({ name }) => `the Project ${name}`,
+    folder: ({ name }) => `the folder ${name}`,
+    crew: ({ name }) => `the Crew ${name}`,
+    ownCrew: 'its Crew',
+    subagents: 'its subagents',
+    follows: 'what it follows',
+    newEachTime: 'New each time',
+    newBody: 'What you ask, and its answer.',
+    leftOut: 'Left out',
+    leftOutBody: 'Nothing. It’s the same chat, not a copy.',
+    sendsNothing: 'It sends nothing by itself',
+    make: 'Make the Bot',
+};

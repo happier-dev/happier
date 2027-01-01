@@ -1,0 +1,26 @@
+import type { KeepAsBotCopy } from '../keepAsBotTranslations.shared';
+
+export const keepAsBot: KeepAsBotCopy = {
+    title: '保留為機器人？',
+    body: '它會有一張臉，並出現在你的機器人中。聊天照常繼續。',
+    name: '它的名字',
+    anotherFace: '換一張臉',
+    paper: '此聊天作為機器人保留的內容',
+    nextAsk: '你接下來的請求',
+    stays: '保留',
+    staysBody: ({ parts }) => `${parts}。`,
+    history: '這裡說過的一切',
+    instructions: '它的指示',
+    project: ({ name }) => `專案「${name}」`,
+    folder: ({ name }) => `資料夾「${name}」`,
+    crew: ({ name }) => `智慧體小隊「${name}」`,
+    ownCrew: '它的智慧體小隊',
+    subagents: '它的子智慧體',
+    follows: '它追蹤的內容',
+    newEachTime: '每次都是新的',
+    newBody: '你的請求和它的回答。',
+    leftOut: '不包含',
+    leftOutBody: '沒有。這是同一個聊天，不是副本。',
+    sendsNothing: '它不會自行傳送任何內容',
+    make: '建立機器人',
+};

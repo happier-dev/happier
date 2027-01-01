@@ -51,6 +51,7 @@ import { reviewTests } from './features/reviewTests.zh-Hant';
 import { viewChecks } from './features/viewChecks.zh-Hant';
 import { assignmentStartTranslations } from './assignmentStartTranslations';
 import { repeatResult } from './features/repeatResult.zh-Hant';
+import { keepAsBot } from './features/keepAsBot.zh-Hant';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { morningBriefTranslations } from './morningBriefTranslations';
 import { sharedCheckTranslations } from './sharedCheckTranslations';
@@ -19508,6 +19509,7 @@ settingsSession: {
         },
         // The row of Bot faces at the top of the session list, and its View menu switch.
         rail: 'Bot 欄',
+        keep: keepAsBot,
         promote: '設為機器人', demote: '設為一般工作階段',
         menu: {
             toolsSubtitle: '顯示或隱藏工具詳細資訊',

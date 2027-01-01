@@ -3,6 +3,7 @@ import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { showPutUnderSessionModal } from '@/components/sessions/work/PutUnderSessionModal';
 import { showMakeCoordinatorDialog } from '@/components/sessions/coordinator/MakeCoordinatorDialog';
+import { showKeepAsBotDialog, type KeepAsBotChoice } from '@/components/sessions/bots/keep/KeepAsBotDialog';
 import { sessionCoordinatorActions } from '@/sync/ops/sessions/sessionCoordinatorActions';
 import { sessionDisplayActions, undoSessionBotChange } from '@/sync/ops/sessions/sessionDisplayActions';
 import { readSessionBotV1, type SessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -44,6 +45,8 @@ import {
 } from '@/sync/ops';
 import { sessionSetAttentionStandingWithServerScope } from '@/sync/ops/sessionOrganization';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
+import { Modal } from '@/modal';
 import {
     archiveSessionWithPendingState,
     isSessionArchivePending,
@@ -196,8 +199,10 @@ function publishSessionBotChangeNotice(params: Readonly<{
     accepted: SessionBotV1 | null;
     previous: SessionBotV1 | null;
     previousPausedAt: number | null;
+    /** The name it was just given; otherwise the Session's own. */
+    name?: string;
 }>) {
-    const name = getSessionName(params.target.session, params.target.serverId);
+    const name = params.name ?? getSessionName(params.target.session, params.target.serverId);
     const key = `session-bot:${params.address.serverId}:${params.address.sessionId}`;
     publishPresentationNotice({
         key,
@@ -401,6 +406,40 @@ async function executeArchiveAction(
     }
 }
 
+/** The marker and nothing else changes what the Session is; a name and face chosen with it follow once it is a Bot. */
+async function writeSessionBot(params: Readonly<{
+    target: SessionActionTarget;
+    address: SessionAddress | null;
+    accepted: SessionBotV1 | null;
+    choice?: KeepAsBotChoice;
+    context?: SessionActionExecutionContext;
+}>): Promise<void> {
+    const { target, address, accepted, choice } = params;
+    const previous = readSessionBotV1(target.session.metadata?.bot);
+    const previousPausedAt = previous ? target.session.botPausedAt ?? null : null;
+    const scope = { serverId: address?.serverId ?? target.serverId };
+    const result = await sessionDisplayActions.setBot(target.sessionId, accepted, scope);
+    if (!result.ok) throw new HappyError(result.error, false);
+    // It is a Bot now: a name or face that wasn't saved is said beside that, and doesn't undo it.
+    const unsaved: string[] = [];
+    let name = choice?.name;
+    if (name) {
+        try {
+            await executeSessionRenameAction({ sessionId: target.sessionId, ...scope }, name, params.context);
+        } catch (error) {
+            name = undefined;
+            unsaved.push(error instanceof HappyError ? error.message : t('sessionInfo.failedToRenameSession'));
+        }
+    }
+    if (choice?.face && !(await sessionDisplayActions.setBotFace(target.sessionId, choice.face, scope)).ok) unsaved.push(t('bots.face.failed'));
+    if (address) {
+        publishSessionBotChangeNotice({ target, address, accepted, previous, previousPausedAt, ...(name ? { name } : {}) });
+        // Accepted only: the header mark acknowledges it and the rail's Bots entry nudges (lab `b-promote`).
+        announceBotMarkerAccepted({ serverId: address.serverId, sessionId: address.sessionId, bot: accepted !== null });
+    }
+    if (unsaved.length > 0) Modal.alert(t('common.error'), unsaved.join('\n'));
+}
+
 export async function executeSessionAction(params: Readonly<{
     actionId: SessionActionId;
     target: SessionActionTarget;
@@ -452,21 +491,16 @@ export async function executeSessionAction(params: Readonly<{
             return;
         case SESSION_ACTION_RENAME_ID:
             return await executeSessionRenameAction(params.target, params.input?.title, params.context);
-        case SESSION_ACTION_MAKE_BOT_ID:
-        case SESSION_ACTION_MAKE_REGULAR_ID: {
-            const accepted = params.actionId === SESSION_ACTION_MAKE_BOT_ID ? { kind: 'bot' as const } : null;
-            const previous = readSessionBotV1(params.target.session.metadata?.bot);
-            const previousPausedAt = previous ? params.target.session.botPausedAt ?? null : null;
-            const result = await sessionDisplayActions.setBot(params.target.sessionId, accepted,
-                { serverId: params.target.serverId });
-            if (!result.ok) throw new HappyError(result.error, false);
-            if (targetAddress) {
-                publishSessionBotChangeNotice({ target: params.target, address: targetAddress, accepted, previous, previousPausedAt });
-                // Accepted only: the header mark acknowledges it and the rail's Bots entry nudges (lab `b-promote`).
-                announceBotMarkerAccepted({ serverId: targetAddress.serverId, sessionId: targetAddress.sessionId, bot: accepted !== null });
-            }
+        case SESSION_ACTION_MAKE_BOT_ID: {
+            const address = targetAddress ?? resolveSessionAddressFromLocalState(getStorage().getState(), params.target.sessionId);
+            if (!address) throwUnsupportedSingleTargetAction();
+            showKeepAsBotDialog({ session: params.target.session, ...address,
+                onKeep: choice => writeSessionBot({ target: params.target, address, accepted: { kind: 'bot' }, choice, context: params.context }) });
             return;
         }
+        case SESSION_ACTION_MAKE_REGULAR_ID:
+            await writeSessionBot({ target: params.target, address: targetAddress, accepted: null });
+            return;
         case SESSION_ACTION_TOOL_CALLS_MENU_ID: {
             const toolCalls = params.input?.toolCalls;
             if (toolCalls === undefined) return;
