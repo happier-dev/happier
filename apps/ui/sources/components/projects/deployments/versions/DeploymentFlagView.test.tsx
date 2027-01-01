@@ -213,6 +213,11 @@ it('offers what is left to do: everybody, the same in Production, the old code, 
     await screen.update(page([createVisitorVersion({ audience: some, revision: 6, test: { ...createVisitorTest('running'), resultOnMs } })]));
     expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.testDecidesUntil', { environment: 'Production', when: formatCalendarDate(new Date(resultOnMs), undefined, VISITOR_VERSIONS_NOW) }));
     expect(text('visitor-flag.off')).toBe(t('visitorVersions.turnOff'));
+
+    // Before its first day it decides nothing yet.
+    await screen.update(page([createVisitorVersion({ audience: some, revision: 7, test: { ...createVisitorTest('planned'), startedAtMs: VISITOR_VERSIONS_NOW + DAY } })]));
+    expect(text('visitor-flag.sentence')).toContain(t('visitorVersions.untilStart'));
+    expect(text('visitor-flag.sentence')).not.toContain(t('visitorVersions.testDecides', { environment: 'Production' }));
 });
 
 it('changes a number only here with − and +, and gives it out only with Save', async () => {

@@ -37,6 +37,7 @@ import { TestLinks, VersionDesignLink } from './TestLinks';
 import type { TestMakingFacts } from './TestMaking';
 import { TEST_DAY_MS, type TestStartNumbers } from './testPlan';
 import { testMakingLinks, TestNextStepLine, testNextStepAction } from './TestNextStepLine';
+import { testProgressWords } from './testNow';
 import { useNarrowPage } from './useNarrowPage';
 import { useVersionEffect, versionEffectNote } from './useVersionEffect';
 import { VersionEffectLine, VersionNotes, type VersionNote } from './VersionNotes';
@@ -264,6 +265,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     const grow = phone ? styles.grow : undefined;
     const effect = target ? flagPlaceEffect(target, audience) : null;
     const testUntil = version.test?.state === 'running' ? version.test.resultOnMs : null;
+    const testStarts = version.test?.state === 'planned' ? testProgressWords(version.test, version.serving, nowMs) : null;
     const oldName = versionName(original);
     const old = nameInSentence(original);
     const some = !version.off && !testRuns && audience.share > 0 && audience.share < 100;
@@ -342,7 +344,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
                                 {guarded ? <FlagGuardSentence version={version} choices={guardChoices} titles={titles} old={old}
                                     onChange={({ guards, automatic }) => void run('steps', () => setLine(audience, { guards, automatic }))} />
                                 : <Text testID="visitor-flag.sentence" variant={quiet ? 'body' : 'reading'} style={[styles.sentence, quiet ? styles.sentenceQuiet : null]}>
-                                    {tested ? t('visitorVersions.offTestRuns') : testRuns ? [testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
+                                    {tested ? t('visitorVersions.offTestRuns') : testStarts ? testStarts : testRuns ? [testUntil === null ? t('visitorVersions.testDecides', { environment: version.environmentName })
                                         : t('visitorVersions.testDecidesUntil', { environment: version.environmentName, when: formatCalendarDate(new Date(testUntil), undefined, nowMs) }),
                                         version.steps?.advance === 'automatic' && stepLooksOn(version) ? t('visitorVersions.guardAfterTest') : null].filter(Boolean).join(' ')
                                         : removes ? `${t('visitorVersions.everybodySince', { when: formatCalendarDate(new Date(version.publishedAtMs ?? version.changedAtMs), undefined, nowMs) })} ${oldName ? t('visitorVersions.oldInCode', { name: oldName }) : t('visitorVersions.oldOneInCode')}`

@@ -98,7 +98,8 @@ function PublishSheet({ editor, pictures, path, address, name: givenName, flag, 
         setNote(null);
         setUnchecked(false);
         try {
-            const result = await publish({ audience: sameAsNow ? 'unchanged' : audience, name: name.trim() || givenName, compareWithToday: goesOn, share: audience === 'share' ? share : null });
+            const sent: PageEditorPublishInput['audience'] = sameAsNow ? 'unchanged' : audience;
+            const result = await publish({ audience: sent, name: name.trim() || givenName, compareWithToday: goesOn, share: sent === 'share' ? share : null });
             if (result.kind === 'approvalNeeded') setNote({ text: t('pageEditor.waitsForApproval'), approvalId: result.approvalId });
             else if (isAddressUnchecked(result)) setUnchecked(true);
             else if (result.kind !== 'ok') {

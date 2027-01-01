@@ -150,7 +150,7 @@ describe('changing a page in the Browser', () => {
             if (query.operation === 'names') return { body: { ok: true, result: { events: [{ name: 'signed_up', count: 10_000 }], hasMore: false } } };
             if (query.operation !== 'goalRate') throw new Error('Expected the goal rate');
             const { since, until, withinMs } = query.input;
-            if (since === null || until === null || withinMs === null) throw new Error('Expected a bounded goal rate');
+            if (typeof since !== 'number' || typeof until !== 'number' || typeof withinMs !== 'number') throw new Error('Expected a bounded goal rate');
             return { body: { ok: true, result: { visitors: 100_000, reached: 10_000, keepsDays: 180, range: { since, until: until - withinMs } } } };
         } });
         const content = { artifactId: 'live-draft', headerVersion: 1, bodyVersion: 1 };

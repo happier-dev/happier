@@ -29,7 +29,7 @@ it('publishes again to whoever gets the page now, until another share is chosen'
     const { screen, published } = await open(live);
     expect(screen.findByTestId('page-publish.share')?.props.value).toBe('50');
     await screen.pressByTestIdAsync('page-publish.go');
-    expect(published[0]).toMatchObject({ audience: 'unchanged', compareWithToday: false });
+    expect(published[0]).toMatchObject({ audience: 'unchanged', share: null, compareWithToday: false });
     await screen.unmount();
 
     const next = await open(live);
