@@ -368,7 +368,8 @@ describe('requestSessionStop machine transport', () => {
     // The sealed-call admission already proved this token and this exact Session.
     const admitted = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true,
       limitedToken: { request: { input: { sessionId } }, invocationKey: new Uint8Array(32),
-        recipientTokenId: tokenId, recipientPublicKey: publicKey } });
+        recipientTokenId: tokenId, recipientPublicKey: publicKey,
+        sessionDataKey: new Uint8Array(32).fill(4), keylessSessionStatusTarget: undefined } });
     try {
       expect(admitted).not.toBeNull();
       const deps = createCliActionDeps({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
@@ -376,7 +377,7 @@ describe('requestSessionStop machine transport', () => {
           encryptionUnavailable: { ok: false, error: 'client_required', errorCode: 'client_required' } },
         serverIdentityId: 'srv_stop_home', installedCredentials: credentials, externalActionMachineInstallationId: 'installation-a',
         externalActionMachineRequestPrivateKey: encodeBase64(new Uint8Array(64).fill(7), 'base64url') });
-      await expect(deps.sessionStop({ sessionId, stopIntent: 'explicit_stop', context: {
+      await expect(deps.sessionStop!({ sessionId, stopIntent: 'explicit_stop', context: {
         surface: 'api', authority: 'account_automation', actionCaller: { kind: 'host' }, runtimeAccountId: 'stop-owner',
         actionRequestId: 'limited-stop', serverId: configuration.activeServerId, externalActionTarget: { kind: 'session', sessionId },
         actionsSettings: normalizeActionsSettingsV1({ v: 1 }), externalActionExecutionAuthorization: authorization,
