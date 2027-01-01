@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
@@ -12,6 +12,23 @@ import { RichMarkdownEditorPanel } from './RichMarkdownEditorPanel';
 // Vitest does not resolve the entrypoint's CommonJS native-suffix require.
 // Select the real native entry as Metro would; no editor logic is replaced.
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
+vi.mock('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated')>()),
+    requireTiptapWebViewBundleAsset: () => 'tiptap-native-test-asset',
+}));
+vi.mock('expo-asset', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-asset')>();
+    return {
+        ...actual,
+        Asset: Object.assign(Object.create(actual.Asset), {
+            fromModule: (asset: unknown) => (
+                asset === 'tiptap-native-test-asset'
+                    ? { localUri: 'file:///app/assets/tiptap-native-test-asset', downloadAsync: async () => {} }
+                    : actual.Asset.fromModule(asset as Parameters<typeof actual.Asset.fromModule>[0])
+            ),
+        }),
+    };
+});
 
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -70,6 +87,14 @@ vi.mock('react-native-reanimated', async () => {
 });
 
 describe('markdown editor transition handle ownership', () => {
+    beforeEach(async () => {
+        const { File } = await import('expo-file-system');
+        const runtime = new File('file:///app/assets/tiptap-native-test-asset');
+        if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* test tiptap runtime */'));
+        const { loadTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+        await loadTiptapWebViewRuntime();
+    });
+
     it.each(['raw', 'rich'] as const)('keeps the incoming %s editor flushable after the outgoing editor unmounts', async (incoming) => {
         const editorRef: React.MutableRefObject<CodeEditorHandle | null> = { current: null };
         const onChange = vi.fn();

@@ -36,8 +36,25 @@ vi.mock('@tiptap/core', async (importOriginal) => {
     await tiptap.gate;
     return importOriginal();
 });
-// Keep the raw/rich composition and native bridge real beneath the WebView boundary.
+// Keep the raw/rich composition and native bridge real beneath the WebView and packaged-asset boundaries.
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
+vi.mock('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated')>()),
+    requireTiptapWebViewBundleAsset: () => 'tiptap-native-test-asset',
+}));
+vi.mock('expo-asset', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-asset')>();
+    return {
+        ...actual,
+        Asset: Object.assign(Object.create(actual.Asset), {
+            fromModule: (asset: unknown) => (
+                asset === 'tiptap-native-test-asset'
+                    ? { localUri: 'file:///app/assets/tiptap-native-test-asset', downloadAsync: async () => {} }
+                    : actual.Asset.fromModule(asset as Parameters<typeof actual.Asset.fromModule>[0])
+            ),
+        }),
+    };
+});
 const webViewBoundary = vi.hoisted(() => ({ doc: '', onMessage: null as null | ((event: { nativeEvent: { data: string } }) => void) }));
 vi.mock('react-native-webview', async () => {
     const React = await import('react');
@@ -110,7 +127,12 @@ function makeRef(handle: TextEditorHandle | null = null): React.MutableRefObject
     return { current: handle };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+    const { File } = await import('expo-file-system');
+    const runtime = new File('file:///app/assets/tiptap-native-test-asset');
+    if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* test tiptap runtime */'));
+    const { loadTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+    await loadTiptapWebViewRuntime();
     settingsState.markdownRichEditor = true;
     settingsState.markdownDefaultEditMode = 'rich';
     captured.state = null;

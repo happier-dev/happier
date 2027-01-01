@@ -102,8 +102,25 @@ vi.mock('@/components/workspaces/files/file/FileContentPanel', async (importOrig
     FileContentPanel: (props: any) => React.createElement('FileContentPanel', props),
 }));
 
-// Metro's platform projection and the native WebView are the genuine engine boundary.
+// Metro's platform projection, packaged runtime asset, and the native WebView are the genuine engine boundaries.
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => import('@/components/ui/code/editor/CodeEditor.native'));
+vi.mock('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated')>()),
+    requireTiptapWebViewBundleAsset: () => 'tiptap-native-test-asset',
+}));
+vi.mock('expo-asset', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-asset')>();
+    return {
+        ...actual,
+        Asset: Object.assign(Object.create(actual.Asset), {
+            fromModule: (asset: unknown) => (
+                asset === 'tiptap-native-test-asset'
+                    ? { localUri: 'file:///app/assets/tiptap-native-test-asset', downloadAsync: async () => {} }
+                    : actual.Asset.fromModule(asset as Parameters<typeof actual.Asset.fromModule>[0])
+            ),
+        }),
+    };
+});
 const webViewBoundary = vi.hoisted(() => ({ doc: '', onMessage: null as null | ((event: { nativeEvent: { data: string } }) => void) }));
 vi.mock('react-native-webview', async () => {
     const React = await import('react');
@@ -286,7 +303,12 @@ vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
     });
 });
 
-beforeEach(() => {
+beforeEach(async () => {
+    const { File } = await import('expo-file-system');
+    const runtime = new File('file:///app/assets/tiptap-native-test-asset');
+    if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* test tiptap runtime */'));
+    const { loadTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+    await loadTiptapWebViewRuntime();
     refreshSpy.mockClear();
     featureState.markdownRichEditor = true;
     settingsStorage.setState((state) => ({ settings: { ...state.settings,

@@ -37,6 +37,24 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock().module;
 });
+// The packaged native TipTap runtime asset is a Metro/Expo bundler boundary.
+vi.mock('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated')>()),
+    requireTiptapWebViewBundleAsset: () => 'tiptap-native-test-asset',
+}));
+vi.mock('expo-asset', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('expo-asset')>();
+    return {
+        ...actual,
+        Asset: Object.assign(Object.create(actual.Asset), {
+            fromModule: (asset: unknown) => (
+                asset === 'tiptap-native-test-asset'
+                    ? { localUri: 'file:///app/assets/tiptap-native-test-asset', downloadAsync: async () => {} }
+                    : actual.Asset.fromModule(asset as Parameters<typeof actual.Asset.fromModule>[0])
+            ),
+        }),
+    };
+});
 
 const filePath = 'src/retry.ts';
 const svg = 'export const attempts = 3;\nexport function retryLabel(): string { return `Retry ${attempts}`; }\n';
@@ -62,6 +80,11 @@ const { HunkContextMenu } = await import('@/components/ui/code/diff/hunks/HunkCo
 const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
 beforeEach(async () => {
     standardCleanup();
+    const { File } = await import('expo-file-system');
+    const runtime = new File('file:///app/assets/tiptap-native-test-asset');
+    if (!runtime.exists) await runtime.write(new TextEncoder().encode('/* test tiptap runtime */'));
+    const { loadTiptapWebViewRuntime } = await import('@/components/ui/markdown/editor/bridge/tiptapWebViewRuntime');
+    await loadTiptapWebViewRuntime();
     const previousRequire = window.require;
     const previousMonaco = window.monaco;
     // The renderer cannot execute AMD assets. Model a genuinely pending engine,
