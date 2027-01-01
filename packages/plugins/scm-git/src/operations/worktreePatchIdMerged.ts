@@ -236,6 +236,8 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
         input.mergeBase === undefined ? command(['merge-base', input.baseRef, headRef]) : null,
         command(['cherry', input.baseRef, headRef]),
     ]);
+    // Git's own answer for unrelated histories, which share no commit to compare from.
+    if (mergeBaseResult?.exitCode === 1 && !mergeBaseResult.timedOut && !mergeBaseResult.outputLimitExceeded) return UNMERGED;
     if (mergeBaseResult && !commandSucceeded(mergeBaseResult)) return UNMERGED_INCOMPLETE;
     const mergeBase = input.mergeBase ?? mergeBaseResult!.stdout.trim();
     if (!mergeBase) return UNMERGED_INCOMPLETE;
@@ -265,10 +267,13 @@ export async function detectPatchIdMergedInBase(input: Readonly<{
             .map((line) => line.trim())
             .filter(Boolean);
         if (cherryLines.length > 0 && cherryLines.every((line) => line.startsWith('- '))) {
-            const hasMergeCommit = input.branchEvidence?.hasMergeCommit ?? await command([
-                'rev-list', '--merges', '--max-count=1', `${input.baseRef}..${headRef}`,
-            ]).then(result => !commandSucceeded(result) || result.stdout.trim().length > 0);
-            if (!hasMergeCommit) {
+            let hasMergeCommit = input.branchEvidence?.hasMergeCommit;
+            if (hasMergeCommit === undefined) {
+                const merges = await command(['rev-list', '--merges', '--max-count=1', `${input.baseRef}..${headRef}`]);
+                if (commandSucceeded(merges)) hasMergeCommit = merges.stdout.trim().length > 0;
+                else unmerged = UNMERGED_INCOMPLETE;
+            }
+            if (hasMergeCommit === false) {
                 const matches = await matchesRebasedCommits(readNames, readPatchIds, baseReads, branchRange, baseRange,
                     new Set(cherryLines.map(line => line.slice(2))));
                 if (matches) return MERGED_BY_PATCH_ID;

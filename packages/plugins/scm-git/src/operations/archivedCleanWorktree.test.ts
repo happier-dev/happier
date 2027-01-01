@@ -125,9 +125,82 @@ describe('archived Session Git worktree cleanup', () => {
     if (mode === 'same') {
       expect(result).toEqual({ status: 'removed' });
     } else {
-      expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+      // An older Git can't compare the patches, so it has no answer about the commits.
+      expect(result).toEqual(mode === 'swapped' ? { status: 'retained', reason: 'unpublished_commits' } : { status: 'unavailable' });
       await expect(access(f.path)).resolves.toBeUndefined();
     }
+  });
+
+  const removeWithFailedRead = (f: Awaited<ReturnType<typeof fixture>>, fails: (args: readonly string[]) => boolean) => {
+    const gitRuntime = createRealGitScmBackendRuntimeServices();
+    return runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(input => {
+      if (fails(input.args)) return Promise.resolve({ success: false, stdout: '', stderr: 'fatal: unable to read', exitCode: 128 });
+      return 'stdoutConsumer' in input ? gitRuntime.runCommandStreaming!(input) : gitRuntime.runCommand(input);
+    }, () => removeArchivedClean({ context: f.context, request: f.request })));
+  };
+
+  it.each([
+    ['nothing', () => false, { status: 'removed' }],
+    ['the list of landed patches', (args: readonly string[]) => args[0] === 'cherry', { status: 'unavailable' }],
+    ['the search for merge commits', (args: readonly string[]) => args[0] === 'rev-list' && args.includes('--merges'), { status: 'unavailable' }],
+    ['the branches of origin', (args: readonly string[]) => args[0] === 'for-each-ref' && args.at(-1) === 'refs/remotes/origin', { status: 'unavailable' }],
+  ] as const)('does not call rebased commits unpublished when Git fails to read %s', async (_read, fails, expected) => {
+    const f = await fixture();
+    git(f.repo, 'update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD');
+    for (const name of ['first', 'second']) {
+      await writeFile(join(f.path, name), name);
+      git(f.path, 'add', name);
+      git(f.path, 'commit', '-m', name);
+    }
+    await writeFile(join(f.repo, 'other'), 'other');
+    git(f.repo, 'add', 'other');
+    git(f.repo, 'commit', '-m', 'other work');
+    git(f.repo, 'cherry-pick', 'main..session-exact');
+    git(f.repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+
+    expect(await removeWithFailedRead(f, fails)).toEqual(expected);
+    if (expected.status === 'unavailable') expect(await readFile(join(f.path, 'second'), 'utf8')).toBe('second');
+  });
+
+  it.each([true, false])('lets a later origin branch answer after one that could not be read (landed there: %s)', async landed => {
+    const f = await fixture();
+    git(f.repo, 'update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD');
+    await writeFile(join(f.path, 'session-work'), 'saved');
+    git(f.path, 'add', 'session-work');
+    git(f.path, 'commit', '-m', 'session work');
+    // Git lists this branch before main. It changes the same file, so each branch needs its own comparison.
+    git(f.repo, 'switch', '-c', 'earlier');
+    await writeFile(join(f.repo, 'session-work'), 'different');
+    git(f.repo, 'add', 'session-work');
+    git(f.repo, 'commit', '-m', 'different work');
+    const earlier = git(f.repo, 'rev-parse', 'HEAD');
+    git(f.repo, 'update-ref', 'refs/remotes/origin/earlier', earlier);
+    git(f.repo, 'switch', 'main');
+    await writeFile(join(f.repo, 'session-work'), landed ? 'saved' : 'something else');
+    git(f.repo, 'add', 'session-work');
+    git(f.repo, 'commit', '-m', 'published work');
+    git(f.repo, 'update-ref', 'refs/remotes/origin/main', 'main');
+
+    let failed = 0;
+    const result = await removeWithFailedRead(f, args => {
+      const fails = args[0] === 'cherry' && args[1] === earlier;
+      if (fails) failed += 1;
+      return fails;
+    });
+    expect(failed).toBeGreaterThan(0);
+    expect(result).toEqual(landed ? { status: 'removed' } : { status: 'unavailable' });
+  });
+
+  it('still calls commits unpublished when another origin branch has an unrelated history', async () => {
+    const f = await fixture();
+    git(f.repo, 'update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD');
+    git(f.repo, 'update-ref', 'refs/remotes/origin/pages', git(f.repo, 'commit-tree', '-m', 'pages', 'main^{tree}'));
+    await writeFile(join(f.path, 'session-work'), 'saved');
+    git(f.path, 'add', 'session-work');
+    git(f.path, 'commit', '-m', 'session work');
+
+    const result = await runWithRealGitScmRuntime(() => removeArchivedClean({ context: f.context, request: f.request }));
+    expect(result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
   });
 
   it.each(['rebase', 'squash'] as const)('retains an archived checkout when a %s changes only the indentation', async mode => {
