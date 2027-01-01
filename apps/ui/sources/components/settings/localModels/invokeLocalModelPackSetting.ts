@@ -58,7 +58,7 @@ export async function invokeLocalModelPackSetting(
         const row = kind !== undefined ? buildModelCatalogRowsForKind(kind, statusByPackId, null, false, null)
             .find(candidate => candidate.packId === packId) : null;
         return row ? await invokeDaemonModelPackOperation({ operation, row, client, observation, scope, signal, isCurrent,
-            confirmation: presentation?.confirmation })
+            confirmation: presentation?.confirmation, installSignal: presentation?.daemonInstallSignal })
             : { status: 'unavailable', reason: 'model_pack_unavailable' };
     } catch (error) {
         presentation?.onError?.(error);

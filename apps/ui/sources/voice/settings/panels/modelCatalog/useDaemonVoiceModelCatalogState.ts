@@ -113,7 +113,10 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     }), [observed, actionPackId, actionError]);
     const nextActionTokenRef = React.useRef(0);
     const activeActionTokenRef = React.useRef<number | null>(null);
-    const activeActionAbortControllerRef = React.useRef<AbortController | null>(null);
+    const activeActionRef = React.useRef<Readonly<{
+        controller: AbortController;
+        observation: typeof observation;
+    }> | null>(null);
     const actionScopeGenerationRef = React.useRef(0);
     const enabledRef = React.useRef(enabled);
     const readLifetimeRef = React.useRef<AbortController | null>(null);
@@ -153,28 +156,19 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         setCancellationCommand(null);
         setActionPackId(null);
         clearFailure();
-        if (enabled) {
-            // Observation identity already isolates Account/Machine/revision.
-            // Mutation custody stays local to the committed controller.
-            return () => {
-                enabledRef.current = false;
-                // The action promise can outlive this hook owner. Invalidate
-                // it so a late mutation cannot update state or start a new
-                // daemon RPC after unmount or after this scope is replaced.
-                actionScopeGenerationRef.current += 1;
-                activeActionTokenRef.current = null;
-                activeActionAbortControllerRef.current?.abort();
-                activeActionAbortControllerRef.current = null;
-            };
+        const activeAction = activeActionRef.current;
+        if (activeAction && activeAction.observation !== observation) {
+            activeAction.controller.abort();
+            activeActionRef.current = null;
         }
-        actionScopeGenerationRef.current += 1;
-        activeActionTokenRef.current = null;
-        activeActionAbortControllerRef.current?.abort();
-        activeActionAbortControllerRef.current = null;
         return () => {
             enabledRef.current = false;
+            actionScopeGenerationRef.current += 1;
+            activeActionTokenRef.current = null;
+            // Presentation and consent retire with the page. A download that
+            // reached the daemon keeps its exact Cancel and Account lifetime.
         };
-    }, [clearFailure, enabled, params?.refreshKey, refreshCatalog]);
+    }, [clearFailure, enabled, observation, params?.refreshKey, refreshCatalog]);
 
     const refreshOnPresentation = useEventCallback(() => {
         // A displayed inventory needs to clear a cached policy refusal before
@@ -223,7 +217,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
         const actionAccount = actionLifetime ?? captureActiveServerAccountScopeCurrentness();
         const retirement = actionAccount.onRetire(() => actionAbortController.abort());
         activeActionTokenRef.current = actionToken;
-        activeActionAbortControllerRef.current = actionAbortController;
+        activeActionRef.current = { controller: actionAbortController, observation };
         const actionStillOwnsState = () => (
             enabledRef.current
             && activeActionTokenRef.current === actionToken
@@ -248,13 +242,13 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
             recordFailure(readDaemonVoiceModelCatalogFailure(error));
         } finally {
             retirement.dispose();
+            if (activeActionRef.current?.controller === actionAbortController) {
+                activeActionRef.current = null;
+            }
             if (!actionStillOwnsState()) return;
             setCancellationCommand(current => current === command ? null : current);
             setActionPackId(null);
             activeActionTokenRef.current = null;
-            if (activeActionAbortControllerRef.current === actionAbortController) {
-                activeActionAbortControllerRef.current = null;
-            }
             // A thrown mutation may still have changed the Machine's inventory.
             if (reconcileFailure && actionAccount.isCurrent()) void refreshCatalog();
         }
@@ -272,7 +266,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
                 anchor: setting.anchor,
                 input: { kind: 'model_pack', packId: id, ...(machineScope ? { machineId: machineScope.machineId } : {}) },
             }, { signal, executorOptions: { voiceModelPackPresentation: {
-                isCurrent, confirmation, onError: error => { failure.error = error; },
+                isCurrent, confirmation, daemonInstallSignal: signal, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
             const refusal = readDaemonVoiceModelCatalogActionFailure(outcome);
@@ -284,7 +278,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     const remove = React.useCallback((packId: string, confirmation?: VoiceModelPackConfirmationPresentation) => mutate(packId, 'remove', confirmation), [mutate]);
 
     const cancel = React.useCallback(() => {
-        activeActionAbortControllerRef.current?.abort();
+        activeActionRef.current?.controller.abort();
     }, []);
 
     return { state, refresh, install, remove, cancel };

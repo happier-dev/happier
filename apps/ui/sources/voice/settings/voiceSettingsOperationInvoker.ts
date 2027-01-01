@@ -298,7 +298,8 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
             return current() ? completed({ packId }) : { status: 'cancelled' };
         }
         return await invokeDaemonModelPackOperation({ operation: operation === 'model_remove' || operation.endsWith('_remove') ? 'remove' : 'install',
-            row, client, scope, signal: context.signal, isCurrent: current });
+            row, client, scope, signal: context.signal, isCurrent: current,
+            installSignal: modelPresentation?.daemonInstallSignal });
     } catch (error) {
         modelPresentation?.onError?.(error);
         if (!current()) return { status: 'cancelled' };

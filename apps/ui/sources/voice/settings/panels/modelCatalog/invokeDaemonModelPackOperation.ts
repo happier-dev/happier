@@ -36,6 +36,7 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
     observation?: ReturnType<typeof captureDaemonVoiceModelCatalogObservation>;
     scope?: DaemonVoiceInferenceModelMachineScope;
     signal?: AbortSignal;
+    installSignal?: AbortSignal;
     isCurrent(): boolean | Promise<boolean>;
     confirmation?: VoiceModelPackConfirmationPresentation;
 }>): Promise<SettingOperationResult> {
@@ -75,7 +76,9 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
             await client.acceptModelPackLicense(license, scope, input.signal);
         }
         if (!await current()) return { status: 'cancelled' };
-        const install = { packId: row.packId, signal: input.signal };
+        // The view owns consent up to here. The admitted download follows its caller's
+        // Cancel and Account lifetime independently of the view.
+        const install = { packId: row.packId, signal: input.installSignal ?? input.signal };
         const model = await observation.trackInstall(row.packId, () => scope
             ? client.installModel(install, scope)
             : client.installModel(install));
