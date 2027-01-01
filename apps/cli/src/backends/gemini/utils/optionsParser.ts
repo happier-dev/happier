@@ -1,6 +1,19 @@
-import { isMarkdownCodeBlock, parseMarkdownSyntax } from '@happier-dev/protocol/markdown';
+import { isMarkdownCodeBlock, parseMarkdownSyntax, readMarkdownOption } from '@happier-dev/protocol/markdown';
 
 const openingOptionsTag = /<options>/i;
+
+function maskIndentedChoiceLabels(source: string): string | null {
+  const lines = source.split('\n');
+  for (const [index, line] of lines.entries()) {
+    const trimmed = line.trimStart();
+    if (!trimmed) continue;
+    const label = readMarkdownOption(trimmed, true);
+    if (label === null) return null;
+    const labelStart = line.length - trimmed.length + '<option>'.length;
+    lines[index] = line.slice(0, labelStart) + label.replace(/</g, 'x') + line.slice(labelStart + label.length);
+  }
+  return lines.join('\n');
+}
 
 function proseSpans(text: string): { start: number; prose: string }[] {
   // The XML tags are Happier markup. Hide them from Markdown's raw HTML block
@@ -13,9 +26,17 @@ function proseSpans(text: string): { start: number; prose: string }[] {
   parseMarkdownSyntax(markdown).iterate({
     enter(node) {
       if (isMarkdownCodeBlock(node)) {
-        if (node.from > start) spans.push({ start, prose: prose + text.slice(cursor, node.from) });
-        start = cursor = node.to;
-        prose = '';
+        // A blank line can make indented option rows look like Markdown code.
+        // Only dedicated rows can contribute to a wrapper whose tags are both in prose.
+        const choiceLines = node.name === 'CodeBlock' ? maskIndentedChoiceLabels(text.slice(node.from, node.to)) : null;
+        if (choiceLines === null) {
+          if (node.from > start) spans.push({ start, prose: prose + text.slice(cursor, node.from) });
+          start = node.to;
+          prose = '';
+        } else {
+          prose += text.slice(cursor, node.from) + choiceLines;
+        }
+        cursor = node.to;
         return false;
       }
       if (node.name === 'InlineCode') {

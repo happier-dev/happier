@@ -49,6 +49,15 @@ describe('Gemini options', () => {
     expect(hasIncompleteOptions(text)).toBe(false);
   });
 
+  it.each(['Continue', 'Run `</options>`'])('extracts indented choice lines after a blank line for %s', (label) => {
+    const text = `What next?\n\n<options>\n\n    <option>${label}</option>\n    <option>Stop</option>\n\n</options>`;
+    expect(parseOptionsFromText(text)).toEqual({
+      text: 'What next?',
+      options: [label, 'Stop'],
+    });
+    expect(hasIncompleteOptions(text)).toBe(false);
+  });
+
   it('keeps literal XML as part of a choice label when it is inline code', () => {
     const label = 'Write `</option></options>`';
     const text = `<options><option>${label}</option></options>`;
