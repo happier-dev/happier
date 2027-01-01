@@ -481,7 +481,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     fonts = readFonts();
   }
   let root: Root | null = createRoot(input.element);
-  type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean, keepReopen: KeepSaveReopen) => Promise<void>) & {
+  type SaveAttempt = 'retry' | 'replace-frame' | undefined;
+  type SaveWrite = ((snapshot: DesignWorkV1, refuse: RefuseSave, retrying: SaveAttempt, keepReopen: KeepSaveReopen) => Promise<void>) & {
     reopenSaved?: ReopenSaved;
     restoreDraft?: () => void;
     keepDraftHistory?: () => void;
@@ -4358,6 +4359,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.onStatus(message, { label: say('plugins.design.ui.retry', 'Retry'), run: () => retrySave(retry) });
   }
 
+  function warnsFrameReplacement(error: unknown) {
+    return isPluginError(error) && error.code === 'version_mismatch'
+      && isRecord(error.details) && typeof error.details.frameRevision === 'number';
+  }
+
   async function retrySave(retry: SaveRetry): Promise<void> {
     const current = pending;
     const failure = await current;
@@ -4367,8 +4373,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     offlineRetry = undefined;
     pending = Promise.resolve(undefined);
     input.onStatus('');
+    const retrying: SaveAttempt = retry.offline || jobs[0]?.write.reopenSaved ? undefined
+      : warnsFrameReplacement(failure.cause) ? 'replace-frame' : 'retry';
     const sends = jobs.map((job, index) => enqueue(job.write, job.savesRestoredDraft, undefined,
-      index === 0 ? { retrying: !retry.offline && !job.write.reopenSaved, retryMessage: retry.message } : undefined));
+      index === 0 ? { retrying, retryFailure: { cause: failure.cause, retry } } : undefined));
     const replay = pending;
     await Promise.all(sends);
     if (!await replay && replay === pending && !stopped()) showUnplacedText();
@@ -4388,7 +4396,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     write?: SaveWrite,
     savesRestoredDraft = false,
     onFailure?: (error: unknown) => Promise<void>,
-    { retrying = false, retainRetry = false, retryMessage }: { retrying?: boolean; retainRetry?: boolean; retryMessage?: string } = {},
+    { retrying, retainRetry = false, retryFailure }: { retrying?: SaveAttempt; retainRetry?: boolean; retryFailure?: SaveRefusal } = {},
   ) {
     const draft = work;
     input.mountedRender?.retire();
@@ -4429,11 +4437,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         write.restoreDraft?.();
         const retry: SaveRetry = {
           offline: false,
-          message: retryMessage ?? say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'),
+          message: retryFailure?.retry?.message ?? say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'),
           deviceSaved: await write.deviceSaved ?? false,
           writes: [{ write, savesRestoredDraft }],
         };
-        failure = { cause: new PluginError({ code: 'access_denied' }), retry };
+        // There was no new send. Retain the refusal that originally offered Retry.
+        failure = { cause: retryFailure?.cause ?? new PluginError({ code: 'access_denied' }), retry };
         showSaveRetry(retry);
         return;
       }
@@ -4451,8 +4460,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const reason = repo ? await checkoutRefreshFailureMessage(cause)
           : cause instanceof Error && !isPluginError(cause) ? cause.message
             : await failureText(cause, fallback, input.presentFailure, input.signal);
-        const message = !reopening && write && isPluginError(error) && error.code === 'version_mismatch'
-          && isRecord(error.details) && typeof error.details.frameRevision === 'number'
+        const message = !reopening && write && warnsFrameReplacement(error)
           ? `${reason} ${say('plugins.design.ui.retryReplacesTheOtherVersion', 'Retry replaces the other version, which stays in History.')}`
           : reason;
         if (!root || input.signal.aborted) return;
@@ -4791,11 +4799,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new Error(repo ? say('plugins.design.ui.theSelectedFrameIsMissing', 'The selected frame is missing from the checkout.') : say('plugins.design.ui.thisFrameIsNoLongerIn', 'This frame is no longer in the design.'));
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
+        const replaceFrame = retrying === 'replace-frame';
         if (restored?.asks && !retrying) {
           throw new PluginError({ code: 'version_mismatch', message: 'The Design work changed. Open the latest version to continue.',
             details: { frameRevision: previous.frameRevision } });
         }
-        await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision,
+        await writeLayers(snapshot, frameId, repo || replaceFrame ? previous.frameRevision : frame.frameRevision,
           operations, refuse, {
             optimistic, allowLocked, recordedDraftHistory, replaying, keepReopen,
             onAcknowledged: kept?.saved,
@@ -5340,14 +5349,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const write: SaveWrite = async (snapshot, refuse, retrying, keepReopen) => {
       try {
         while (offset < groups.length && editable() && !stopped()) {
-          const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying, (ids, read) => {
+          const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying === 'replace-frame', (ids, read) => {
             keepReopen(async retryRefuse => {
               await read(retryRefuse);
               write.reopenSaved = undefined;
               if (stopped()) return;
               const latest = committed ?? snapshot;
               recordPlaced(ids, latest);
-              await write(latest, retryRefuse, false, keepReopen);
+              await write(latest, retryRefuse, undefined, keepReopen);
               // The remaining drop queues its own writes behind this one.
               if (offset === groups.length) void onReopened?.();
             });
@@ -5382,7 +5391,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const failure = await pending;
       if (offset === groups.length || stopped()) return;
       if (failure?.retry?.writes.some(job => job.write === write)) await retrySave(failure.retry);
-      else await enqueue(write, false, undefined, { retrying: true });
+      else await enqueue(write);
     });
     if (onPlaced) throw new Error(inserted.length
       ? say('plugins.design.ui.layersWereImportedBeforeThe', '{count} layers were imported before the next asset could be placed.', { count: inserted.length })
@@ -5411,7 +5420,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { operations, ids: replace ? [replace] : layers.flatMap(tree => tree.roots) };
     }
 
-    async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean,
+    async function placeGroup(frameId: string, group: PreparedMediaGroup, snapshot: DesignWorkV1, refuse: RefuseSave, replaceFrame: boolean,
       keepGroupReopen: (ids: readonly string[], read: ReopenSaved) => void) {
       const frame = snapshot.frames[frameId];
       if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
@@ -5420,7 +5429,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const alreadyOpened = asset && (repo ? media?.assets.has(asset.assetId) : snapshot.assets.includes(asset.assetId));
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
-      const expectedFrameRevision = repo || retrying ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
+      const expectedFrameRevision = repo || replaceFrame ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
       let acknowledged = false;
       const write: LayerWriteOptions = {
         asset: suppliedAsset,

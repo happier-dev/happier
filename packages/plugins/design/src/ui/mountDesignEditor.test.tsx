@@ -6143,10 +6143,10 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
+    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, fill, infer, beforeEdit, beforePersist, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template, orderedPadding, mountOptions }: {
         mountOptions?: Pick<DesignEditorMountInput, 'appearanceSource' | 'editorOptions' | 'hostApi'>; orderedPadding?: 'frame' | 'layer'; template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
-        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
+        onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; beforePersist?: () => void; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         fill?: boolean; browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
@@ -6230,6 +6230,7 @@ describe('Studio editing commands', () => {
                         body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(saved.work), revision: saved.revision } };
                 }
                 if (id !== 'artifact.update') throw new Error(id);
+                beforePersist?.();
                 const destination = value as { uploadHandle?: string; expectedRevision: typeof head.revision; body: string };
                 expect(destination.expectedRevision).toEqual(head.revision);
                 packageBytes = destination.uploadHandle
@@ -6876,6 +6877,46 @@ describe('Studio editing commands', () => {
         await press('Remove background');
         expect(infer).toHaveBeenCalledOnce();
         expect(f.nodes()[f.layerId]).toMatchObject({ assetId: cutout.assetId });
+    });
+
+    it('keeps the peer version on an ordinary Retry until Studio warns about replacement', async () => {
+        const beforePersist = vi.fn().mockImplementationOnce(() => {
+            throw new PluginError({ code: 'action_failed', message: 'Save refused.' });
+        });
+        const f = await studio({ device: true, observeSaves: 'plain', beforePersist });
+        const id = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const textId = (f.nodes()[id] as { children: string[] }).children[0]!;
+        const read = f.reopen.getMockImplementation()!;
+        f.reopen.mockImplementationOnce(async () => {
+            await f.saveObservedText(textId, 'Peer headline', { kind: 'person', accountId: 'collaborator' });
+            return read();
+        });
+        const headline = [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+        await act(async () => {
+            headline.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(headline.getAttribute('contenteditable')).toBe('plaintext-only');
+            headline.textContent = 'Local headline';
+            headline.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(f.waitingEditCount()).toBe(1);
+        expect(f.status.mock.lastCall?.[0]).not.toContain('Retry replaces the other version');
+        const retry = () => {
+            const action = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(action?.label).toBe('Retry');
+            return act(async () => action!.run());
+        };
+        await retry();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Peer headline' });
+        expect(f.waitingEditCount()).toBe(1);
+        expect(f.status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+        await retry();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local headline' });
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Local headline' });
+        expect((await f.historical({ headerVersion: 1, bodyVersion: 2 })).work.frames[f.frameId]!.layerTree.nodes[textId])
+            .toMatchObject({ text: 'Peer headline' });
     });
 
     it('keeps waiting edits for Retry when another writer changed the same frame', async () => {
