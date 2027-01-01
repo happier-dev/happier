@@ -156,7 +156,9 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     // Authentication/persistence and HTTP are system boundaries. RPC dispatch,
     // owner-envelope opening and Agent fork resolution stay real.
     const installedSignIn = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
-    vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
+    await machineRegistration.updateMachineRegistration(registration => ({
+      ...registration, machineId, accountId: 'fixture-account', confirmedByServer: true,
+    }));
     vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: persistence.SUPPORTED_SCHEMA_VERSION,
       onboardingCompleted: true, machineId });
     vi.stubGlobal('fetch', vi.fn(async value => {
