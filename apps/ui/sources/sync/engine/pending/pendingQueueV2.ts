@@ -1495,6 +1495,11 @@ function markPendingLocalIdDeleted(scope: ServerAccountScope, sessionId: string,
     deletedPendingLocalIdsByScopedSession.set(key, deleted);
 }
 
+/** A locally confirmed removal of this exact pending item. */
+export function wasPendingLocalIdDeleted(scope: ServerAccountScope, sessionId: string, localId: string): boolean {
+    return deletedPendingLocalIdsByScopedSession.get(pendingScopedSessionKey(scope, sessionId))?.has(localId) === true;
+}
+
 function markPendingCancellationRequested(scope: ServerAccountScope, sessionId: string, localId: string): void {
     const key = pendingScopedSessionKey(scope, sessionId);
     const requested = pendingCancellationRequestedLocalIdsByScopedSession.get(key) ?? new Set<string>();

@@ -358,6 +358,31 @@ describe('giving a question away', () => {
                 request: { id: 'q1', turnId: 'turn-1', createdAt: 200 }, payload: { answers: { colour: [colour] }, answerDetails: {} },
                 requestKey: 'answer', onAccepted: () => {} });
         };
+        const keepAnswer = async (colour: string) => {
+            asker = payload => ({ ok: true, pendingAnswerLocalId: payload.pendingAnswerLocalId });
+            expect(await answerHere(colour)).toBe('waiting');
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const kept = getStorage().getState().sessionPending.asker?.messages.at(-1);
+            expect(kept?.pendingNativeAnswer).toMatchObject({ id: 'q1', turnId: 'turn-1' });
+        };
+        const complete = async (accountId: string, colour?: string) => {
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const storage = getStorage();
+            const session = storage.getState().sessions.asker!;
+            const question = session.agentState!.requests!.q1!;
+            const completed = {
+                ...session, agentStateVersion: session.agentStateVersion + 1,
+                agentState: { requests: {}, completedRequests: { q1: {
+                    ...question, completedAt: 300, status: 'approved' as const,
+                    answeredBy: { kind: 'person' as const, accountId },
+                    structuredAnswersV1: colour === undefined ? {} : { colour: [colour] },
+                    ...(colour === undefined ? { secretAnsweredQuestionIds: ['colour'] } : {}),
+                } } },
+            };
+            const publish = () => storage.getState().applySessions([completed]);
+            publish();
+            return publish;
+        };
         const settle = () => new Promise(resolve => { setTimeout(resolve, 300); });
 
         it('says it once in the thread of the two, as a reply to the question, also when it is sent again', async () => {
@@ -372,14 +397,42 @@ describe('giving a question away', () => {
             expect(thread.messages).toHaveLength(3);
         });
 
-        it('never writes a secret there', async () => {
+        it('replies once with the kept answer after the giver wins, even when completion arrives twice', async () => {
+            const { thread } = openTalk();
+            expect(await giveQuestion(give(sam))).toMatchObject({ state: 'told' });
+            await keepAnswer('Blue');
+            expect(thread.messages).toHaveLength(2);
+            const republish = await complete('giver', 'Blue');
+            republish();
+            await vi.waitFor(() => expect(thread.messages[2]).toMatchObject({
+                localId: 'give-1:own-answer', replyTarget: { kind: 'message', messageId: thread.messages[1]!.id },
+                content: { t: 'plain', v: { parts: [{ text: 'Answered' }, { text: ':\n' }, { text: 'Blue' }] } },
+            }));
+            expect(thread.messages).toHaveLength(3);
+        });
+
+        it('says nothing when Sam wins before the kept answer', async () => {
+            const { thread } = openTalk();
+            expect(await giveQuestion(give(sam))).toMatchObject({ state: 'told' });
+            await keepAnswer('Blue');
+            await complete('sam', 'Green');
+            await settle();
+            expect(thread.messages).toHaveLength(2);
+        });
+
+        it.each(['direct', 'kept'] as const)('never writes a secret there for a %s answer', async delivery => {
             const { thread } = openTalk();
             expect(await giveQuestion(give(sam))).toMatchObject({ state: 'told' });
             const { getStorage } = await import('@/sync/domains/state/storage');
             const session = getStorage().getState().sessions.asker!;
             getStorage().getState().applySessions([{ ...session, agentStateVersion: session.agentStateVersion + 1, agentState: { ...session.agentState, requests: { q1: {
                 ...session.agentState!.requests!.q1!, arguments: { questions: [{ id: 'colour', question: 'Which password?', isSecret: true, options: [] }] } } } } }]);
-            expect(await answerHere('hunter2')).toBe('sent');
+            if (delivery === 'kept') {
+                await keepAnswer('hunter2');
+                await complete('giver');
+            } else {
+                expect(await answerHere('hunter2')).toBe('sent');
+            }
             await vi.waitFor(() => expect(thread.messages).toHaveLength(3));
             expect(JSON.stringify(thread.messages)).not.toContain('hunter2');
         });

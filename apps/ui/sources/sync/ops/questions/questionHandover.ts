@@ -6,16 +6,19 @@ import {
     readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type SessionQuestionHandlerV1, type SessionQuestionHandoverMessageV1, type SessionQuestionHandoverRecipientV1,
 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
+import { readCompletedQuestionAnswer } from '@happier-dev/session-core/pending';
+
 import { createDiscussionClient, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 import { inspectSessionAccessCandidates, SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
 import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { wasPendingLocalIdDeleted } from '@/sync/engine/pending/pendingQueueV2';
 import { readRetainedSessionAnswerOutcome } from '@/sync/engine/pending/readWaitingSessionAnswer';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
 import { buildSessionQuestionHandoverHref } from '@/hooks/session/sessionRouteServerScope';
@@ -81,12 +84,16 @@ export async function takeBackQuestion(input: AskingQuestion & Readonly<{ localI
 type AskingSession = Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session'];
 type StorageState = NonNullable<ReturnType<typeof readRegisteredStorageState>>;
 
-function readAskingRequest(input: AskingQuestion, session: AskingSession) {
-    const request = session.agentState?.requests?.[input.requestId];
-    return request?.createdAt === input.requestCreatedAt && request.turnId === input.turnId ? request : undefined;
+function isAskingOccurrence(input: AskingQuestion, request: Readonly<{ createdAt?: number | null; turnId?: string }> | undefined) {
+    return request !== undefined && request.createdAt === input.requestCreatedAt && request.turnId === input.turnId;
 }
 
-function isThisHolder(input: GivenQuestion, message: SessionQuestionHandoverMessageV1, handler: SessionQuestionHandlerV1 | undefined) {
+function readAskingRequest(input: AskingQuestion, session: AskingSession) {
+    const request = session.agentState?.requests?.[input.requestId];
+    return isAskingOccurrence(input, request) ? request : undefined;
+}
+
+function isThisHolder(input: Pick<GivenQuestion, 'scope' | 'to'>, message: SessionQuestionHandoverMessageV1, handler: SessionQuestionHandlerV1 | undefined) {
     const handover = readSessionQuestionHandoverV1(handler);
     if (!handover || handover.localId !== message.localId || handover.discussionId !== message.discussionId
         || handover.byAccountId !== input.scope.accountId) return false;
@@ -124,32 +131,45 @@ async function confirmHolder(input: GivenQuestion, message: SessionQuestionHando
     return isThisHolder(input, message, holder ?? undefined) ? 'current' : 'superseded';
 }
 
-async function tellWhenAccepted(input: Parameters<typeof giveQuestion>[0], message: SessionQuestionHandoverMessageV1, receiptId: string) {
-    const credential = await resolveServerCredentialAccountScope(input.scope.serverId);
-    if (credential.kind !== 'bound' || credential.scope.accountId !== input.scope.accountId) return;
+async function captureQuestionLifetime(scope: ServerAccountScope): Promise<ServerAccountScopeLifetime | null> {
+    const credential = await resolveServerCredentialAccountScope(scope.serverId);
+    if (credential.kind !== 'bound' || credential.scope.accountId !== scope.accountId) return null;
     const lifetime = captureServerCredentialAccountScopeLifetime(credential);
-    if (!lifetime.isCurrent()) return;
-    let retirement: ReturnType<typeof lifetime.onRetire> | undefined;
-    const stop = () => { unsubscribe(); retirement?.dispose(); };
-    const read = (state: StorageState) => {
-        if (readRetainedSessionAnswerOutcome(state.sessionPending[input.sessionId]?.discarded, receiptId, input.scope, null)) {
-            stop();
-            return;
-        }
-        const session = selectHomeQualifiedSession(state, input.sessionId, input.scope.serverId, state.sessionLocalStateScope?.serverId);
-        if (!session?.agentState) return;
+    return lifetime.isCurrent() ? lifetime : null;
+}
+
+function waitForKeptQuestionChange(input: AskingQuestion, lifetime: ServerAccountScopeLifetime, receiptId: string,
+    classify: (session: AskingSession) => 'waiting' | 'accepted' | 'stopped'): Promise<boolean> {
+    return new Promise(resolve => {
+        let retirement: ReturnType<typeof lifetime.onRetire> | undefined;
+        const stop = (accepted: boolean) => { unsubscribe(); retirement?.dispose(); resolve(accepted); };
+        const read = (state: StorageState) => {
+            if (wasPendingLocalIdDeleted(input.scope, input.sessionId, receiptId)
+                || readRetainedSessionAnswerOutcome(state.sessionPending[input.sessionId]?.discarded, receiptId, input.scope, null)) {
+                stop(false);
+                return;
+            }
+            const session = selectHomeQualifiedSession(state, input.sessionId, input.scope.serverId, state.sessionLocalStateScope?.serverId);
+            if (!session?.agentState) return;
+            const result = classify(session);
+            if (result !== 'waiting') stop(result === 'accepted');
+        };
+        const unsubscribe = subscribeRegisteredStorageState(read, { sessions: [input.sessionId], sessionPending: [input.sessionId] });
+        retirement = lifetime.onRetire(() => stop(false));
+        const initial = readRegisteredStorageState();
+        if (initial && lifetime.isCurrent()) read(initial);
+    });
+}
+
+async function tellWhenAccepted(input: Parameters<typeof giveQuestion>[0], message: SessionQuestionHandoverMessageV1, receiptId: string) {
+    const lifetime = await captureQuestionLifetime(input.scope);
+    if (!lifetime) return;
+    const accepted = await waitForKeptQuestionChange(input, lifetime, receiptId, session => {
         const request = readAskingRequest(input, session);
-        if (isThisHolder(input, message, request?.currentHandler)) {
-            stop();
-            void tellQuestionHolder(input, message).catch(() => { /* The row can retry the same message. */ });
-        } else if (!request || readSessionQuestionHandoverPredecessorV1(request.currentHandler) !== input.replaces) {
-            stop();
-        }
-    };
-    const unsubscribe = subscribeRegisteredStorageState(read, { sessions: [input.sessionId], sessionPending: [input.sessionId] });
-    retirement = lifetime.onRetire(stop);
-    const initial = readRegisteredStorageState();
-    if (initial && lifetime.isCurrent()) read(initial);
+        if (isThisHolder(input, message, request?.currentHandler)) return 'accepted';
+        return request && readSessionQuestionHandoverPredecessorV1(request.currentHandler) === input.replaces ? 'waiting' : 'stopped';
+    });
+    if (accepted && lifetime.isCurrent()) await tellQuestionHolder(input, message);
 }
 
 function readPosted(outcome: DiscussionClientOutcome<unknown> | Readonly<{ kind: 'checking' }>): Told {
@@ -268,30 +288,59 @@ export async function giveQuestion(input: GivenQuestion & Readonly<{
 }
 
 /** A question that somebody on this device gave to a person, and the thread the two share about it. */
-export type OwnGivenQuestion = Readonly<{ serverId: string; byAccountId: string; discussionId: string; localId: string; input: unknown }>;
+export type OwnGivenQuestion = AskingQuestion & Readonly<{
+    to: SessionQuestionHandoverRecipientV1;
+    discussionId: string;
+    localId: string;
+    input: unknown;
+}>;
 
 /** Read it before answering: an accepted answer ends the giving. Null when the question isn't with a person. */
 export function readOwnGivenQuestion(serverId: string, input: Readonly<{ sessionId: string; requestId: string; turnId?: string; requestCreatedAt?: number }>): OwnGivenQuestion | null {
     const state = readRegisteredStorageState();
     const request = state && selectHomeQualifiedSession(state, input.sessionId, serverId, state.sessionLocalStateScope?.serverId)?.agentState?.requests?.[input.requestId];
-    if (!request || (input.turnId !== undefined && request.turnId !== input.turnId)
+    if (request?.createdAt == null || (input.turnId !== undefined && request.turnId !== input.turnId)
         || (input.requestCreatedAt !== undefined && request.createdAt !== input.requestCreatedAt)) return null;
-    const handover = request.currentHandler?.kind === 'person' ? readSessionQuestionHandoverV1(request.currentHandler) : null;
-    return handover?.discussionId
-        ? { serverId, byAccountId: handover.byAccountId, discussionId: handover.discussionId, localId: handover.localId, input: request.arguments } : null;
+    const to = request.currentHandler;
+    const handover = to?.kind === 'person' ? readSessionQuestionHandoverV1(to) : null;
+    return handover?.discussionId && to?.kind === 'person' && to.accountId
+        ? { scope: { serverId, accountId: handover.byAccountId }, sessionId: input.sessionId, requestId: input.requestId,
+            requestCreatedAt: request.createdAt, turnId: request.turnId, to: { kind: to.kind, accountId: to.accountId },
+            discussionId: handover.discussionId,
+            localId: handover.localId, input: request.arguments }
+        : null;
 }
 
 /**
- * The giver answered the question themself: the same words go as a reply into the private thread of the two. Only the
- * Account that gave the question writes there, and the answer already counts, so a reply that doesn't arrive changes nothing.
+ * The giver answered the question themself: the same words go as a reply into the private thread of the two.
+ * For a kept answer, only the asking Session can confirm who answered this occurrence.
  */
-export async function tellHolderOwnAnswer(given: OwnGivenQuestion, content: DiscussionTextMessageContentV1): Promise<void> {
-    const credential = await resolveServerCredentialAccountScope(given.serverId);
-    if (credential.kind !== 'bound' || credential.scope.accountId !== given.byAccountId) return;
-    const client = createDiscussionClient({ scope: credential.scope, availability: 'available' });
+export async function tellHolderOwnAnswer(given: OwnGivenQuestion, content: DiscussionTextMessageContentV1,
+    retained?: Readonly<{ pendingAnswerLocalId: string; described: Readonly<Record<string, string>> }>): Promise<void> {
+    const lifetime = await captureQuestionLifetime(given.scope);
+    if (!lifetime) return;
+    if (retained) {
+        const accepted = await waitForKeptQuestionChange(given, lifetime, retained.pendingAnswerLocalId, session => {
+            const request = readAskingRequest(given, session);
+            if (request) return isThisHolder(given, given, request.currentHandler) ? 'waiting' : 'stopped';
+
+            const completed = session.agentState?.completedRequests?.[given.requestId];
+            if (!completed || !isAskingOccurrence(given, completed) || !isThisHolder(given, given, completed.currentHandler)) return 'stopped';
+            // A stopped or restarted Agent can still receive a kept answer for a closed question.
+            if (completed.status === 'canceled') return 'waiting';
+            if (completed.status !== 'approved' || completed.answeredBy?.kind !== 'person'
+                || completed.answeredBy.accountId !== given.scope.accountId) return 'stopped';
+
+            const { described } = readCompletedQuestionAnswer(completed);
+            return Object.entries(retained.described).every(([key, words]) => (described?.[key] ?? '-') === words)
+                ? 'accepted' : 'stopped';
+        });
+        if (!accepted || !lifetime.isCurrent()) return;
+    }
+    const client = createDiscussionClient({ scope: given.scope, availability: 'available' });
     const read = await client.read(given.discussionId, { localId: given.localId });
     const asked = read.kind === 'succeeded' ? read.value.messages.find(message => message.localId === given.localId) : undefined;
-    if (asked) await client.reply({ discussionId: given.discussionId, localId: `${given.localId}:own-answer`, content,
+    if (asked && lifetime.isCurrent()) await client.reply({ discussionId: given.discussionId, localId: `${given.localId}:own-answer`, content,
         replyTarget: { kind: 'message', messageId: asked.id } });
 }
 

@@ -86,7 +86,7 @@ export function createAppSessionTranscriptActions(
             if (readRetainedSessionAnswer(result.result)) return 'waiting';
         },
         answerUserAction: async (params) => {
-            const given = params.answers === undefined ? null : readOwnGivenQuestion(serverId ?? getActiveServerSnapshot().serverId, {
+            const given = params.answers === undefined || params.decision === 'reject' ? null : readOwnGivenQuestion(serverId ?? getActiveServerSnapshot().serverId, {
                 sessionId, requestId: params.id, turnId: params.turnId ?? undefined, requestCreatedAt: params.requestCreatedAt ?? undefined });
             const result = await execute('session.user_action.answer', { sessionId, requestId: params.id,
                 ...(params.turnId ? { turnId: params.turnId } : {}),
@@ -99,16 +99,17 @@ export function createAppSessionTranscriptActions(
             }, params.answers !== undefined && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
             requireActionSuccess(result);
             const retained = readRetainedSessionAnswer(result.result);
+            const questions = given && normalizeAskUserQuestionInput(given.input)?.questions;
+            if (given && questions) {
+                const words = describeRecordedAnswers(questions.filter(question => !question.isSecret), params) ?? {};
+                const content = writeGiverAnswer(t('tools.askUserQuestion.answered'), describeGivenAnswer(questions, questions.map(question =>
+                    question.isSecret ? t('tools.askUserQuestion.secretGiven') : words[question.answerKey] ?? '')));
+                fireAndForget(tellHolderOwnAnswer(given, content, retained ? { ...retained, described: words } : undefined),
+                    { tag: 'sessionTranscript.tellHolderOwnAnswer' });
+            }
             if (retained) {
                 options?.onRetainedAnswer?.(retained.pendingAnswerLocalId);
                 return 'waiting';
-            }
-            const questions = given && normalizeAskUserQuestionInput(given.input)?.questions;
-            if (given && questions) {
-                const words = describeRecordedAnswers(questions, params);
-                fireAndForget(tellHolderOwnAnswer(given, writeGiverAnswer(t('tools.askUserQuestion.answered'), describeGivenAnswer(questions, questions.map(question =>
-                    question.isSecret ? t('tools.askUserQuestion.secretGiven') : words?.[question.answerKey] ?? '')))),
-                { tag: 'sessionTranscript.tellHolderOwnAnswer' });
             }
         },
         abort: async () => { requireActionSuccess(await execute('session.turn.cancel', { sessionId }, context)); },
