@@ -7,7 +7,7 @@ import type { ReplaceTextOperation } from './contracts.js';
 import { docxParagraphAt, docxParagraphIndexFromRef } from './docxAddress.js';
 import { textSpan } from './typing/textSpan.js';
 import { nameParagraph } from './viewer/wordNames.js';
-import { otherPresentContent } from './refusal.js';
+import { otherParagraphName, otherPresentContent } from './refusal.js';
 
 type Place = Extract<OfficePlace, { format: 'docx' }>;
 type TextRun = { id: string; text: string };
@@ -15,7 +15,7 @@ type FixedRun = { id: string; kind: string };
 type RunParagraph = { ref: string; revision: number; text: string; runs: (TextRun | FixedRun)[] };
 
 const invalidReply = () => new PluginError({ code: 'office_engine_invalid_result' });
-const staleTarget = () => new PluginError({ code: 'STALE_TARGET', message: otherPresentContent });
+const staleTarget = (message = otherPresentContent) => new PluginError({ code: 'STALE_TARGET', message });
 const unsupportedTarget = () => new PluginError({ code: 'UNSUPPORTED_TARGET' });
 
 function record(value: unknown): Record<string, unknown> {
@@ -166,7 +166,7 @@ export async function editDocx(
             paragraphs.add(place.paragraph);
             const paragraph = expectedParagraph(await reader.runs(place.paragraph, 1), place);
             const present = await readShownAs(reader, outline, place.paragraph);
-            if (present?.paragraph !== shownAs?.paragraph || present?.under !== shownAs?.under) throw staleTarget();
+            if (present?.paragraph !== shownAs?.paragraph || present?.under !== shownAs?.under) throw staleTarget(otherParagraphName);
             const { runs, after } = replaceTextRuns(paragraph, operation);
             plans.push({ place, before: paragraph.text, after, edit: {
                 op: 'set_runs', paragraph: paragraph.ref, revision: paragraph.revision, runs,

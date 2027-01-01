@@ -197,7 +197,7 @@ test('gives the question the name the page has for a paragraph, and refuses a wr
     await expect(file.editAt({ ...place, shownAs: { paragraph: 3 } })).rejects.toMatchObject({ code: 'STALE_TARGET' });
     // The same words stand twice, so a place without its name would leave the person guessing which one is meant.
     const { shownAs: _, ...unnamed } = place;
-    await expect(file.editAt(unnamed)).rejects.toMatchObject({ code: 'STALE_TARGET' });
+    await expect(file.editAt(unnamed)).rejects.toMatchObject({ code: 'STALE_TARGET', message: expect.stringMatching(/name this paragraph the way the page does/u) });
     expect(file.opened()).toEqual(file.original);
     expect(await file.editAt(place)).toMatchObject({ kind: 'edited', change: {
         changes: [{ place: file.address.place, before: file.originalText, after: file.replacement }] } });

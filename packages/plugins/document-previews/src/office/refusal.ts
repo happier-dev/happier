@@ -8,6 +8,8 @@ const toolStopped = 'The tool for Office files stopped before it was done, so th
 
 /** The file is the one that was read, but a call gave something else as what stands at the place now. */
 export const otherPresentContent = 'The file doesn’t hold what was given as its present content here, so it stays as it is. An Agent reads the place again first.';
+/** The words are right, but the question would show another paragraph than the page does, or none. */
+export const otherParagraphName = 'Nothing was changed. The question didn’t name this paragraph the way the page does, so the Agent has to read the place again and pass it on unchanged.';
 
 // Every code here is thrown before the file is written.
 const words: Readonly<Record<string, string>> = {
