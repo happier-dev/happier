@@ -1,7 +1,7 @@
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { readAccountEncryptionOffAtMsV1, sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import type { AuthContextType } from '@/auth/context/AuthContext';
-import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { acquireAccountServiceAuthTransport, deriveAccountDirectoryCredentialRetention } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -13,6 +13,7 @@ import {
     isLegacyAuthCredentials,
     readAccountE2eeCustody,
     TokenStorage,
+    updateMatchingDirectoryKeyCustody,
     withAccountE2eeCustody,
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
@@ -37,7 +38,10 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
 }>): Promise<boolean> {
     const { credentials, captured, expectedCredentials = credentials } = params;
     if (!holdsAccountE2eeMaterial(credentials)) return false;
-    if (credentials === expectedCredentials && readAccountE2eeCustody(credentials) === params.custody) return true;
+    if (credentials === expectedCredentials && readAccountE2eeCustody(credentials) === params.custody) {
+        await syncMatchingDirectoryCustody(captured.target.serverId, credentials, params.custody);
+        return true;
+    }
     const savedEncryptionOffAtMs = credentials.encryptionOffAtMs;
     const encryptionOffAtMs = params.encryptionOffAtMs ?? (
         params.custody === 'active' && readAccountE2eeCustody(credentials) === 'historical'
@@ -51,13 +55,30 @@ export async function persistAccountE2eeMaterialCustody(params: Readonly<{
             target: { serverUrl: captured.target.serverUrl, serverId: captured.target.serverId },
             expectedCredentials,
         });
-        return result.kind === 'completed';
+        if (result.kind !== 'completed') return false;
     } catch (error) {
         // The Home's push, or another tab, can lead to the same save before this one.
         const stored = await TokenStorage.getCredentialsForServerUrl(captured.target.serverUrl, { serverId: captured.target.serverId });
-        if (stored && resolveAuthCredentialsScopeKey(stored) === resolveAuthCredentialsScopeKey(next)) return true;
-        throw error;
+        if (!stored || resolveAuthCredentialsScopeKey(stored) !== resolveAuthCredentialsScopeKey(next)) throw error;
     }
+    await syncMatchingDirectoryCustody(captured.target.serverId, next, params.custody);
+    return true;
+}
+
+async function syncMatchingDirectoryCustody(
+    serverId: string, credentials: AuthCredentials, custody: 'active' | 'historical',
+): Promise<void> {
+    try {
+        const home = resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: serverId });
+        const retainedKey = home && deriveAccountDirectoryCredentialRetention(credentials)?.retainedContentKey;
+        if (!home || !retainedKey || await updateMatchingDirectoryKeyCustody({
+            serverIdentityId: home.serverIdentityId, accountId: parseToken(credentials.token),
+            publicKey: retainedKey.publicKey, custody,
+        })) return;
+    } catch {
+        // The Home result still stands if its Directory copy cannot be matched or saved.
+    }
+    console.warn('Could not update the Account Directory key custody.');
 }
 
 /**
@@ -80,8 +101,9 @@ export async function followAccountEncryptionChange(params: Readonly<{
     const completed = legacyContentKey && isLegacyAuthCredentials(stored) && !stored.legacyContentKey
         ? { ...stored, legacyContentKey } : stored;
     if (encryptionOffAtMs === undefined ? alreadySo && completed === stored : encryptionOffAtMs <= (stored.encryptionOffAtMs ?? -1)) return;
-    if (!await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId, expectedCredentials: stored },
-        withAccountE2eeCustody(completed, custody, encryptionOffAtMs))) return;
+    const next = withAccountE2eeCustody(completed, custody, encryptionOffAtMs);
+    if (!await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId, expectedCredentials: stored }, next)) return;
+    await syncMatchingDirectoryCustody(target.serverId, next, custody);
     if (alreadySo && completed === stored || !areServerProfileIdentifiersEquivalent(target.serverId, getActiveServerSnapshot().serverId)) return;
     const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await switchConnectionToActiveServer();

@@ -2628,6 +2628,32 @@ async function getAccountDirectoryCredentialsForTarget(
     return record.kind === 'absent' ? record : { kind: record.kind };
 }
 
+/**
+ * A verified Home mode transition applies to the Directory copy of the same
+ * Account's content openers at that identity. Keep its independent bearer.
+ */
+export async function updateMatchingDirectoryKeyCustody(input: Readonly<{
+    serverIdentityId: string;
+    accountId: string;
+    publicKey: string;
+    custody: 'historical' | 'active';
+}>): Promise<boolean> {
+    return await serializeAccountDirectoryStorageMutation(async () => {
+        const read = await readAccountDirectoryCredentialRecords();
+        if (read.kind !== 'valid') return read.kind === 'absent';
+        const records = read.value.map(record => {
+            const key = record.retainedContentKey;
+            if (record.serverIdentityId !== input.serverIdentityId || !key || key.publicKey !== input.publicKey
+                || !credentialBelongsToAccount(record.credentials, input.accountId)
+                || readAccountDirectoryE2eeCustody(record) === input.custody) return record;
+            const { custody: _previous, ...material } = key;
+            return { ...record, retainedContentKey: { ...material, ...(input.custody === 'historical' ? { custody: 'historical' as const } : {}) } };
+        });
+        return records.every((record, index) => record === read.value[index])
+            || await writeAccountDirectoryCredentialRecords(records);
+    });
+}
+
 export async function readAccountSignInCustody(target: Readonly<{
     endpointUrl: string;
     canonicalServerUrl: string;

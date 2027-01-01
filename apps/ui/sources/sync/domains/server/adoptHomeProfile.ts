@@ -2,6 +2,7 @@ import type { AuthCredentials, HomeCredentialWriteRollback } from '@/auth/storag
 import {
     areCredentialsEqual,
     getHomeCredentialsUnderMutationAuthority,
+    HomeCredentialReviewChangedError,
     readEncryptionOffAtMs,
     readHomeCredentialsBeforeAdoptionUnderMutationAuthority,
     removeHomeCredentialsUnderMutationAuthority,
@@ -33,6 +34,7 @@ async function completeCommittedCredentialWrite(
 export type AdoptHomeProfileWithCredentialsInput = HomeProfileAdoptionInput & Readonly<{
     credentials: AuthCredentials;
     expectedCredentials?: AuthCredentials;
+    reviewedCredentials?: AuthCredentials | null;
     shouldCancel?: () => boolean;
 }>;
 
@@ -326,6 +328,14 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
             target.canonicalServerUrl,
             target.serverIdentityId,
         );
+    }
+    if (input.reviewedCredentials !== undefined) {
+        const saved = await readHomeCredentialsBeforeAdoptionUnderMutationAuthority(authority, target.canonicalServerUrl, {
+            serverId: target.serverIdentityId, storageReadFailure: 'surface',
+        });
+        if (input.reviewedCredentials === null ? saved !== null : !areCredentialsEqual(saved, input.reviewedCredentials)) {
+            throw new HomeCredentialReviewChangedError();
+        }
     }
     if (input.shouldCancel?.()) throw new Error('Home credential adoption cancelled');
     const migratedProfile = await migrateExistingHomeCanonicalUrlUnderMutationAuthority(
