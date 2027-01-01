@@ -481,7 +481,7 @@ export function namedExports(text) {
   ]);
 }
 
-const APP_CODE = /['"](?:\.\.\/)+ui\/sources\//u;
+const APP_CODE = /['"](?:\.\.\/)+(?:apps\/)?ui\/sources\//u;
 
 function problems(repo, { base, tree, rows, message }) {
   const { git, root } = repo;
@@ -521,10 +521,11 @@ function problems(repo, { base, tree, rows, message }) {
     const taken = [];
     const text = readBlobs(repo, sources.map(row => blobOf(row.to)));
     // The Server's type check would read all of that code with the Server's settings: a thousand errors that are none.
+    // A helper of CLI tests is checked with the product code and would give all of it React Native's fetch and timers.
     sources.forEach(({ name, from }, i) => {
-      if (!/^apps\/server\/.*\.(?:test|spec)\.tsx?$/u.test(name) || name.includes('.composed.') || !APP_CODE.test(text[i])) return;
+      if (!/^apps\/(?:server\/.*\.(?:test|spec)|cli\/.*\.testkit)\.tsx?$/u.test(name) || name.includes('.composed.') || !APP_CODE.test(text[i])) return;
       if (from && APP_CODE.test(git(['cat-file', 'blob', blobOf(from)]))) return;
-      found.push(`${name}: a Server test that imports App code needs .composed. in its name, like x.sqlite.composed.integration.spec.ts. Rename it.`);
+      found.push(`${name}: a Server test or a helper of CLI tests that imports App code needs .composed. in its name, like x.sqlite.composed.integration.spec.ts or x.composed.testkit.ts. Rename it.`);
     });
     const pathsFrom = (name, specifier) => {
       const app = /^apps\/[^/]+\/(?:sources|src)\//u.exec(name)?.[0];
