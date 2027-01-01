@@ -4,10 +4,12 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 import { ReviewDetailView, type ReviewDetailTabId } from '@/components/reviews/detail/ReviewDetailView';
 import { ReviewTryItReport, type ReviewTryItReportProps } from '@/components/reviews/tryIt/ReviewTryItReport';
+import { ReviewTryItFeatures } from '@/components/reviews/tryIt/ReviewTryItFeatures';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ReviewTryItAdded } from '@/components/reviews/tryIt/ReviewTryItAdded';
 import { ReviewTryItShortcuts } from '@/components/reviews/tryIt/ReviewTryItShortcuts';
 import { reviewHeadFacts } from '@/components/reviews/detail/reviewGlance';
-import { countTryIt, projectTryItExpectations, testersOf, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
+import { countTryIt, projectTryItExpectations, projectTryItRound, testersOf, type TryItTester } from '@/components/reviews/tryIt/tryItReport';
 import { writeTryItStepRouteParam } from '@/components/reviews/tryIt/tryItStepRoute';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { tryItFact } from '@/components/reviews/tryIt/tryItWords';
@@ -36,6 +38,14 @@ const SCENES: Readonly<Record<string, readonly TryItTester[]>> = {
   'qa-targets': [tester('qa', 'QA', { phone: true })],
   'qa-testers': [tester('qa', 'QA', {}, 'claude'), tester('codex', 'Codex', { story: 'passed', recordingId: 'recording-2' }, 'codex')],
   'qa-testers2': [tester('qa', 'QA', {}, 'claude'), tester('codex', 'Codex', { recordingId: 'recording-2' }, 'codex')],
+};
+/** Rounds sent through chosen features (QA lab `qmap`). */
+const CHOSEN: Readonly<Record<string, readonly TryItTester[]>> = {
+  'qa-map-during': [],
+  'qa-map-changed': [tester('claude', 'Claude', { story: 'features' }, 'claude')],
+  'qa-map-missed': [tester('claude', 'Claude', { story: 'features_missed' }, 'claude')],
+  'qa-map-norec': [tester('claude', 'Claude', { story: 'features', recording: 'partial' }, 'claude')],
+  'qa-map-none': [tester('claude', 'Claude', { story: 'features_none' }, 'claude')],
 };
 type Compare = NonNullable<ReviewTryItReportProps['compare']>;
 /** What the app before the change shows, in the lab's story: saved filters aren't there yet. */
@@ -77,25 +87,30 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
   const second = ordinal === 2;
   const scene = several && !second ? props.scene === 'qa-round2' ? 'qa-failed' : 'qa-compared' : props.scene;
   const comparison = COMPARISONS[scene];
-  const testers = comparison?.testers ?? SCENES[scene] ?? SCENES['qa-failed']!;
+  const testers = comparison?.testers ?? SCENES[scene] ?? CHOSEN[scene] ?? SCENES['qa-failed']!;
+  const chosen = scene in CHOSEN;
+  const during = scene === 'qa-map-during';
   const phone = useDeviceType() === 'phone';
   const [pinnedBar] = React.useState(createPagePinnedBarSlot);
-  const [tab, setTab] = React.useState<ReviewDetailTabId>('qa');
+  const [tab, setTab] = React.useState<ReviewDetailTabId>(during ? 'findings' : 'qa');
   const [decision, setDecision] = React.useState<ReviewTryItReportProps['findings'][number]['decision']>(props.scene === 'qa-failed-accepted' ? 'accept' : 'undecided');
   const counts = React.useMemo(() => countTryIt(projectTryItExpectations(testers)), [testers]);
   const findings = React.useMemo((): ReviewTryItReportProps['findings'] => counts.failed === 0 ? [] : [{ rowId: 'finding',
     title: 'Renaming a saved filter shows all 1,284 transactions instead of its 6.', decision, decidable: true, steps: [ref('rename', 'rename-4')] }], [counts.failed, decision]);
   const facts = reviewHeadFacts({ doubleCheck: findings.length > 0 ? { verified: findings.length, total: findings.length } : null, appCheck: tryItFact(projectTryItExpectations(testers)) });
-  const glance = findings.length === 0 ? { sentence: t('reviewWalkthrough.detail.glanceNoFindings'), tone: 'quiet' as const, facts }
+  const { checksBlocked, features, needsPerson } = React.useMemo(() => projectTryItRound(testers), [testers]);
+  const glance = during ? { sentence: t('reviewWalkthrough.detail.testers.running'), tone: 'quiet' as const, live: true, facts: [] }
+    : checksBlocked > 0 && chosen ? { sentence: t('reviewWalkthrough.detail.glanceChecksBlocked', { count: checksBlocked }), tone: 'attention' as const, facts: [] }
+    : findings.length === 0 ? { sentence: t('reviewWalkthrough.detail.glanceNoFindings'), tone: 'quiet' as const, facts }
     : decision === 'undecided' ? { sentence: t('reviewWalkthrough.detail.glanceBlockersFound', { count: findings.length }), tone: 'attention' as const, facts }
     : { sentence: t('reviewWalkthrough.detail.glanceAllDecided'), tone: 'quiet' as const, facts };
   const primary = decision === 'accept' ? { title: t('runPage.review.implementFixes', { count: 1 }), onPress: noop } : null;
   return <PagePinnedBarSlotContext.Provider value={phone ? pinnedBar : null}><View style={{ flex: 1 }}><NavigationTitleChromeProvider showsTitle={phone}><Stack.Screen options={{ headerShown: phone }} />
-    <ReviewDetailView title="Add saved filters" primaryAction={primary} subjectIcon="chat-circle" meta={second ? META_2 : META} menu={MENU} glance={glance}
-    quality={null} rounds={NO_ROUNDS} roundChoices={several ? ROUND_CHOICES : undefined} selectedRound={ordinal} onSelectRound={setOrdinal} submit={null} qualityReviewerCount={0}
-    tabs={[{ id: 'findings' }, { id: 'qa', count: counts.failed + counts.could_not_do || null }, { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
+    <ReviewDetailView title={chosen ? 'Keep filters after a reload' : 'Add saved filters'} primaryAction={primary} subjectIcon="chat-circle" meta={second ? META_2 : META} menu={MENU} glance={glance}
+    quality={null} rounds={chosen ? [chosenRound(during)] : NO_ROUNDS} roundChoices={several ? ROUND_CHOICES : undefined} selectedRound={ordinal} onSelectRound={setOrdinal} submit={null} qualityReviewerCount={0}
+    tabs={[{ id: 'findings' }, ...(during ? [] : [{ id: 'qa' as const, count: chosen ? needsPerson : counts.failed + counts.could_not_do || null }]), { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
-    {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
+    {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} features={features} featurePages={chosen ? FEATURE_PAGES : undefined} findings={findings} focus={null} isActive lifetime={LIFETIME}
       code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
@@ -110,6 +125,22 @@ function AddingScene(props: Readonly<{ missed: boolean }>) {
   const add = React.useCallback(async (title: string) => { setTitles(previous => [...previous, title]); return null; }, []);
   return <ReviewTryItAdded added={{ canAdd: !missed, add, draft, expectations: titles.map((title, index) => ({ scenarioId: `added-${index}`, title, mine: true, missed })) }} />;
 }
+
+/** A page of the app's map as its picture: a list, or a window over it. */
+const page = (title: string, rows: readonly string[], over?: string) => ({ uri: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" font-family="sans-serif" font-size="11"><rect width="320" height="200" fill="#fff"/><text x="10" y="26" font-size="15" font-weight="700" fill="#1d1d1f">${title}</text>${
+  rows.map((row, index) => `<path d="M10 ${50 + index * 30}h300" stroke="#e8e8ea"/><text x="10" y="${70 + index * 30}" fill="#1d1d1f">${row}</text>`).join('')}${over
+  ? `<rect width="320" height="200" opacity=".3"/><rect x="40" y="20" width="240" height="160" rx="10" fill="#fff"/><rect x="115" y="38" width="90" height="52" rx="5" fill="#bfe0cd"/><text x="160" y="118" text-anchor="middle" font-weight="700" fill="#1d1d1f">${over}</text>` : ''}</svg>`)}` });
+export const FEATURE_PAGES: NonNullable<ReviewTryItReportProps['featurePages']> = new Map([
+  ['filter', page('Big dining', ['Dec 9   Nori Sushi Bar', 'Dec 8   Lula’s Kitchen', 'Dec 6   Harbor Grill', 'Dec 4   Saigon Corner'])],
+  ['find', page('3 results for “sushi”', ['Dec 9   Sushi Bar Nori', 'Oct 21   Sushi Bar Nori', 'Aug 2   Sushi Bar Nori'])],
+  ['export', page('Transactions', ['Dec 10', 'Dec 10', 'Dec 9'], 'transactions-december.csv')],
+  ['signin', { worksWhen: 'You type your email and password, and your payments open.' }],
+]);
+const CHOSEN_FEATURES = projectTryItRound(CHOSEN['qa-map-changed']!).features.map(({ reason, scenarioId, title }) => ({ id: scenarioId, title, reason, face: FEATURE_PAGES.get(scenarioId) }));
+const chosenRound = (during: boolean): React.ComponentProps<typeof ReviewDetailView>['rounds'][number] => ({ ordinal: 1, state: during ? 'running' : 'completed', groups: [{
+  id: 'reviewers', title: t('reviewWalkthrough.detail.testers.count', { count: 1 }), status: during ? 'running' : 'done',
+  participants: [{ id: 'claude', label: 'Claude', mark: <AgentIcon agentId="claude" size={18} />, ...(during ? {} : { state: t('reviewWalkthrough.detail.findingsCount', { count: 0 }) }) }],
+  ...(during ? { under: <ReviewTryItFeatures features={CHOSEN_FEATURES} size="big" /> } : {}) }] });
 
 const noop = () => undefined;
 const HOW_TO_TRY: ReviewTryItReportProps['howToTry'] = { app: 'Ledger', folder: '.agents/skills/try-ledger', reason: null, open: noop };

@@ -175,6 +175,7 @@ import { readReviewNextCode } from './useReviewCheckout';
 import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, saysWhatWasTried, useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewTryItAdded } from '../tryIt/ReviewTryItAdded';
+import { ReviewTryItChosen } from '../tryIt/ReviewTryItChosen';
 import { useAddedTryItExpectations, type RunningTester } from '../tryIt/useAddedTryItExpectations';
 import { useHowToTryOffer } from '../howToTry/useHowToTryOffer';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
@@ -1482,11 +1483,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const glance = React.useMemo(
     () => (improve && round ? projectReviewImproveGlance(improve, { worker: workerName, roundOrdinal: round.ordinal, openCounts,
       unfinishedNames: (selectedRoundProjection?.unfinished ?? []).map(reviewer => reviewer.name) })
-      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: humanNeed, waitingFor: awaited, roundCounts, foundAgainCount: openCounts?.foundAgain, headFacts,
+      : record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: humanNeed, waitingFor: awaited, roundCounts, foundAgainCount: openCounts?.foundAgain, headFacts, checksBlocked: tryIt.checksBlocked,
       failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
       waiting: waitingReviewer ? reviewRoundReviewerWaitingLabel(waitingReviewer) : null,
       reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
-    [awaited, fixedCount, headFacts, humanNeed, improve, openCounts, workerName, record, review, round, roundCounts, selectedRoundProjection, waitingReviewer],
+    [awaited, fixedCount, headFacts, humanNeed, improve, openCounts, workerName, record, review, round, roundCounts, selectedRoundProjection, tryIt.checksBlocked, waitingReviewer],
   );
 
   const listSelection = React.useMemo(
@@ -1963,6 +1964,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       ? rounds.map(item => item.ordinal !== lastOrdinal ? item : { ...item, groups: item.groups.map(group => group.id !== 'people' ? group
         : { ...group, action: <TextLinkButton size="meta" testID="review-detail:people:share" label={t('artifacts.browser.actions.share')}
           onPress={() => { void operations.share(); }} /> }) }) : rounds;
+    // While they work, only a tester's own first words say what it is on its way through.
+    const testing = binding && round?.state === 'running' ? liveReviewers?.testers ?? [] : [];
+    const roundsAtWork = testing.length === 0 || !binding || !round ? shownRounds : shownRounds.map(item => item.ordinal !== round.ordinal ? item
+      : { ...item, groups: item.groups.map(group => {
+        const own = testing.filter(tester => group.id === 'reviewers' || group.participants.some(participant => participant.id === tester.reviewerId));
+        return own.length === 0 ? group : { ...group, under: own.map(tester => <ReviewTryItChosen key={`${tester.sessionId}:${round.ordinal}`}
+          lifetime={binding} sessionId={tester.sessionId} startedAt={round.startedAt} />) };
+      }) });
     return (
     <PagePinnedBarSlotContext.Provider value={phone ? pinnedBar : null}>
     <View style={{ flex: 1 }}>
@@ -2029,7 +2038,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
       qualityReviewers={qualityReviewers}
-      rounds={shownRounds}
+      rounds={roundsAtWork}
       roundChoices={roundChoices}
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
@@ -2076,7 +2085,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(compareApprovalId)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}
       {activeTab === 'qa' ? <ReviewTryItAdded key={`added:${selectedRound}`} added={addedTryIt} /> : null}
       {activeTab === 'qa' && hasTester && round ? <React.Suspense fallback={<ReviewFindingsLoading />}>
-        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
+        <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} features={tryIt.features} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
           onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />

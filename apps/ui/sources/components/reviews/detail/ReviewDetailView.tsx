@@ -81,6 +81,8 @@ export type ReviewDetailRoundGroup = Readonly<{
   note?: string | null;
   /** One quiet action on the row's right ("Ask people"), in place of `detail`. */
   action?: React.ReactNode;
+  /** What its participants are at, under their names (the features a tester chose). */
+  under?: React.ReactNode;
 }>;
 
 export type ReviewDetailRound = Readonly<{
@@ -432,7 +434,7 @@ function ReviewDetailRoundSection(props: Readonly<{
                     bottomElementInset="text"
                     // A group with nobody to name (reviewer ids without labels) draws no empty second line; a pending
                     // group holds that line, and People with nobody asked says so on it.
-                    bottomElement={editor ? undefined : group.pending ? (
+                    bottomElement={editor ? undefined : withUnder(group.under, group.pending ? (
                         <View testID={`review-detail:group:${group.id}:pending`} style={styles.participantPending}>
                             <SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" />
                         </View>
@@ -458,12 +460,16 @@ function ReviewDetailRoundSection(props: Readonly<{
                                 </View>
                             ))}
                         </View>
-                    )}
+                    ))}
                 />;
                 return editor ? [row, <React.Fragment key={`${group.id}:editor`}>{editor}</React.Fragment>] : [row];
             })}
         </ItemGroup>
     );
+}
+
+function withUnder(under: React.ReactNode, body: React.ReactElement | undefined): React.ReactElement | undefined {
+  return under ? <View style={styles.participantsUnder}>{body}{under}</View> : body;
 }
 
 function toneStyle(
@@ -558,6 +564,7 @@ const styles = StyleSheet.create((theme) => ({
     qualityReviewerName: { color: theme.colors.text.primary },
     groupDetail: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     participants: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: theme.space.s4 },
+    participantsUnder: { gap: theme.space.s16 },
     participantContainer: { maxWidth: '100%', minWidth: 0 },
     participant: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
     participantState: { flexShrink: 1, maxWidth: '100%' },

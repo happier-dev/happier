@@ -1,3 +1,4 @@
+import type { ReviewTryItChosenFeaturesV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import * as React from 'react';
 import { matchReviewEngineInventoryIdV1, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -227,12 +228,14 @@ export function readReviewLauncherFixRounds(value: unknown): number | undefined 
 
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
     sourceSession: Readonly<{ serverId: string; sessionId: string }> | null, effectiveFixRounds?: number,
+    chosenFeatures?: Readonly<ReviewTryItChosenFeaturesV1>,
 ): Record<string, unknown> {
     const { steps: _steps, outputs, then, automaticFixRounds, ...rest } = input;
     const steps = readReviewLauncherSteps(input).flatMap((step): ReviewDraftStep[] => {
         if (!isReviewTryItStep(step)) return [{ ...step, instructions: step.instructions.trim() || instructions }];
         const tried = compileReviewTryItStep(step, { appUrl: null, instructions });
-        return tried ? [tried] : [];
+        if (!tried) return [];
+        return [chosenFeatures?.length ? { ...tried, tryIt: { ...tried.tryIt, chosenFeatures: [...chosenFeatures] } } : tried];
     });
     // Run QA asks neither what follows the findings nor for a walkthrough, so neither is sent.
     const reviews = !reviewLauncherRunsOnlyTryIt(input);

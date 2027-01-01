@@ -3,7 +3,8 @@ import type { ReviewTryItReportV1, ReviewTryItStepResultV1, ReviewTryItVerdictV1
 
 /** `from`: when the step began, where it isn't right before its result. */
 type Tried = Readonly<{ title: string; at: number; from?: number; verdict?: ReviewTryItVerdictV1; expected?: string; observed?: string; reason?: string }>;
-type Expectation = Readonly<{ id: string; title: string; steps: readonly Tried[] }>;
+/** `reason`: why it was chosen, for a feature of the app's map. */
+type Expectation = Readonly<{ id: string; title: string; reason?: string; steps: readonly Tried[] }>;
 
 const RENAME: Expectation = { id: 'rename', title: 'Renaming keeps the filter’s results', steps: [
   { title: 'Open “Big dining”', at: 53, from: 48, expected: 'Its 6 transactions', observed: '6 transactions, with both filter chips' },
@@ -36,9 +37,46 @@ const EXPORT: Expectation = { id: 'export', title: 'The export keeps the filter'
   { title: 'Export as CSV', at: 0, verdict: 'not_run', reason: 'It needs Mika’s sign-in first.' },
 ] };
 
+/** A round sent through chosen features (QA lab `qmap`): each is one scenario, one never reached has no step. */
+const oneAfterAnother = (feature: Expectation, after: number): Expectation => ({ ...feature,
+  steps: feature.steps.map((step, index) => ({ ...step, from: (index === 0 ? after : feature.steps[index - 1]!.at) + 1 })) });
+const KEEP_FILTER: Expectation = oneAfterAnother({ id: 'filter', title: 'Keep a filter', reason: 'This change is about it', steps: [
+  { title: 'Open “Big dining”', at: 12, observed: 'Its 6 payments' },
+  { title: 'Reload the page', at: 27, observed: 'The same 6 payments' },
+  { title: 'Reload it once more', at: 41, observed: 'Still the same 6 payments' },
+] }, 5);
+const FIND_PAYMENT: Expectation = oneAfterAnother({ id: 'find', title: 'Find a payment', reason: 'Uses the same list', steps: [
+  { title: 'Type “sushi” into the search field', at: 58, observed: 'Three payments, each with the word in it' },
+  { title: 'Empty the field', at: 74, observed: 'The 6 payments are back' },
+] }, 48);
+const exportAt = (press: number, download: number): Expectation => oneAfterAnother({ id: 'export', title: 'Take a month as a file', reason: 'Takes what the filter shows', steps: [
+  { title: 'Press Export', at: press, observed: 'A window with the 6 payments' },
+  { title: 'Press Download', at: download, verdict: 'could_not_do', expected: 'A file with the 6 payments', reason: 'Ledger asked for a password.',
+    observed: 'Ledger asks for a password. ledger-dev has none, so Claude stopped here.' },
+] }, press - 18);
+const SIGN_IN: Expectation = oneAfterAnother({ id: 'signin', title: 'Sign in', reason: 'added_by_person', steps: [
+  { title: 'Type the email and password', at: 99, observed: 'Both fields are filled' },
+  { title: 'Press Sign in', at: 108, observed: 'The payments are on the screen' },
+] }, 92);
+const never = (feature: Expectation): Expectation => ({ ...feature, steps: [] });
+const STORIES = {
+  failed: { expectations: [SAVE, RENAME, DELETE, PHONE], seconds: 192, partialSeconds: 72 },
+  passed: { expectations: [SAVE, RENAME_WORKS, DELETE, PHONE], seconds: 192, partialSeconds: 72 },
+  blocked: { expectations: [SAVE, RENAME, DELETE, SHARE, EXPORT], seconds: 192, partialSeconds: 72 },
+  features: { expectations: [KEEP_FILTER, FIND_PAYMENT, exportAt(96, 121)], seconds: 143, partialSeconds: 80 },
+  features_missed: { expectations: [KEEP_FILTER, never(FIND_PAYMENT), exportAt(63, 88), SIGN_IN], seconds: 130, partialSeconds: 80 },
+  features_none: { expectations: [KEEP_FILTER, FIND_PAYMENT, exportAt(96, 121)].map(never), seconds: 0, partialSeconds: 0 },
+} as const satisfies Record<string, Readonly<{ expectations: readonly Expectation[]; seconds: number; partialSeconds: number }>>;
+const EXPORT_UNSEEN = 'Export asks for a password that ledger-dev doesn’t have. The file was never made, so nobody looked into it.';
+const NOT_COVERED: Readonly<Partial<Record<keyof typeof STORIES, readonly string[]>>> = {
+  features: [EXPORT_UNSEEN],
+  features_missed: [EXPORT_UNSEEN, 'Claude ended before it got to “Find a payment”. Nothing here says whether that works.'],
+  features_none: ['localhost:5173 didn’t answer. Claude never saw Ledger, so nothing here says whether it works.'],
+};
+
 /** A tester's report on the Ledger app's saved filters (QA lab `report`): the story the specimen and the tests share. */
 export function buildReviewTryItReportFixture(options: Readonly<{
-  story?: 'failed' | 'passed' | 'blocked';
+  story?: keyof typeof STORIES;
   recording?: 'complete' | 'partial' | 'unavailable';
   /** Why it is missing or stops early. Absent as in an older report. */
   outcomeReason?: ReviewTryItReportV1['recordings'][number]['outcomeReason'];
@@ -51,9 +89,8 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   named?: boolean;
 }> = {}): ReviewTryItReportV1 {
   const { checked, story = 'failed', recording = 'complete', recordingId = 'recording-1' } = options;
-  const expectations = story === 'passed' ? [SAVE, RENAME_WORKS, DELETE, PHONE]
-    : story === 'blocked' ? [SAVE, RENAME, DELETE, SHARE, EXPORT] : [SAVE, RENAME, DELETE, PHONE];
-  const lastSecond = recording === 'partial' ? 72 : 192;
+  const { expectations, partialSeconds, seconds }: Readonly<{ expectations: readonly Expectation[]; seconds: number; partialSeconds: number }> = STORIES[story];
+  const lastSecond = recording === 'partial' ? partialSeconds : seconds;
   const recorded = (step: Tried) => recording !== 'unavailable' && step.verdict !== 'not_run' && step.at <= lastSecond;
   const chapterId = (targetId: string, expectation: Expectation, index: number) => `${targetId}:${expectation.id}:${index}`;
   const stepsOn = (targetId: string, list: readonly Expectation[]): ReviewTryItStepResultV1[] => list.flatMap(expectation => expectation.steps.map((step, index) => ({
@@ -61,7 +98,7 @@ export function buildReviewTryItReportFixture(options: Readonly<{
     title: step.title, verdict: step.verdict ?? 'passed', ...(options.named ? { pageUrl: 'http://localhost:5173/transactions' } : {}),
     ...(checked ? { verification: checked.includes(`${expectation.id}-${index + 1}`) ? 'checked' as const : 'self_reported' as const } : {}), ...(step.expected ? { expected: step.expected } : {}),
     ...(step.observed ? { observed: step.observed } : {}), ...(step.reason ? { reason: step.reason } : {}),
-    actions: expectation.id === 'save' && index === 0 ? [{ requestId: `${targetId}:open`, actionId: 'browser.automation.navigate',
+    actions: expectation === list[0] && index === 0 ? [{ requestId: `${targetId}:open`, actionId: 'browser.automation.navigate',
       input: { url: 'http://localhost:5173/transactions' }, status: 'succeeded' as const }] : [],
     moments: recorded(step) ? [{ recordingId: `${recordingId}:${targetId}`, chapterId: chapterId(targetId, expectation, index) }] : [],
   })));
@@ -77,10 +114,10 @@ export function buildReviewTryItReportFixture(options: Readonly<{
   return { v: 1, ...(options.named ? { appName: 'ledger-web', signInName: 'ledger-dev', machineName: 'MacBook Pro' } : {}),
     targets: [{ targetId: 'desktop', kind: 'browser', viewport: { width: 1440, height: 900 } },
       ...(options.phone ? [{ targetId: 'phone', kind: 'browser' as const, viewport: { width: 390, height: 844 } }] : [])],
-    scenarios: expectations.map(({ id, title }) => ({ scenarioId: id, title })),
+    scenarios: expectations.map(({ id, reason, title }) => ({ scenarioId: id, title, ...(reason ? { reason } : {}) })),
     steps: [...stepsOn('desktop', expectations), ...(options.phone ? stepsOn('phone', phoneExpectations) : [])],
     recordings: [recordingOn('desktop', expectations), ...(options.phone ? [recordingOn('phone', phoneExpectations)] : [])],
-    notCovered: ['Filters shared with a teammate: only one account could sign in.', 'Safari and Firefox.'],
+    notCovered: [...NOT_COVERED[story] ?? ['Filters shared with a teammate: only one account could sign in.', 'Safari and Firefox.']],
   };
 }
 

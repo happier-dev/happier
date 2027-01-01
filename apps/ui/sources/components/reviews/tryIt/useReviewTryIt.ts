@@ -8,12 +8,12 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 
 import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { TryItFinding, TryItTester } from './tryItReport';
-import { countTryIt, projectTryItExpectations } from './tryItReport';
+import { projectTryItRound } from './tryItReport';
 import { tryItFact } from './tryItWords';
 
 /** A tester that carried out no step still says what it couldn't cover. */
 export function saysWhatWasTried(report: ReviewTryItReportV1 | undefined): report is ReviewTryItReportV1 {
-  return report !== undefined && (report.steps.length > 0 || report.notCovered.length > 0);
+  return report !== undefined && (report.steps.length > 0 || report.notCovered.length > 0 || report.scenarios.some(scenario => scenario.reason !== undefined));
 }
 
 /** The tried steps a finding is proven by. */
@@ -51,10 +51,9 @@ export function useReviewTryIt(input: Readonly<{
     return steps.length === 0 ? [] : [{ rowId: row.rowId, title: row.finding.title, decision: row.decisionEditable === false ? null : row.decision,
       decidable: row.decidable, steps }];
   }), finding => finding.rowId), [commentById, rows, testers]);
-  const { fact, needsPerson } = React.useMemo(() => {
-    const expectations = projectTryItExpectations(testers);
-    const counts = countTryIt(expectations);
-    return { fact: tryItFact(expectations), needsPerson: counts.failed + counts.could_not_do };
+  const round = React.useMemo(() => {
+    const { expectations, ...summary } = projectTryItRound(testers);
+    return { ...summary, fact: tryItFact(expectations) };
   }, [testers]);
-  return { testers, findings, fact, needsPerson };
+  return { testers, findings, ...round };
 }

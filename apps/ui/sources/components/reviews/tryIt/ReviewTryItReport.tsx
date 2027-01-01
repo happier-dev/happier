@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewTryItFeatureV1, ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { describeRecordingEnd } from '@/components/browser/recording/describeRecordingEnd';
@@ -38,13 +38,14 @@ import { joinList } from '@/utils/text/joinList';
 
 import type { HowToTryOffer } from '../howToTry/useHowToTryOffer';
 import { nudgeTryIt, ReviewTryItPlayer, ReviewTryItTurnedPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
-import { hasTryItFailures, ReviewTryItAgainPanel, type TryItAgain } from './ReviewTryItAgain';
+import { useReviewTryItAgain, type TryItAgain } from './ReviewTryItAgain';
 import { FillTryItBigView, useTryItBigView } from './ReviewTryItBigView';
+import { ReviewTryItFeatures, type TryItFeatureCard, type TryItFeaturePages } from './ReviewTryItFeatures';
 import { readAttempt, ReviewTryItOutline, tryItExpectationTitle, useTryItOutlinePictures } from './ReviewTryItOutline';
 import {
   countTryIt, findTryItFinding, firstTryItSelection, groupTryItExpectations, isTryItOnlyTold, projectTryItExpectations, readTryItAddress, readTryItBefore, readTryItDuration, readTryItIdle,
-  readTryItMoment, readTryItPage, readTryItRecordingEnd, readTryItSelection, sameTryItStep,
-  selectTryItExpectation, TRY_IT_VERDICT_ORDER, tryItAddress, tryItDisagrees, tryItKeyStep,
+  readTryItFeatureCame, readTryItMoment, readTryItPage, readTryItRecordingEnd, readTryItSelection, sameTryItStep,
+  selectTryItExpectation, selectTryItFeature, TRY_IT_VERDICT_ORDER, tryItAddress, tryItDisagrees, tryItKeyStep, untriedTryItFeatures,
   type TryItBefore, type TryItEarlierRound, type TryItExpectation, type TryItFinding, type TryItSelection, type TryItTester,
   type TryItIdle,
 } from './tryItReport';
@@ -78,6 +79,10 @@ export type ReviewTryItReportProps = Readonly<{
   /** What was reviewed; it heads the big view. */
   title: string;
   testers: readonly TryItTester[];
+  /** Chosen features of the round, including those with no step to open. */
+  features?: readonly ReviewTryItFeatureV1[];
+  /** What the app's map shows of those features, for the ones the tester has no picture of. */
+  featurePages?: TryItFeaturePages;
   findings: readonly TryItFinding[];
   /** The step a finding or a link names; it opens there. */
   focus: ReviewTryItStepRefV1 | null;
@@ -114,13 +119,43 @@ export const ReviewTryItReport = React.memo(function ReviewTryItReport(props: Re
   const { findings, focus, testers: reported } = props;
   // A tester without a step has nothing to stand at; it only says what it couldn't cover.
   const testers = React.useMemo(() => reported.filter(tester => tester.report.steps.length > 0), [reported]);
-  const expectations = React.useMemo(() => projectTryItExpectations(testers), [testers]);
+  const expectations = React.useMemo(() => projectTryItExpectations(reported), [reported]);
   const [selection, setSelection] = React.useState<TryItSelection | null>(() => focus && asSelection(focus));
   const first = React.useMemo(() => readTryItSelection(testers, expectations, firstTryItSelection(expectations)), [expectations, testers]);
   const current = React.useMemo(() => readTryItSelection(testers, expectations, selection) ?? first, [expectations, first, selection, testers]);
-  if (!current) return <TryItNotCovered testers={reported} />;
-  return <OpenedTryItReport {...props} testers={testers} reported={reported} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
+  const again = useReviewTryItAgain(props.again ?? null, reported, expectations);
+  const { features = NO_FEATURES } = props;
+  const reachedNone = features.length > 0 && expectations.every(item => features.some(feature => !feature.reached && feature.scenarioId === item.scenarioId));
+  if (reachedNone && reported[0]) return <ReachedNoFeature {...props} features={features} tester={reported[0]} tryAgain={again} />;
+  if (!current) return <>{again.openFailed ? <View ref={again.anchor} collapsable={false}>{again.button}</View> : null}
+    {again.panel}<TryItNotCovered testers={reported} /></>;
+  return <OpenedTryItReport {...props} tryAgain={again} testers={testers} reported={reported} expectations={expectations} current={current} findings={findings} onSelect={setSelection} />;
 });
+
+const NO_FEATURES: readonly ReviewTryItFeatureV1[] = [];
+
+/** Who should have tried a feature. */
+function testersOfFeature(testers: readonly TryItTester[], scenarioId: string): string {
+  return joinList(testers.flatMap(tester => tester.report.scenarios.some(scenario => scenario.scenarioId === scenarioId) ? [tester.name] : []));
+}
+
+/** Lab `none`: every feature is still named, and there is nothing to play or to open. */
+function ReachedNoFeature(props: ReviewTryItReportProps & Readonly<{ features: readonly ReviewTryItFeatureV1[]; tester: TryItTester; tryAgain: ReturnType<typeof useReviewTryItAgain> }>) {
+  const { featurePages, features, tester, testers, tryAgain } = props;
+  const cards = React.useMemo(() => features.map((feature): TryItFeatureCard => ({ id: feature.scenarioId, title: feature.title, reason: feature.reason,
+    came: 'not_reached', face: featurePages?.get(feature.scenarioId) })), [featurePages, features]);
+  return <View style={styles.report} testID="review-try-it">
+    <View style={[styles.lead, styles.leadRow]}>
+      <Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={[styles.primary, styles.fill]}>{t('reviewWalkthrough.detail.tryIt.leadNotRun', { count: features.length, total: features.length })}</Text>
+      <View ref={tryAgain.anchor} collapsable={false}>{tryAgain.button}</View>
+    </View>
+    {tryAgain.panel}
+    <View style={styles.lead}><ReviewTryItFeatures features={cards} size="big" /></View>
+    <TryItFacts tester={tester} testers={testers} target={tester.report.targets[0]} host={null} code={props.code} finishedAt={tester.finishedAt}
+      serverId={props.lifetime?.scope.serverId} narrow={useDeviceType() === 'phone'} />
+    <TryItNotCovered testers={testers} />
+  </View>;
+}
 
 function ownRecordings(report: ReviewTryItReportV1, step: ReviewTryItStepResultV1): readonly ReviewTryItRecordingV1[] {
   if (step.carriedFrom) return [];
@@ -149,6 +184,7 @@ function asSelection(step: ReviewTryItStepRefV1): TryItSelection {
 }
 
 function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
+  tryAgain: ReturnType<typeof useReviewTryItAgain>;
   /** Everybody who reported, also without a step. */
   reported: readonly TryItTester[];
   expectations: readonly TryItExpectation[];
@@ -212,6 +248,10 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const goToExpectation = useEventCallback((key: string) => {
     const next = expectations.find(item => item.key === key);
     if (next) go(selectTryItExpectation(next, tester.rowId), !comparing);
+  });
+  const goToFeature = useEventCallback((scenarioId: string) => {
+    const next = selectTryItFeature(expectations, scenarioId, { targetId: step.targetId, reviewerId: tester.rowId });
+    if (next) go(next, !comparing);
   });
   const goToTester = useEventCallback((reviewerId: string) => {
     const same = expectation.results.some(result => result.tester.rowId === reviewerId) ? expectation
@@ -296,25 +336,38 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const hasToldStep = expectations.some(item => item.results.some(result => result.steps.some(isTryItOnlyTold)));
   const canDecide = React.useMemo(() => findings.some(item => item.decision !== null && item.steps.length > 0), [findings]);
   const pictures = useTryItOutlinePictures(targetExpectations, tester.rowId, recordingId, media.uri, props.lifetime, props.isActive);
+  const { featurePages, features = NO_FEATURES, reported } = props;
+  const cards = React.useMemo(() => features.map((feature): TryItFeatureCard => {
+    const { reason, scenarioId, title } = feature;
+    const own = expectations.filter(item => item.scenarioId === scenarioId);
+    const came = readTryItFeatureCame(feature, own);
+    const stopped = own.find(item => item.verdict === 'could_not_do')?.results.find(result => result.verdict === 'could_not_do');
+    const stop = stopped && tryItKeyStep(stopped);
+    const here = own.find(item => item.targetId === step.targetId);
+    const seen = here ? pictures.pictureOf(here.key) : null;
+    return { id: scenarioId, title, reason, came, face: seen?.uri ? { uri: seen.uri } : featurePages?.get(scenarioId) ?? (seen?.pictured ? null : undefined),
+      cause: came === 'not_reached' ? t('reviewWalkthrough.detail.tryIt.featureNotGotTo', { name: testersOfFeature(reported, scenarioId) }) : came === 'not_checked' ? stop?.reason ?? stop?.observed : undefined };
+  }), [expectations, featurePages, features, pictures.pictureOf, reported, step.targetId]);
+  const untried = React.useMemo(() => untriedTryItFeatures(features, expectations, step.targetId).map(({ scenarioId, title }) =>
+    ({ id: scenarioId, title, names: testersOfFeature(reported, scenarioId) })), [expectations, features, reported, step.targetId]);
+  const missing = React.useMemo(() => untriedTryItFeatures(features, expectations).length, [expectations, features]);
+  // Of a chosen feature only what was looked at to its end, in the recording, makes a test.
+  const keepable = !features.some(feature => feature.scenarioId === expectation.scenarioId)
+    || expectation.verdict !== 'could_not_do' && current.result.steps.every(item => readTryItMoment(report, item) !== null);
   const before = React.useMemo(() => readTryItBefore(props.rounds?.earlier ?? []), [props.rounds]);
   const rounds = React.useMemo(() => props.rounds ? { ...props.rounds, before } : null, [before, props.rounds]);
   // A kept result has the code and the time of the round it was tried in.
   const triedIn = step.carriedFrom ? props.rounds?.earlier.find(round => round.ordinal === step.carriedFrom?.roundOrdinal) ?? null : null;
   const code = React.useMemo(() => props.code && step.carriedFrom ? { ...props.code, commit: triedIn?.commit ?? null } : props.code, [props.code, step.carriedFrom, triedIn]);
-  const { again = null } = props;
-  const againAnchor = React.useRef<View>(null);
-  const [againOpen, setAgainOpen] = React.useState(false);
-  const closeAgain = React.useCallback(() => setAgainOpen(false), []);
-  const openAgain = React.useCallback(() => setAgainOpen(true), []);
+  const { tryAgain } = props;
   const [asksCompare, setAsksCompare] = React.useState(false);
   const comparable = comparison.link !== null || comparison.start !== null;
   const phoneCompare = React.useCallback(() => { if (comparison.link) openCompare(); else setAsksCompare(true); }, [comparison.link, openCompare]);
-  const failures = React.useMemo(() => hasTryItFailures(testers, expectations), [expectations, testers]);
   // A step that comes after the end of what was recorded.
   const endedAtMs = moment ? null : readTryItRecordingEnd(report, step, recording);
   const outline = <ReviewTryItOutline expectations={targetExpectations} reviewerId={tester.rowId} openKey={expectation.key} step={step}
     pictureOf={pictures.pictureOf} rounds={rounds} recordingId={recordingId} idle={idle} playback={playback} onSelectExpectation={goToExpectation} onSelectStep={goToStep} onSelectAttempt={goToAttempt}
-    stacked={stacked} reveals={!stacked && recording !== null} stepsOnly={comparing && phone} />;
+    stacked={stacked} reveals={!stacked && recording !== null} stepsOnly={comparing && phone} untried={untried} />;
   const compareButton = (testID: string) => <TryItCompareButton testID={testID} comparison={comparison} comparing={comparing} onOpen={openCompare} onClose={closeCompare} />;
   const card = (view: 'page' | 'big') => {
     const inPage = view === 'page';
@@ -328,8 +381,8 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
             : <View style={[styles.note, styles.noteAlone]}><SurfaceStateCard kind="empty" size="line" iconName="image" testID="review-try-it:no-recording" {...describeMissingRecording(report, step)} /></View>}
           {recording?.coverage === 'partial' && endedAtMs === null ? <View style={styles.note}><SurfaceStateCard kind="warning" size="line" testID="review-try-it:partial-recording"
             title={t('reviewWalkthrough.detail.tryIt.partialRecording', { time: formatPlaybackTime(durationMs / 1000) })} reason={describeRecordingEnd(recording.outcomeReason)} /></View> : null}
-          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={props.onKeepTest}
-            onCompare={phone && comparable ? phoneCompare : undefined} onTryAgain={phone && again && !again.starting && failures ? openAgain : undefined}
+          <TryItStepPanel tester={tester} expectation={expectation} step={step} finding={finding} stacked={stacked} onKeepTest={keepable ? props.onKeepTest : undefined}
+            onCompare={phone && comparable ? phoneCompare : undefined} onTryAgain={phone ? tryAgain.openFailed : undefined}
             minHeight={stacked ? 0 : canDecide ? PANEL_HEIGHT_WITH_FAILURE : (hasToldStep ? PANEL_HEIGHT_WITH_TOLD_LINE : PANEL_HEIGHT) + (props.onKeepTest ? PANEL_KEEP_HEIGHT : 0)}
             onDecide={props.onDecide} onOpenFinding={onOpenFinding} />
         </View>
@@ -342,15 +395,14 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
   const place = current.result.steps.findIndex(item => sameTryItStep(item, step));
   return <View onLayout={measure} style={styles.report} testID="review-try-it">
     <View style={[styles.lead, styles.leadRow]}>
-      <Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={[styles.primary, styles.fill]}>{tryItLead(testers, expectations, findings, before)}</Text>
+      <Text variant="heading" accessibilityRole="header" testID="review-try-it:lead" style={[styles.primary, styles.fill]}>{tryItLead(testers, expectations, findings, before, missing)}</Text>
       {phone || !comparable ? null : compareButton('review-try-it:compare')}
-      <View ref={againAnchor} collapsable={false}>{phone || !again ? null : <RoundButton size="small" display="ghost" testID="review-try-it:again"
-        title={t('reviewWalkthrough.detail.tryIt.tryAgain')} leading={<Icon name="arrow-clockwise" size={14} />} loading={again.starting} disabled={again.starting}
-        style={againOpen ? styles.againOpen : undefined} expanded={againOpen} onPress={() => setAgainOpen(open => !open)} />}</View>
+      <View ref={tryAgain.anchor} collapsable={false}>{phone ? null : tryAgain.button}</View>
     </View>
-    {againOpen && again && !again.starting ? <ReviewTryItAgainPanel again={again} testers={testers} expectations={expectations} anchor={againAnchor} onClose={closeAgain} /> : null}
-    {asksCompare && phone ? <TryItCompareForm comparison={comparison} anchor={againAnchor} onClose={() => setAsksCompare(false)} onStarted={openCompare} /> : null}
+    {tryAgain.panel}
+    {asksCompare && phone ? <TryItCompareForm comparison={comparison} anchor={tryAgain.anchor} onClose={() => setAsksCompare(false)} onStarted={openCompare} /> : null}
     {pictures.readers}
+    {cards.length === 0 ? null : <View style={[styles.lead, styles.featuresOver]}><ReviewTryItFeatures features={cards} size="small" currentId={expectation.scenarioId} onOpen={goToFeature} /></View>}
     {card('page')}
     {big.state === 'closed' || phone ? null : <FillTryItBigView slot={big.actions}>
       {comparable ? compareButton('review-try-it:big:compare') : null}
@@ -365,7 +417,7 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     </FillTryItBigView>}
     <TryItFacts tester={tester} testers={testers} target={target} host={host} code={code} finishedAt={step.carriedFrom ? triedIn?.finishedAt ?? null : tester.finishedAt} serverId={props.lifetime?.scope.serverId} narrow={stacked} />
     <TryItNotCovered testers={props.reported} />
-    {expectations.every(item => item.verdict === 'passed') ? <TryItKeep onKeepAll={expectations.length > 1 ? props.onKeepAll : undefined} howToTry={props.howToTry ?? null} /> : null}
+    {missing === 0 && expectations.every(item => item.verdict === 'passed') ? <TryItKeep onKeepAll={expectations.length > 1 ? props.onKeepAll : undefined} howToTry={props.howToTry ?? null} /> : null}
   </View>;
 }
 
@@ -397,8 +449,9 @@ const NO_KEYS = Object.freeze({});
 
 /** The one sentence, about what the report opens on: what is wrong, in the finding's own words when one says it. */
 function tryItLead(testers: readonly TryItTester[], expectations: readonly TryItExpectation[], findings: readonly TryItFinding[],
-  before: ReadonlyMap<string, TryItBefore>): string {
-  const counts = countTryIt(expectations);
+  before: ReadonlyMap<string, TryItBefore>, untried: number): string {
+  const tried = countTryIt(expectations);
+  const counts = { ...tried, not_run: tried.not_run + untried, total: tried.total + untried };
   const only = (verdict: TryItExpectation['verdict']) => expectations.find(item => item.verdict === verdict)!;
   if (counts.could_not_do > 1) return t('reviewWalkthrough.detail.tryIt.leadBlockedCount', { count: counts.could_not_do, total: counts.total });
   if (counts.could_not_do === 1) return t('reviewWalkthrough.detail.tryIt.leadBlocked', { title: tryItExpectationTitle(only('could_not_do')) });
@@ -585,9 +638,9 @@ const TryItNotCovered = React.memo(function TryItNotCovered(props: Readonly<{ te
 const styles = StyleSheet.create(theme => ({
   report: { gap: theme.space.s12 },
   keepPath: { ...Typography.mono(), color: theme.colors.text.secondary },
-  againOpen: { backgroundColor: theme.colors.surface.selected },
   leadRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
   lead: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },
+  featuresOver: { paddingBottom: theme.space.s4 },
   facts: { paddingTop: theme.space.s8 },
   // A phone rules the facts off from the list above them, inside the page's edges.
   factsNarrow: { marginTop: theme.space.s8, marginHorizontal: theme.space.s16, paddingHorizontal: theme.space.s4, paddingTop: 18,

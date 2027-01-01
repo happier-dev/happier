@@ -70,10 +70,17 @@ export function joinReviewTryItReport(input: Readonly<{
   const targetIds = new Set(targets.map(target => target.targetId));
   const retryKeys = input.retry && new Set(input.retry.flatMap(({ scenarioId, targetId, row, steps }) => steps.map(step =>
     reviewTryItStepAddressKeyV1(normalizeReviewTryItStepAddressV1({ ...step, scenarioId, targetId, row })))));
+  const openRetries = new Map(input.retry?.filter(({ reason, steps }) => reason !== undefined && steps.length === 0)
+    .map(expectation => [reviewTryItExpectationKeyV1(expectation), expectation]));
   const addedIds = new Set(input.added?.map(expectation => expectation.scenarioId));
-  const claims = scenarios.flatMap(({ scenarioId, steps }) => steps.filter(step => targetIds.has(step.targetId))
+  const chosen = new Map(tryIt.chosenFeatures?.map(({ name, title, reason }) =>
+    [name, { scenarioId: name, ...redactTranscriptSecrets({ title, reason }) }] as const));
+  const claims = scenarios.filter(({ scenarioId }) => input.retry || !chosen.size || chosen.has(scenarioId) || addedIds.has(scenarioId))
+    .flatMap(({ scenarioId, steps }) => steps.filter(step => targetIds.has(step.targetId))
     .map(step => ({ step, address: normalizeReviewTryItStepAddressV1({ ...step, scenarioId }), requestIds: [...new Set(step.requestIds)] })))
-    .filter(({ address }) => !retryKeys || addedIds.has(address.scenarioId) || retryKeys.has(reviewTryItStepAddressKeyV1({ ...address, attempt: 1 })));
+    .filter(({ address }) => !retryKeys || addedIds.has(address.scenarioId)
+      || openRetries.has(reviewTryItExpectationKeyV1({ scenarioId: address.scenarioId, targetId: address.targetId }))
+      || retryKeys.has(reviewTryItStepAddressKeyV1({ ...address, attempt: 1 })));
   const claimsByAddress = indexUnique(claims, claim => reviewTryItStepAddressKeyV1(claim.address));
   const claimsByRequest = indexUnique(claims.flatMap(claim => claim.requestIds.map(id => ({ id, address: claim.address }))), claim => claim.id);
   const actionsByTarget = new Map(targets.map(({ targetId }) => [
@@ -172,8 +179,15 @@ export function joinReviewTryItReport(input: Readonly<{
       verdict: 'not_run', verification: 'unavailable', reason: 'The tester finished before trying this.', actions: [], moments: [] });
   }
   const coveredScenarios = new Set(steps.map(step => step.scenarioId));
-  const scenarioTitles = new Map([...input.retry ?? scenarios, ...input.added ?? []].filter(scenario => coveredScenarios.has(scenario.scenarioId))
-    .map(({ scenarioId, title }) => [scenarioId, redactTranscriptSecrets(title)]));
+  const reportScenarios: Map<string, ReviewTryItReportV1['scenarios'][number]> = new Map(chosen);
+  for (const { scenarioId, title, reason } of openRetries.values()) {
+    reportScenarios.set(scenarioId, { scenarioId, ...redactTranscriptSecrets({ title, reason }) });
+  }
+  for (const { scenarioId, title } of [...input.retry ?? scenarios, ...input.added ?? []]) {
+    if (coveredScenarios.has(scenarioId) && !chosen.has(scenarioId) && !reportScenarios.get(scenarioId)?.reason) {
+      reportScenarios.set(scenarioId, { scenarioId, title: redactTranscriptSecrets(title) });
+    }
+  }
   const machineName = [...views.values()].find(view => view.machineName)?.machineName;
   const hasWithheldNavigation = steps.some(step => step.actions.some(action =>
     action.withheldOperand?.protection === 'unobserved' && readBrowserVoiceActionBindingV1(action.actionId)?.kind === 'navigate'));
@@ -183,7 +197,7 @@ export function joinReviewTryItReport(input: Readonly<{
     ...(tryIt.signIn?.name ? { signInName: tryIt.signIn.name } : {}),
     ...(machineName ? { machineName } : {}),
     ...(hasWithheldNavigation ? { appOrigin: new URL(tryIt.app.url).origin } : {}),
-    scenarios: [...scenarioTitles].map(([scenarioId, title]) => ({ scenarioId, title })) };
+    scenarios: [...reportScenarios.values()] };
   const evidence = new Map<string, ReviewTryItStepRefV1>();
   const findings = (Array.isArray(answer?.findings) ? answer.findings : []).map(readRecord)
     .flatMap(finding => typeof finding.id === 'string' ? [{ id: finding.id, step: finding.tryItStep, proof: readRecord(finding.test).testResultRef }] : []);

@@ -46,7 +46,7 @@ import type { MentionRefV1, PortableComposerAttachmentV1, ExecutionRunResultCont
 export type WorkflowSessionInputObservation = (
   | Readonly<{ kind: 'pending'; usage?: undefined }>
   | Readonly<{ kind: 'completed'; result: string; usage?: SessionInputUsageV1 }>
-  | Readonly<{ kind: 'failed'; code: string; message: string; partialText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; message: string; partialText?: string; firstAssistantText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
 ) & Readonly<{ replyOutcome?: SessionMessageReplyOutcomeV1 }>;
@@ -138,6 +138,7 @@ export function classifyWorkflowSessionInputResult(
     case 'failed': return {
       ...classifyWorkflowSessionInputFailure(result.runtimeIssueV1, result.message),
       ...(result.partialText ? { partialText: result.partialText } : {}),
+      ...(result.firstAssistantText ? { firstAssistantText: result.firstAssistantText } : {}),
       ...reply,
       ...(result.usage ? { usage: result.usage } : {}),
     };
@@ -632,6 +633,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     localId: params.localId,
     observeReply: params.observeReply !== false,
     observePublisherLoss: params.observeReply !== false,
+    includeFirstAssistantText: true,
     ...(params.observeThroughHomeReplyWait ? { observeThroughHomeReplyWait: true,
       ...(resolvedSessionTarget?.accountEncryptionCurrentness !== null ? { reconnectAfterHeldReply: true } : {}) } : {}),
     observation,

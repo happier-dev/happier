@@ -13,6 +13,8 @@ import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/r
 import { ReviewStartDocumentVersion } from '@/components/reviews/start/ReviewStartDocumentVersion';
 import { ReviewStartSubject, type ReviewStartChangeArea, type ReviewStartSubjectChanges } from '@/components/reviews/start/ReviewStartSubject';
 import { ReviewStartAudienceRow } from '@/components/reviews/start/ReviewStartAudienceRow';
+import { ReviewStartFeaturePicker } from '@/components/reviews/start/ReviewStartFeaturePicker';
+import type { ReviewStartFeatures } from '@/components/reviews/start/useReviewStartFeatures';
 import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/components/reviews/start/useReviewCreationAudience';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSourceFromDiscovery, type ContextualStartSource } from '@/components/sessions/authoring/ContextualStartComposer';
@@ -89,6 +91,7 @@ type Props = Readonly<{
         /** The comparison captured in Changes, when this start reviews it: the field names it and offers nothing else. */
         capturedComparison?: Readonly<{ label: string; detail?: string | null }> | null }> | null;
     /** The start can carry a Try it step. The host keeps the running apps, because its Start names the one shown. */
+    featureSelection?: ReviewStartFeatures;
     tryIt?: Readonly<{ services: readonly ReviewTryItService[]; onServicesChange: (services: readonly ReviewTryItService[]) => void }>;
     /** The host's own setting inside Advanced. */
     more?: ReviewStartOptionsProps['more'];
@@ -197,13 +200,14 @@ export function ReviewStartBody(props: Props) {
     const renderWho = React.useCallback<ReviewStartStepsProps['renderWho']>((stepIndex, step) => <StepWho {...whoProps}
         stepIndex={stepIndex} step={step} participantDiscovery={participantDiscovery} placement={placement}
         startAsChoices={choices} updateTryIt={updateStep} />, [whoProps, participantDiscovery, placement, choices, updateStep]);
-    const { tryIt } = props;
+    const { featureSelection, tryIt } = props;
     const accountScope = accountLifetime?.scope;
     const renderTryIt = React.useCallback<NonNullable<ReviewStartStepsProps['renderTryIt']>>((stepIndex, step) =>
-        tryIt && accountScope && whereMachineId ? <ReviewTryItSetup testID="review-start-try-it" scope={accountScope} machineId={whereMachineId}
+        tryIt && accountScope && whereMachineId ? <><ReviewTryItSetup testID="review-start-try-it" scope={accountScope} machineId={whereMachineId}
             step={step} services={tryIt.services} disabled={props.disabled}
-            onTryItChange={change => updateStep(stepIndex, current => ({ ...current, tryIt: change(current.tryIt) }))} /> : null,
-    [accountScope, props.disabled, tryIt, updateStep, whereMachineId]);
+            onTryItChange={change => updateStep(stepIndex, current => ({ ...current, tryIt: change(current.tryIt) }))} />
+            {featureSelection ? <ReviewStartFeaturePicker testID="review-start-features" features={featureSelection} disabled={props.disabled} /> : null}</> : null,
+    [accountScope, featureSelection, props.disabled, tryIt, updateStep, whereMachineId]);
     const labelsByReviewer = React.useMemo(() => new Map(selections.map((reviewer, index) => [reviewer, labels[index]])), [selections, labels]);
     const presentReviewer = React.useCallback<ReviewStartStepsProps['presentReviewer']>(reviewer => {
         const choice = reviewer.kind === 'engine' ? props.choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId) : null;

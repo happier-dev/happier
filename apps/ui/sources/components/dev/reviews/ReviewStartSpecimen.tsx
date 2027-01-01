@@ -5,6 +5,7 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 
 import { presentReviewImplementationDestination } from '@/components/reviews/detail/ReviewImplementationOptions';
 import { describeReviewTester, ReviewTesterOptions } from '@/components/reviews/start/ReviewTesterOptions';
+import { ReviewStartFeaturePicker } from '@/components/reviews/start/ReviewStartFeaturePicker';
 import { ReviewTryItApp } from '@/components/reviews/start/ReviewTryItApp';
 import {
   createReviewTryItStep,
@@ -44,6 +45,8 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { resolveReviewWalkthroughPlan } from '@/sync/domains/reviews/reviewWalkthroughPlan';
 import type { SelectionListOption } from '@/components/ui/selectionList';
 import { t } from '@/text';
+
+import { FEATURE_PAGES } from './ReviewTryItSpecimen';
 
 /**
  * Dev-only specimen of the Reviews start sheet (Presets & Crews r16 `review-a`; Reviews lab rounds 8–12 `start-rounds`,
@@ -181,10 +184,26 @@ const SPECIMEN_SERVICES = [
 ] as const;
 const SPECIMEN_SIGN_INS = [{ profileId: 'ledger-dev', name: 'ledger-dev' }] as const;
 
+/** Ledger's map, and what a change to its filter was suggested to go through (lab qa-1216 `qmap:change`). */
+const SPECIMEN_FEATURE_PAGES = [
+  { name: 'filter', title: 'Keep a filter' }, { name: 'find', title: 'Find a payment' }, { name: 'export', title: 'Take a month as a file' },
+  { name: 'import', title: 'Bring in your payments', worksWhen: 'The payments of the file are in the list, each once.' },
+  { name: 'split', title: 'Split a payment', worksWhen: 'Half of it goes to the other person.' },
+  { name: 'budget', title: 'Set a budget', worksWhen: 'The category says how much is left of the new amount.' },
+  { name: 'signin', title: 'Sign in', worksWhen: 'You type your email and password, and your payments open.' },
+].map(page => ({ ...page, way: [], tests: [] }));
+const SPECIMEN_SUGGESTED = [
+  { name: 'filter', title: 'Keep a filter', reason: 'This change is about it' },
+  { name: 'find', title: 'Find a payment', reason: 'Uses the same list' },
+  { name: 'export', title: 'Take a month as a file', reason: 'Takes what the filter shows' },
+];
+const FEATURE_SCENES: readonly string[] = ['qa-map-change', 'qa-map-change-suggesting', 'qa-map-change-empty'];
+
 const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   'try-it': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }, SPECIMEN_TRY_IT],
   'try-it-offered': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'try-it-no-app': [{ kind: 'review', reviewers: pick('claude'), instructions: '' }, { ...createReviewTryItStep(), reviewers: pick('codex') }],
+  ...Object.fromEntries(FEATURE_SCENES.map(scene => [scene, [{ ...createReviewTryItStep(), tryIt: { ...createReviewTryItStep().tryIt, signIn: { profileId: 'ledger-dev' } }, reviewers: pick('claude') }]])),
   'run-qa': [{ ...SPECIMEN_TRY_IT, instructions: 'Renaming a saved filter keeps its results' }],
   improve: [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'improve-no-limit': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
@@ -359,7 +378,8 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
   const [steps, setSteps] = React.useState<readonly ReviewDraftStep[]>(
     SCENES[scene]!,
   );
-  const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa';
+  const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa' || FEATURE_SCENES.includes(scene);
+  const [chosen, setChosen] = React.useState(scene === 'qa-map-change' ? SPECIMEN_SUGGESTED : []);
   const unreachable = scene === 'unreachable' ? t('settingsPlugins.targetSelection.unreachableThisHome') : null;
   const kind = steps.every(isReviewTryItStep) ? 'qa' : steps.some(isReviewTryItStep) ? 'reviewAndTry' : 'review';
   // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
@@ -437,13 +457,17 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
           onStepsChange={setSteps}
           presentReviewer={present}
           renderWho={renderWho}
-          renderTryIt={offersTryIt ? (stepIndex, step) => <ReviewTryItApp testID="review-start-try-it" services={services} signIns={SPECIMEN_SIGN_INS}
+          renderTryIt={offersTryIt ? (stepIndex, step) => <><ReviewTryItApp testID="review-start-try-it" services={services} signIns={SPECIMEN_SIGN_INS}
             appUrl={step.tryIt.app?.url ?? services[0]?.url ?? null} signInId={step.tryIt.signIn?.profileId ?? null}
             onAppChange={url => updateTryIt(stepIndex, value => ({ ...value, tryIt: { ...value.tryIt, app: { url } } }))}
             onSignInChange={profileId => updateTryIt(stepIndex, value => {
               const { signIn: _previous, ...tryIt } = value.tryIt;
               return { ...value, tryIt: profileId ? { ...tryIt, signIn: { profileId } } : tryIt };
-            })} /> : undefined}
+            })} />
+            {FEATURE_SCENES.includes(scene) ? <ReviewStartFeaturePicker testID="review-start-features" pictures={FEATURE_PAGES} features={{
+              pages: SPECIMEN_FEATURE_PAGES, chosen, suggesting: scene === 'qa-map-change-suggesting' && chosen.length === 0,
+              add: name => setChosen(before => [...before, { name, title: SPECIMEN_FEATURE_PAGES.find(page => page.name === name)!.title, reason: 'added_by_person' }]),
+              remove: name => setChosen(before => before.filter(feature => feature.name !== name)) }} /> : null}</> : undefined}
           transcriptAvailable
         />
         {kind === 'qa' || scene === 'document' ? null : <ReviewStartOptions

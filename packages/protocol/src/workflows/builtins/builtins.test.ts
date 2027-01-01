@@ -87,7 +87,7 @@ describe('Review habit', () => {
     expect(tester?.kind).toBe('step');
     if (tester?.kind !== 'step') throw new Error('Review tester step is missing');
     expect(tester.input[1]).toEqual({ kind: 'literal', value: { kind: 'review_session.v1', reviewerId: testerId,
-      ...(hasAddress ? { tryIt: { app, targets: [phone] } } : {}) } });
+      ...(hasAddress ? { tryIt: { app, targets: [phone] }, chooseFeatures: true } : {}) } });
     expect(rebuildReviewStepsWorkflowV1({ inputs: workflow.inputs })?.inputs.initialSkippedReviewers).toEqual(skips);
   });
 

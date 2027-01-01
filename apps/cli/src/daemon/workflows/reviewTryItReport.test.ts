@@ -1,14 +1,19 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 
-import { ReviewTryItReportV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { projectReviewTryItFeaturesV1, ReviewTryItReportV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { createBrowserAutomationDaemonService } from '@/daemon/browser/automation/service';
+import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { captureWorkflowDefinitionV1 } from '@happier-dev/protocol/actions/executor/workflowDefinitionCapture';
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { reviewTryItViewIdV1 } from '@happier-dev/protocol/reviews/reviewTryItViewIdV1';
 
 import { collectReviewTryItViews, joinReviewTryItReport, type ReviewTryItViewFacts } from './reviewTryItReport';
+import { readAssistantTurnOutcomeAfterCurrentUserTurn, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
+import { classifyWorkflowSessionInputResult } from './stepExecution';
+import { projectWorkflowSessionReviewResult } from './reviewSessionStep';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
 
 const round = { reviewId: 'ledger-review', roundOrdinal: 2 };
@@ -37,6 +42,122 @@ it('reads the view named in the current invocation’s prompt and never reuses t
   const retryFacts = await collectReviewTryItViews(request);
   expect(retryView).not.toBe(priorView);
   expect(retryFacts.get('desktop')?.actions).toEqual([]);
+});
+
+it('retains the chosen feature in the terminal receipt and reopened Review on an early failure', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const { reviewRound } = await records.start({ reviewId: round.reviewId, title: 'Review', subjectKind: 'repository',
+    sourceKind: 'workflow', reviewerIds: [reviewerId], startedAt: 1 });
+  const result = projectWorkflowSessionReviewResult({ input: { values: [
+    { reviewRound },
+    { kind: 'review_session.v1', reviewerId, tryIt: { ...tryIt, chosenFeatures: [
+      { name: 'basket', title: 'Basket', reason: 'Uses price' },
+    ] } },
+  ] } }, { kind: 'failed', code: 'invalid_output' });
+  expect(result.kind).toBe('completed');
+  if (result.kind !== 'completed') throw new Error('Review receipt missing');
+  const outcome = (result.result as { perEngineOutcome: Array<{ key: string; outcome: 'failed'; errorCode: string }> }).perEngineOutcome[0]!;
+  await records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 2, runs: [], reviewerOutcomes: [outcome] });
+  const record = await records.read(reviewRound.reviewId);
+  expect(record?.rounds[0]?.reviewerOutcomes?.[0]?.tryIt).toMatchObject({
+    scenarios: [{ scenarioId: 'basket', title: 'Basket', reason: 'Uses price' }], steps: [],
+  });
+});
+
+it.each(['receipt', 'receipt.md'])('keeps the automatic selection %s as the same feature after an early failure', async name => {
+  const values = [{ reviewRound: round }, { kind: 'review_session.v1', reviewerId, tryIt, chooseFeatures: true }];
+  const selection = (name: string) => JSON.stringify({ chosenFeatures: [{ name, title: 'Receipt', reason: 'Shows price' }] });
+  const row = (seq: number, runtimeTurnId: string, text: string) => ({
+    id: 'answer-' + seq, seq, content: { t: 'plain' as const, v: {
+      role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text } }, meta: { runtimeTurnId },
+    } },
+  });
+  const rows = [row(2, 'other-turn', selection('wrong.md')), row(3, 'accepted-turn', selection(name)),
+    row(4, 'accepted-turn', 'The browser is unavailable.')];
+  const outcome = await readAssistantTurnOutcomeAfterCurrentUserTurn({
+    localId: 'input', materializedSeq: 1, acceptedTurnId: 'accepted-turn',
+    hostTurn: { turnId: 'accepted-turn', status: 'failed', startedAt: 1, updatedAt: 5, terminalAt: 5,
+      workflowInvocation: { runId: 'workflow', invocationRecordId: 'invocation' },
+      transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 5 } },
+    transcript: { openContent: content => content.t === 'plain' ? content.v : null,
+      readPage: async ({ afterSeq }) => rows.filter(row => row.seq > afterSeq) },
+  });
+  expect(outcome.kind).toBe('failed');
+  if (outcome.kind !== 'failed') throw new Error('Failure missing');
+  expect(resultFromAssistantTurnOutcome(outcome, { serverId: 'home', sessionId: 'tester' })).toEqual({
+    kind: 'failed', message: 'Current turn failed',
+  });
+  const observation = classifyWorkflowSessionInputResult(outcome);
+  if (observation.kind !== 'failed') throw new Error('Failure missing');
+  const result = projectWorkflowSessionReviewResult({ input: { values } }, observation,
+    observation.firstAssistantText);
+  expect(result).toMatchObject({ kind: 'completed', result: { perEngineOutcome: [{ outcome: 'failed', tryIt: {
+    scenarios: [{ scenarioId: 'receipt', title: 'Receipt', reason: 'Shows price' }], steps: [],
+  } }] } });
+});
+
+it('carries chosen features into a failed-only round even if every prior step is retried', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const workflowRunId = '93b93f67-8387-490a-87e0-53bee0638454';
+  const start = { reviewId: round.reviewId, title: 'Review', subjectKind: 'repository' as const,
+    sourceKind: 'workflow' as const, reviewerIds: [reviewerId], tryItReviewerIds: [reviewerId], startedAt: 1 };
+  const { reviewRound } = await records.start(start);
+  const chosenFeatures = [{ name: 'basket', title: 'Basket', reason: 'Uses price' },
+    { name: 'receipt', title: 'Receipt', reason: 'Shows price' }];
+  const answer = (verdict: string) => ({ tryIt: { notCovered: [], scenarios: [
+    { scenarioId: 'basket', title: 'Basket', steps: [{ stepId: 'open', targetId: 'desktop', title: 'Open', verdict, requestIds: [] }] },
+  ] } });
+  const previous = joinReviewTryItReport({ round: reviewRound, reviewerId, tryIt: { ...tryIt, chosenFeatures },
+    answer: answer('failed'), views: new Map() }).tryIt;
+  await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: workflowRunId }],
+    reviewerOutcomes: [{ key: reviewerId, outcome: 'completed', tryIt: previous }] });
+  const retry = await records.start({ ...start, startedAt: 3, newRound: true, retryFailedTryIt: true, replayWorkflowRunId: workflowRunId });
+  const current = joinReviewTryItReport({ round: retry.reviewRound, reviewerId, tryIt,
+    retry: retry.tryItRetry?.[reviewerId], answer: answer('passed'), views: new Map() }).tryIt;
+  await records.settle({ ...retry.reviewRound, outcome: 'completed', finishedAt: 4, runs: [],
+    reviewerOutcomes: [{ key: reviewerId, outcome: 'completed', tryIt: current }] });
+  const record = await records.read(reviewRound.reviewId);
+  expect(record?.rounds[1]?.reviewerOutcomes?.[0]?.tryIt).toMatchObject({
+    scenarios: chosenFeatures.map(({ name, title, reason }) => ({ scenarioId: name, title, reason })),
+    steps: [{ scenarioId: 'basket', verdict: 'passed' }],
+  });
+});
+
+it('starts Failed only for an unreached feature even when every tried step passed', async () => {
+  const reviewRecords = createInMemoryReviewRecordPortV1();
+  const workflowRunId = '93b93f67-8387-490a-87e0-53bee0638454';
+  const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Try the app.', reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'tester' } }], steps: [{ kind: 'try', instructions: 'Try the app.',
+    reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'tester' } }], tryIt }] });
+  const reviewerId = 'step-1-reviewer-1';
+  const { reviewRound } = await prepareReviewRoundV1({ reviewInput, reviewStart: { reviewId: round.reviewId,
+    title: 'Review', subjectKind: 'repository', sourceKind: 'workflow', reviewerIds: [reviewerId] } },
+  { reviewRecords, startedAt: 1, captureComparison: async () => { throw new Error('No comparison for this Review'); } });
+  // A report read back from the ordinary artifact, independently of selection input parsing.
+  const prior = ReviewTryItReportV1Schema.parse({ v: 1, targets: tryIt.targets, recordings: [], notCovered: [],
+    scenarios: [{ scenarioId: 'basket', title: 'Basket', reason: 'Uses price' },
+      { scenarioId: 'receipt', title: 'Receipt', reason: 'Shows price' }],
+    steps: [{ scenarioId: 'basket', targetId: 'desktop', stepId: 'open', occurrence: 1, attempt: 1,
+      title: 'Open basket', verdict: 'passed', verification: 'checked', actions: [], moments: [] }] });
+  await reviewRecords.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [{ kind: 'workflow', runId: workflowRunId }],
+    reviewerOutcomes: [{ key: reviewerId, outcome: 'completed', tryIt: prior }] });
+  const second = await prepareReviewRoundV1({ reviewInput, reviewRound, previousRoundContext: { tryItScope: 'failed_only', runId: workflowRunId } },
+    { reviewRecords, startedAt: 3, captureComparison: async () => { throw new Error('No comparison for this Review'); } });
+  expect(second.tryItRetry?.[reviewerId]).toEqual([
+    expect.objectContaining({ scenarioId: 'receipt', targetId: 'desktop', title: 'Receipt', steps: [] }),
+  ]);
+  const result = joinReviewTryItReport({ round: second.reviewRound, reviewerId, tryIt, retry: second.tryItRetry?.[reviewerId],
+    answer: { tryIt: { notCovered: [], scenarios: [
+      { scenarioId: 'receipt', title: 'Receipt', steps: [{ stepId: 'print', targetId: 'desktop', title: 'Print receipt', verdict: 'passed', requestIds: [] }] },
+      { scenarioId: 'basket', title: 'Basket', steps: [{ stepId: 'reopen', targetId: 'desktop', title: 'Reopen basket', verdict: 'failed', requestIds: [] }] },
+    ] } }, views: new Map() }).tryIt;
+  expect(result.steps.map(step => step.stepId)).toEqual(['print']);
+  await reviewRecords.settle({ ...second.reviewRound, outcome: 'completed', finishedAt: 4, runs: [],
+    reviewerOutcomes: [{ key: reviewerId, outcome: 'completed', tryIt: result }] });
+  const reopened = await reviewRecords.read(round.reviewId);
+  expect(reopened?.rounds[1]?.reviewerOutcomes?.[0]?.tryIt).toMatchObject({
+    scenarios: prior.scenarios,
+    steps: [{ stepId: 'open', verdict: 'passed', carriedFrom: { roundOrdinal: 1 } }, { stepId: 'print', verdict: 'passed' }],
+  });
 });
 
 // The calls and the answer of a real tester (Muse Spark), which sends an Action's input as JSON text.
@@ -92,6 +213,34 @@ it('turns the recorded steps of a real tester into a test that needs no decision
 });
 
 describe('Try it report', () => {
+  it('keeps every chosen feature by exact feature name across targets, even without steps', () => {
+    const targets = [...tryIt.targets, { targetId: 'phone', kind: 'browser' as const }];
+    const chosenFeatures = [
+      { name: 'basket', title: 'Basket', reason: 'Uses price' },
+      { name: 'receipt', title: 'Receipt', reason: 'Prints the price' },
+      { name: 'export', title: 'Export', reason: 'Includes the price' },
+    ];
+    const step = (targetId: string) => ({ stepId: 'open', targetId, title: 'Open', verdict: 'passed', requestIds: [] });
+    const answer = { tryIt: { notCovered: [], scenarios: [
+      { scenarioId: 'basket', title: 'Basket', steps: targets.map(({ targetId }) => step(targetId)) },
+      { scenarioId: 'bskt', title: 'Receipt', steps: [step('phone')] },
+      { scenarioId: 'export', title: 'Export', steps: [step('desktop')] },
+    ] } };
+    const { tryIt: report } = joinReviewTryItReport({ round, reviewerId, tryIt: { ...tryIt, targets, chosenFeatures },
+      answer, views: new Map() });
+    const reopened = ReviewTryItReportV1Schema.parse(JSON.parse(JSON.stringify(report)));
+    expect(reopened.scenarios).toEqual(chosenFeatures.map(({ name, title, reason }) => ({ scenarioId: name, title, reason })));
+    expect(reopened.steps.map(({ scenarioId, targetId }) => [scenarioId, targetId])).toEqual([
+      ['basket', 'desktop'], ['basket', 'phone'], ['export', 'desktop'],
+    ]);
+    expect(projectReviewTryItFeaturesV1([reopened])).toEqual([
+      { scenarioId: 'basket', title: 'Basket', reason: 'Uses price', reached: true, reachedTargets: targets, notReachedTargets: [] },
+      { scenarioId: 'receipt', title: 'Receipt', reason: 'Prints the price', reached: false, reachedTargets: [], notReachedTargets: targets },
+      { scenarioId: 'export', title: 'Export', reason: 'Includes the price', reached: true,
+        reachedTargets: [targets[0]], notReachedTargets: [targets[1]] },
+    ]);
+  });
+
   it('keeps an expectation added during a retry beside the retried ones', () => {
     const added = { scenarioId: 'added-one', title: 'Works offline' };
     const { tryIt: report } = joinReviewTryItReport({ round, reviewerId, tryIt, views: new Map(), added: [added],

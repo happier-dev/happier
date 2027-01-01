@@ -232,7 +232,9 @@ Pass checkerShare: ${JSON.stringify(share)} on every reviews.comments.list reque
           document: document(documentEdition && !legacyDocumentEdition
             ? `${instructions}\n${REVIEW_DOCUMENT_SENTENCE_GUIDANCE_V1}` : instructions),
           execution: { participant: { kind: 'input' as const, name: participantName }, permissionMode: 'read-only' as const },
-          input: [prepared, literal({ kind: 'review_session.v1', reviewerId, ...(tryIt ? { tryIt } : {}) }), ...sessionDocumentInput, ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
+          input: [prepared, literal({ kind: 'review_session.v1', reviewerId,
+            ...(tryIt ? { tryIt, ...(reviewInput.habitTryIt ? { chooseFeatures: true } : {}) } : {}),
+          }), ...sessionDocumentInput, ...previous, ...transcript], result: { kind: 'json' as const, schema: reviewTerminalSchema() },
         }] }];
       });
     if (branches.length > 0) {

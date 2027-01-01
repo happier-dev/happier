@@ -137,7 +137,7 @@ export function readAssistantTurnFailure(value: unknown): AssistantTurnFailure |
 }
 
 export type AssistantTurnFailure =
-  | Readonly<{ kind: 'failed'; message: string; partialText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
+  | Readonly<{ kind: 'failed'; message: string; partialText?: string; firstAssistantText?: string; runtimeIssueV1?: SessionRuntimeIssueV1; usage?: SessionInputUsageV1 }>
   | Readonly<{ kind: 'cancelled'; message: string; partialText?: string; finalAssistantMessageId?: string; usage?: SessionInputUsageV1 }>;
 
 export type AssistantTurnOutcome =
@@ -217,6 +217,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   sawCompletion: boolean;
   finalAssistantText: string | null;
   finalAssistantMessageId?: string;
+  firstAssistantText?: string;
   usage?: SessionInputUsageV1;
 }>> {
   const finalAssistantSeq = params.turn?.transcriptAnchors?.finalAssistantMessageSeq;
@@ -233,6 +234,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   let sawCompletion = params.turn?.transcriptAnchors?.finalAssistantMessageSeq === null;
   let finalAssistantText: string | null = null;
   let finalAssistantMessageId: string | undefined;
+  let firstAssistantText: string | undefined;
   const exactTurnUsage = createExactTurnUsageAccumulator();
 
   const addTurnUsage = (value: unknown, meta: Record<string, unknown> | null): void => {
@@ -333,11 +335,16 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       const decoded = decodeTranscriptBody(decrypted);
       addTurnUsage(decrypted, meta);
       const committedTurnText = readCommittedTurnText && hasCommittedAssistantMessageMeta(meta);
-      if (isTranscriptAssistantReply(decoded) && decoded.sidechainId === undefined
-        && (!params.turn || row.seq === finalAssistantSeq || committedTurnText)) {
-        finalAssistantText = decoded.text;
-        finalAssistantMessageId = row.id || undefined;
-        if (params.turn) sawCompletion = true;
+      if (isTranscriptAssistantReply(decoded) && decoded.sidechainId === undefined) {
+        // A failed Workflow tester may have written a selection before trying the app.
+        // Only a reply explicitly tagged with its exact accepted turn can supply that text.
+        if (params.turn?.status === 'failed' && params.turn.workflowInvocation
+          && meta?.runtimeTurnId === params.turn.turnId) firstAssistantText ??= decoded.text;
+        if (!params.turn || row.seq === finalAssistantSeq || committedTurnText) {
+          finalAssistantText = decoded.text;
+          finalAssistantMessageId = row.id || undefined;
+          if (params.turn) sawCompletion = true;
+        }
       }
       if (params.turn) continue;
       if (isAssistantTurnCompletionProof(decrypted)) {
@@ -362,12 +369,14 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       || (typeof endSeq === 'number' && (orderedRows.at(-1)?.seq ?? 0) >= endSeq)) {
       const usage = currentUsage();
       return { failure: null, sawCompletion, finalAssistantText,
+        ...(firstAssistantText ? { firstAssistantText } : {}),
         ...(finalAssistantMessageId ? { finalAssistantMessageId } : {}), ...(usage ? { usage } : {}) };
     }
     const lastRowSeq = orderedRows[orderedRows.length - 1]?.seq ?? null;
     if (!Number.isSafeInteger(lastRowSeq) || lastRowSeq <= afterSeq) {
       const usage = currentUsage();
       return { failure: null, sawCompletion, finalAssistantText,
+        ...(firstAssistantText ? { firstAssistantText } : {}),
         ...(finalAssistantMessageId ? { finalAssistantMessageId } : {}), ...(usage ? { usage } : {}) };
     }
     afterSeq = lastRowSeq;
@@ -446,6 +455,7 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
       readStructuredIssuePreview(turn.lastRuntimeIssue)),
       ...(turn.status === 'failed' && turn.lastRuntimeIssue ? { runtimeIssueV1: turn.lastRuntimeIssue } : {}),
       ...(partialText ? { partialText } : {}),
+      ...(turn.status === 'failed' && scan?.firstAssistantText ? { firstAssistantText: scan.firstAssistantText } : {}),
       ...(scan?.usage ? { usage: scan.usage } : {}) };
   }
   const scan = await scanTurn();
@@ -476,7 +486,7 @@ export function resultFromAssistantTurnOutcome(
     }) } : {}) };
   }
   if (outcome.kind === 'failed') {
-    const { partialText: _partialText, ...failed } = outcome;
+    const { partialText: _partialText, firstAssistantText: _firstAssistantText, ...failed } = outcome;
     return failed;
   }
   if (!outcome.finalAssistantText) {

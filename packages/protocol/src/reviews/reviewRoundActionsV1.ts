@@ -82,6 +82,7 @@ export const ReviewSessionInputV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('review_session.v1'),
   reviewerId: z.string().check(z.minLength(1)),
   tryIt: z.optional(ReviewTryItInputV1Schema),
+  chooseFeatures: z.optional(z.literal(true)),
 }));
 
 export const ReviewSettleRoundInputV1Schema = lazyZodSchema(() => z.strictObject({

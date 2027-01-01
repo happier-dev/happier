@@ -1,6 +1,6 @@
 import { isWorkflowSessionTurnForInput } from '@happier-dev/session-core/transcript';
 import { fetchSessionTurnsProjection } from '@/session/transport/http/sessionsHttp';
-import type { ReviewTryItAddedExpectationV1, ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { readReviewTryItChosenFeaturesV1, type ReviewTryItAddedExpectationV1, type ReviewTryItReportV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
@@ -74,17 +74,26 @@ export function needsWorkflowSessionResultMaterialization(stepId: string, input:
   return Boolean(readWorkflowLocatorRepairSessionStep(stepId, input) || readWorkflowSessionReviewStep(input));
 }
 
+/** The habit writes this as a standalone first answer, then includes it before the final report. */
+function readChosenFeatures(step: NonNullable<ReturnType<typeof readWorkflowSessionReviewStep>>, rawText: string | undefined) {
+  if (step.tryItRetry) return undefined;
+  if (!step.chooseFeatures || !rawText) return step.tryIt?.chosenFeatures;
+  return readReviewTryItChosenFeaturesV1(rawText);
+}
+
 /** A terminal reviewer outcome is a Review receipt so sibling reviewers can finish. */
 export function projectWorkflowSessionReviewResult(
   params: Readonly<{ input: ReviewStepInput; signal?: AbortSignal }>,
   result: WorkflowStepExecutionResult,
+  rawText?: string,
 ): WorkflowStepExecutionResult {
   if (result.kind !== 'failed' && result.kind !== 'cancelled') return result;
   if (result.kind === 'cancelled' && params.signal?.aborted) return result;
   const step = readWorkflowSessionReviewStep(params.input);
   if (!step) return result;
-  const tryIt = step.tryIt && step.tryItRetry && joinReviewTryItReport({
-    round: step.prepared.reviewRound, reviewerId: step.reviewerId, tryIt: step.tryIt,
+  const chosenFeatures = readChosenFeatures(step, rawText);
+  const tryIt = step.tryIt && (step.tryItRetry || chosenFeatures?.length) && joinReviewTryItReport({
+    round: step.prepared.reviewRound, reviewerId: step.reviewerId, tryIt: { ...step.tryIt, chosenFeatures },
     retry: step.tryItRetry, answer: null, views: new Map(),
   }).tryIt;
   return { kind: 'completed', resultEncoding: 'typed',
@@ -226,7 +235,8 @@ export async function materializeWorkflowSessionReview(input: RetainedWorkflowSe
   const tryIt = step.tryIt && joinReviewTryItReport({
     added,
     round: reviewRound, reviewerId: step.reviewerId, machineId: input.workspace.machineId,
-    tryIt: step.tryIt, answer: readReviewOutputRecord(answer), retry: step.tryItRetry,
+    tryIt: { ...step.tryIt, chosenFeatures: readChosenFeatures(step, input.rawText) },
+    answer: readReviewOutputRecord(answer), retry: step.tryItRetry,
     views: await collectReviewTryItViews({ round: reviewRound, reviewerId: step.reviewerId,
       invocationRecordId: input.params.invocationRecordId ?? input.params.invocation.logicalInvocationRecordId,
       sessionId: input.sessionId, tryIt: step.tryIt, read: input.readTryItView }),

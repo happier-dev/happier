@@ -88,7 +88,7 @@ export type WorkflowInvocationRecoveryObservation = (
     & Pick<Extract<WorkflowDetachedExecutionRunObservation, { kind: 'completed' }>, 'refusalNotice'>)
   | Readonly<{ kind: 'skipped'; code?: string; result?: JsonValue; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; partialText?: string; observedSessionInputLocalId?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; partialText?: string; firstAssistantText?: string; observedSessionInputLocalId?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1 }>
   /** `unrequested`: nobody stopped it, but its own computer proves that nothing of it can still work. */
   | Readonly<{ kind: 'stopped'; code: string; unrequested?: true }>
@@ -441,7 +441,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const isSessionReview = published === undefined && execution?.kind === 'session' && needsWorkflowSessionResultMaterialization(step.id, input);
     if (observation.kind === 'failed' && !isSessionReview) return observation;
     if (isSessionReview && observation.kind === 'failed' && observation.partialText === undefined) {
-      const receipt = projectWorkflowSessionReviewResult({ input, signal: params.signal }, observation);
+      const receipt = projectWorkflowSessionReviewResult({ input, signal: params.signal }, observation, observation.firstAssistantText);
       if (receipt.kind !== 'completed') return observation;
       value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
     } else if (isSessionReview) {
@@ -460,12 +460,13 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       params.signal?.throwIfAborted();
       // The reply stays in its Session: while the Review can't be reached, the step stays open for the next recovery.
       const reviewDocument = resolved.sourceKey === '$root' ? readAdmittedReviewWorkflowDocumentV1(accepted) : undefined;
+      const rawText = observation.kind === 'failed' ? observation.partialText ?? ''
+        : typeof observation.result === 'string' ? observation.result : '';
       const materialized = await materializeAuthorizedWorkflowSessionReview({
         params: { input, workspace, step, runId, invocationRecordId, invocation: invocation.progress,
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}) },
         sessionId: execution.sessionId, localInputId: observation.observedSessionInputLocalId ?? execution.localInputId,
-        rawText: observation.kind === 'failed' ? observation.partialText ?? ''
-          : typeof observation.result === 'string' ? observation.result : '',
+        rawText,
         ...(observation.kind === 'failed' ? { interruption: { code: observation.code,
           ...(observation.runtimeIssueV1 ? { runtimeIssueV1: observation.runtimeIssueV1 } : {}) } } : {}),
       }, context, { ...params.sessionReview, resolveReviewServices: params.resolveReviewServices, reviewDocument }).catch((error: unknown) => {
@@ -476,7 +477,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       if (!materialized || (materialized.kind === 'failed' && materialized.code === 'review_comment_persistence_unavailable')) {
         return { kind: 'unresolved', code: 'review_comment_persistence_unavailable' };
       }
-      const receipt = projectWorkflowSessionReviewResult({ input, ...(params.signal ? { signal: params.signal } : {}) }, materialized);
+      const receipt = projectWorkflowSessionReviewResult({ input, ...(params.signal ? { signal: params.signal } : {}) }, materialized,
+        observation.kind === 'failed' ? observation.firstAssistantText ?? rawText : rawText);
       if (receipt.kind !== 'completed') return receipt;
       value = receipt.result === undefined ? null : { encoding: 'typed', value: receipt.result };
     }

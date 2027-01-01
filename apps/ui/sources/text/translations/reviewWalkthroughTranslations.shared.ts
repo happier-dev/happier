@@ -99,6 +99,13 @@ export type ReviewWalkthroughTranslations = {
             laptop: string;
             desktop: string;
             whatToTry: string;
+            goesThrough: string;
+            somethingElse: string;
+            addFeature: (params: Readonly<{ title: string }>) => string;
+            leaveOutFeature: (params: Readonly<{ title: string }>) => string;
+            /** The reason beside a feature the person added. */
+            featureAddedByPerson: string;
+            suggestingFeatures: string;
             whatToCheck: string;
             whatToCheckPlaceholder: string;
             description: string;
@@ -240,6 +247,10 @@ export type ReviewWalkthroughTranslations = {
           addExpectation: string;
           addedByYou: string;
           addedNotTried: string;
+          featureReached: string;
+          featureNotChecked: string;
+          featureNotReached: string;
+          featureNotGotTo: (params: Readonly<{ name: string }>) => string;
           expected: string;
           whatHappened: string;
           personSaw: (params: Readonly<{ name: string }>) => string;
@@ -692,6 +703,12 @@ export const en: ReviewWalkthroughTranslations = {
             laptop: 'Laptop',
             desktop: 'Desktop',
             whatToTry: 'What to try',
+            goesThrough: 'What it goes through',
+            somethingElse: 'Something else',
+            addFeature: ({ title }) => `Add ${title}`,
+            leaveOutFeature: ({ title }) => `Leave out ${title}`,
+            featureAddedByPerson: 'You added it',
+            suggestingFeatures: 'Looking at what the change touches',
             whatToCheck: 'What to check',
             whatToCheckPlaceholder: 'Renaming a saved filter keeps its results',
             description: 'Reviewers read the changes, testers try them on your Machine, and both report here.',
@@ -811,7 +828,7 @@ export const en: ReviewWalkthroughTranslations = {
           leadDisagree: ({ first, second, title }) => `${first} and ${second} disagree about “${title}”.`,
           leadBlocked: ({ title }) => `“${title}” couldn’t be checked.`,
           leadBlockedCount: ({ count, total }) => `${count} of ${total} expectations couldn’t be checked.`,
-          leadNotRun: ({ count, total }) => `${count} of ${total} expectations weren’t tried.`,
+          leadNotRun: ({ count, total }) => `${count} of ${total} expectations ${count === 1 ? 'wasn’t' : 'weren’t'} tried.`,
           leadFixed: ({ title }) => `Fixed. ${title}.`,
           leadFixedCount: ({ count }) => `${count} problems fixed.`,
           leadPassed: ({ names }) => `Everything ${names} tried works.`,
@@ -828,6 +845,10 @@ export const en: ReviewWalkthroughTranslations = {
           addExpectation: 'Add an expectation…',
           addedByYou: 'Added by you',
           addedNotTried: 'The test ended before this was tried.',
+          featureReached: 'Reached',
+          featureNotChecked: 'Reached, not checked',
+          featureNotReached: 'Not reached',
+          featureNotGotTo: ({ name }) => `${name} didn’t get to it.`,
           expected: 'Expected',
           whatHappened: 'What happened',
           personSaw: ({ name }) => `${name} saw`,

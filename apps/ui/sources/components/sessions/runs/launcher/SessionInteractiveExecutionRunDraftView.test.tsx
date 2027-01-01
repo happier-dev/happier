@@ -271,6 +271,7 @@ let describeBoundary: (() => Promise<void>) | undefined;
 /** Holds the Roles catalog read the same way. */
 let rolesGate: Promise<void> | null = null;
 let startResults: Array<unknown | Promise<unknown>>;
+let readSuggestionStart: ((input: unknown) => unknown) | undefined;
 let listedRuns: Run[];
 let listResult: Promise<unknown> | null;
 const runPendingPath = '/v2/sessions/session_1/execution-runs/run_1/pending';
@@ -279,6 +280,7 @@ let detachedStartRequestIds: Array<string | undefined>;
 let reviewTranscriptAvailable = false;
 let countedReviews: unknown[];
 let answerCountReview: (input: unknown) => unknown;
+let answerAppMap: ((input: unknown) => unknown) | undefined;
 /** Optional real producer behind the Review inventory HTTP boundary. */
 let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
 /** Every Review start the app relayed to the Machine. Its daemon owns the Review record, people, Workflow and Runs. */
@@ -619,6 +621,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         executionRunProfiles = [];
         backends = { claude: { available: true, intents: ['delegate', 'review', 'plan'] }, codex: { available: true, intents: ['delegate', 'review', 'plan'] } };
         startResults = [];
+        readSuggestionStart = undefined;
         reviewRouterPush.mockClear();
         listedRuns = [];
         listResult = null;
@@ -629,6 +632,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         describeBoundary = undefined;
         countedReviews = [];
         answerCountReview = () => ({ count: 2, unit: 'slices' });
+        answerAppMap = undefined;
         relayedReviewStarts = [];
         reviewOriginRunSupported = false;
         answerReviewStart = acceptedReviewStart;
@@ -750,6 +754,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 expect(context.target).toEqual({ kind: 'machine', machineId: 'machine_1' });
                 expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
                 expect(context.invocation.defaultSessionId).toBeUndefined();
+                const taskInput = record(input).intentInput;
+                if (readSuggestionStart && taskInput && record(taskInput).taskId === 'qa_feature_suggestion') return readSuggestionStart(input);
                 detachedStartRequestIds.push(context.requestId);
                 emittedStarts.push(record(input));
                 return await (startResults.shift() ?? started());
@@ -783,6 +789,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             requesterInvocation: 'none', failure: readActionFailureEnvelope,
             execute: raw => {
                 const request = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw);
+                if (record(record(request).action).localId === 'app-map/read') {
+                    expect(request).toMatchObject({ action: { pluginId: 'happier.qa', localId: 'app-map/read' }, requiredReadOnly: true });
+                    if (!answerAppMap) throw new Error('Unexpected app-map read');
+                    return answerAppMap(record(request).input);
+                }
                 countedReviews.push(request);
                 return answerCountReview(record(request).input);
             },
@@ -5608,6 +5619,243 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             { kind: 'try', reviewers: [{ kind: 'model' }], tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } },
         ] }]);
     });
+    async function featureSuggestionFixture(empty = false) {
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const pages = ['basket', 'receipt', 'export', 'search'].map(name => ({ name, title: name.toUpperCase(), way: [], tests: [] }));
+        const inputs: unknown[] = [];
+        const stopped: unknown[] = [];
+        let changedFile = 'src/basket.ts';
+        const pinnedSource = { kind: 'branch', base: 'main', head: 'HEAD' } as const;
+        const pinnedReads: unknown[] = [];
+        let answer = Promise.resolve<unknown>({ features: [
+            { name: 'outside', reason: 'Unknown' }, { name: 'basket', reason: 'Changed basket' },
+            { name: 'basket', reason: 'Duplicate' }, { name: 'receipt', reason: 'Also affected' },
+            { name: 'export', reason: 'Export reaches the change' }, { name: 'search', reason: 'Fourth valid' },
+        ] });
+        let failStart = false;
+        const rpc = transport.call.getMockImplementation()!;
+        const refreshBoundary = async (request: RpcRequest) => {
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
+                const input = ScmComparisonCaptureInputSchema.parse(request.payload);
+                pinnedReads.push(input);
+                const cursor = input.projection?.kind === 'index' ? input.projection.cursor : undefined;
+                if (input.comparisonId !== capturedBranchComparisonId || cursor === undefined) return rpc(request);
+                return ScmComparisonCaptureOutputSchema.parse({ success: true,
+                    comparison: {
+                        id: capturedBranchComparisonId, source: pinnedSource, repository: { rootPath: '/repo' }, endpoints: {},
+                        inventory: { state: 'complete', reasons: [], files: [{
+                            path: cursor === 0 ? 'src/pinned.ts' : 'src/second.ts', changeKind: 'modified',
+                            binary: false, generated: false, lockfile: false, occurrences: [],
+                            evidence: { state: 'deferred', reason: 'index' },
+                        }] },
+                    },
+                    metadata: { source: pinnedSource, sourceKey: capturedBranchComparisonId },
+                    page: { totalFiles: 2, nextCursor: cursor === 0 ? 1 : null },
+                });
+            }
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+                const response = ScmStatusSnapshotResponseSchema.parse(await rpc(request));
+                return { ...response, snapshot: { ...response.snapshot!, entries: [
+                    { path: changedFile, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true },
+                ] } };
+            }
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT) {
+                const runId = record(request.payload).runId;
+                return { ok: true, status: 'succeeded', result: { run: { runId, callId: `call_${runId}`, sidechainId: `side_${runId}`,
+                    intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, status: 'succeeded',
+                    permissionMode: 'no_tools', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+                    startedAtMs: 1, finishedAtMs: 2 }, latestToolResult: await answer } };
+            }
+            if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+                stopped.push(request.payload);
+                return { ok: true, status: 'cancelled' };
+            }
+            return rpc(request);
+        };
+        transport.call.mockImplementation(refreshBoundary);
+        readSuggestionStart = input => {
+            inputs.push(input);
+            return failStart ? { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Unknown task' } : started('qa-feature-suggestions');
+        };
+        projectWorkspaceRefs = [{ id: 'qa-checkout', serverId, projectKey: 'qa-project',
+            machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
+        const readMap = vi.fn(() => ({ state: 'ready', pages: empty ? [] : pages, unreadable: 0 }));
+        answerAppMap = readMap;
+        await loadProjectRows();
+        const open = async (explicitComparison: boolean | 'pinned' = true) => {
+            const comparisonReview = explicitComparison === 'pinned'
+                ? { cwd: '/repo', comparison: pinnedSource, comparisonId: capturedBranchComparisonId,
+                    scopeLabel: 'main → HEAD', defaultWalkthrough: false }
+                : explicitComparison ? { cwd: '/repo', comparison: { kind: 'workingTree' as const },
+                    scopeLabel: 'Working tree', defaultWalkthrough: false } : undefined;
+            await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' }, comparisonReview });
+            await reviewers(['claude']);
+            await addReviewStep('try');
+        };
+        const selection = () => screen.findByType(ReviewStartBody).props.featureSelection!;
+        const close = async () => { await act(async () => screen.unmount()); };
+        const defer = () => {
+            let resolve!: (value: unknown) => void;
+            answer = new Promise(settle => { resolve = settle; });
+            return () => resolve({ features: [{ name: 'basket', reason: 'Changed basket' }] });
+        };
+        return { pages, open, close, selection, inputs, stopped, defer, readMap, pinnedReads,
+            fail: () => { failStart = true; }, changeFile: (value: string) => { changedFile = value; } };
+    }
+
+    it('suggests at most three known features once per changed names and map across reopening', async () => {
+        const fixture = await featureSuggestionFixture();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket', 'receipt', 'export']));
+        expect(fixture.inputs).toEqual([expect.objectContaining({ permissionMode: 'no_tools', workspaceWrites: 'deny',
+            intentInput: expect.objectContaining({ taskId: 'qa_feature_suggestion',
+                input: { pages: fixture.pages.map(({ name, title }) => ({ name, title })), changedFiles: ['src/basket.ts'] } }),
+        })]);
+        expect(fixture.inputs[0]).not.toHaveProperty('backendTarget');
+        await fixture.close();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket', 'receipt', 'export']));
+        expect(fixture.inputs).toHaveLength(1);
+        await fixture.close();
+        fixture.changeFile('src/receipt.ts');
+        await fixture.open();
+        await waitFor(() => expect(fixture.inputs).toHaveLength(2));
+        expect(fixture.inputs[1]).toMatchObject({ intentInput: { input: { changedFiles: ['src/receipt.ts'] } } });
+        await fixture.close();
+        fixture.pages[0]!.title = 'Shopping basket';
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen[0]?.title).toBe('Shopping basket'));
+        expect(fixture.inputs).toHaveLength(3);
+        expect(fixture.pinnedReads).toEqual([]);
+    });
+
+    it('reads both pages of a retained comparison for the feature suggestion', async () => {
+        const fixture = await featureSuggestionFixture();
+        await fixture.open('pinned');
+        await waitFor(() => expect(fixture.selection().chosen[0]?.name).toBe('basket'));
+        expect(fixture.inputs).toMatchObject([{ intentInput: { input: { changedFiles: ['src/pinned.ts', 'src/second.ts'] } } }]);
+        expect(fixture.pinnedReads).toEqual([0, 1].map(cursor =>
+            ScmComparisonCaptureInputSchema.parse({ cwd: '/repo', sessionId: 'session_1', comparisonId: capturedBranchComparisonId,
+                projection: { kind: 'index', cursor } })));
+    });
+
+    it('cancels the accepted feature suggestion when Start closes and asks again on reopening', async () => {
+        const fixture = await featureSuggestionFixture();
+        const resolve = fixture.defer();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().suggesting).toBe(true));
+        await waitFor(() => expect(transport.call.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT)).toBe(true));
+        await fixture.close();
+        await waitFor(() => expect(fixture.stopped).toEqual([expect.objectContaining({ runId: 'qa-feature-suggestions' })]));
+        resolve();
+        await fixture.open();
+        await waitFor(() => expect(fixture.selection().chosen.map(feature => feature.name)).toEqual(['basket']));
+        expect(fixture.inputs).toHaveLength(2);
+    });
+
+    it.each(['person', 'start'] as const)('leaves choices alone when %s wins before a feature suggestion', async winner => {
+        const fixture = await featureSuggestionFixture();
+        const resolve = fixture.defer();
+        await fixture.open(winner === 'person');
+        await waitFor(() => expect(fixture.inputs).toHaveLength(1));
+        if (winner === 'person') {
+            await act(async () => fixture.selection().add('receipt'));
+        } else {
+            const tester = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!;
+            const codex = (tester.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+                .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+            await act(async () => { codex.onSelect!(); });
+            await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+            await send('Try what changed', false);
+            await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+            expect(relayedReviewStarts[0]?.steps?.find(step => step.kind === 'try')).not.toHaveProperty('tryIt.chosenFeatures');
+        }
+        await act(async () => resolve());
+        if (winner === 'person') {
+            expect(fixture.selection().chosen).toEqual([{ name: 'receipt', title: 'RECEIPT', reason: 'added_by_person' }]);
+        }
+    });
+
+    it('starts with what the person chose while features are still being suggested', async () => {
+        const fixture = await featureSuggestionFixture();
+        const resolve = fixture.defer();
+        await fixture.open(false);
+        await waitFor(() => expect(screen.findByTestId('review-start-features:suggesting')).not.toBeNull());
+        const tester = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!;
+        const codex = (tester.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+            .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+        await act(async () => { codex.onSelect!(); });
+        await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+        for (const name of ['receipt', 'export']) {
+            await screen.pressByTestIdAsync('review-start-features:more');
+            await screen.pressByTestIdAsync(`review-start-features:add:${name}`);
+        }
+        await screen.pressByTestIdAsync('review-start-features:remove:receipt');
+        await send('Try what changed', false);
+        await waitFor(() => expect(relayedReviewStarts).toHaveLength(1));
+        expect(relayedReviewStarts).toMatchObject([{ steps: [{ kind: 'review' }, { kind: 'try',
+            tryIt: { chosenFeatures: [{ name: 'export', title: 'EXPORT', reason: 'added_by_person' }] } }] }]);
+        await act(async () => resolve());
+    });
+
+    it.each(['empty map', 'unsupported daemon'] as const)('keeps Start quiet with %s', async mode => {
+        const fixture = await featureSuggestionFixture(mode === 'empty map');
+        fixture.fail();
+        await fixture.open();
+        if (mode === 'empty map') {
+            await waitFor(() => expect(fixture.readMap).toHaveBeenCalledTimes(1));
+            expect(fixture.selection().pages).toEqual([]);
+            expect(screen.findHostByTestId('review-start-features')).toBeNull();
+            expect(fixture.inputs).toHaveLength(0);
+        } else {
+            await waitFor(() => expect(fixture.inputs).toHaveLength(1));
+            await waitFor(() => expect(fixture.selection().suggesting).toBe(false));
+            expect(fixture.selection().chosen).toEqual([]);
+            await act(async () => fixture.selection().add('receipt'));
+            expect(fixture.selection().chosen).toEqual([{ name: 'receipt', title: 'RECEIPT', reason: 'added_by_person' }]);
+            await fixture.close();
+            await fixture.open();
+            await waitFor(() => expect(fixture.selection().pages).toEqual(fixture.pages));
+            expect(fixture.inputs).toHaveLength(1);
+        }
+    });
+
+    it('passes features chosen by hand from the checkout map to Review Start', async () => {
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const page = (name: string, title: string) => ({ name, title, way: [], tests: [] });
+        const pages = [page('basket', 'Basket'), page('receipt', 'Receipt'), page('export', 'Export'),
+            page('filter', 'Filter'), page('search', 'Search')];
+        projectWorkspaceRefs = [{ id: 'qa-checkout', serverId, projectKey: 'qa-project',
+            machineId: 'machine_1', rootPath: '/repo', createdAtMs: 1 }];
+        answerAppMap = vi.fn(input => {
+            expect(input).toEqual({ workspaceId: 'qa-checkout', machineId: 'machine_1' });
+            return { state: 'ready', pages, unreadable: 0 };
+        });
+        await loadProjectRows();
+        await mount({ intent: 'review', workspace: { machineId: 'machine_1', cwd: '/repo' } });
+        const selection = () => screen.findByType(ReviewStartBody).props.featureSelection;
+        expect(answerAppMap).not.toHaveBeenCalled();
+        await reviewers(['claude']);
+        await addReviewStep('try');
+        await waitFor(() => expect(selection()?.pages).toEqual(pages));
+        const tester = screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!;
+        const codex = (tester.props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+            .flatMap(section => section.kind === 'static' ? section.options : []).find(row => row.testID === 'contextual-start-agent:codex')!;
+        await act(async () => { codex.onSelect!(); });
+        await act(async () => { screen.findByType(ReviewTryItApp).props.onAppChange('http://localhost:5173/'); });
+        await act(async () => {
+            for (const { name } of pages) selection()!.add(name);
+            selection()!.add('not-on-the-map');
+            selection()!.add('basket');
+            selection()!.remove('receipt');
+        });
+        const expected = pages.filter(item => item.name !== 'receipt').map(({ name, title }) => ({ name, title, reason: 'added_by_person' }));
+        expect(selection()).toMatchObject({ chosen: expected, suggesting: false });
+        expect(answerAppMap).toHaveBeenCalledTimes(1);
+        await send('Try what changed');
+        expect(relayedReviewStarts).toMatchObject([{ steps: [{ kind: 'review' }, { kind: 'try', tryIt: { chosenFeatures: expected } }] }]);
+    });
+
     it('authors independent review steps in the live launcher and retains them when folded', async () => {
         await mount({ intent: 'review' });
         await reviewers(['claude']);

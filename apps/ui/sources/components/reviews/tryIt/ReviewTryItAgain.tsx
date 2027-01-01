@@ -7,6 +7,7 @@ import type { ReviewTryItRoundScopeV1 } from '@happier-dev/protocol/reviews/revi
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { FieldErrorText } from '@/components/ui/forms/FieldTextInput';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
@@ -15,7 +16,7 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
 import { useReviewNextCommit, type ReviewNextCode } from '../detail/useReviewCheckout';
-import { countTryIt, retriedTryItExpectations, type TryItExpectation, type TryItTester } from './tryItReport';
+import { projectTryItAgain, type TryItExpectation, type TryItTester } from './tryItReport';
 import { tryItExpectationTitle } from './ReviewTryItOutline';
 
 /** Lab `report/retry`. */
@@ -32,14 +33,27 @@ export type TryItAgain = Readonly<{
   start: (scope: ReviewTryItRoundScopeV1) => Promise<Readonly<{ ok: true } | { ok: false; message: string }>>;
 }>;
 
-/** Whether there is something "Failed only" would try. */
-export function hasTryItFailures(testers: readonly TryItTester[], expectations: readonly TryItExpectation[]): boolean {
-  return retriedTryItExpectations(testers, expectations).length > 0;
+export function useReviewTryItAgain(again: TryItAgain | null, testers: readonly TryItTester[], expectations: readonly TryItExpectation[]) {
+  const anchor = React.useRef<View>(null);
+  const [open, setOpen] = React.useState(false);
+  const close = React.useCallback(() => setOpen(false), []);
+  const show = React.useCallback(() => setOpen(true), []);
+  const enabled = again !== null;
+  const choices = React.useMemo(() => enabled ? projectTryItAgain(testers, expectations) : null, [enabled, expectations, testers]);
+  return {
+    anchor,
+    button: again ? <RoundButton size="small" display="ghost" testID="review-try-it:again"
+      title={t('reviewWalkthrough.detail.tryIt.tryAgain')} leading={<Icon name="arrow-clockwise" size={14} />}
+      loading={again.starting} disabled={again.starting} style={open ? styles.open : undefined}
+      expanded={open} onPress={() => setOpen(value => !value)} /> : null,
+    openFailed: again && !again.starting && choices?.failedCount ? show : undefined,
+    panel: open && again && !again.starting && choices ? <ReviewTryItAgainPanel again={again} choices={choices} anchor={anchor} onClose={close} /> : null,
+  };
 }
 
 /** What is tried again (lab `report/retry`): beside its button, on a phone the sheet. */
-export function ReviewTryItAgainPanel(props: Readonly<{
-  again: TryItAgain; testers: readonly TryItTester[]; expectations: readonly TryItExpectation[]; anchor: React.RefObject<View | null>; onClose: () => void;
+function ReviewTryItAgainPanel(props: Readonly<{
+  again: TryItAgain; choices: ReturnType<typeof projectTryItAgain>; anchor: React.RefObject<View | null>; onClose: () => void;
 }>) {
   return <Popover open autoFocusOnOpen anchorRef={props.anchor} boundaryRef={null} placement="auto-vertical" phonePresentation="sheet" accessibilityLabel={t('reviewWalkthrough.detail.tryIt.tryAgain')}
     gap={10} edgePadding={{ horizontal: EDGE, vertical: EDGE }} portal={{ web: true, native: true, matchAnchorWidth: false, anchorAlign: 'end' }} maxWidthCap={PANEL_WIDTH + 2 * EDGE}
@@ -52,11 +66,10 @@ export function ReviewTryItAgainPanel(props: Readonly<{
 }
 
 function TryAgainChoices(props: Omit<React.ComponentProps<typeof ReviewTryItAgainPanel>, 'anchor'> & Readonly<{ sheet: boolean }>) {
-  const { again, expectations, onClose, sheet, testers } = props;
+  const { again, choices: { failed, failedCount, everythingCount }, onClose, sheet } = props;
   const { theme } = useUnistyles();
   const listTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-  const failed = React.useMemo(() => retriedTryItExpectations(testers, expectations), [expectations, testers]);
-  const counts = { failed_only: countTryIt(failed).total, everything: countTryIt(expectations).total };
+  const counts = { failed_only: failedCount, everything: everythingCount };
   const [chosen, setChosen] = React.useState<ReviewTryItRoundScopeV1>(failed.length > 0 ? 'failed_only' : 'everything');
   const scope = failed.length > 0 ? chosen : 'everything';
   const [state, setState] = React.useState<Readonly<{ busy: boolean; failure: string | null }>>({ busy: false, failure: null });
@@ -81,7 +94,7 @@ function TryAgainChoices(props: Omit<React.ComponentProps<typeof ReviewTryItAgai
     <HappierRadioChoiceList<ReviewTryItRoundScopeV1> presentation="menu" theme={listTheme} testIDPrefix="review-try-it:again" accessibilityLabel={t('reviewWalkthrough.detail.tryIt.tryAgain')}
       value={scope} disabled={state.busy} onChange={next => { setChosen(next); setState({ busy: false, failure: null }); }} options={[
         ...(failed.length > 0 ? [{ id: 'failed_only' as const, title: t('reviewWalkthrough.detail.tryIt.failedOnly'), tag: String(counts.failed_only),
-          description: joinList([...new Set(failed.map(tryItExpectationTitle))]) }] : []),
+          description: joinList([...new Set(failed.map(({ title, row }) => tryItExpectationTitle({ title, row })))]) }] : []),
         { id: 'everything' as const, title: t('reviewWalkthrough.detail.tryIt.everything'), tag: String(counts.everything),
           description: t('reviewWalkthrough.detail.tryIt.everythingLine', { count: counts.everything }) },
       ]} />
@@ -99,6 +112,7 @@ function TryAgainChoices(props: Omit<React.ComponentProps<typeof ReviewTryItAgai
 }
 
 const styles = StyleSheet.create(theme => ({
+  open: { backgroundColor: theme.colors.surface.selected },
   panel: { paddingVertical: theme.space.s4 },
   foot: { gap: theme.space.s8, marginTop: theme.space.s6, paddingHorizontal: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s6,
     borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },

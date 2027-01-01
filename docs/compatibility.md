@@ -21,6 +21,12 @@ accept requests and recordings that omit these fields and use the action end for
 older stills. Earlier strict development readers reject records that carry the
 added fields. Use matching 0.3 App and daemon builds. No database migration is needed.
 
+## Feature suggestions in Try (unreleased 0.3)
+
+The App can send `qa_feature_suggestion` through the existing Run start Action.
+Earlier strict readers refuse the task. The Start form leaves manual feature
+selection available and suppresses the refusal. No stored formats change.
+
 ## Crew starts with a missing folder (unreleased 0.3)
 
 Crew Session and Subagent start refusals reuse `invalid_parameters` with

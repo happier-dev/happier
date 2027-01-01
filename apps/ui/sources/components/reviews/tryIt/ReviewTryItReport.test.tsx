@@ -81,7 +81,7 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal
 const { createPagePinnedBarSlot, PagePinnedBarHost, PagePinnedBarSlotContext } = await import('@/components/ui/layout/PagePinnedBarSlot');
 const { ReviewTryItAdded } = await import('./ReviewTryItAdded');
 const { ReviewTryItReport } = await import('./ReviewTryItReport');
-const { projectTryItExpectations } = await import('./tryItReport');
+const { projectTryItExpectations, projectTryItRound } = await import('./tryItReport');
 type Props = React.ComponentProps<typeof ReviewTryItReport>;
 
 const lifetime = { scope: { serverId: 'home', accountId: 'alice' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as unknown as ServerAccountScopeLifetime;
@@ -568,8 +568,64 @@ it('offers only everything when nothing failed, and nothing to a reader', async 
   expect(screen.findHostByTestId('review-try-it:again-panel')).toBeNull();
 });
 
+it.each([true, false])('offers Failed only for an unreached feature with existing steps: %s', async withSteps => {
+  const report = buildReviewTryItReportFixture({ story: 'passed' });
+  const offer = again();
+  const subject = { ...report, steps: withSteps ? report.steps : [],
+    scenarios: [...report.scenarios, { scenarioId: 'receipt', title: 'Print the receipt', reason: 'Shows the price' }] };
+  const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', subject)], { again: offer })} />);
+  await screen.pressByTestIdAsync('review-try-it:again');
+  expect(screen.findHostByTestId('review-try-it:again:failed_only')).not.toBeNull();
+  expect(screen.getTextContent()).toContain('Print the receipt');
+  await screen.pressByTestIdAsync('review-try-it:again-start');
+  expect(offer.start).toHaveBeenCalledExactlyOnceWith('failed_only');
+});
+
 const ROUND_1 = { ordinal: 1, finishedAt: new Date(2026, 0, 5, 14, 20).getTime(), commit: '9c1e4b2',
   outcomes: [{ reviewerId: 'qa', tryIt: buildReviewTryItReportFixture() }] };
+
+const chosen = (story: 'features' | 'features_missed' | 'features_none', overrides: Partial<Props> = {}) => {
+  const testers = [tester('claude', 'Claude', buildReviewTryItReportFixture({ story }))];
+  return props(testers, { features: projectTryItRound(testers).features, ...overrides });
+};
+const featureOf = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => screen.findHostByTestId(`review-try-it:feature:${id}`);
+
+it('goes to a pressed feature’s first step in the recording', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...chosen('features')} />);
+  await layout(screen);
+  expect(isSelected(screen, 'export-2')).toBe(true);
+  await screen.pressByTestIdAsync('review-try-it:feature:filter');
+  expect(isSelected(screen, 'filter-1')).toBe(true);
+  expect(video.time).toBeLessThanOrEqual(12);
+  expect(screen.findHostByTestId('review-try-it:feature:export:came')).not.toBeNull();
+});
+
+it('keeps a feature it never reached in the row and in the list, with nothing to press', async () => {
+  const screen = await renderScreen(<ReviewTryItReport {...chosen('features_missed')} />);
+  expect(featureOf(screen, 'filter')?.props.role ?? featureOf(screen, 'filter')?.props.accessibilityRole).toBe('button');
+  for (const id of ['review-try-it:feature:find', 'review-try-it:untried:find']) {
+    const host = screen.findHostByTestId(id);
+    expect(host).not.toBeNull();
+    expect(host!.props.role ?? host!.props.accessibilityRole).toBeUndefined();
+    expect(host!.props.tabIndex).toBeUndefined();
+  }
+  expect(screen.findHostByTestId('review-try-it:feature:find:came')).not.toBeNull();
+});
+
+it('names every feature when it reached none, says why once, and has nothing to play or to keep', async () => {
+  const report = chosen('features_none', { onKeepTest: vi.fn(), onKeepAll: vi.fn() });
+  const screen = await renderScreen(<ReviewTryItReport {...report} />);
+  for (const id of ['filter', 'find', 'export']) expect(featureOf(screen, id)).not.toBeNull();
+  expect(screen.getTextContent().split(report.testers[0]!.report.notCovered[0]!)).toHaveLength(2);
+  for (const id of ['stage', 'step-panel', 'outline', 'keep-test', 'keep']) expect(screen.findHostByTestId(`review-try-it:${id}`)).toBeNull();
+});
+
+it('has no features where none were chosen', async () => {
+  const testers = [tester('qa', 'QA', buildReviewTryItReportFixture())];
+  const screen = await renderScreen(<ReviewTryItReport {...props(testers, { features: projectTryItRound(testers).features })} />);
+  expect(screen.findHostByTestId('review-try-it:outline')).not.toBeNull();
+  expect(screen.findHostByTestId('review-try-it:features')).toBeNull();
+});
 
 it('puts what this round tried first, and plays a kept result from its own round’s recording', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItRetriedFixture())],

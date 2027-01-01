@@ -37,6 +37,8 @@ export type ReviewTryItRoundScopeV1 = z.infer<typeof ReviewTryItRoundScopeV1Sche
 
 export const ReviewTryItRetryExpectationV1Schema = lazyZodSchema(() => z.strictObject({
   scenarioId: Id, targetId: Id, row: z.optional(Id), title: Id,
+  /** Why the feature was chosen, for a first attempt with no previous steps. */
+  reason: z.optional(Id),
   steps: z.array(z.strictObject({ stepId: Id, occurrence: Count, title: Id, expected: z.optional(z.string()) })),
 }));
 export type ReviewTryItRetryExpectationV1 = z.infer<typeof ReviewTryItRetryExpectationV1Schema>;
@@ -104,17 +106,44 @@ const reviewTryItAppFields = {
   signIn: z.optional(z.strictObject({ profileId: Id, name: z.optional(Id) })),
 };
 
-export const ReviewTryItInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const ReviewTryItChosenFeaturesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  name: z.pipe(Id, z.transform(name => name.replace(/(?:\.md)+$/, ''))).check(
+    z.refine(name => name.length > 0 && name !== '.' && name !== '..' && !/[\\/]/.test(name),
+      'Use the feature name without .md')),
+  title: Id,
+  reason: Id,
+})).check(z.refine(features => new Set(features.map(feature => feature.name)).size === features.length,
+  'Feature names must be unique')));
+export type ReviewTryItChosenFeaturesV1 = z.infer<typeof ReviewTryItChosenFeaturesV1Schema>;
+
+/** The features a tester that chooses its own names on the first line of its first answer, before it tries anything. */
+export function readReviewTryItChosenFeaturesV1(answer: string): ReviewTryItChosenFeaturesV1 | undefined {
+  const firstLine = answer.trimStart().split('\n', 1)[0]!;
+  if (!firstLine.startsWith('{"chosenFeatures":')) return undefined;
+  try {
+    return ReviewTryItChosenFeaturesV1Schema.safeParse((JSON.parse(firstLine) as { chosenFeatures?: unknown }).chosenFeatures).data;
+  } catch {
+    return undefined;
+  }
+}
+
+const reviewTryItFields = {
   ...reviewTryItAppFields,
   targets: z.array(z.strictObject(reviewTryItBrowserTargetFields)).check(z.minLength(1),
     z.refine(targets => new Set(targets.map(target => target.targetId)).size === targets.length, 'Target ids must be unique')),
+};
+
+export const ReviewTryItInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...reviewTryItFields,
+  chosenFeatures: z.optional(ReviewTryItChosenFeaturesV1Schema),
 }));
 
 export type ReviewTryItInputV1 = z.infer<typeof ReviewTryItInputV1Schema>;
 
 /** A saved habit may omit the app address. A runnable Try it step still requires it. */
-export const ReviewHabitTryItInputV1Schema = lazyZodSchema(() => z.extend(ReviewTryItInputV1Schema, {
-  app: z.optional(ReviewTryItInputV1Schema.shape.app),
+export const ReviewHabitTryItInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...reviewTryItFields,
+  app: z.optional(reviewTryItAppFields.app),
 }));
 export type ReviewHabitTryItInputV1 = z.infer<typeof ReviewHabitTryItInputV1Schema>;
 
@@ -202,7 +231,7 @@ export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   signInName: z.optional(Id),
   machineName: z.optional(Id),
   targets: z.array(ReviewTryItTargetV1Schema),
-  scenarios: z.array(z.strictObject({ scenarioId: Id, title: Id })),
+  scenarios: z.array(z.strictObject({ scenarioId: Id, title: Id, reason: z.optional(Id) })),
   steps: z.array(ReviewTryItStepResultV1Schema),
   recordings: z.array(ReviewTryItRecordingV1Schema),
   comparison: z.optional(ReviewTryItComparisonLinkV1Schema),
@@ -249,9 +278,69 @@ export function projectReviewTryItExpectationsV1(report: ReviewTryItReportV1) {
   });
 }
 
+export type ReviewTryItFeatureV1 = Readonly<{
+  scenarioId: string;
+  title: string;
+  reason: string;
+  reached: boolean;
+  reachedTargets: readonly ReviewTryItTargetV1[];
+  notReachedTargets: readonly ReviewTryItTargetV1[];
+}>;
+
+/** The chosen features of the round, with the targets assigned to each feature by its testers. */
+export function projectReviewTryItFeaturesV1(reports: readonly ReviewTryItReportV1[]): readonly ReviewTryItFeatureV1[] {
+  type Feature = { title: string; reason: string; targets: Map<string, ReviewTryItTargetV1>; reached: Set<string> };
+  const features = new Map<string, Feature>();
+  for (const { scenarios, targets, steps } of reports) {
+    const chosen = new Map<string, Feature>();
+    for (const { scenarioId, title, reason } of scenarios) {
+      if (reason === undefined) continue;
+      const feature = features.get(scenarioId) ?? { title, reason, targets: new Map(), reached: new Set<string>() };
+      features.set(scenarioId, feature);
+      chosen.set(scenarioId, feature);
+      for (const target of targets) feature.targets.set(target.targetId, target);
+    }
+    for (const { scenarioId, targetId, verdict, verification } of steps) {
+      if (verdict !== 'not_run' && verification !== 'unavailable') chosen.get(scenarioId)?.reached.add(targetId);
+    }
+  }
+  return [...features].map(([scenarioId, { title, reason, targets, reached }]) => {
+    const reachedTargets: ReviewTryItTargetV1[] = [];
+    const notReachedTargets: ReviewTryItTargetV1[] = [];
+    for (const target of targets.values()) (reached.has(target.targetId) ? reachedTargets : notReachedTargets).push(target);
+    return { scenarioId, title, reason, reached: reachedTargets.length > 0, reachedTargets, notReachedTargets };
+  });
+}
+
 /** What "Failed only" tries again: everything that ended failed or couldn't be done. The rest is carried over. */
 export function retriedReviewTryItExpectationsV1(report: ReviewTryItReportV1) {
   return projectReviewTryItExpectationsV1(report).filter(({ verdict }) => verdict === 'failed' || verdict === 'could_not_do');
+}
+
+/** The next round retries failed expectations and starts chosen features no tester reached. */
+export function projectReviewTryItRetryV1(
+  reports: readonly ReviewTryItReportV1[],
+): ReadonlyMap<ReviewTryItReportV1, readonly ReviewTryItRetryExpectationV1[]> {
+  const unreached = new Set(projectReviewTryItFeaturesV1(reports).filter(feature => !feature.reached).map(feature => feature.scenarioId));
+  return new Map(reports.map(report => {
+    const expectations: ReviewTryItRetryExpectationV1[] = retriedReviewTryItExpectationsV1(report)
+      .map(({ scenarioId, targetId, row, title, steps }) => ({
+        scenarioId, targetId, ...(row === undefined ? {} : { row }), title,
+        steps: steps.map(({ stepId, occurrence, title, expected }) => ({
+          stepId, occurrence, title, ...(expected === undefined ? {} : { expected }),
+        })),
+      }));
+    const retryTargets = new Set(expectations.map(({ scenarioId, targetId }) => reviewTryItExpectationKeyV1({ scenarioId, targetId })));
+    for (const { scenarioId, title, reason } of report.scenarios) {
+      if (reason === undefined || !unreached.has(scenarioId)) continue;
+      for (const { targetId } of report.targets) {
+        if (!retryTargets.has(reviewTryItExpectationKeyV1({ scenarioId, targetId }))) {
+          expectations.push({ scenarioId, targetId, title, reason, steps: [] });
+        }
+      }
+    }
+    return [report, expectations];
+  }));
 }
 
 type ReviewTryItRoundV1 = Pick<ReviewTryItStepRefV1, 'reviewId' | 'roundOrdinal'>;

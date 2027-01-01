@@ -26,7 +26,7 @@ import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
 import { TaskResourceAddressV1Schema } from '../todos/taskResourceAddressV1.js';
-import { normalizeReviewTryItStepAddressV1, projectReviewTryItExpectationsV1, retriedReviewTryItExpectationsV1,
+import { normalizeReviewTryItStepAddressV1, projectReviewTryItExpectationsV1, projectReviewTryItRetryV1, reviewTryItExpectationKeyV1,
   type ReviewTryItReportV1, type ReviewTryItRetryV1 } from './reviewTryItV1.js';
 export { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 export type { ReviewRoundBindingV1 } from './reviewRoundAddressV1.js';
@@ -361,27 +361,25 @@ function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds
   if (!source || source.state === 'running') return refuseTryItRetry();
   const retry: ReviewTryItRetryV1 = {};
   const carried: ReviewRoundReviewerOutcomeV1[] = [];
-  for (const { reviewerId, displayName, agentId, engineId, outcome, tryIt } of source.reviewerOutcomes ?? []) {
-    if (!tryIt || !roster.includes(reviewerId)) continue;
-    const failed = retriedReviewTryItExpectationsV1(tryIt);
-    const retried = new Set(failed.map(group => group.key));
-    if (failed.length) retry[reviewerId] = failed.map(({ scenarioId, targetId, row, title, steps }) => ({
-      scenarioId, targetId, ...(row === undefined ? {} : { row }), title,
-      steps: steps.map(({ stepId, occurrence, title, expected }) => ({
-        stepId, occurrence, title, ...(expected === undefined ? {} : { expected }),
-      })),
-    }));
+  const outcomes = (source.reviewerOutcomes ?? []).filter(({ reviewerId }) => roster.includes(reviewerId));
+  const selected = projectReviewTryItRetryV1(outcomes.flatMap(({ tryIt }) => tryIt ? [tryIt] : []));
+  for (const { reviewerId, displayName, agentId, engineId, outcome, tryIt } of outcomes) {
+    if (!tryIt) continue;
+    const failed = selected.get(tryIt) ?? [];
+    const retried = new Set(failed.map(reviewTryItExpectationKeyV1));
+    if (failed.length) retry[reviewerId] = [...failed];
     const steps = projectReviewTryItExpectationsV1(tryIt).filter(group => !retried.has(group.key))
       .flatMap(group => group.all.map(step => ({ ...step, carriedFrom: step.carriedFrom ?? {
         reviewId, roundOrdinal: source.ordinal, reviewerId, ...normalizeReviewTryItStepAddressV1(step),
       } })));
-    if (!steps.length) continue;
-    const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
     const scenarioIds = new Set(steps.map(step => step.scenarioId));
+    const scenarios = tryIt.scenarios.filter(scenario => scenario.reason !== undefined || scenarioIds.has(scenario.scenarioId));
+    if (!scenarios.length && !steps.length) continue;
+    const recordingIds = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
     const { sourceTurn: _sourceTurn, comparison: _comparison, ...report } = tryIt;
     carried.push({ reviewerId, displayName, agentId, engineId, outcome, tryIt: {
       ...report, steps, recordings: report.recordings.filter(recording => recordingIds.has(recording.recordingId)),
-      scenarios: report.scenarios.filter(scenario => scenarioIds.has(scenario.scenarioId)),
+      scenarios,
     } });
   }
   if (Object.keys(retry).length === 0) return refuseTryItRetry();
@@ -390,10 +388,13 @@ function readFailedTryItRound(reviewId: string, source: ReviewArtifactV1['rounds
 
 function mergeRetriedTryItReport(carried: ReviewTryItReportV1 | undefined, current: ReviewTryItReportV1 | undefined) {
   const steps = carried?.steps.filter(step => step.carriedFrom) ?? [];
-  if (!carried || !steps.length) return current;
+  if (!carried || (!steps.length && !carried.scenarios.some(scenario => scenario.reason !== undefined))) return current;
   if (!current) return { ...carried, steps };
   const recordings = new Set(steps.flatMap(step => step.moments.map(moment => moment.recordingId)));
-  const scenarios = new Map([...carried.scenarios, ...current.scenarios].map(scenario => [scenario.scenarioId, scenario]));
+  const scenarios = new Map(carried.scenarios.map(scenario => [scenario.scenarioId, scenario]));
+  for (const scenario of current.scenarios) {
+    if (scenarios.get(scenario.scenarioId)?.reason === undefined) scenarios.set(scenario.scenarioId, scenario);
+  }
   const targets = new Map([...carried.targets, ...current.targets].map(target => [target.targetId, target]));
   const appOrigin = current.appOrigin ?? carried.appOrigin;
   return { ...current, ...(appOrigin ? { appOrigin } : {}), steps: [...steps, ...current.steps], scenarios: [...scenarios.values()], targets: [...targets.values()],

@@ -849,9 +849,14 @@ function renderSessionStepPrompt(
   const task = review?.tryItRetry
     ? `${params.input.text}
 
-Try only these expectations on this retry. This list overrides any earlier list of what to try. Keep the person's other test instructions. Keep each scenarioId, targetId, row and stepId in the report: ${JSON.stringify(review.tryItRetry)}`
+Try only these expectations on this retry. This list overrides any earlier list of what to try. Keep the person's other test instructions. Keep each scenarioId, targetId, row and stepId in the report. An entry with a reason and no steps is a first try of that feature on that target. Report the steps you try there under that scenarioId and targetId: ${JSON.stringify(review.tryItRetry)}`
     : params.input.text;
-  const text = withWorkflowRoleInstructions(task, params.roleInstructions);
+  const featureGuidance = review?.tryItRetry ? '' : tryIt?.chosenFeatures?.length
+    ? `\n\nTry these chosen features. Use each name without .md as scenarioId in the report: ${JSON.stringify(tryIt.chosenFeatures)}.`
+    : review?.chooseFeatures
+      ? '\n\nBefore the first Browser step, check if this project has feature pages under .happier/app/. Read the relevant pages only if any exist. Choose the features this change touches. Write your first answer as one JSON line, starting with {"chosenFeatures": and containing a list of {name,title,reason}. Use the feature name without .md both as name in that list and as scenarioId in the report. If there are no relevant pages, use an empty list and try the app as usual. Repeat that same JSON line immediately before the final report JSON.'
+      : '';
+  const text = withWorkflowRoleInstructions(task + featureGuidance, params.roleInstructions);
   const reviewGuidance = review && !tryIt
     ? `\n\n${REVIEW_CURRENT_FINDINGS_GUIDANCE}\nRate the quality of the reviewed changes from 1 to 5 in quality.score, with a one-line rationale in quality.rationale.`
     : '';
@@ -1103,6 +1108,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       localInputId: string,
       observed: WorkflowSessionInputObservation,
     ): Promise<WorkflowStepExecutionResult> => {
+      const firstText = observed.kind === 'failed' ? observed.firstAssistantText : undefined;
       const rawText = observed.kind === 'completed' ? observed.result
         : observed.kind === 'failed' ? observed.partialText : undefined;
       if (rawText !== undefined && needsWorkflowSessionResultMaterialization(params.step.id, params.input)) {
@@ -1113,12 +1119,12 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           ? await deps.materializeReview({ params, sessionId, localInputId, rawText, ...(interruption ? { interruption } : {}) })
           : { kind: 'failed' as const, code: 'review_comment_persistence_unavailable' };
         return projectWorkflowSessionReviewResult(params, { ...materialized, ...(observed.usage ? { usage: observed.usage } : {}),
-          ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) });
+          ...(observed.replyOutcome ? { replyOutcome: observed.replyOutcome } : {}) }, firstText ?? rawText);
       }
       switch (observed.kind) {
         case 'completed': return observed;
         case 'needs_attention': return observed;
-        case 'failed': return projectWorkflowSessionReviewResult(params, observed);
+        case 'failed': return projectWorkflowSessionReviewResult(params, observed, firstText);
         case 'pending': return { kind: 'needs_attention', code: 'workflow_step_timeout' };
         case 'cancelled': return projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }

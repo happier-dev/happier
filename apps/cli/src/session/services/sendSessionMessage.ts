@@ -236,7 +236,7 @@ export type WaitForSessionInputResult =
 export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, { ok: true }> | Readonly<{
   ok: true; sessionId: string; localId: string; inputMessageRef?: SessionMessageRefV1;
   result: Exclude<SessionInputResultV1, { kind: 'failed' }>
-    | (Extract<SessionInputResultV1, { kind: 'failed' }> & Readonly<{ partialText?: string }>)
+    | (Extract<SessionInputResultV1, { kind: 'failed' }> & Readonly<{ partialText?: string; firstAssistantText?: string }>)
     | Readonly<{ kind: 'fulfilled'; outcome: SessionMessageReplyOutcomeV1 }>;
   blockedSend?: Extract<SendSessionMessageResult, { ok: false }>;
   blockedReason?: PendingQueueDeliveryBlockedReason;
@@ -268,6 +268,8 @@ export type WaitForSessionInputResultParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** Canonical ask waits on this original input's immutable fulfillment, not just text. */
   observeReply?: boolean;
+  /** Workflow report materialization may need the first answer of a failed turn. */
+  includeFirstAssistantText?: true;
   observePublisherLoss?: boolean;
   observePendingSendToolOutcome?: boolean;
   includeStartupFailureMessage?: boolean;
@@ -1766,6 +1768,15 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     const startupFailureMessage = params.includeStartupFailureMessage && diagnosticId
       && issue?.failureCause?.phase === 'client_start'
       ? await readStartupFailureTranscriptMessage(completionParams, diagnosticId) : undefined;
+    let result: Extract<WaitForSessionInputReplyResult, { ok: true }>['result'];
+    if (outcome.kind === 'failed') {
+      const { firstAssistantText: _firstAssistantText, ...failure } = outcome;
+      result = params.includeFirstAssistantText ? outcome : failure;
+    } else {
+      result = outcome.kind === 'fulfilled' ? outcome
+        : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
+          { serverId, sessionId: sessionTarget.sessionId });
+    }
     return {
       ok: true,
       sessionId: sessionTarget.sessionId,
@@ -1775,9 +1786,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ...(originalReply?.status === 'none' ? { replyObservation: 'no_obligation' as const } : {}),
       ...(replyOutcome ? { replyOutcome } : {}),
       ...(outcome.kind === 'pending_send_tool' ? { pendingSendToolOutcome: outcome.outcome } : {}),
-      result: outcome.kind === 'fulfilled' || outcome.kind === 'failed' ? outcome
-        : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
-          { serverId, sessionId: sessionTarget.sessionId }),
+      result,
     };
   } catch (error) {
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };

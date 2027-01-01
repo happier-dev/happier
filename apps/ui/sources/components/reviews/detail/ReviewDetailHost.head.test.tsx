@@ -114,6 +114,37 @@ it('shows the opened round’s size and the file count alone for older coverage'
   } finally { await screen.unmount(); }
 });
 
+it('keeps a zero-step chosen feature in the QA count and headline', async () => {
+  const { screen, view } = await open({ reviewId: 'head-missed-feature', needsDecision: 0, comments: [],
+    round: { reviewerOutcomes: [{ reviewerId: REVIEWER, outcome: 'completed', tryIt: {
+      v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], recordings: [], steps: [], notCovered: [],
+      scenarios: [{ scenarioId: 'receipt.md', title: 'Receipt', reason: 'Shows price' }],
+    } }] } });
+  try {
+    await vi.waitFor(() => expect(view().glance?.sentence).toBe(t('reviewWalkthrough.detail.glanceChecksBlocked', { count: 1 })));
+    expect(view().tabs.find((tab: { id: string }) => tab.id === 'qa')?.count).toBe(1);
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:qa')).not.toBeNull());
+  } finally { await screen.unmount(); }
+});
+
+it('counts one blocked expectation across targets alongside a missed feature', async () => {
+  const targets = [{ targetId: 'desktop', kind: 'browser' }, { targetId: 'phone', kind: 'browser' }];
+  const { screen, view } = await open({ reviewId: 'head-missed-and-blocked', needsDecision: 0, comments: [],
+    round: { reviewerOutcomes: [{ reviewerId: REVIEWER, outcome: 'completed', tryIt: {
+      v: 1, targets, recordings: [], notCovered: [],
+      scenarios: [{ scenarioId: 'receipt.md', title: 'Receipt', reason: 'Shows price' }, { scenarioId: 'login', title: 'Login' }],
+      steps: targets.map(({ targetId }) => ({
+        scenarioId: 'login', targetId, stepId: 'sign-in', occurrence: 1, attempt: 1, title: 'Sign in',
+        verdict: 'could_not_do', verification: 'self_reported', actions: [], moments: [],
+      })),
+    } }] } });
+  try {
+    await vi.waitFor(() => expect(view().glance?.sentence).toBe(t('reviewWalkthrough.detail.glanceChecksBlocked', { count: 2 })));
+    expect(view().tabs.find((tab: { id: string }) => tab.id === 'qa')?.count).toBe(2);
+  } finally { await screen.unmount(); }
+});
+
 const askedSam = (roundOrdinal: number): ReviewHumanStateV1['requests'] => [{ id: `sam-${roundOrdinal}`, roundOrdinal,
   principal: { kind: 'account', accountId: 'sam' }, required: true, needsAccess: false, awaitingRequiredResponse: true }];
 

@@ -40,6 +40,8 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     /** The Review page speaks about its opened round alone, and gives that round's own counts; null while it can't know
      *  them all, when the sentence says no number. Undecided blockers come first (lab 10-4 "2 blockers found"). */
     roundCounts?: ReviewRoundCounts | null;
+    /** The opened QA tab shares its count with this headline. */
+    checksBlocked?: number;
     /** `reviewHeadFacts`: when there are any, they stand in the place of the round's own summary. */
     headFacts?: readonly string[];
     /** `countOpenReviewFindings`: findings marked fixed that the round found again. */
@@ -64,7 +66,7 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     : roundCounts?.blockersToDecide ? t('reviewWalkthrough.detail.glanceBlockersFound', { count: roundCounts.blockersToDecide })
       : t('reviewWalkthrough.detail.glanceToDecide', { count });
   // A check nobody could do found nothing because it never ran: that is not "Nothing to fix".
-  const blocked = countBlockedTryIt(round?.reviewerOutcomes ?? []);
+  const blocked = options?.checksBlocked ?? countBlockedTryIt(round?.reviewerOutcomes ?? []);
   const checksBlocked = blocked > 0 ? t('reviewWalkthrough.detail.glanceChecksBlocked', { count: blocked }) : null;
   const noFindings = checksBlocked ?? t('reviewWalkthrough.detail.glanceNoFindings');
   const partialNoFindings = checksBlocked ?? t('reviewWalkthrough.detail.glancePartialNoFindings');

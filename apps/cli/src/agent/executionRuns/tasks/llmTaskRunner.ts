@@ -1,5 +1,6 @@
 import { accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectLlmTaskRunnerCandidatesFromCatalog } from '@happier-dev/protocol/actions/settings/scmDiffSummarySettings';
+import type { readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import {
   needsLlmTaskRunnerCandidatesV1,
@@ -21,15 +22,18 @@ export type LlmTaskRunnerMachineCandidates = Readonly<{
 }>;
 
 export function readBackgroundRunTaskChoice(params: Readonly<{
-  task: 'scm_commit_message' | 'session_title' | 'voice_cleanup';
+  task: Exclude<ReturnType<typeof readExecutionRunBackgroundTaskIdV1>, 'memory_hints' | undefined>;
   settings: AccountSettings;
   invocationChoice?: LlmTaskRunnerChoiceV1;
 }>): LlmTaskRunnerChoiceV1 | null | undefined {
   const { task, settings, invocationChoice } = params;
-  const taskChoice = task === 'scm_commit_message' ? settings.scmCommitMessageGeneratorRunnerV1 ?? undefined
-    : task === 'session_title' ? settings.sessionTitleRunnerV1 ?? undefined
-      : settings.voiceCleanupRunnerV1 === 'inherit' ? undefined : settings.voiceCleanupRunnerV1;
-  return resolveLlmTaskRunnerChoiceV1({ task, invocationChoice, taskChoice, backgroundDefault: settings.backgroundTasksDefaultRunnerV1 });
+  const taskChoices = {
+    scm_commit_message: settings.scmCommitMessageGeneratorRunnerV1 ?? undefined,
+    session_title: settings.sessionTitleRunnerV1 ?? undefined,
+    voice_cleanup: settings.voiceCleanupRunnerV1 === 'inherit' ? undefined : settings.voiceCleanupRunnerV1,
+    qa_feature_suggestion: undefined,
+  };
+  return resolveLlmTaskRunnerChoiceV1({ task, invocationChoice, taskChoice: taskChoices[task], backgroundDefault: settings.backgroundTasksDefaultRunnerV1 });
 }
 
 /** Typed failure for the task's existing failure/back-off owner. */
