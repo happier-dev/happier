@@ -17,7 +17,7 @@ import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/act
 import { readWorkflowWorkspaceReferenceDescriptorV1, type WorkflowInvocationPathV1, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { declaresWorkflowReadingReportV1, WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1, selectWorkflowLoopTrailingScope, type WorkflowAuthoredProducerRef, type WorkflowAuthoredResultReference, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { walkWorkflowBlocks, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { firstBlockingWorkflowIssue, locateWorkflowConsumerLevels, resolveWorkflowIssueBlockId, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
@@ -228,7 +228,7 @@ export function readWorkflowOccurrenceValue(params: Readonly<{
         // Values opens the direct producer (including a resolved parallel branch leaf).
         // A pin replaces the occurrence's ordinary result and supplies no Reading.
         const reading = readingPathIndex === 0 && pin === null ? readProducerProgress?.(producerPath)?.reading : undefined;
-        return reading === undefined ? undefined : readWorkflowValuePathV1(reading, result.path.slice(1));
+        return reading === undefined ? undefined : readWorkflowValuePathV1(projectNativeJsonValueForTransport(reading), result.path.slice(1));
       }
       const base = readResult !== undefined ? readResult(producerPath, result)
         : pin !== null ? pin.output : readProducerProgress?.(producerPath)?.result;
