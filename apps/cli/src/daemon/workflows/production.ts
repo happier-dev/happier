@@ -2533,7 +2533,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   acceptDefinitionRevision = async (
     input: WorkflowRunRevisionAdmittedSubmissionV1,
     accepted: WorkflowAcceptedSnapshotV1,
-    isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness,
+    isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness | undefined,
     signal?: AbortSignal,
   ): Promise<WorkflowRunUpdateResultV1> => await this.serialized(async () => {
     if (this.handedOver) return { kind: 'coordinator_unavailable' };
@@ -2554,7 +2554,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       }
       const current = Number(this.definitionRevision);
       if (revision !== current + 1) return { kind: 'stale_revision', revision: current };
-      if (!checkedSourceAuthority) {
+      if (!checkedSourceAuthority && isAcceptedAuthorizationCurrent) {
         let credentialNotCurrent = false;
         if (!await isAcceptedAuthorizationCurrent({ authorization: accepted.authorization, signal,
           onCredentialNotCurrent: () => { credentialNotCurrent = true; } })) {
@@ -2745,7 +2745,6 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   async settleReviewUpdate(
     row: WorkflowCoordinatorInvocation,
     accepted: WorkflowAcceptedSnapshotV1,
-    isAcceptedAuthorizationCurrent: WorkflowAcceptedAuthorizationCurrentness,
     signal?: AbortSignal,
   ): Promise<void> {
     const persisted = this.persisted.get(row.key);
@@ -2759,7 +2758,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         && revisionRecord.id === workflowRunRevisionRecordIdV1(this.params.runId, reviewUpdateAttribution.editorAccountId, requestId)
         ? await this.acceptDefinitionRevision({ runId: this.params.runId,
           requestId, editorAccountId: reviewUpdateAttribution.editorAccountId, editedAtMs: reviewUpdateAttribution.editedAtMs, revisionRecord },
-          accepted, isAcceptedAuthorizationCurrent, signal)
+          accepted, undefined, signal)
         : { kind: 'run_access_denied' } as const;
       if (result.kind === 'accepted') return;
       if (result.kind === 'coordinator_unavailable') throw new WorkflowRuntimeInterruption();
@@ -5735,7 +5734,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         },
       } : {}),
       store: durableStore,
-      settleReviewUpdate: row => durableStore.settleReviewUpdate(row, accepted, params.isAcceptedAuthorizationCurrent, claim.signal),
+      settleReviewUpdate: row => durableStore.settleReviewUpdate(row, accepted, claim.signal),
       readSavedPrompt: async (artifactId, signal) => {
         const context = await params.resolveControllerContext({ runId: claim.runId, accepted,
           ...(automationOrigin ? { automation: { id: automationId!, cause: automationOrigin.cause } } : {}), signal });

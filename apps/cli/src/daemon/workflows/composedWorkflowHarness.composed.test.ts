@@ -9404,6 +9404,92 @@ it.each([
 });
 
 
+it.each(['the starter token is withdrawn', 'the editor loses access'] as const)(
+  'starts the changed step from a saved answer after %s', async withdrawal => {
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const editorAccountId = withdrawal === 'the editor loses access' ? 'editing-member' : accountId;
+    const starter = { requestRef: 'original-start', requester: { serverId: 'server-1', accountId } };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+      defaults: { ...retainedConversationDefaults(), permissionMode: 'read-only' }, blocks: [
+      { kind: 'wait', id: 'question', document: { text: 'Which instructions?', references: [], attachments: [] },
+        result: { kind: 'text' } },
+      step('next'),
+    ] };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition,
+      authenticatedStarterV1: starter,
+      authorization: { admittedPermissionCeiling: 'read-only',
+        principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'original-credential' } },
+    });
+    let starterTokenCurrent = true;
+    const listAccountApiTokens = vi.fn(async () => ({ tokens: starterTokenCurrent ? [{
+      tokenId: 'original-credential', label: { content: { t: 'plain' as const, v: 'Original' }, recipientEnvelope: null },
+      displayPrefix: 'hap_v1_test', expiresAt: null, createdAt: '1999-01-01T00:00:00.000Z',
+      lastUsedAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+      parentTokenId: null, activeChildCount: 0, embedConfig: null, grant: API_TOKEN_FULL_GRANT_V1,
+    }] : [] }));
+    const checkAuthority = createWorkflowAcceptedAuthorizationCurrentness({ accountId, listAccountApiTokens,
+      resolveCurrentPluginOccurrenceId: async () => null, isMediatedSourceCurrent: async () => false });
+    const storage = createWorkflowRunStorageTestkit({
+      runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, answeringAccountId: editorAccountId,
+    });
+    const sessionInput = sessionInputBoundary();
+    const coordinate = (attempt: number) => workflowDaemonProcess({
+      directory, storage, sessionInput, isAcceptedAuthorizationCurrent: checkAuthority,
+    })({ runId, attempt, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope });
+    await expect(coordinate(0)).resolves.toMatchObject({ state: 'waiting_for_review' });
+    const question = rowFor(storage, 'question')!;
+    const definitions = unexpectedWorkflowDefinitions();
+    let editorAccess: 'edit' | 'view' = 'edit';
+    const editorStorage = { execute: async (...args: Parameters<typeof storage.execute>) => {
+      const result = await storage.execute(...args);
+      if (editorAccountId !== accountId && args[0].operation === 'get'
+        && result && typeof result === 'object' && 'keyCensus' in result) {
+        return { ...result, keyCensus: { ...WorkflowRunRecipientCensusResponseV1Schema.parse(result.keyCensus), access: editorAccess } };
+      }
+      return result;
+    } };
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => editorAccountId, storage: editorStorage, definitions,
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      isAcceptedAuthorizationCurrent: checkAuthority,
+    });
+    const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true, definitions, runs: owner });
+    const changed: WorkflowDefinitionV1 = { ...definition, blocks: [definition.blocks[0]!,
+      step('next', { document: { text: 'Changed instructions', references: [], attachments: [] } })] };
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } as const;
+    await expect(actions({ actionId: 'workflow.run.invocations.complete_review',
+      input: { runId, invocation: { recordId: question.id }, expectedContentRevision: question.contentRevision,
+        mode: 'use_result', value: 'Continue', update: { requestId: 'change-in-answer', expectedRevision: 0, definition: changed } },
+      context,
+    })).resolves.toMatchObject({ disposition: 'completed', run: { state: 'queued' } });
+    expect(openRowProgress(storage, rowFor(storage, 'question')!).result).toBe('Continue');
+    expect(sessionInput.enqueue).not.toHaveBeenCalled();
+
+    if (withdrawal === 'the editor loses access') {
+      editorAccess = 'view';
+      await expect(owner.execute({ actionId: 'workflow.run.update', context,
+        input: { runId, requestId: 'another-change', expectedRevision: 0, definition: { ...definition, blocks: [
+          definition.blocks[0]!, step('next', { document: { text: 'New instructions', references: [], attachments: [] } }),
+        ] } },
+      })).rejects.toMatchObject({ code: 'run_access_denied' });
+    } else {
+      starterTokenCurrent = false;
+    }
+    listAccountApiTokens.mockClear();
+    await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
+      state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    await expect(coordinate(1)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(rowFor(storage, 'next')).toMatchObject({ lifecycle: 'completed' });
+    expect.soft(openRowProgress(storage, rowFor(storage, 'question')!).reason).toBeUndefined();
+    expect.soft(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['Changed instructions']);
+    const [submitted] = sessionInput.enqueue.mock.calls[0] ?? [];
+    expect(submitted).toMatchObject({ sessionId, permissionMode: 'read-only',
+      actionRequestAttributionV1: { requester: starter.requester, requestRef: starter.requestRef } });
+    if (withdrawal === 'the starter token is withdrawn') expect(listAccountApiTokens).not.toHaveBeenCalled();
+  },
+);
+
 it('refuses another Run editor’s save after the Run source authority is withdrawn', async () => {
   const runId = randomUUID();
   const directory = await projectDirectory();

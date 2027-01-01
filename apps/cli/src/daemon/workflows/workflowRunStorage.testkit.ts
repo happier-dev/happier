@@ -123,6 +123,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   accountId?: string;
   keyCensus?: WorkflowRunRecipientCensusResponseV1;
   acceptedEnvelope?: string;
+  answeringAccountId?: string;
   /** Public metadata from sealWorkflowRunAcceptedEnvelopesV1, as persisted by Home. */
   hasCleanup?: boolean;
   state?: WorkflowRunStateV1;
@@ -604,7 +605,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           contentRevision: (BigInt(row.index.contentRevision) + 1n).toString() },
           contentEnvelope: typeof operation.updateRequestId === 'string'
             ? attributeWorkflowReviewUpdateV1(String(operation.contentEnvelope), {
-              requestId: operation.updateRequestId, editorAccountId: keyCensus.ownerAccountId, editedAtMs: Date.parse(now),
+              requestId: operation.updateRequestId, editorAccountId: params.answeringAccountId ?? keyCensus.ownerAccountId, editedAtMs: Date.parse(now),
             })
             : String(operation.contentEnvelope) };
         rows.set(row.index.id, updated);
