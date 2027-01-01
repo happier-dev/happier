@@ -7,7 +7,7 @@ import type { RequesterConnectedAccountObservation } from '@/api/client/accountE
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { MAX_INTERACTION_TRANSIENT_CHOICES_V1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { isOwnedQualifiedConnectedAccountGroupMemberV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { ConnectedAccountServiceIdentityV1Schema, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedServiceCredentialRevisionV1, PluginConnectedAccountAuthenticationV2, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountPurposeV1, QualifiedConnectedAccountPurposeBindingTargetV1, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -431,11 +431,11 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       const inventory = await Promise.allSettled(accounts.map(async profile =>
         await resolveConfiguredEndpoints?.({ account: profile.ref, signal }) ?? []));
       signal.throwIfAborted();
-      const entries = inventory.flatMap((entry, index) => entry.status === 'fulfilled'
-        ? [{ account: accounts[index]!.ref, bases: entry.value.map(endpoint => endpoint.base) }] : []);
+      const read = inventory.filter(entry => entry.status === 'fulfilled').length;
       return {
-        entries,
-        status: entries.length === inventory.length ? 'complete' : entries.length === 0 ? 'unavailable' : 'truncated',
+        entries: inventory.map((entry, index) => ({ profile: accounts[index]!,
+          bases: entry.status === 'fulfilled' ? entry.value.map(endpoint => endpoint.base) : null })),
+        status: read === inventory.length ? 'complete' : read === 0 ? 'unavailable' : 'truncated',
       };
     },
   });
@@ -865,9 +865,13 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
     },
     projectTargetAccounts,
     async resolveUnselectedHostingAccount(serviceRefs, base, signal) {
-      const inventories = await readConfiguredInventories(serviceRefs, signal);
-      if (inventories.some(inventory => inventory.status !== 'complete')) return null;
-      return projectUniqueConfiguredAccountBases(inventories.flatMap(inventory => inventory.entries)).get(base) ?? null;
+      // Only a connected account can be used or compete: an old signed-out or expired one stays out.
+      const now = Date.now();
+      const connected = (await readConfiguredInventories(serviceRefs, signal)).flatMap(inventory => inventory.entries)
+        .filter(entry => isQualifiedConnectedAccountProfileActiveV4(entry.profile, now));
+      const readable = connected.flatMap(({ profile, bases }) => bases === null ? [] : [{ account: profile.ref, bases }]);
+      if (readable.length !== connected.length) return null;
+      return projectUniqueConfiguredAccountBases(readable).get(base) ?? null;
     },
     assertTargetAccountMaterializable,
     async resolveCredentialConfigurationRevision(account, signal) {
@@ -927,7 +931,7 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       else if (inventory.status === 'truncated' && status === 'complete') status = 'truncated';
     }
     return Object.freeze({
-      bases: Object.freeze([...new Set(inventories.flatMap(inventory => inventory.entries.flatMap(entry => entry.bases)))]),
+      bases: Object.freeze([...new Set(inventories.flatMap(inventory => inventory.entries.flatMap(entry => entry.bases ?? [])))]),
       status,
     });
   };

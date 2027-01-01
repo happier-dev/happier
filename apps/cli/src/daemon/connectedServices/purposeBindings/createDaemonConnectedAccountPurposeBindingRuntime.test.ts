@@ -942,6 +942,8 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     const accountIdForToken = new Map<string, 'owner' | 'guest'>();
     const homeReads: string[] = [];
     let secondInstalledAccount = false;
+    let firstOfTwoHealth: Readonly<{ status?: 'needs_reauth'; expiresAt?: number }> = {};
+    let firstConfigurationUnreadable = false;
     let installedProfileHealth: Parameters<typeof testQualifiedProfile>[0];
     const currentness = { mode: 'plain' as const, updatedAt: 1, version: 1, settingsVersion: 1,
       accountScopedWriteV2At: null, signingKeyFingerprint: null, contentKeyFingerprint: null };
@@ -960,7 +962,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
         authenticationModeId: GITLAB_SELF_HOSTED_PERSONAL_ACCESS_TOKEN_MODE_ID }),
         ref: { service, accountId: `${actor}-gitlab` }, configurationRevision: 'configuration-1' };
       const accounts = actor === 'owner' && secondInstalledAccount
-        ? [primary, { ...primary, ref: { service, accountId: 'owner-second-gitlab' } }] : [primary];
+        ? [{ ...primary, ...firstOfTwoHealth }, { ...primary, ref: { service, accountId: 'owner-second-gitlab' } }] : [primary];
       const requestedRef = url.searchParams.get('ref');
       const requestedTarget = url.searchParams.get('target');
       const accountId = requestedRef ? JSON.parse(requestedRef).accountId
@@ -995,6 +997,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
           const target = { kind: 'account', ref: profile.ref };
           expect(JSON.parse(url.searchParams.get('target') ?? 'null')).toEqual(target);
           homeReads.push(`${actor}:configuration`);
+          if (firstConfigurationUnreadable && profile.ref.accountId === 'owner-gitlab') return reply.code(409).send({ error: 'unreadable' });
           return { ...revision, target,
             configurationContent: envelope('configuration', { values: { baseUrl: actor === 'guest' ? guestBase : installedBase },
               secretRefs: {} }) };
@@ -1182,6 +1185,22 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     installed = await openInstalled();
     await expect(openCheckout('ambiguous')).resolves.toMatchObject({ kind: 'refused', code: 'REMOTE_AUTH_REQUIRED' });
     await expect(authenticate(installedBase)).resolves.toEqual({ kind: 'missing', reason: 'account_unbound' });
+    for (const [label, health, unreadable] of [
+      ['signed-out', { status: 'needs_reauth' }, false],
+      ['expired', { expiresAt: 1 }, false],
+      ['signed-out and unreadable', { status: 'needs_reauth' }, true],
+    ] as const) {
+      firstOfTwoHealth = health;
+      firstConfigurationUnreadable = unreadable;
+      installed = await openInstalled();
+      expect.soft(await authenticate(installedBase), `new connection beside an old one that is ${label}`)
+        .toMatchObject({ kind: 'available', token: 'owner-second-provider-token' });
+    }
+    firstOfTwoHealth = {};
+    installed = await openInstalled();
+    await expect(authenticate(installedBase), 'a healthy account whose address is unknown').resolves
+      .toEqual({ kind: 'missing', reason: 'account_unbound' });
+    firstConfigurationUnreadable = false;
 
     purposes = sealConnectedAccountCatalogContentV1({ mode: 'plain', material: null,
       writePolicy: admitAccountWritePolicy(currentness), record: { key: 'purposes', value: { v: 1, bindings: [{

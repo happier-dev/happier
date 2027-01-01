@@ -5,7 +5,8 @@ import type { ConfiguredConnectedAccountBases } from '@/plugins/runtime/invocati
 
 type ConfiguredInventory = Readonly<{
   status: ConfiguredConnectedAccountBases['status'];
-  entries: readonly Readonly<{ account: QualifiedConnectedAccountRef; bases: readonly string[] }>[];
+  /** `bases` is null when the account's configured addresses could not be read. */
+  entries: readonly Readonly<{ profile: QualifiedConnectedAccountProfileV4; bases: readonly string[] | null }>[];
 }>;
 
 type Service = QualifiedConnectedAccountRef['service'];
