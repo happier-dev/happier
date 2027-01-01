@@ -691,7 +691,7 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
     return frame;
 }
 
-function planBulkPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>) {
+function planPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>) {
     return Object.entries(frame.layerTree.nodes).flatMap(([rootId, layer]) => {
         if (!readDesignBlockProvenance(layer)) return [];
         const baseline = readDesignBlockBaseline(layer);
@@ -712,9 +712,8 @@ function planBulkPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap
     });
 }
 
-/** Bulk rows are new placements, so each copy can keep its own fields and later Inspector edits. */
-function copyBulkPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof planBulkPlacementFields>,
-    declarations: ReadonlyMap<string, DesignParameterV1>, filled: ReadonlyMap<string, DesignParameterV1>,
+function copyPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof planPlacementFields>,
+    declarations: ReadonlyMap<string, DesignParameterV1>, filled: ReadonlyMap<string, DesignParameterV1> | undefined,
     copiedKeys: Set<string>, copiedFields: DesignParameterV1[]) {
     if (!plans.length) return frame;
     const roots = new Map(plans.map(({ rootId }) => [rootId, globalThis.crypto.randomUUID()]));
@@ -738,9 +737,20 @@ function copyBulkPlacementFields(frame: DesignFrameV1, plans: ReturnType<typeof 
         }
         const keys = Object.keys(copies);
         for (const key of keys) copiedKeys.add(key);
-        copiedFields.push(...copyDesignLayerParameters(keys.map(key => filled.get(key) ?? declarations.get(key)!), copies));
+        copiedFields.push(...copyDesignLayerParameters(keys.map(key => filled?.get(key) ?? declarations.get(key)!), copies));
     }
     return copy;
+}
+
+/** Inserting an existing placement again gives it independent fields for Inspector edits and Fill. */
+export function copyCollidingDesignPlacementFields(frame: DesignFrameV1, declarations: ReadonlyMap<string, DesignParameterV1>,
+    target: ReadonlyMap<string, DesignParameterV1>) {
+    const plans = planPlacementFields(frame, declarations).filter(({ scoped, aliases }) =>
+        scoped.some(key => target.has(key)) || [...aliases.values()].some(({ key }) => target.has(key)));
+    const copiedKeys = new Set<string>();
+    const copiedFields: DesignParameterV1[] = [];
+    const copy = copyPlacementFields(frame, plans, declarations, undefined, copiedKeys, copiedFields);
+    return { frame: copy, copiedFields, copiedKeys };
 }
 
 /** Instantiate the whole batch before the caller writes any new Artifacts. */
@@ -774,7 +784,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const group = !perRow && rows.length > 1;
     const retainedFields = new Map(retained.map(parameter => [parameter.key, parameter]));
     const bulkPlacements = group && retained.length ? new Map([...framePlans].map(([id, plan]) =>
-        [id, planBulkPlacementFields(plan.source, retainedFields)] as const)) : undefined;
+        [id, planPlacementFields(plan.source, retainedFields)] as const)) : undefined;
     const copiedKeys = new Set<string>();
     const copiedFields: DesignParameterV1[] = [];
     const outputWorks: DesignParameterWork[] = [];
@@ -820,7 +830,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             let frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, copiedFrameIds, frameBaselines.get(sourceFrameId)!);
             const placements = bulkPlacements?.get(sourceFrameId);
             if (placements?.length) {
-                frame = copyBulkPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
+                frame = copyPlacementFields(frame, placements, retainedFields, resolved.filled, copiedKeys, copiedFields);
             }
             if (!inPlace && viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;

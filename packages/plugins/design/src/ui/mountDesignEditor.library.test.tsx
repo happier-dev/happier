@@ -191,6 +191,74 @@ it.each(['all frames', 'one frame'] as const)('inserts %s from the Work that Stu
     choice === 'all frames' ? ['Main', 'Main', 'Opening'] : ['Main', 'Opening']);
 });
 
+it('fills a second inserted copy with its own headline after the first copy was edited in Studio', async () => {
+  const fixture = await createDesignMixFixture();
+  onTestFinished(() => fixture.dispose());
+  fixture.titles.set('first', 'Launch kit');
+  fixture.titles.set('destination', 'Destination');
+  const template = fixture.rows.get('first')!;
+  const placement = placeDesignBlock({
+    id: 'hero', revision: 1, title: 'Hero',
+    layerTree: importDesignHtml('<h1 data-design-param="headline">Original headline</h1>'),
+    parameters: [{ key: 'headline', kind: 'text', label: 'Headline', defaultValue: 'Original headline' }],
+  }, 'acme', id => id);
+  template.parameters = placement.parameters;
+  template.frames.frame!.layerTree = placement.layerTree;
+  const signal = new AbortController().signal;
+  const read = async (id: string, readSignal = signal) => {
+    const opened = await readDesignWorkDocument((action, input) => fixture.executeNative(action, input), undefined, id, {}, { signal: readSignal });
+    return { ...opened, artifactId: id, title: fixture.titles.get(id) ?? id, revision: opened.artifact.revision };
+  };
+  const reopen = () => read('destination');
+  const run = async (id: string, value: unknown) => {
+    if (id === 'discussion.list') return emptyDiscussions;
+    if (id === 'artifact.list') return { items: [{ artifactId: 'first', access: 'owner', filing: {},
+      header: { title: 'Launch kit', kind: DESIGN_WORK_ARTIFACT_KIND_V1 } }], nextCursor: null };
+    if (id === DESIGN_BLOCK_ACTION_IDS.list) return { blocks: [], revision: { headerVersion: 1, bodyVersion: 1 } };
+    return fixture.invoke(id, value as Parameters<typeof fixture.invoke>[1]);
+  };
+  const initial = await reopen();
+  const editor = await mount(initial.work, run, { opened: initial, reopen, readTemplate: read });
+  const panel = await openInsertPanel(editor.host, 'templates');
+  const launch = await vi.waitFor(() => {
+    const tile = insertChoice(panel, 'Launch kit');
+    expect(tile.disabled).toBe(false);
+    return tile;
+  });
+  await act(async () => launch.click());
+  await vi.waitFor(async () => expect(Object.keys((await reopen()).work.frames)).toHaveLength(2));
+  await act(async () => insertChoice(panel, 'Launch kit').click());
+  await vi.waitFor(async () => expect(Object.keys((await reopen()).work.frames)).toHaveLength(3));
+  await act(async () => editor.detachEditor());
+
+  const before = await reopen();
+  const [first, second] = Object.keys(before.work.frames).filter(id => id !== 'frame');
+  const { host } = await mount(before.work, run, {
+    opened: before, reopen,
+    editorOptions: { initialSelection: { frameId: first!, layerId: before.work.frames[first!]!.layerTree.roots[0] } },
+  });
+  const field = await vi.waitFor(() => {
+    const input = host.querySelector<HTMLInputElement>('.dce-libparams input[aria-label="Headline"]');
+    expect(input).not.toBeNull();
+    return input!;
+  });
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Edited headline');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+  });
+  const text = (work: DesignWorkV1, id: string) => Object.values(work.frames[id]!.layerTree.nodes)
+    .flatMap(layer => layer.kind === 'text' ? [layer.text] : []).join(' ');
+  await vi.waitFor(async () => expect(text((await reopen()).work, first!)).toBe('Edited headline'));
+  const saved = await reopen();
+  expect(text(saved.work, second!)).toBe('Original headline');
+  const result = await run(DESIGN_ACTION_IDS.templateApply, {
+    ref: home('destination'), revision: saved.revision, frameIds: [second], title: 'Fill second', rows: [{ values: {} }],
+  }) as { works: { ref: { artifactId: string }; frames: { frameId: string }[] }[] };
+  const [created] = result.works;
+  expect(text((await read(created!.ref.artifactId)).work, created!.frames[0]!.frameId)).toBe('Original headline');
+});
+
 describe('A template put into the design', () => {
   it('goes back and forth with Undo and Redo like the layers added around it', async () => {
     const start = createPricingWork();

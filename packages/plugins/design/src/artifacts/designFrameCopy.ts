@@ -9,7 +9,7 @@ import { projectDesignFrameHandoff } from './designExport.js';
 import { collectDesignFontFaces } from './designFontClosure.js';
 import { remapDesignFrameLink } from './designMarkup.js';
 import { includeDesignWorkAssetIds, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
-import { designCopiedFrameParameters } from './designParameters.js';
+import { copyCollidingDesignPlacementFields, designCopiedFrameParameters } from './designParameters.js';
 import type { DesignWorkV1 } from './designWorkV1.js';
 import { designWithFrameViewport, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 
@@ -52,8 +52,6 @@ function copyDesignFrames(
     if (parent === undefined) invalid('The parent Design page is missing.');
     const ids = new Map(frames.map(({ id }) => [id, globalThis.crypto.randomUUID()]));
     const sourceParameters = new Map(source.work.parameters?.map(parameter => [parameter.key, parameter]));
-    const copiedParameters = designCopiedFrameParameters(source.work.parameters,
-        frames.map(({ bundle, tokenNames }) => ({ frame: bundle.frame, tokenNames })));
     const assetIds = new Set<string>();
     const fontFaces = new Map<string, DesignPackageFontFaceV1>();
     const parameters = new Map(work.parameters?.map(parameter => [parameter.key, parameter]));
@@ -67,9 +65,12 @@ function copyDesignFrames(
         return id;
     };
 
-    for (const { id: sourceId, bundle: { frame: original, tokens, assetIds: used }, viewport } of frames) {
+    for (const { id: sourceId, bundle: { frame: original, tokens, assetIds: used }, tokenNames, viewport } of frames) {
         const frameId = ids.get(sourceId)!;
-        const { modeId: sourceModeId, viewportId: _viewportId, ...frame } = structuredClone(original);
+        const fields = designCopiedFrameParameters(source.work.parameters, [{ frame: original, tokenNames }]);
+        const declarations = new Map(fields.map(field => [field.key, field]));
+        const placement = copyCollidingDesignPlacementFields(structuredClone(original), declarations, parameters);
+        const { modeId: sourceModeId, viewportId: _viewportId, ...frame } = placement.frame;
         for (const id of used) assetIds.add(id);
         for (const face of collectDesignFontFaces(source.media?.fontFaces, [frame], tokens.map(mode => mode.tokens))) {
             assetIds.add(face.assetId);
@@ -87,7 +88,9 @@ function copyDesignFrames(
                 mode.tokens = { ...(tokens.find(item => item.id === mode.id) ?? fallback)?.tokens, ...mode.tokens };
             }
         }
-        for (const parameter of copiedParameters) {
+        const copiedParameters = fields.filter(field => !placement.copiedKeys.has(field.key)
+            || Object.values(frame.layerTree.nodes).some(layer => designBlockParameterKey(layer) === field.key));
+        for (const parameter of [...copiedParameters, ...placement.copiedFields]) {
             if (parameters.has(parameter.key)) continue;
             if (parameter.kind === 'mode' && target.themeModes.length && parameter.defaultModeId
                 && !target.themeModes.some(mode => mode.id === parameter.defaultModeId)) {
