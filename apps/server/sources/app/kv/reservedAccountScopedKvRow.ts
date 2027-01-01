@@ -735,7 +735,7 @@ export async function migrateReservedAccountScopedKvRowsForAccountModeInTx<TEnve
         markChanged: (input: Readonly<{ tx: Tx; physicalKey: string; revision: number }>) => Promise<AccountChangePublication>;
     }>,
 ): Promise<Readonly<{ status: 'applied'; rows: readonly ReservedAccountScopedKvRowMigrationItem<TEnvelope>[] }>
-    | Readonly<{ status: 'migration_incomplete' | 'invalid_content' }>> {
+    | Readonly<{ status: 'migration_incomplete' }> | Readonly<{ status: 'invalid_content' }>> {
     const source = await listReservedAccountScopedKvRowsInTx(tx, { ...input, domain: migrationRowDomain(input.domain) });
     if (source.status !== 'listed' || !source.complete || source.nextCursor !== null) return { status: 'invalid_content' };
     if (source.rows.some(row => !input.isPhysicalKey(row.physicalKey))) return { status: 'invalid_content' };
