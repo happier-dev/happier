@@ -4388,7 +4388,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
         if (typeof action === 'string' || action.pluginId !== OFFICE_ACTION_REFS.inspect.pluginId
             || action.localId !== OFFICE_ACTION_REFS.inspect.localId) return result;
         const operand = OfficeInspectInputSchema.safeParse(payload.data.input);
-        if (!operand.success || !('source' in operand.data) || !operand.data.observedSha256
+        if (!operand.success || !('observedSha256' in operand.data) || !operand.data.observedSha256
             || operand.data.source.kind !== 'workspaceFile' || operand.data.source.workspaceId !== file.workspaceId
             || operand.data.source.machineId !== file.machineId || operand.data.source.path !== file.path) return result;
         const inspection = OfficeInspectResultSchema.safeParse(result);
