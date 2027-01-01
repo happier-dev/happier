@@ -22,6 +22,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         marginBottom: theme.space.s6,
         gap: theme.space.s8,
     },
+    // The native ScrollView default can inflate a content-sized message bubble.
+    strip: {
+        flexGrow: 0,
+    },
     row: {
         flexDirection: 'row',
         gap: theme.space.s8,
@@ -70,7 +74,12 @@ export const AttachmentsMessageRow = React.memo(function AttachmentsMessageRow(p
 
     return (
         <View testID="message-attachments-row" style={styles.container}>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
+            <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.strip}
+                contentContainerStyle={styles.row}
+            >
                 {props.attachments.map((attachment) => {
                     const open = !attachment.removed && (props.canOpenPath?.(attachment.path) ?? true) && props.onOpenPath;
                     const Chip = open ? Pressable : View;
