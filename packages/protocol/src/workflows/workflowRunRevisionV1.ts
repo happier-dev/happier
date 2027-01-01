@@ -61,19 +61,58 @@ export function readWorkflowRunStarterAccountIdV1(
   return (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester?.accountId ?? accountId;
 }
 
+const WorkflowRunSequenceMemberV1Schema = lazyZodSchema(() => z.strictObject({
+  blockId: WorkflowBlockIdSchema,
+  slot: z.number().check(z.int(), z.nonnegative()),
+}));
+const WorkflowRunSequenceRevisionV1Schema = lazyZodSchema(() => z.strictObject({
+  key: z.string(),
+  members: z.array(WorkflowRunSequenceMemberV1Schema),
+  omitted: z.array(WorkflowRunSequenceMemberV1Schema),
+}));
+type WorkflowRunSequenceRevisionV1 = z.infer<typeof WorkflowRunSequenceRevisionV1Schema>;
+
 export const WorkflowRunRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   requestDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
   settings: z.array(WorkflowRunStepSettingsV1Schema),
   attribution: z.optional(WorkflowRunRevisionAttributionV1Schema),
   materializedLeaves: z.array(WorkflowRunEditedLeafV1Schema),
+  structure: z.optional(z.array(WorkflowRunSequenceRevisionV1Schema)),
 }));
 export type WorkflowRunRevisionV1 = z.infer<typeof WorkflowRunRevisionV1Schema>;
+
+export function projectWorkflowRunOmissionsV1(
+  definition: WorkflowDefinitionV1, omitted: ReadonlySet<string>,
+): WorkflowDefinitionV1 {
+  return omitted.size === 0 ? definition : rewriteWorkflowBlocks(definition, block => block,
+    list => list.some(block => omitted.has(block.id)) ? list.filter(block => !omitted.has(block.id)) : list);
+}
 
 /** Immutable revisions for a single Run. Settings and materialization can change independently. */
 export function createWorkflowRunRevisionHistoryV1(
   readRevisions: (range: WorkflowRunRevisionRangeV1) => Promise<readonly WorkflowRunRevisionV1[] | undefined>,
 ) {
   const revisions = new Map<number, WorkflowRunRevisionV1>();
+  const omittedAt = new Map<number, ReadonlySet<string>>();
+  const readOmissions = (revision: number): ReadonlySet<string> => {
+    const known = omittedAt.get(revision);
+    if (known) return known;
+    const pending: WorkflowRunRevisionV1[] = [];
+    let prior: ReadonlySet<string> | undefined;
+    for (let number = revision; number > 0; number--) {
+      prior = omittedAt.get(number);
+      if (prior) break;
+      const record = revisions.get(number);
+      if (!record) throw new Error('workflow_storage_response_invalid');
+      if (record.structure) pending.push(record);
+    }
+    const result = pending.length === 0 && prior ? prior : new Set([
+      ...prior ?? [],
+      ...pending.flatMap(record => record.structure!.flatMap(sequence => sequence.omitted.map(member => member.blockId))),
+    ]);
+    omittedAt.set(revision, result);
+    return result;
+  };
   let loadedThrough = 0;
   let loading: Promise<boolean> | undefined;
   const remember = (revision: number, content: WorkflowRunRevisionV1) => {
@@ -125,12 +164,22 @@ export function createWorkflowRunRevisionHistoryV1(
       return true;
     },
     readChanges,
+    readOmissions,
+    readSequence(revision: number, key: string): WorkflowRunSequenceRevisionV1 | undefined {
+      for (let number = revision; number > 0; number--) {
+        const sequence = revisions.get(number)?.structure?.find(sequence => sequence.key === key);
+        if (sequence) return sequence;
+      }
+    },
     projectHistory(throughRevision: number): z.infer<typeof WorkflowRunRevisionHistoryEntryV1Schema>[] {
       const history = [];
       for (let revision = 1; revision <= throughRevision; revision++) {
         const record = revisions.get(revision);
         if (!record) throw new Error('workflow_storage_response_invalid');
-        history.push({ revision, blockIds: record.settings.map(settings => settings.blockId),
+        history.push({ revision, blockIds: [
+          ...record.settings.map(settings => settings.blockId),
+          ...record.structure?.flatMap(sequence => sequence.omitted.map(member => member.blockId)) ?? [],
+        ],
           ...(record.attribution === undefined ? {} : { attribution: record.attribution }) });
       }
       return history;
@@ -140,7 +189,7 @@ export function createWorkflowRunRevisionHistoryV1(
     },
     projectDefinition(revision: number, definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
       if (revision === 0) return definition;
-      return rewriteWorkflowBlocks(definition, block => {
+      return rewriteWorkflowBlocks(projectWorkflowRunOmissionsV1(definition, readOmissions(revision)), block => {
         const { settings } = readChanges(revision, '$root', block.id);
         return settings ? projectWorkflowRunStepSettingsV1(block, settings) : block;
       });
@@ -293,17 +342,49 @@ export function projectWorkflowRunDefinitionRevisionV1(
 export function compareWorkflowRunDefinitionRevisionV1(
   accepted: WorkflowDefinitionV1,
   edited: WorkflowDefinitionV1,
-): Readonly<{ kind: 'unsupported_change' }> | Readonly<{ kind: 'settings'; steps: readonly WorkflowRunStepSettingsV1[] }> {
+  readSlots?: (key: string) => WorkflowRunSequenceRevisionV1['members'] | undefined,
+  original: WorkflowDefinitionV1 = accepted,
+): Readonly<{ kind: 'unsupported_change' }> | Readonly<{
+  kind: 'settings'; steps: readonly WorkflowRunStepSettingsV1[]; structure?: WorkflowRunSequenceRevisionV1[];
+}> {
   const priorById = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted)).map(block => [block.id, block]));
+  const editedBlocks = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(edited));
+  const editedIds = new Set(editedBlocks.map(block => block.id));
+  const structure: WorkflowRunSequenceRevisionV1[] = [];
+  let originalSlots: Map<string, number> | undefined;
+  const readOriginalSlots = () => {
+    if (originalSlots) return originalSlots;
+    const slots = new Map<string, number>();
+    rewriteWorkflowBlocks(original, block => block, (list, _key, offset) => {
+      list.forEach((block, index) => slots.set(block.id, index + offset));
+      return list;
+    });
+    return originalSlots = slots;
+  };
+  const retained = rewriteWorkflowBlocks(accepted, block => block, (list, key, offset) => {
+    const omittedIds = new Set(list.filter(block => block.kind !== 'group' && block.kind !== 'parallel'
+      && block.kind !== 'loop' && block.kind !== 'if' && !editedIds.has(block.id)).map(block => block.id));
+    if (omittedIds.size === 0) return list;
+    const savedSlots = readSlots?.(key);
+    const members = list.map((block, index) => ({
+      blockId: block.id, slot: savedSlots?.find(member => member.blockId === block.id)?.slot
+        ?? readOriginalSlots().get(block.id) ?? index + offset,
+    }));
+    structure.push({ key, members: members.filter(member => !omittedIds.has(member.blockId)),
+      omitted: members.filter(member => omittedIds.has(member.blockId)) });
+    return list.filter(block => !omittedIds.has(block.id));
+  });
   const steps: WorkflowRunStepSettingsV1[] = [];
-  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(edited))) {
+  for (const block of editedBlocks) {
     const prior = priorById.get(block.id);
     if (!prior || prior.kind !== block.kind) return { kind: 'unsupported_change' };
     const settings = readWorkflowRunStepSettingsV1(block, prior);
     if (settings && !sameStrictJsonValue(settings, readWorkflowRunStepSettingsV1(prior), sameOptions)) steps.push(settings);
   }
-  const projected = projectWorkflowRunDefinitionRevisionV1(accepted, steps);
-  return sameStrictJsonValue(projected, edited, sameOptions) ? { kind: 'settings', steps } : { kind: 'unsupported_change' };
+  const projected = projectWorkflowRunDefinitionRevisionV1(retained, steps);
+  return sameStrictJsonValue(projected, edited, sameOptions)
+    ? { kind: 'settings', steps, ...(structure.length === 0 ? {} : { structure }) }
+    : { kind: 'unsupported_change' };
 }
 
 function comparableModel(launch: Parameters<typeof readAuthoredSessionModelSelection>[0]) {

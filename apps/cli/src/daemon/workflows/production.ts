@@ -21,7 +21,7 @@ import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { canReplaceWorkflowRunLeafEngineV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
+import { canReplaceWorkflowRunLeafEngineV1, compareWorkflowRunDefinitionRevisionV1, createWorkflowRunHeldEngineChoicesV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunOmissionsV1, projectWorkflowRunStepLimitsV1, projectWorkflowRunStepSettingsV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1, readWorkflowRunStepSettingsV1, type WorkflowRunEditedLeafV1, type WorkflowRunRevisionV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { WorkflowPaidWorkMonthV1Schema, workflowRunRevisionRecordIdV1, type WorkflowRunRevisionAdmittedSubmissionV1, type WorkflowRunRevisionRecordV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
@@ -55,6 +55,7 @@ import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailu
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { listWorkflowActionInputIssueFieldsV1, type WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1, encodeWorkflowRunDefinitionRevisionV1, WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -2452,13 +2453,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return opened.kind === 'available' ? { snapshot, checkpoint: opened.content } : null;
   }
 
-  private async retainCheckpoint(checkpoint: WorkflowCheckpointEnvelopeV1, revisionRecord?: WorkflowRunRevisionRecordV1) {
+  private async retainCheckpoint(checkpoint: WorkflowCheckpointEnvelopeV1, edit?: Readonly<{
+    record: WorkflowRunRevisionRecordV1; content: WorkflowRunRevisionV1;
+  }>) {
     const run = WorkflowRunSummaryV1Reader.parse(await this.params.storage.execute({
       operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
       accountCurrentness: this.params.encryption.witness, expectedRevision: this.params.revision,
       state: 'running', checkpointEnvelope: this.serializeCheckpoint(checkpoint),
-      ...(revisionRecord ? { revisionRecord } : {}),
+      ...(edit ? { revisionRecord: edit.record } : {}),
     }));
+    if (edit) this.definitionRevisions.remember(edit.record.revision, edit.content);
     this.adoptCheckpoint(run.revision, checkpoint);
     return run;
   }
@@ -2514,7 +2518,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     sourceKey, blockId, invocation,
   }) => {
     const revision = readPinnedWorkflowStepRevision(invocation) ?? this.definitionRevision;
-    return { revision, ...this.definitionRevisions.readChanges(Number(revision), sourceKey, blockId) };
+    return { revision, ...this.definitionRevisions.readChanges(Number(revision), sourceKey, blockId),
+      omitted: sourceKey === '$root' && this.definitionRevisions.readOmissions(Number(revision)).has(blockId) };
   };
 
   resolveAdmittedStep = (accepted: Parameters<typeof readAcceptedWorkflowStep>[0]['accepted'], creationKey: string, actionId?: string) =>
@@ -2553,6 +2558,20 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           return { kind: 'run_access_denied', ...(credentialNotCurrent ? { reason: 'credential_not_current' } : {}) };
         }
         checkedSourceAuthority = true;
+      }
+      if (content.structure) {
+        const before = this.definitionRevisions.projectDefinition(current, accepted.authoredDefinition);
+        const omitted = new Set(content.structure.flatMap(sequence => sequence.omitted.map(member => member.blockId)));
+        const after = projectWorkflowRunOmissionsV1(before, omitted);
+        const delta = compareWorkflowRunDefinitionRevisionV1(before, after,
+          key => this.definitionRevisions.readSequence(current, key)?.members, accepted.authoredDefinition);
+        if (delta.kind !== 'settings' || !sameStrictJsonValue(delta.structure, content.structure)) {
+          return { kind: 'unsupported_change' };
+        }
+        const validated = validateWorkflowDefinition(after, {
+          allowOutsideServiceRecording: accepted.source.kind === 'inline' && accepted.source.sourceArtifactId !== undefined,
+        });
+        if (!validated.valid) return { kind: 'invalid_input', issues: [...validated.issues] };
       }
       const starter = readWorkflowRunStarterAccountIdV1(accepted.origin, this.params.accountId);
       const mayBringLaunchChoices = input.editorAccountId === starter && starter === this.params.accountId;
@@ -2699,7 +2718,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         nextSequence: (BigInt(this.params.checkpoint.nextSequence) + 1n).toString() };
       const attemptedParentRevision = this.params.revision;
       try {
-        await this.retainCheckpoint(checkpoint, admittedRecord);
+        await this.retainCheckpoint(checkpoint, { record: admittedRecord, content: admittedContent });
       } catch (error) {
         const snapshot = await this.params.storage.execute({ operation: 'get', runId: this.params.runId })
           .then(parseRunSnapshot).catch(() => {
@@ -2716,7 +2735,6 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         }
         continue;
       }
-      this.definitionRevisions.remember(revision, admittedContent);
       return { kind: 'accepted', revision };
     }
   });

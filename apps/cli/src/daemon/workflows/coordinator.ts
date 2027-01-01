@@ -269,7 +269,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     sourceKey: string;
     blockId: string;
     invocation: WorkflowCoordinatorInvocation | undefined;
-  }>) => Promise<Readonly<{ revision: WorkflowRunDefinitionRevisionV1; settings?: WorkflowRunStepSettingsV1; leaf?: WorkflowRunEditedLeafV1 }>>;
+  }>) => Promise<Readonly<{ revision: WorkflowRunDefinitionRevisionV1; settings?: WorkflowRunStepSettingsV1; leaf?: WorkflowRunEditedLeafV1; omitted?: boolean }>>;
   confirmReviewHolds: (params: Readonly<{ runId: string; recordIds: readonly string[] }>) => Promise<Readonly<{
     revision: number;
     control: 'running' | 'pause_requested' | 'cancel_requested';
@@ -3010,6 +3010,30 @@ async function skipWorkflowBlock(
   }
 }
 
+async function skipOmittedWorkflowMember(
+  block: WorkflowBlock,
+  scope: WorkflowInvocationPath['scope'],
+  context: ExecutionContext,
+  parentKey: string | undefined,
+  memberOrdinal: string,
+  current: WorkflowCoordinatorInvocation | undefined,
+  selection?: { omitted?: boolean },
+): Promise<boolean> {
+  const select = context.deps.store.selectDefinitionRevision;
+  const alreadySkipped = current?.lifecycle === 'skipped' && current.reason === 'not_selected';
+  if (context.sourceKey !== '$root' || !select || (current && current.attempt > 0)
+    || (!alreadySkipped && !isWorkflowBlockUnstarted(current))
+    || !(selection ?? await select({ sourceKey: context.sourceKey, blockId: block.id, invocation: alreadySkipped ? undefined : current })).omitted) return false;
+  if (current && !alreadySkipped) {
+    await context.deps.store.commitFact({
+      key: current.key, lifecycle: 'skipped', reason: 'not_selected',
+      ...(canAdvanceCompletedFrontier(block, scope, context, parentKey, memberOrdinal)
+        ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
+    });
+  }
+  return true;
+}
+
 function isWorkflowBlockUnstarted(current: WorkflowCoordinatorInvocation | undefined): boolean {
   // A storage interruption can retain a skip's pending intent before its
   // skipped fact. That slot has admitted no execution or container work yet.
@@ -3485,7 +3509,26 @@ async function executeSequenceBlock(
     context.deps.store.readCurrent({ ...coordinate, blockId: block.id, memberOrdinal: String(index) }),
     readSupplementalInputValues?.(),
   ]);
-  if (excludedTest ?? isWorkflowTestExcluded(block.id, scope, context)) {
+  let omitted = await skipOmittedWorkflowMember(block, scope, context, parentKey, String(index), current);
+  const markOmitted = () => { omitted = true; };
+  const outcomes = context.seed?.kind === 'replay' && !context.inCancelCleanup ? context.seed.results : context.deps.store;
+  const readNeighbor = async (position: number, direction: -1 | 1) => {
+    const select = context.sourceKey === '$root' ? context.deps.store.selectDefinitionRevision : undefined;
+    for (let ordinal = position + direction; ; ordinal += direction) {
+      const member = readWorkflowSequenceMemberV1(blocks, ordinal);
+      if (!member) return undefined;
+      const address = { ...coordinate, blockId: member.id, memberOrdinal: String(ordinal) };
+      if (!select || !(await select({ sourceKey: context.sourceKey, blockId: member.id, invocation: undefined })).omitted) {
+        return { block: member, address, ordinal };
+      }
+      const row = await outcomes.readCurrent(address);
+      if (row && row.lifecycle !== 'skipped'
+        && (row.attempt > 0 || !isWorkflowBlockUnstarted(row) || readPinnedWorkflowStepRevision(row) !== undefined)) {
+        return { block: member, address, ordinal };
+      }
+    }
+  };
+  if (!omitted && (excludedTest ?? isWorkflowTestExcluded(block.id, scope, context))) {
     if (isWorkflowBlockUnstarted(current)) await skipWorkflowBlock(block, scope, context, parentKey, String(index), 'not_selected');
     return;
   }
@@ -3493,30 +3536,29 @@ async function executeSequenceBlock(
     assertWorkflowAbortSignal(context);
     return;
   }
-  if (!isSelectedTest && isWorkflowBlockUnstarted(current)) {
+  if (!omitted && !isSelectedTest && isWorkflowBlockUnstarted(current)) {
     const runWhen = block.runWhen ?? 'success';
     // Sequence advancement already proves success/skipped for an ordinary
     // successor: the catch below propagates failure unless the next block is
     // failure-only or always. Only a failure condition needs predecessor content;
     // reopening it for default/always would defeat the persisted frontier.
     if (runWhen === 'failure') {
-      const predecessor = readWorkflowSequenceMemberV1(blocks, index, -1);
-      const previous = predecessor && await (context.seed?.results ?? context.deps.store).readCurrent({
-        ...coordinate, blockId: predecessor.id, memberOrdinal: String(index - 1),
-      });
+      const predecessor = await readNeighbor(index, -1);
+      const previous = predecessor && await (context.seed?.results ?? context.deps.store).readCurrent(predecessor.address);
       if (previous?.lifecycle !== 'failed') {
         await skipWorkflowBlock(block, scope, context, parentKey, String(index), 'run_when_false');
         return;
       }
     }
   }
-  const nextBlock = readWorkflowSequenceMemberV1(blocks, index, 1);
+  let nextBlock = omitted ? undefined : (await readNeighbor(index, 1))?.block;
   const isPurposeCleanup = context.definition.purpose !== undefined && block.runWhen === 'always';
   try {
-    if (!reused || restoresOutcome) {
-      await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always', supplementalInputValues);
+    if (!omitted && (!reused || restoresOutcome)) {
+      await executeBlock(block, scope, frame, context, parentKey, String(index), nextBlock?.runWhen === 'always', supplementalInputValues, markOmitted);
     }
   } catch (error) {
+    nextBlock = (await readNeighbor(index, 1))?.block;
     if (error instanceof WorkflowLeafFailure && error.code === 'project_command_step_failed' && !reused && !context.signal?.aborted
       && block.kind === 'action' && block.actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
       && declaresWorkflowReadingReportV1(block) && nextBlock?.kind === 'action' && nextBlock.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
@@ -3544,18 +3586,19 @@ async function executeSequenceBlock(
     if (!isPurposeCleanup) return;
   }
 
-  if (block.runWhen !== 'always' || nextBlock?.runWhen === 'always') return;
+  if (omitted) {
+    if (!runsAfterWorkflowFailure(block) || runsAfterWorkflowFailure((await readNeighbor(index, 1))?.block)) return;
+  } else if (block.runWhen !== 'always' || (await readNeighbor(index, 1))?.block.runWhen === 'always') return;
   // Inspect the current facts for this cleanup sequence, including when reclaim
   // starts at its last block. Earlier failure handlers have their own sequence.
-  let firstCleanup = index;
-  while (firstCleanup > 0 && readWorkflowSequenceMemberV1(blocks, firstCleanup, -1)!.runWhen === 'always') firstCleanup--;
-  const outcomes = context.seed?.kind === 'replay' && !context.inCancelCleanup ? context.seed.results : context.deps.store;
-  for (let prior = Math.max(0, firstCleanup - 1); prior < index; prior++) {
-    const member = readWorkflowSequenceMemberV1(blocks, prior)!;
-    if (isPurposeCleanup && member.runWhen === 'always') break;
-    const failed = await outcomes.readCurrent({
-      ...coordinate, blockId: member.id, memberOrdinal: String(prior),
-    });
+  const relevant: NonNullable<Awaited<ReturnType<typeof readNeighbor>>>[] = [];
+  for (let prior = await readNeighbor(index, -1); prior; prior = await readNeighbor(prior.ordinal, -1)) {
+    relevant.push(prior);
+    if (prior.block.runWhen !== 'always') break;
+  }
+  for (const prior of relevant.reverse()) {
+    if (isPurposeCleanup && prior.block.runWhen === 'always') break;
+    const failed = await outcomes.readCurrent(prior.address);
     if (failed?.lifecycle === 'failed') {
       throw new WorkflowLeafFailure('failed', failed.reason ?? 'failed', true);
     }
@@ -3571,6 +3614,7 @@ async function executeBlock(
   memberOrdinal: string,
   alwaysCleanupFollows: boolean,
   supplementalInputValues?: readonly WorkflowJsonValue[],
+  markOmitted?: () => void,
 ): Promise<void> {
   const current = await context.deps.store.readCurrent({ runId: context.runId, blockId: block.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
@@ -3605,7 +3649,7 @@ async function executeBlock(
       }
     }
     try {
-      await executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current, supplementalInputValues);
+      await executeBlockBody(block, scope, frame, bodyContext, parentKey, memberOrdinal, alwaysCleanupFollows, current, supplementalInputValues, markOmitted);
     } catch (error) {
       if (!bodyContext.signal?.aborted && workflowHandlerFailure(error)) bodyContext.browserRun.film.failedAtMs ??= Date.now();
       throw error;
@@ -3815,6 +3859,7 @@ async function executeBlockBody(
   alwaysCleanupFollows: boolean,
   current: WorkflowCoordinatorInvocation | undefined,
   supplementalInputValues: readonly WorkflowJsonValue[] = [],
+  markOmitted?: () => void,
 ): Promise<void> {
   if (current?.lifecycle === 'failed' && !current.container
     && (block.kind === 'if' || block.kind === 'loop' || block.kind === 'workflow' || block.kind === 'finish')) {
@@ -4116,10 +4161,15 @@ async function executeBlockBody(
       if (block.kind === 'step') supplementalInputValues = [...supplementalInputValues,
         metricReaction.crossingInputs ? bindCheckCrossing(crossing, metricReaction.crossingInputs) : crossing];
     }
+    let queued = current;
     const execute = async () => {
+      if (await skipOmittedWorkflowMember(block, scope, context, parentKey, memberOrdinal, queued)) {
+        markOmitted?.();
+        return;
+      }
       if (block.kind === 'wait') return await executeWaitBlock(block, scope, frame, context, parentKey, memberOrdinal);
       if (block.kind === 'workflow') return await executeWorkflowBlock(block, scope, frame, context, parentKey, memberOrdinal, crossing);
-      await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertNotice, crossing);
+      await executePublishedLeaf(block, scope, frame, context, parentKey, memberOrdinal, supplementalInputValues, recovery, alertNotice, crossing, markOmitted);
     };
     if ('oneAtATime' in block && block.oneAtATime && context.oneAtATime
       && !(current && isTerminalWorkflowInvocationLifecycleV1(current.lifecycle))
@@ -4131,11 +4181,10 @@ async function executeBlockBody(
           onWaiting: async () => {
             if (current) return;
             try {
-              await context.deps.store.ensureIntent({ key, runId: context.runId, blockId: block.id,
+              queued = await context.deps.store.ensureIntent({ key, runId: context.runId, blockId: block.id,
                 blockKind: block.kind, path: { blockId: block.id, scope }, ...(parentKey ? { parentKey } : {}), memberOrdinal,
                 recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(),
-                attempt: 0, lifecycle: 'waiting_for_capacity',
-                ...(block.kind === 'step' ? { resultContract: block.result } : {}) });
+                attempt: 0, lifecycle: 'waiting_for_capacity' });
             } catch (error) {
               await reconcileAdmissionRefusal(context);
               throw error;
@@ -4654,6 +4703,7 @@ async function executePublishedLeaf(
   recovery?: WorkflowAlertRecovery,
   alertNotice?: WorkflowAlertNotice,
   crossing?: WorkflowMetricInvestigationEvidenceV1,
+  markOmitted?: () => void,
 ): Promise<void> {
   if (context.seed && !context.seed.shouldExecute({ blockId: block.id, scope })) return;
   const address = { runId: context.runId, blockId: block.id, scope, memberOrdinal, ...(parentKey ? { parentKey } : {}) };
@@ -4666,6 +4716,10 @@ async function executePublishedLeaf(
       const selectionAddress = { sourceKey: context.sourceKey, blockId: block.id };
       const invocation = select && block.kind !== 'code' ? await context.deps.store.readCurrent(address) : undefined;
       const selection = select && block.kind !== 'code' ? await select({ ...selectionAddress, invocation }) : undefined;
+      if (selection && await skipOmittedWorkflowMember(block, scope, context, parentKey, memberOrdinal, invocation, selection)) {
+        markOmitted?.();
+        return;
+      }
       const settings = selection?.settings;
       const editedLeaf = selection?.leaf;
       const pinnedBlock = settings ? projectWorkflowRunStepSettingsV1(block, settings) : block;

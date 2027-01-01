@@ -4815,7 +4815,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(heldEngines === undefined ? {} : { heldEngines }),
         ...(lastEdit === undefined ? {} : { lastEdit }) });
     }
-    return { kind: 'available', revision, definition, steps };
+    const omittedSteps = [...history.readOmissions(revision)].map(blockId => ({
+      blockId, remainingPieces: remaining?.get(blockId) ?? null,
+    }));
+    return { kind: 'available', revision, definition, steps,
+      ...(omittedSteps.length === 0 ? {} : { omittedSteps }) };
   };
 
   const prepareRunUpdate = async (
@@ -4849,8 +4853,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const checkpoint = await openSnapshotCheckpoint({ runId, accountId, enc, checkpointEnvelope: snapshot.checkpointEnvelope, signal });
     const currentRevision = Number(checkpoint?.definitionRevision ?? 0);
     if (currentRevision !== expectedRevision) return { kind: 'stale_revision' as const, revision: currentRevision };
-    const current = (await readDefinitionHistory(opened, currentRevision, signal)).projectDefinition(currentRevision, opened.accepted.authoredDefinition);
-    const changes = compareWorkflowRunDefinitionRevisionV1(current, definition);
+    const history = await readDefinitionHistory(opened, currentRevision, signal);
+    const current = history.projectDefinition(currentRevision, accepted.authoredDefinition);
+    const changes = compareWorkflowRunDefinitionRevisionV1(current, definition,
+      key => history.readSequence(currentRevision, key)?.members, accepted.authoredDefinition);
     if (changes.kind === 'unsupported_change') return changes;
     const before = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(current)).map(block => [block.id, block]));
     const engineChanges = changes.steps.flatMap(step => {
@@ -4901,7 +4907,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const revision = currentRevision + 1;
     const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowRunRevisionStoredEnvelopeV1({
       ...sealMode(enc, deps.randomBytes), binding: { v: 1, purpose: 'run_revision', accountId, runId, recordId, revision },
-      revision: { requestDigest, settings: [...changes.steps], materializedLeaves },
+      revision: { requestDigest, settings: [...changes.steps], materializedLeaves,
+        ...(changes.structure === undefined ? {} : { structure: changes.structure }) },
     }));
     return { revisionRecord: { id: recordId, revision, contentEnvelope } };
   };
@@ -4914,7 +4921,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const { signal } = args.context;
     const result = readWorkflowRunUpdate.parse(await storage.execute({ operation: 'run-revisions.submit', runId, requestId,
       revisionRecord: prepared.revisionRecord }, signal ? { signal } : {}));
-    if (result.kind === 'invalid_input') throw workflowError(result.kind);
+    if (result.kind === 'invalid_input') throw workflowError(result.kind, result.issues && { issues: result.issues });
     if (result.kind === 'run_access_denied') {
       const details = result.reason === undefined ? undefined : { reason: result.reason };
       throw workflowError(result.kind, details, details && readWorkflowOperationProblemCopyV1(result.kind, details).text);

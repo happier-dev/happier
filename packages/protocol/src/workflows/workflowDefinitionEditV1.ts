@@ -342,18 +342,25 @@ export function updateWorkflowBlock<TDraft extends WorkflowDraftLists>(
 }
 
 /** Applies descendant edits before their container edits, preserving untouched subtree identity. */
+export function workflowSequenceKeyV1(
+  owner: string, list: 'body' | 'branch' | 'then' | 'otherwise' | 'evaluator' | 'failure' | 'always', branch?: string,
+): string {
+  return JSON.stringify([owner, list, branch]);
+}
 export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
   draft: TDraft,
   update: (block: WorkflowBlock) => WorkflowBlock,
+  updateSequence?: (list: readonly WorkflowBlock[], key: string, offset: number) => readonly WorkflowBlock[],
 ): TDraft {
-  const rewriteList = (list: readonly WorkflowBlock[]): readonly WorkflowBlock[] => {
+  const rewriteList = (list: readonly WorkflowBlock[], key: string, offset = 0): readonly WorkflowBlock[] => {
+    const sequence = updateSequence?.(list, key, offset) ?? list;
     let listChanged = false;
-    const next = list.map(block => {
+    const next = sequence.map(block => {
       const replacement = update(rewriteChildren(block));
       listChanged ||= replacement !== block;
       return replacement;
     });
-    return listChanged ? next : list;
+    return listChanged ? next : sequence;
   };
 
   const rewriteChildren = (block: WorkflowBlock): WorkflowBlock => {
@@ -364,7 +371,7 @@ export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
     case 'wait':
     case 'code': {
       if (!block.onFailure?.steps) return block;
-      const steps = rewriteList(block.onFailure.steps);
+      const steps = rewriteList(block.onFailure.steps, workflowSequenceKeyV1(block.id, 'failure'));
       if (steps === block.onFailure.steps) return block;
       return { ...block, onFailure: { ...block.onFailure, steps: [...steps] } };
     }
@@ -373,7 +380,7 @@ export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
     case 'parallel': {
       let branchChanged = false;
       const branches = block.branches.map((branch): WorkflowParallelBranch => {
-        const inner = rewriteList(branch.blocks);
+        const inner = rewriteList(branch.blocks, workflowSequenceKeyV1(block.id, 'branch', branch.id));
         if (inner === branch.blocks) return branch;
         branchChanged = true;
         return { ...branch, blocks: inner };
@@ -382,11 +389,11 @@ export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
       return { ...block, branches };
     }
     case 'loop': {
-      const body = rewriteList(block.body);
+      const body = rewriteList(block.body, workflowSequenceKeyV1(block.id, 'body'));
       let repetition = block.repetition;
       if (block.repetition.kind === 'evaluate') {
         const evaluator = block.repetition.evaluator;
-        const replacement = rewriteList([evaluator])[0]!;
+        const replacement = update(rewriteChildren(evaluator));
         if (replacement !== block.repetition.evaluator && (replacement.kind === 'step' || replacement.kind === 'action')) {
           repetition = { ...block.repetition, evaluator: replacement };
         }
@@ -395,23 +402,23 @@ export function rewriteWorkflowBlocks<TDraft extends WorkflowDraftLists>(
       return { ...block, body, repetition };
     }
     case 'if': {
-      const thenBlocks = rewriteList(block.then);
-      const otherwiseBlocks = rewriteList(block.otherwise);
+      const thenBlocks = rewriteList(block.then, workflowSequenceKeyV1(block.id, 'then'));
+      const otherwiseBlocks = rewriteList(block.otherwise, workflowSequenceKeyV1(block.id, 'otherwise'));
       if (thenBlocks === block.then && otherwiseBlocks === block.otherwise) return block;
       return { ...block, then: thenBlocks, otherwise: otherwiseBlocks };
     }
     case 'group': {
-      const body = rewriteList(block.body);
-      const always = block.always && rewriteList(block.always);
+      const body = rewriteList(block.body, workflowSequenceKeyV1(block.id, 'body'));
+      const always = block.always && rewriteList(block.always, workflowSequenceKeyV1(block.id, 'always'), block.body.length);
       if (body === block.body && always === block.always) return block;
       return { ...block, body, ...(always === undefined ? {} : { always }) };
     }
   }
   };
 
-  const blocks = rewriteList(draft.blocks);
-  const onRunFailure = draft.onRunFailure && rewriteList(draft.onRunFailure);
-  const alwaysAtEnd = draft.alwaysAtEnd && rewriteList(draft.alwaysAtEnd);
+  const blocks = rewriteList(draft.blocks, workflowSequenceKeyV1('$root', 'body'));
+  const onRunFailure = draft.onRunFailure && rewriteList(draft.onRunFailure, workflowSequenceKeyV1('$root', 'failure'), draft.blocks.length);
+  const alwaysAtEnd = draft.alwaysAtEnd && rewriteList(draft.alwaysAtEnd, workflowSequenceKeyV1('$root', 'always'), draft.blocks.length + (draft.onRunFailure?.length ?? 0));
   return blocks === draft.blocks && onRunFailure === draft.onRunFailure && alwaysAtEnd === draft.alwaysAtEnd
     ? draft : { ...draft, blocks, ...(onRunFailure === undefined ? {} : { onRunFailure }),
       ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }) };

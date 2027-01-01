@@ -105,6 +105,12 @@ export async function readWorkflowRunRemainingPiecesV1(params: Readonly<{
           add(block.id, multiplier);
         }
         break;
+      case 'wait':
+      case 'workflow':
+      case 'code':
+      case 'finish':
+        if (!row || row.index.lifecycle === 'waiting_for_capacity' && row.index.attempt === '0') add(block.id, multiplier);
+        break;
       case 'if':
         if (container?.kind !== 'if') unknown([block]);
         else await visitSequence(block[container.selected], 1, parentId, Number(container.nextBlockOrdinal));

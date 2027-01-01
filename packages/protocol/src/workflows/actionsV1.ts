@@ -1039,6 +1039,10 @@ const WorkflowRunEditorV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
     kind: z.literal('available'),
     revision: RevisionSchema,
     definition: WorkflowDefinitionV1Schema,
+    omittedSteps: z.optional(z.array(z.strictObject({
+      blockId: WorkflowBlockIdSchema,
+      remainingPieces: z.nullable(z.number().check(z.int(), z.nonnegative())),
+    }))),
     steps: z.array(z.strictObject({
       blockId: WorkflowBlockIdSchema,
       fields: z.array(WorkflowRunEditableStepFieldsV1Schema),
@@ -1175,7 +1179,7 @@ export const WorkflowRunUpdateResultV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ kind: z.literal('accepted'), revision: RevisionSchema }),
   z.strictObject({ kind: z.literal('stale_revision'), revision: RevisionSchema }),
   z.strictObject({ kind: z.literal('unsupported_change') }),
-  z.strictObject({ kind: z.literal('invalid_input') }),
+  z.strictObject({ kind: z.literal('invalid_input'), issues: z.optional(z.array(WorkflowValidationIssueV1Schema)) }),
   z.strictObject({ kind: z.literal('needs_new_start'), blockId: z.optional(WorkflowBlockIdSchema) }),
   z.strictObject({ kind: z.literal('coordinator_unavailable') }),
   z.strictObject({ kind: z.literal('run_access_denied'), reason: z.optional(z.literal('credential_not_current')) }),
