@@ -3406,6 +3406,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.failure.design_preview_source_unavailable'
     | 'plugins.design.failure.design_renderer_unavailable'
     | 'plugins.design.failure.design_repo_file_invalid'
+    | 'plugins.design.failure.design_repo_folder_taken'
     | 'plugins.design.failure.design_source_approval_required'
     | 'plugins.design.failure.design_source_unavailable'
     | 'plugins.design.failure.design_template_invalid_values'
@@ -16360,6 +16361,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.failure.design_preview_source_unavailable",
   "plugins.design.failure.design_renderer_unavailable",
   "plugins.design.failure.design_repo_file_invalid",
+  "plugins.design.failure.design_repo_folder_taken",
   "plugins.design.failure.design_source_approval_required",
   "plugins.design.failure.design_source_unavailable",
   "plugins.design.failure.design_template_invalid_values",
