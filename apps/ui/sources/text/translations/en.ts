@@ -27238,7 +27238,6 @@ const enPluginRuntime = {
   pageFromOtherComputer: "This page comes from another person’s computer, so it can only use what is on that computer. Install the plugin yourself to use it with the rest of your account.",
   disabledByPolicy:
     'This plugin view is disabled by current settings or compatibility.',
-  hostedWebUnavailableTitle: 'Hosted plugin view unavailable',
   hostedWebPolicyDenied:
     'This plugin view is not available in this surface. Check its availability settings or use a supported surface.',
   hostedWebSandboxUnavailable:

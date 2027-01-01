@@ -486,6 +486,16 @@ const PLUGIN_RUNTIME_KEYS = {
     local_artifact_failure: 'pluginRuntime.localArtifactFailure',
     load_error: 'pluginRuntime.localArtifactLoadFailure',
     load_failed: 'pluginRuntime.localArtifactLoadFailure',
+    // What the page stood on is out of date or was stopped: loading it anew reads the current state.
+    hosted_web_preview_expired: 'pluginRuntime.localArtifactLoadFailure',
+    artifact_lease_files_released: 'pluginRuntime.localArtifactLoadFailure',
+    native_artifact_resource_registration_failed: 'pluginRuntime.localArtifactLoadFailure',
+    native_artifact_revocation_pending: 'pluginRuntime.localArtifactLoadFailure',
+    account_availability_scope_mismatch: 'pluginRuntime.localArtifactLoadFailure',
+    // General reasons an Action fails with, too: on a page they say `PAGE_LOAD_INTERRUPTED_REASONS` instead.
+    operation_cancelled: 'pluginRuntime.actionFailed',
+    account_scope_changed: 'pluginRuntime.actionStale',
+    server_generation_changed: 'pluginRuntime.actionStale',
     render_error: 'pluginRuntime.localArtifactFailure',
     timeout: 'ui.pluginUi.actionNoAnswer',
     plugin_action_outcome_unknown: 'ui.pluginUi.actionNoAnswer',
@@ -601,6 +611,14 @@ const PLUGIN_RUNTIME_KEYS = {
     artifact_graph_invalid: 'pluginRuntime.authorFailure',
     hosted_web_artifact_tier_invalid: 'pluginRuntime.authorFailure',
     native_artifact_response_table_invalid: 'pluginRuntime.authorFailure',
+    asset_not_declared: 'pluginRuntime.authorFailure',
+    artifact_file_not_declared: 'pluginRuntime.authorFailure',
+    directory_listing_disabled: 'pluginRuntime.authorFailure',
+    invalid_request_path: 'pluginRuntime.authorFailure',
+    mime_type_not_allowed: 'pluginRuntime.authorFailure',
+    hosted_web_artifact_policy_invalid: 'pluginRuntime.authorFailure',
+    hosted_web_artifact_bundle_invalid: 'pluginRuntime.authorFailure',
+    hosted_web_bridge_policy_absent: 'pluginRuntime.authorFailure',
     // The daemon's generated-UI artifact owner: the installed plugin carries no
     // usable built view for this platform. Waiting never changes that answer.
     generated_react_native_artifact_missing: 'pluginRuntime.authorFailure',
@@ -623,6 +641,9 @@ const PLUGIN_RUNTIME_KEYS = {
     // The Account's mode read failed: the Home (its server) did not answer, so nothing on the page can open yet.
     account_encryption_mode_unavailable: 'pluginRuntime.homeUnreachableReason',
 } as const satisfies Record<string, PluginRuntimeMessageKey>;
+
+/** General reasons that, on a page, mean its load was interrupted. */
+const PAGE_LOAD_INTERRUPTED_REASONS: ReadonlySet<string> = new Set(['operation_cancelled', 'account_scope_changed', 'server_generation_changed']);
 
 /** Action failures share the surface owner's currentness recovery vocabulary. */
 export function resolvePluginSurfaceStaleReasonMessage(reasonCode: string): string | null {
@@ -695,6 +716,7 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.collectionConflict'
     | 'pluginRuntime.resourceAdmissionUnavailable'
     | 'pluginRuntime.invalidParameters'
+    | 'pluginRuntime.actionFailed'
     | 'pluginRuntime.actionStale'
     | 'pluginRuntime.actionUnavailable'
     | 'pluginRuntime.actionNotLoaded'
@@ -870,6 +892,14 @@ function resolvePluginSurfaceRecoveryAction(
         case 'local_artifact_failure':
         case 'render_error':
         case 'hosted_web_artifact_load_failed':
+        case 'hosted_web_preview_expired':
+        case 'artifact_lease_files_released':
+        case 'operation_cancelled':
+        case 'native_artifact_resource_registration_failed':
+        case 'native_artifact_revocation_pending':
+        case 'account_scope_changed':
+        case 'account_availability_scope_mismatch':
+        case 'server_generation_changed':
         case 'account_encryption_mode_unavailable':
             return Object.freeze({ kind: 'retry', label: t('common.retry') });
         case 'artifact_source_integrity_invalid':
@@ -898,6 +928,14 @@ function resolvePluginSurfaceRecoveryAction(
         case 'artifact_graph_invalid':
         case 'hosted_web_artifact_tier_invalid':
         case 'native_artifact_response_table_invalid':
+        case 'asset_not_declared':
+        case 'artifact_file_not_declared':
+        case 'directory_listing_disabled':
+        case 'invalid_request_path':
+        case 'mime_type_not_allowed':
+        case 'hosted_web_artifact_policy_invalid':
+        case 'hosted_web_artifact_bundle_invalid':
+        case 'hosted_web_bridge_policy_absent':
         case 'generated_react_native_artifact_missing':
         case 'generated_react_native_artifact_ambiguous':
         case 'generated_react_native_artifact_graph_invalid':
@@ -1390,10 +1428,14 @@ export function resolvePluginSurfaceStatePresentation(input: Readonly<{
         && (!input.reasonCode || input.reasonCode === 'unavailable' || input.reasonCode === 'plugin_resource_unavailable')
         ? input.diagnostics?.find((code) => Object.hasOwn(PLUGIN_RUNTIME_KEYS, code)) ?? input.reasonCode
         : input.reasonCode;
-    const reason = resolveReasonCopy({
-        reasonCode,
-        kind: input.reasonKind ?? 'pluginRuntime',
-    });
+    const interrupted = input.reasonKind !== 'widget' && !!reasonCode && PAGE_LOAD_INTERRUPTED_REASONS.has(reasonCode);
+    const reason = {
+        ...resolveReasonCopy({
+            reasonCode: interrupted ? 'load_failed' : reasonCode,
+            kind: input.reasonKind ?? 'pluginRuntime',
+        }),
+        diagnosticCode: reasonCode ?? null,
+    };
     const subjectName = input.subjectName?.trim();
     const causeTitleKey = input.reasonKind !== 'widget' && reasonCode
         ? PLUGIN_RUNTIME_TITLE_KEYS[reasonCode as keyof typeof PLUGIN_RUNTIME_TITLE_KEYS] : undefined;
@@ -1418,10 +1460,12 @@ export function resolvePluginSurfaceStatePresentation(input: Readonly<{
     const widgetFactCard = input.reasonKind === 'widget' && !!reasonCode && resolveKnownMessage('widget', reasonCode) !== null;
     // The catalog has settled, so "it may still be starting" would be untrue; the title says the whole fact.
     const titleOnly = widgetFactCard || reasonCode === 'plugin_app_page_unavailable';
+    // "Happier was updated. Reload it…" is the whole message: nothing about the view itself failed.
+    const appUpdatedCard = input.reasonKind !== 'widget' && reasonCode === APP_EXACT_ASSET_GONE;
     const unavailableCard = (): PluginSurfaceStatePresentation['card'] => Object.freeze({
         kind: 'unavailable',
-        title: widgetFactCard ? reason.body : copy.title ?? reason.title,
-        ...(titleOnly ? {} : { reason: copy.reason }),
+        title: widgetFactCard || appUpdatedCard ? reason.body : copy.title ?? reason.title,
+        ...(titleOnly || appUpdatedCard ? {} : { reason: copy.reason }),
         accessibilitySemantics: 'status',
     });
     const loadingCard = (): PluginSurfaceStatePresentation['card'] => Object.freeze({
@@ -1432,8 +1476,8 @@ export function resolvePluginSurfaceStatePresentation(input: Readonly<{
     });
     const failedRetryCard = (): PluginSurfaceStatePresentation['card'] => Object.freeze({
         kind: 'error',
-        title: copy.title ?? t('common.error'),
-        reason: copy.reason,
+        title: appUpdatedCard ? reason.body : copy.title ?? t('common.error'),
+        ...(appUpdatedCard ? {} : { reason: copy.reason }),
         accessibilitySemantics: 'alert',
     });
     const contentNotice = input.state === 'available'

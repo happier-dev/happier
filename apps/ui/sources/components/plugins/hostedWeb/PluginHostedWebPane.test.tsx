@@ -196,9 +196,9 @@ describe('PluginHostedWebPane', () => {
         ));
         expect(statusRegions).toHaveLength(1);
         expect(statusRegions[0].findAll((node) => (
-            node.props.children === 'pluginRuntime.hostedWebUnavailableTitle'
+            node.props.children === 'pluginReactNative.unavailable'
         ))).not.toHaveLength(0);
-        expect(screen.getTextContent()).toContain('pluginRuntime.hostedWebUnavailableTitle');
+        expect(screen.getTextContent()).toContain('pluginReactNative.unavailable');
         expect(screen.getTextContent()).not.toContain('hosted_web_preview_unavailable');
     });
 

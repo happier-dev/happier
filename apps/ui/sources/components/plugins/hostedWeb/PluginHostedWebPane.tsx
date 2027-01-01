@@ -380,7 +380,7 @@ function resolveHostedWebPaneUnavailableDiagnosticCode(input: Readonly<{
         return resolveDownstreamDiagnostic('hosted_web_bridge_nonce_unavailable');
     }
     if (input.frameFailure) {
-        return resolveDownstreamDiagnostic('hosted_web_preview_unavailable');
+        return resolveDownstreamDiagnostic('load_failed');
     }
     if (!input.endpointRenderable) {
         return resolveDownstreamDiagnostic('hosted_web_endpoint_policy_denied');

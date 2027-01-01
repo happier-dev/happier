@@ -179,7 +179,7 @@ export function PluginHostedWebUnavailable(props: Readonly<{
     const presentation = resolvePluginSurfaceStatePresentation({
         state: 'unavailable',
         reasonCode: props.diagnosticCode,
-        title: t('pluginRuntime.hostedWebUnavailableTitle'),
+        title: t('pluginReactNative.unavailable'),
     });
     const card = presentation.card;
     if (!card) {

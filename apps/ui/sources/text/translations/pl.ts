@@ -24504,7 +24504,6 @@ settingsSession: {
         codeFromOtherComputer: "Tę wtyczkę ma tylko osoba, która udostępnia ten komputer. Zainstaluj ją u siebie, aby otworzyć ją tutaj.",
         pageFromOtherComputer: "Ta strona pochodzi z komputera innej osoby, więc może używać tylko tego, co jest na tym komputerze. Zainstaluj wtyczkę u siebie, aby używać jej z resztą swojego konta.",
         disabledByPolicy: 'Ten widok wtyczki jest wyłączony przez bieżące ustawienia lub zgodność.',
-        hostedWebUnavailableTitle: 'Hostowany widok wtyczki jest niedostępny',
         hostedWebPolicyDenied: 'Ten widok wtyczki nie jest dostępny na tej powierzchni. Sprawdź ustawienia dostępności lub użyj obsługiwanej powierzchni.',
         hostedWebSandboxUnavailable: 'Ta wtyczka nie deklaruje ustawień izolacji potrzebnych do wyświetlenia tego widoku. Zaktualizuj wtyczkę i spróbuj ponownie.',
         hostedWebSecurityUnavailable: 'Ustawień bezpieczeństwa tej wtyczki nie można zastosować w tym widoku. Zaktualizuj wtyczkę lub użyj obsługiwanego hosta.',

@@ -24690,7 +24690,6 @@ settingsSession: {
         codeFromOtherComputer: "Solo la persona che condivide questo computer ha questo plugin. Installalo anche tu per aprirlo qui.",
         pageFromOtherComputer: "Questa pagina viene dal computer di un’altra persona, quindi può usare solo ciò che si trova su quel computer. Installa anche tu il plugin per usarlo con il resto del tuo account.",
         disabledByPolicy: 'Questa vista del plugin è disattivata dalle impostazioni o dalla compatibilità attuali.',
-        hostedWebUnavailableTitle: 'La vista ospitata del plugin non è disponibile',
         hostedWebPolicyDenied: 'Questa vista del plugin non è disponibile in questa superficie. Controlla le impostazioni di disponibilità o usa una superficie supportata.',
         hostedWebSandboxUnavailable: 'Questo plugin non dichiara le impostazioni di isolamento necessarie per mostrare questa vista. Aggiorna il plugin e riprova.',
         hostedWebSecurityUnavailable: 'Le impostazioni di sicurezza del plugin non possono essere applicate in questa vista. Aggiorna il plugin o usa un host supportato.',

@@ -19086,7 +19086,6 @@ settingsSession: {
       codeFromOtherComputer: "只有分享這台電腦的人安裝了此外掛。請自行安裝，即可在這裡開啟。",
       pageFromOtherComputer: "此頁面來自他人的電腦，因此只能使用那台電腦上的內容。請自行安裝此外掛，即可將它用於你帳戶中的其他內容。",
       disabledByPolicy: '目前設定或相容性已停用此外掛檢視。',
-      hostedWebUnavailableTitle: '託管外掛檢視無法使用',
       hostedWebPolicyDenied: '此外掛檢視無法在此介面中使用。請檢查其可用性設定或使用支援的介面。',
       hostedWebSandboxUnavailable: '此外掛未宣告顯示此檢視所需的隔離設定。請更新外掛後再試一次。',
       hostedWebSecurityUnavailable: '無法在此檢視中強制套用此外掛的安全性設定。請更新外掛或使用支援的主機。',

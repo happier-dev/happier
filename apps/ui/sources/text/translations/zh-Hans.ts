@@ -24312,7 +24312,6 @@ settingsSession: {
         codeFromOtherComputer: "只有共享这台电脑的人安装了此插件。请自行安装，即可在这里打开。",
         pageFromOtherComputer: "此页面来自他人的电脑，因此只能使用那台电脑上的内容。请自行安装此插件，即可将它用于你账户中的其他内容。",
         disabledByPolicy: '当前设置或兼容性已禁用此插件视图。',
-        hostedWebUnavailableTitle: '托管插件视图不可用',
         hostedWebPolicyDenied: '此插件视图无法在此界面中使用。请检查其可用性设置或使用受支持的界面。',
         hostedWebSandboxUnavailable: '此插件未声明显示此视图所需的隔离设置。请更新插件后重试。',
         hostedWebSecurityUnavailable: '无法在此视图中强制执行该插件的安全设置。请更新插件或使用受支持的宿主。',

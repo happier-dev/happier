@@ -24785,7 +24785,6 @@ settingsSession: {
         codeFromOtherComputer: "Só a pessoa que partilha este computador tem este plugin. Instale-o também para o abrir aqui.",
         pageFromOtherComputer: "Esta página vem do computador de outra pessoa, por isso só pode usar o que está nesse computador. Instale também o plugin para o usar com o resto da sua conta.",
         disabledByPolicy: 'Esta vista do plugin está desativada pelas definições ou compatibilidade atuais.',
-        hostedWebUnavailableTitle: 'A visualização alojada do plugin não está disponível',
         hostedWebPolicyDenied: 'Esta visualização do plugin não está disponível nesta superfície. Verifique as definições de disponibilidade ou use uma superfície suportada.',
         hostedWebSandboxUnavailable: 'Este plugin não declara as definições de isolamento necessárias para mostrar esta visualização. Atualize o plugin e tente novamente.',
         hostedWebSecurityUnavailable: 'As definições de segurança do plugin não podem ser aplicadas nesta visualização. Atualize o plugin ou use um host suportado.',

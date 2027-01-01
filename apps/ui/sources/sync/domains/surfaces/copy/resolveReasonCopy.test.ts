@@ -3,6 +3,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
+import { APP_EXACT_ASSET_GONE } from '@/sync/domains/plugins/availability/artifactLease';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import { refuseTeamPresetWithoutOwnComputerV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
@@ -1146,6 +1147,50 @@ describe('resolvePluginSurfaceStatePresentation', () => {
     const read = (reasonCode: string) => resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode }).card;
     expect(read('plugin_app_page_unavailable')?.reason).toBeUndefined();
     expect(read('plugin_daemon_unsupported')?.reason).toBeTruthy();
+  });
+
+  it.each(['unavailable', 'failedRetry'] as const)('says only that Happier was updated when a %s page needs a reload', state => {
+    const { card, recoveryAction, diagnosticCode } = resolvePluginSurfaceStatePresentation({
+      state, reasonCode: APP_EXACT_ASSET_GONE, title: t('pluginReactNative.unavailable'), subjectName: 'Office' });
+    expect(card).toMatchObject({ title: t('pluginRuntime.appExactAssetGone') });
+    expect(card).not.toHaveProperty('reason');
+    expect(recoveryAction?.kind).toBe('reloadApp');
+    expect(diagnosticCode).toBe(APP_EXACT_ASSET_GONE);
+  });
+
+  it('promises a start only where waiting can help a hosted page', () => {
+    const cases = [
+      ['asset_not_declared', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['artifact_file_not_declared', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['directory_listing_disabled', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['invalid_request_path', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['mime_type_not_allowed', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['hosted_web_artifact_policy_invalid', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['hosted_web_artifact_bundle_invalid', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['hosted_web_bridge_policy_absent', 'pluginRuntime.authorFailure', 'managePlugin'],
+      ['hosted_web_preview_expired', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['artifact_lease_files_released', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['operation_cancelled', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['native_artifact_resource_registration_failed', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['native_artifact_revocation_pending', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['account_scope_changed', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['account_availability_scope_mismatch', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['server_generation_changed', 'pluginRuntime.localArtifactLoadFailure', 'retry'],
+      ['account_availability_not_loaded', 'pluginRuntime.unavailableGeneric', undefined],
+      ['hosted_web_preview_unavailable', 'pluginRuntime.unavailableGeneric', undefined],
+    ] as const;
+    const read = ([reasonCode]: (typeof cases)[number]) => {
+      const { card, recoveryAction } = resolvePluginSurfaceStatePresentation({ state: 'unavailable', reasonCode });
+      return [reasonCode, card?.reason, recoveryAction?.kind];
+    };
+    expect(cases.map(read)).toEqual(cases.map(([reasonCode, sentence, action]) => [reasonCode, t(sentence), action]));
+  });
+
+  it('never speaks of loading a view when an Action fails with a reason a page can have, too', () => {
+    const codes = ['operation_cancelled', 'account_scope_changed', 'server_generation_changed'];
+    expect(codes.map(reasonCode => resolveReasonCopy({ kind: 'pluginRuntime', reasonCode }).body)).toEqual([
+      t('pluginRuntime.actionFailed'), t('pluginRuntime.actionStale'), t('pluginRuntime.actionStale'),
+    ]);
   });
 
   it('classifies transient host failures as Retry and configuration failures as Manage plugin', () => {
