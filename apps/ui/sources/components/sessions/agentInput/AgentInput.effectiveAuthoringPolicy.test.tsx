@@ -72,20 +72,6 @@ function flattenJson(node: JsonNode, out: renderer.ReactTestRendererJSON[] = [])
     return out;
 }
 
-function collectText(node: JsonNode, out: string[] = []): string[] {
-    if (node === null || node === undefined) return out;
-    if (typeof node === 'string' || typeof node === 'number') {
-        out.push(String(node));
-        return out;
-    }
-    if (Array.isArray(node)) {
-        for (const entry of node) collectText(entry, out);
-        return out;
-    }
-    if (node.children) collectText(node.children as JsonNode, out);
-    return out;
-}
-
 describe('AgentInput effective authoring policy', () => {
     it('names the model the effective model policy resolves, not the raw prop fallback', async () => {
         const { AgentInput } = await import('./AgentInput');
@@ -116,7 +102,7 @@ describe('AgentInput effective authoring policy', () => {
         expect((agentChip!.props as any).accessibilityLabel).not.toBe('Claude Code');
     }, 90_000);
 
-    it('badges the permission chip from the effective permission policy owner', async () => {
+    it('names the permission chip from the effective permission policy owner', async () => {
         const { AgentInput } = await import('./AgentInput');
         const { getPermissionModeBadgeLabelForAgentType } = await import(
             '@/sync/domains/permissions/permissionModeOptions'
@@ -144,7 +130,7 @@ describe('AgentInput effective authoring policy', () => {
             (node) => (node.props as any)?.testID === 'agent-input-permission-chip',
         );
         expect(permissionChip).toBeDefined();
-        expect(collectText(permissionChip as JsonNode)).toContain(expectedBadge);
+        expect(permissionChip?.props?.accessibilityLabel).toContain(expectedBadge);
     }, 90_000);
 
     it('answers for the Agent a new Session chose, before any Session metadata exists', async () => {

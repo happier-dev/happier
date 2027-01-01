@@ -1838,7 +1838,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionModeChipControl,
         sessionModePickerOptions,
         shouldRenderSessionModeChip,
-        sessionModeChipPresentation,
         sessionModeChipInteraction,
     } = useSessionAuthoringControls({
         agentId: sessionAgentId,
@@ -4498,8 +4497,10 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         onToggleExtraChipCollapsedPopover: handleToggleExtraChipCollapsedPopover,
         themeTint: chipTint,
         showChipLabels: pageOwnedControls || readOnly || showChipLabels,
-        // On a phone a changed level or mode is told by the ink alone; its name is heard and stands in the menu.
-        permissionIconOnly: pageOwnedControls || (permissionChipChosen && isMobileLayoutWidth(screenWidth)),
+        // Only a level has its name beside the shield, and only where there is room; an Agent's own mode is told by
+        // the shield, and on a phone so is the session mode by its rocket. The names are heard and stand in the menus.
+        permissionIconOnly: pageOwnedControls || !(permissionModeMixed || (involvementLeads && !isMobileLayoutWidth(screenWidth))),
+        modeIconOnly: isMobileLayoutWidth(screenWidth),
         machineIconOnly: narrowPageOwnedControls && !pageHeadedControls,
         showAutoHideChipLabels: readOnly || showAutoHideChipLabels,
         chipStyle,
@@ -4522,7 +4523,6 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionModeChipControl,
         shouldRenderSessionModeChip,
         sessionModeChipAnchorRef,
-        sessionModeChipPresentation,
         onModePress: handleModePress,
         hasProfile,
         profileChipAnchorRef,

@@ -20,13 +20,16 @@ type AgentInputCatalogControlDescriptor = AgentInputControlDescriptor & Readonly
  */
 export const WORKFLOW_CONTROL_ICON = 'tree-structure';
 
+/** The mode control's mark, whichever mode is chosen: the composer's chip and its row in the + menu. */
+export const SESSION_MODE_CONTROL_ICON = 'rocket-launch';
+
 export const AGENT_INPUT_CONTROL_REGISTRY = [
     { id: 'attachments', line: 'primary', titleKey: 'settings.attachments', icon: 'paperclip', defaultPlacement: 'overflow', menu: { group: 'add' } },
     { id: 'files', line: 'primary', titleKey: 'agentInput.actionMenu.files', icon: 'files', defaultPlacement: 'overflow', allowedPlacements: ['overflow', 'hidden'] },
     { id: 'linkedFiles', line: 'primary', titleKey: 'navigationPlacement.linkedFiles', icon: 'at', defaultPlacement: 'overflow', menu: { group: 'add' } },
     { id: 'engine', line: 'primary', titleKey: 'newSession.composerAgentAndModel', icon: 'sparkle', defaultPlacement: 'pinned', menu: { disclosure: true } },
     { id: 'permission', line: 'primary', titleKey: 'newSession.wizardSection.permission', icon: 'shield-check', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'overflow'], menu: { disclosure: true } },
-    { id: 'mode', line: 'primary', titleKey: 'agentInput.mode.sectionTitle', icon: 'rocket-launch', defaultPlacement: 'pinned', menu: { disclosure: true } },
+    { id: 'mode', line: 'primary', titleKey: 'agentInput.mode.sectionTitle', icon: SESSION_MODE_CONTROL_ICON, defaultPlacement: 'pinned', menu: { disclosure: true } },
     { id: 'connectedServices', line: 'primary', titleKey: 'connectedServices.authChip.popoverTitle', icon: 'path', defaultPlacement: 'overflow' },
     { id: 'options', line: 'primary', titleKey: 'leveledSettings.start.options', icon: 'gear', defaultPlacement: 'overflow', menu: { disclosure: true } },
     { id: 'profile', line: 'primary', titleKey: 'newSession.wizardSection.profile', icon: 'user-circle', defaultPlacement: 'overflow', menu: { disclosure: true } },

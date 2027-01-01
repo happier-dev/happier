@@ -2,7 +2,6 @@ import * as React from 'react';
 
 import type { AgentInputExtraActionChip } from '../agentInputContracts';
 import type { AgentInputResolvedControlLines } from './agentInputControlTypes';
-import type { resolveSessionModeChipPresentation, SessionModeChipPresentation } from './resolveSessionModeChipPresentation';
 import { buildCoreAgentInputControlNodes } from './buildCoreAgentInputControlNodes';
 import type { AgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
 import { resolveRenderedAgentInputControls } from './resolveRenderedAgentInputControls';
@@ -14,7 +13,7 @@ import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/comp
 
 type ChipStyle = (pressed: boolean) => any;
 
-type SessionModeChipControlLike = Pick<Parameters<typeof resolveSessionModeChipPresentation>[0], 'label' | 'selectedId'>;
+type SessionModeChipControlLike = Readonly<{ label: string; selectedId: string | null }>;
 
 export function useRenderedAgentInputControlRows(params: Readonly<{
     readOnly?: boolean;
@@ -25,6 +24,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     themeTint: string;
     showChipLabels: boolean;
     permissionIconOnly?: boolean;
+    modeIconOnly?: boolean;
     machineIconOnly?: boolean;
     showAutoHideChipLabels: boolean;
     chipStyle: ChipStyle;
@@ -47,7 +47,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
     sessionModeChipControl: SessionModeChipControlLike | null;
     shouldRenderSessionModeChip: boolean;
     sessionModeChipAnchorRef: React.RefObject<View | null>;
-    sessionModeChipPresentation: SessionModeChipPresentation | null;
     onModePress: () => void;
     hasProfile: boolean;
     profileChipAnchorRef: React.RefObject<View | null>;
@@ -142,8 +141,6 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             sessionModeChipControl: params.sessionModeChipControl,
             shouldRenderSessionModeChip: params.shouldRenderSessionModeChip,
             sessionModeChipAnchorRef: params.sessionModeChipAnchorRef,
-            sessionModeChipPresentation: params.sessionModeChipPresentation,
-            sessionModeAccessibilityLabel: params.sessionModeChipPresentation?.label ?? params.sessionModeChipControl?.label ?? '',
             onModePress: params.onModePress,
             hasProfile: params.hasProfile,
             profileChipAnchorRef: params.profileChipAnchorRef,
@@ -187,6 +184,7 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
             tint: params.themeTint,
             showChipLabels: params.showChipLabels,
             permissionIconOnly: params.permissionIconOnly,
+            modeIconOnly: params.modeIconOnly,
             machineIconOnly: params.machineIconOnly,
             chipStyle: params.chipStyle,
             textStyle: params.textStyle,
@@ -268,13 +266,13 @@ export function useRenderedAgentInputControlRows(params: Readonly<{
         params.sessionId,
         params.sessionModeChipAnchorRef,
         params.sessionModeChipControl,
-        params.sessionModeChipPresentation,
         params.shakerRef,
         params.shouldRenderSessionModeChip,
         params.showAbortButton,
         params.showAutoHideChipLabels,
         params.showChipLabels,
         params.permissionIconOnly,
+        params.modeIconOnly,
         params.machineIconOnly,
         params.showPermissionChip,
         params.sourceControlCompact,

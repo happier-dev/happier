@@ -837,7 +837,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
     });
 
-    it('keeps the existing list icon and bare mode label when the selected ACP mode is Plan', async () => {
+    it('draws the rocket and the bare mode label when the selected ACP mode is Plan', async () => {
 
         const screen = await renderScreen(React.createElement(AgentInput, {
                     value: 'hello',
@@ -861,8 +861,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
         const modeChip = screen.findByTestId('agent-input-session-mode-chip');
         expect(modeChip).toBeTruthy();
         expect(modeChip?.props.accessibilityLabel).toContain('Plan');
-        expect(findIconNode(modeChip!, 'list')).toBeTruthy();
-        expect(findIconNode(modeChip!, 'rocket-launch')).toBeUndefined();
+        expect(findIconNode(modeChip!, 'rocket-launch')).toBeTruthy();
         expect(screen.findByTestId('agent-input-session-mode-chip-label:plan')).toBeTruthy();
     });
 

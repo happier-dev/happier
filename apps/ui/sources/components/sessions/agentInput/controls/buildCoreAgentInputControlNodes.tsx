@@ -2,7 +2,6 @@ import * as React from 'react';
 import type { View } from 'react-native';
 
 import type { AgentInputControlId } from './agentInputControlTypes';
-import type { resolveSessionModeChipPresentation, SessionModeChipPresentation } from './resolveSessionModeChipPresentation';
 import { createAgentSelectionActionChip } from '../definitions/createAgentSelectionActionChip';
 import { createAbortActionButton } from '../definitions/createAbortActionButton';
 import { createEnvVarsActionChip } from '../definitions/createEnvVarsActionChip';
@@ -20,7 +19,7 @@ import type { AgentInputChosenForStart } from '../definitions/agentInputChipInk'
 
 type ChipStyle = (pressed: boolean) => any;
 
-type SessionModeChipControlLike = Pick<Parameters<typeof resolveSessionModeChipPresentation>[0], 'label' | 'selectedId'>;
+type SessionModeChipControlLike = Readonly<{ label: string; selectedId: string | null }>;
 
 export function buildCoreAgentInputControlNodes(params: Readonly<{
     placementIds: readonly string[];
@@ -41,8 +40,6 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     sessionModeChipControl: SessionModeChipControlLike | null | undefined;
     shouldRenderSessionModeChip: boolean;
     sessionModeChipAnchorRef: React.RefObject<View | null>;
-    sessionModeChipPresentation: SessionModeChipPresentation | null | undefined;
-    sessionModeAccessibilityLabel: string;
     onModePress: () => void;
     hasProfile: boolean;
     profileChipAnchorRef: React.RefObject<View | null>;
@@ -86,6 +83,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     tint: string;
     showChipLabels: boolean;
     permissionIconOnly?: boolean;
+    modeIconOnly?: boolean;
     machineIconOnly?: boolean;
     chipStyle: ChipStyle;
     textStyle: any;
@@ -118,14 +116,13 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     const modeChip = (pinnedIds.has('mode') && params.sessionModeChipControl && params.shouldRenderSessionModeChip) ? createSessionModeActionChip({
         anchorRef: params.sessionModeChipAnchorRef,
         tint: params.tint,
-        showLabel: params.showChipLabels,
-        label: params.sessionModeChipPresentation?.label ?? params.sessionModeChipControl.label,
+        showLabel: params.showChipLabels && !params.modeIconOnly,
+        label: params.sessionModeChipControl.label,
         chosen: params.chosen?.mode,
         labelTestID: `agent-input-session-mode-chip-label:${params.sessionModeChipControl.selectedId}`,
-        accessibilityLabel: params.sessionModeAccessibilityLabel,
+        accessibilityLabel: params.sessionModeChipControl.label,
         chipStyle: params.chipStyle,
         textStyle: params.textStyle,
-        iconName: params.sessionModeChipPresentation?.iconName,
         onPress: params.onModePress,
     }) : null;
 

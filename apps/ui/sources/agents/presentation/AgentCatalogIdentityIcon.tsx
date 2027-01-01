@@ -17,6 +17,7 @@ export function AgentCatalogIdentityIcon(props: Readonly<{
     machineId: string | null;
     serverId: string | null;
     current: boolean;
+    /** The ink of the name beside it: the letter of an Agent without a logo takes it. */
     color?: string;
     /** Only for a surface with its own ground: see HappierBrandMark. */
     ground?: React.ComponentProps<typeof HappierBrandMark>['ground'];
@@ -60,6 +61,6 @@ export function AgentCatalogIdentityIcon(props: Readonly<{
     );
     return <HappierBrandMark
         brand={brand ?? bundledBrand ?? { displayName: props.entry.title }}
-        externallyLabelled size="small" pixelSize={props.size ?? 29} ground={props.ground} testID={props.testID}
+        externallyLabelled size="small" pixelSize={props.size ?? 29} ground={props.ground} letterInk={props.color} testID={props.testID}
     />;
 }

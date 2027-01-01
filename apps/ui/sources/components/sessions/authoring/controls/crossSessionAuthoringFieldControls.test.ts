@@ -44,7 +44,7 @@ function controls(): SessionAuthoringControls {
             ] }, effectiveValue: 'low', isPending: false,
         }],
         sessionModeChipControl: null, sessionModePickerOptions: [], shouldRenderSessionModeChip: false,
-        sessionModeChipPresentation: null, sessionModeChipInteraction: null,
+        sessionModeChipInteraction: null,
     };
 }
 

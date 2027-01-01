@@ -39,8 +39,9 @@ const GRAB_CURSOR_STYLE = (Platform.OS === 'web' ? { cursor: 'grab' } : {}) as V
 export type ComposerPlacementPreviewValue = Readonly<{ label?: string | null; mark?: React.ReactNode; /** The composer draws no chip here right now. */ absent?: boolean }>;
 export type ComposerPlacementPreviewValues = Readonly<Partial<Record<string, ComposerPlacementPreviewValue>>>;
 
-/** The composer always draws Permissions as its glyph alone; its word lives in the menu. */
+/** The composer draws Permissions as its glyph alone, and on a phone the mode too; their words live in the menus. */
 const ICON_ONLY_CONTROLS: ReadonlySet<string> = new Set(['permission']);
+const PHONE_ICON_ONLY_CONTROLS: ReadonlySet<string> = new Set(['permission', 'mode']);
 
 /**
  * The composer as a set of placement choices would draw it: the field with its accessories at the top right, then
@@ -95,7 +96,7 @@ export const ComposerPlacementPreview = React.memo(
     const renderChip = (descriptor: AgentInputPlacementDescriptor) => {
       // Several placements can share a control id (Actions, location chips): a placement's own value wins.
       const value = props.values?.[descriptor.id] ?? props.values?.[descriptor.controlId];
-      const iconOnly = ICON_ONLY_CONTROLS.has(descriptor.controlId);
+      const iconOnly = (phone ? PHONE_ICON_ONLY_CONTROLS : ICON_ONLY_CONTROLS).has(descriptor.controlId);
       const reorderable = canReorder && descriptor.line !== 'header';
       const chip = (
         <View

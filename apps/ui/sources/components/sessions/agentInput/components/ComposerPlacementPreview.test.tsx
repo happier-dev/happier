@@ -39,6 +39,13 @@ describe('composer placement preview', () => {
         }
     });
 
+    it('draws the mode on a phone as its glyph, as the composer does', async () => {
+        const screen = await renderScreen(<ComposerPlacementPreview descriptors={descriptors} preferences={{ orderedIds: [], placements: {} }}
+            values={{ mode: { label: 'Plan' } }} />);
+        expect(screen.getTextContent()).toContain('Model');
+        expect(screen.getTextContent()).not.toContain('Plan');
+    });
+
     it('keeps new-session location controls on their own scrolling line on a phone', async () => {
         const controls = [chip('model', 'Model'), { ...chip('machine', 'Machine'), line: 'secondary' as const }];
         const screen = await renderScreen(<ComposerPlacementPreview descriptors={controls} preferences={{ orderedIds: [], placements: {} }} />);

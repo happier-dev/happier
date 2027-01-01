@@ -14,10 +14,6 @@ import {
     type ChipOptionInteraction,
 } from '@/components/sessions/agentInput/chipOptionInteraction';
 import {
-    resolveSessionModeChipPresentation,
-    type SessionModeChipPresentation,
-} from '@/components/sessions/agentInput/controls/resolveSessionModeChipPresentation';
-import {
     reportedModelSummary,
     type ReportedModelStatus,
 } from '@/components/sessions/modelPicker/reportedModelPresentation';
@@ -145,7 +141,6 @@ export type SessionAuthoringControls = Readonly<{
     sessionModeChipControl: SessionAuthoringSessionModeChipControl | null;
     sessionModePickerOptions: ReadonlyArray<AgentInputChipPickerOption>;
     shouldRenderSessionModeChip: boolean;
-    sessionModeChipPresentation: SessionModeChipPresentation | null;
     sessionModeChipInteraction: ChipOptionInteraction<string> | null;
 }>;
 
@@ -200,7 +195,9 @@ export function useSessionAuthoringControls(
     }, [permissionAgentId, effectivePermissionPolicy.effectiveMode, effectivePermissionPolicy.nativeModeLabel]);
 
     const permissionChipLabel = React.useMemo(() => {
-        return getPermissionModeBadgeLabelForAgentType(permissionAgentId, permissionModeSelection);
+        // An Agent without wording of its own (one somebody added themselves) still says which mode was picked.
+        return getPermissionModeBadgeLabelForAgentType(permissionAgentId, permissionModeSelection)
+            || (permissionModeSelection === 'default' ? '' : getPermissionModeLabelForAgentType(permissionAgentId, permissionModeSelection));
     }, [permissionAgentId, permissionModeSelection]);
 
     const permissionFromNextMessageNote = effectivePermissionPolicy.nextPromptMode === undefined ? null
@@ -369,10 +366,6 @@ export function useSessionAuthoringControls(
         });
     }, [sessionModePickerOptions.length, showModeDiscovery]);
 
-    const sessionModeChipPresentation = React.useMemo(() => {
-        return sessionModeChipControl ? resolveSessionModeChipPresentation(sessionModeChipControl) : null;
-    }, [sessionModeChipControl]);
-
     const sessionModeChipInteraction = React.useMemo(() => {
         if (!sessionModeChipControl) return null;
         const selectableOptionIds = sessionModePickerOptions.map((option) => option.id);
@@ -500,7 +493,6 @@ export function useSessionAuthoringControls(
         sessionModeChipControl,
         sessionModePickerOptions,
         shouldRenderSessionModeChip,
-        sessionModeChipPresentation,
         sessionModeChipInteraction,
     };
 }
