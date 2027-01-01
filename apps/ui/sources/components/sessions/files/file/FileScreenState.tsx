@@ -111,10 +111,35 @@ export function FileErrorState({ theme, filePath, error, onRetry }: FileStatePro
     );
 }
 
-export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreviewSvgXml, sessionId, videoMimeType, videoPreviewRevision, isActive = true }: FileStateProps & {
+function FileRasterPreview({ uri, fileName, fallback, wrap }: Readonly<{
+    uri: string;
+    fileName: string;
+    fallback: React.ReactElement;
+    wrap: (preview: React.ReactElement, loading?: boolean) => React.ReactElement;
+}>) {
+    const [status, setStatus] = React.useState<'loading' | 'loaded' | 'error'>('loading');
+    const onLoad = React.useCallback(() => setStatus('loaded'), []);
+    const onError = React.useCallback(() => setStatus('error'), []);
+
+    if (status === 'error') return fallback;
+    return wrap(
+        <Image
+            source={{ uri }}
+            resizeMode="contain"
+            style={{ width: '100%', height: '100%' }}
+            accessibilityLabel={fileName}
+            onLoad={onLoad}
+            onError={onError}
+        />,
+        status === 'loading',
+    );
+}
+
+export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreviewSvgXml, imagePreviewLoading = false, sessionId, videoMimeType, videoPreviewRevision, isActive = true }: FileStateProps & {
     filePath: string;
     imagePreviewUri?: string | null;
     imagePreviewSvgXml?: string | null;
+    imagePreviewLoading?: boolean;
     sessionId?: string;
     videoMimeType?: string | null;
     videoPreviewRevision?: string | null;
@@ -139,6 +164,88 @@ export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreview
             return null;
         }
     }, [imagePreviewSvgXml, imagePreviewUri]);
+    const hasVideoPreview = Boolean(sessionId && videoMimeType);
+    const loading = (
+        <ActivitySpinner testID="file-image-preview-loading" size="small" color={theme.colors.text.secondary} />
+    );
+    const wrapPreview = (preview: React.ReactElement, decoding = false) => (
+        <Pressable
+            testID="file-image-preview"
+            accessibilityRole="imagebutton"
+            accessibilityLabel={`${t('common.open')}: ${filePath}`}
+            aria-busy={decoding}
+            disabled={!sessionId}
+            onPress={async () => {
+                if (!sessionId) return;
+                const { AttachmentImagePreviewModal } = await import('@/components/sessions/attachments/preview/AttachmentImagePreviewModal');
+                Modal.show({
+                    component: AttachmentImagePreviewModal,
+                    props: { images: [{ kind: 'session-image', sessionId, filePath, title: getBasename(filePath) }] },
+                });
+            }}
+            style={{
+                width: '100%',
+                maxWidth: 720,
+                height: 320,
+                borderRadius: 12,
+                overflow: 'hidden',
+                borderWidth: 1,
+                borderColor: theme.colors.border.default,
+                backgroundColor: theme.colors.surface.inset ?? theme.colors.surface.base,
+                marginBottom: 14,
+            }}
+        >
+            {preview}
+            {decoding ? (
+                <View pointerEvents="none" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center' }}>
+                    {loading}
+                </View>
+            ) : null}
+        </Pressable>
+    );
+    const fallback = (
+        <>
+            <Text
+                style={{
+                    fontSize: 18,
+                    color: theme.colors.text.secondary,
+                    marginBottom: 8,
+                    ...Typography.default('semiBold'),
+                }}
+            >
+                {hasVideoPreview ? t('files.videoPreview') : t('files.binaryFile')}
+            </Text>
+            {!hasVideoPreview ? (
+                <Text
+                    style={{
+                        fontSize: 16,
+                        color: theme.colors.text.secondary,
+                        textAlign: 'center',
+                        ...Typography.default(),
+                    }}
+                >
+                    {t('files.cannotDisplayBinary')}
+                </Text>
+            ) : null}
+        </>
+    );
+
+    let imageContent = fallback;
+    if (imagePreviewLoading) {
+        imageContent = loading;
+    } else if (svgXml) {
+        imageContent = <SafeNativeSvgXml xml={svgXml} width="100%" height="100%" fallback={fallback} wrap={wrapPreview} />;
+    } else if (imagePreviewUri?.trim()) {
+        imageContent = (
+            <FileRasterPreview
+                key={imagePreviewUri}
+                uri={imagePreviewUri}
+                fileName={getBasename(filePath)}
+                fallback={fallback}
+                wrap={wrapPreview}
+            />
+        );
+    }
 
     return (
         <View
@@ -158,64 +265,7 @@ export function FileBinaryState({ theme, filePath, imagePreviewUri, imagePreview
                     props={{ sessionId, filePath, mimeType: videoMimeType, revision: videoPreviewRevision, isActive }}
                 />
             ) : null}
-            {typeof imagePreviewUri === 'string' && imagePreviewUri.trim().length > 0 ? (
-                <Pressable
-                    testID="file-image-preview"
-                    accessibilityRole="imagebutton"
-                    accessibilityLabel={`${t('common.open')}: ${filePath}`}
-                    disabled={!sessionId}
-                    onPress={async () => {
-                        if (!sessionId) return;
-                        const { AttachmentImagePreviewModal } = await import('@/components/sessions/attachments/preview/AttachmentImagePreviewModal');
-                        Modal.show({
-                            component: AttachmentImagePreviewModal,
-                            props: { images: [{ kind: 'session-image', sessionId, filePath, title: getBasename(filePath) }] },
-                        });
-                    }}
-                    style={{
-                        width: '100%',
-                        maxWidth: 720,
-                        height: 320,
-                        borderRadius: 12,
-                        overflow: 'hidden',
-                        borderWidth: 1,
-                        borderColor: theme.colors.border.default,
-                        backgroundColor: theme.colors.surface.inset ?? theme.colors.surface.base,
-                        marginBottom: 14,
-                    }}
-                >
-                    {svgXml ? (
-                        <SafeNativeSvgXml xml={svgXml} width="100%" height="100%" />
-                    ) : (
-                        <Image
-                            source={{ uri: imagePreviewUri }}
-                            resizeMode="contain"
-                            style={{ width: '100%', height: '100%' }}
-                            accessibilityLabel={t('files.binaryFile')}
-                        />
-                    )}
-                </Pressable>
-            ) : null}
-            <Text
-                style={{
-                    fontSize: 18,
-                    color: theme.colors.text.secondary,
-                    marginBottom: 8,
-                    ...Typography.default('semiBold'),
-                }}
-            >
-                {sessionId && videoMimeType ? t('files.videoPreview') : t('files.binaryFile')}
-            </Text>
-            {sessionId && videoMimeType ? null : <Text
-                style={{
-                    fontSize: 16,
-                    color: theme.colors.text.secondary,
-                    textAlign: 'center',
-                    ...Typography.default(),
-                }}
-            >
-                {t('files.cannotDisplayBinary')}
-            </Text>}
+            {imageContent}
             <Text
                 style={{
                     fontSize: 14,

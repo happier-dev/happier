@@ -127,27 +127,11 @@ function pinnedKindForRole(role: TranscriptNavigationRole): TranscriptNavigation
     return 'deep-link-target';
 }
 
-function isSamePinTarget(message: TranscriptNavigationLoadedMessage, pin: TranscriptNavigationPin): boolean {
-    return sessionMessagePinRowsMatch({
-        sessionId: message.sessionId,
-        seq: message.seq,
-        transcriptBlockIndex: message.transcriptBlockIndex,
-        routeMessageId: message.routeMessageId,
-        role: message.role,
-    }, {
-        sessionId: pin.sessionId,
-        seq: pin.seq,
-        transcriptBlockIndex: pin.transcriptBlockIndex,
-        routeMessageId: pin.routeMessageId,
-        role: pin.role,
-    });
-}
-
-function findLoadedMessageForPin(
+export function findTranscriptNavigationPinMessage(
     loadedMessages: readonly TranscriptNavigationLoadedMessage[],
-    pin: TranscriptNavigationPin,
+    pin: Pick<TranscriptNavigationEntry, 'sessionId' | 'seq' | 'transcriptBlockIndex' | 'routeMessageId' | 'role'>,
 ): TranscriptNavigationLoadedMessage | null {
-    return loadedMessages.find((message) => isSamePinTarget(message, pin)) ?? null;
+    return loadedMessages.find((message) => sessionMessagePinRowsMatch(message, pin)) ?? null;
 }
 
 function buildUniquePins(sessionId: string, pins: readonly TranscriptNavigationPin[]): TranscriptNavigationPin[] {
@@ -348,7 +332,7 @@ function buildPinnedEntry(params: Readonly<{
     if (seq === null) return null;
 
     const loadedPreview = params.loadedMessage?.text ?? null;
-    const label = normalizeTextPreview(params.pin.label) ?? loadedPreview ?? params.nearestUserTurn?.promptPreview ?? '';
+    const label = normalizeTextPreview(params.pin.label) ?? loadedPreview ?? '';
     const fallbackLabelKind = label ? null : fallbackLabelKindForPinnedRole(role);
     const isUser = role === 'user';
     const promptPreview = isUser
@@ -394,6 +378,7 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
         .map(normalizeLoadedMessage)
         .sort(compareLoadedMessage);
     const pins = buildUniquePins(sessionId, params.pins);
+    const remoteMessages = params.remoteMessages.map(normalizeLoadedMessage);
     // One row set, one positional pairing pass: remote rows are ordinary unloaded transcript rows,
     // so a head-partial turn (loaded reply, user row outside the window) pairs like any other.
     const turnRows = params.remoteMessages.length === 0
@@ -401,30 +386,34 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
         : mergeRemoteNavigationMessages(
             sessionId,
             loadedMessages,
-            params.remoteMessages.map(normalizeLoadedMessage),
+            remoteMessages,
         ).sort(compareLoadedMessage);
     const turnsBySeq = deriveLoadedUserTurns(sessionId, turnRows);
 
     const userTurns = [...turnsBySeq.values()].sort((a, b) => a.seq - b.seq);
     const entries: NavigationEntryWithOrder[] = [];
 
+    const representedUserPins = new Set<TranscriptNavigationPin>();
     for (const turn of userTurns) {
-        const userEntry = buildUserEntry(turn, params.mode, findPinForUserSeq(pins, turn.seq));
+        const pin = findPinForUserSeq(pins, turn.seq);
+        const userEntry = buildUserEntry(turn, params.mode, pin);
         if (userEntry) entries.push(userEntry);
+        if (pin) representedUserPins.add(pin);
     }
 
     for (let index = 0; index < pins.length; index += 1) {
         const pin = pins[index]!;
-        if (pin.role === 'user') continue;
-        if (params.mode === 'all' && pin.role !== 'assistant' && pin.role !== 'tool') continue;
+        if (representedUserPins.has(pin)) continue;
+        if (params.mode === 'all' && pin.role !== 'user' && pin.role !== 'assistant' && pin.role !== 'tool') continue;
         const seq = normalizeFiniteInteger(pin.seq);
         if (seq === null) continue;
-        const loadedMessage = findLoadedMessageForPin(loadedMessages, pin);
+        const loadedMessage = findTranscriptNavigationPinMessage(loadedMessages, pin)
+            ?? findTranscriptNavigationPinMessage(remoteMessages, pin);
         const pinnedEntry = buildPinnedEntry({
             sessionId,
             pin,
             loadedMessage,
-            nearestUserTurn: findNearestUserTurn(userTurns, seq),
+            nearestUserTurn: pin.role === 'user' ? null : findNearestUserTurn(userTurns, seq),
             pinOrder: index,
         });
         if (pinnedEntry) entries.push(pinnedEntry);

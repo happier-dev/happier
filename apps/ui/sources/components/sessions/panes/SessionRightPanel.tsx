@@ -165,6 +165,7 @@ export const SessionRightPanel = React.memo((props: SessionRightPanelProps) => {
                     >
                         <SessionTranscriptNavigationPane
                             onRequestClose={props.onRequestClose ?? pane.closeRight}
+                            presented={activeTab === 'navigation'}
                             sessionId={props.sessionId}
                             testIDPrefix="session-transcript-navigation"
                         />

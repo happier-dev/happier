@@ -357,7 +357,7 @@ export function renderWindowsScheduledTaskWrapperPs1(params: Readonly<{
   const cmd = args.length ? `& ${args.map(psQuoted).join(' ')}` : '';
   const redirect = out || err ? ` 1>> ${psQuoted(out)} 2>> ${psQuoted(err)}` : '';
 
-  return [
+  const script = [
     '$ErrorActionPreference = "Stop"',
     // Setup failures (and a missing program) terminate before any redirect is in place;
     // record them where launch diagnostics look instead of only in the task's exit code.
@@ -373,6 +373,10 @@ export function renderWindowsScheduledTaskWrapperPs1(params: Readonly<{
   ]
     .filter(Boolean)
     .join('\n');
+
+  // Windows PowerShell 5.1 reads unmarked scripts in the system code page.
+  // Leave ASCII-only wrappers byte-identical so existing services don't drift.
+  return /\P{ASCII}/u.test(script) ? `\uFEFF${script}` : script;
 }
 
 /**

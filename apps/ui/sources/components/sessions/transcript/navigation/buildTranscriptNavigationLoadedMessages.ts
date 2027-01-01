@@ -42,7 +42,7 @@ function normalizeSessionId(value: string): string {
     return value.trim();
 }
 
-function buildLoadedMessageRow(sessionId: string, message: Message): TranscriptNavigationLoadedMessage {
+export function buildLoadedMessageRow(sessionId: string, message: Message): TranscriptNavigationLoadedMessage {
     return {
         sessionId: normalizeSessionId(sessionId),
         messageId: message.id,
@@ -101,7 +101,7 @@ export function buildTranscriptNavigationRemoteMessages(params: Readonly<{
             messageId: row.messageId,
             routeMessageId: normalizeTranscriptNavigationTextPreview(row.routeMessageId),
             seq,
-            transcriptBlockIndex: null,
+            transcriptBlockIndex: row.transcriptBlockIndex ?? null,
             role: remoteRoleForRow(row),
             text,
             createdAtMs: normalizeFiniteInteger(row.createdAt),

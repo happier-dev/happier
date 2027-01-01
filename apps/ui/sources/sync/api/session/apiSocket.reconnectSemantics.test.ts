@@ -634,6 +634,56 @@ describe('apiSocket reconnect semantics', () => {
         expect(emitWithAck).toHaveBeenCalledTimes(1);
     });
 
+    it('settles an unacknowledged request when its socket is retired', async () => {
+        const controller = createTransportController();
+        const emitWithAck = vi.fn(() => new Promise<unknown>(() => {}));
+        transportFactory.createSyncSocketTransportSpy.mockReturnValue({
+            socket: createSocketStub(emitWithAck),
+            transport: controller.transport,
+        });
+        const { apiSocket } = await import('./apiSocket');
+        const endpoint = 'https://server.example.test';
+        apiSocket.initialize({ endpoint, token: 'token-1' }, createSessionEncryptionStub());
+        emitReachability(endpoint, {
+            phase: 'online', reason: null, attempt: 1, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null,
+        });
+        await settleAsyncWork();
+        const rejected = vi.fn();
+        void apiSocket.emitWithAck('rpc-call', {}).catch(rejected);
+        expect(emitWithAck).toHaveBeenCalledOnce();
+
+        apiSocket.disconnect();
+
+        await vi.waitFor(() => expect(rejected).toHaveBeenCalledWith(new Error('socket has been disconnected')));
+    });
+
+    it('settles a buffered acknowledgement with the authentication failure that stopped its socket', async () => {
+        const controller = createTransportController();
+        const emitWithAck = vi.fn(() => new Promise<unknown>(() => {}));
+        transportFactory.createSyncSocketTransportSpy.mockReturnValue({
+            socket: createSocketStub(emitWithAck),
+            transport: controller.transport,
+        });
+        const { apiSocket } = await import('./apiSocket');
+        const endpoint = 'https://server.example.test';
+        apiSocket.initialize({ endpoint, token: 'token-1' }, createSessionEncryptionStub());
+        emitReachability(endpoint, {
+            phase: 'online', reason: null, attempt: 1, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null,
+        });
+        await settleAsyncWork();
+
+        const request = apiSocket.emitWithAck('rpc-call', {});
+        expect(emitWithAck).toHaveBeenCalledOnce();
+        emitReachability(endpoint, {
+            phase: 'auth_failed', reason: 'auth_failed', attempt: 2, nextRetryAt: null,
+            lastConnectedAt: Date.now(), lastDisconnectedAt: Date.now(), lastErrorMessage: 'expired token',
+        });
+
+        await expect(request).rejects.toMatchObject({ kind: 'auth', code: 'not_authenticated', canTryAgain: false });
+    });
+
     it('publishes richer managed connection state changes alongside legacy status listeners', async () => {
         const controller = createTransportController();
         transportFactory.lastController = controller;

@@ -127,6 +127,22 @@ function runWrapperWithWindowsPowerShell(params: Readonly<{
 }
 
 describe('Windows scheduled task wrapper script', () => {
+  it.runIf(process.platform === 'win32')('starts the service in a non-ASCII working directory', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'happier-東京-'));
+    try {
+      const result = runWrapperWithWindowsPowerShell({
+        workingDirectory: dir,
+        // Keep the child's output ASCII so console encoding can't mask a script decoding failure.
+        programArgs: [process.execPath, '-e', 'process.stdout.write(encodeURIComponent(process.cwd()))'],
+      });
+
+      expect(result.status).toBe(0);
+      expect(decodeURIComponent(result.stdoutLog.trim())).toBe(realpathSync.native(dir));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === 'win32')('preserves literal dollar signs in paths, arguments and environment values', () => {
     const dir = mkdtempSync(join(tmpdir(), 'happier-working-$HOME-'));
     const literal = 'literal$HOME`"$env:USERPROFILE';

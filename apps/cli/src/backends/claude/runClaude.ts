@@ -13,6 +13,7 @@ import { EnhancedMode, PermissionMode } from './loop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { startCaffeinate, stopCaffeinate } from '@/integrations/caffeinate';
 import { extractSDKMetadataAsync } from '@/backends/claude/sdk/metadataExtractor';
+import { createClaudeSDKMetadataPublisher } from '@/backends/claude/sdk/metadataPublisher';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { resolveClaudeStructuredUserMessageRouting } from '@/backends/claude/utils/structuredMessages/resolveClaudeStructuredUserMessageRouting';
 import { getEnvironmentInfo } from '@/ui/doctor';
@@ -709,21 +710,10 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         sendTerminalFallbackMessageIfNeeded({ session, terminal });
     });
 
-    // Extract SDK metadata in background and update session when ready
+    const sdkMetadataPublisher = createClaudeSDKMetadataPublisher(session);
     await runClaudeStartupPhase('sdk_metadata_probe', startupPhaseContext, () => {
-        extractSDKMetadataAsync(async (sdkMetadata) => {
-            logger.debug('[start] SDK metadata extracted, updating session:', sdkMetadata);
-            updateMetadataBestEffort(
-                session,
-                (currentMetadata) => ({
-                    ...currentMetadata,
-                    tools: sdkMetadata.tools,
-                    slashCommands: sdkMetadata.slashCommands,
-                }),
-                '[claude]',
-                'sdk_metadata',
-            );
-        }, { claudeCodeIncludeInNativeHistory: currentClaudeRemoteMetaState.claudeCodeIncludeInNativeHistory });
+        extractSDKMetadataAsync(sdkMetadataPublisher.publishProbe,
+            { claudeCodeIncludeInNativeHistory: currentClaudeRemoteMetaState.claudeCodeIncludeInNativeHistory });
     });
 
     // Variable to track current session instance (updated via onSessionReady callback)
@@ -1312,6 +1302,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             terminalRuntime: initialTerminalRuntime,
             messageQueue,
             session,
+            sdkMetadataPublisher,
             observeClaudePermissionTranscript: (value) => localPermissionBridge?.observeTranscript(value),
             pushSender: api.push(),
             accountSettings,
@@ -1548,6 +1539,9 @@ async function runClaudeLocalFastStart(
 
     // Fast-start uses a deferred session client so we can spawn Claude before the server session exists.
     const messageQueue = new MessageQueue2<EnhancedMode>(hashClaudeEnhancedModeForQueue);
+    let sdkMetadataPublisher: ReturnType<typeof createClaudeSDKMetadataPublisher> | undefined;
+    const getSDKMetadataPublisher = (session: Parameters<typeof createClaudeSDKMetadataPublisher>[0]) =>
+        sdkMetadataPublisher ??= createClaudeSDKMetadataPublisher(session);
 
     let currentSession: import('./session').Session | null = null;
     let terminationRequested = false;
@@ -1822,19 +1816,8 @@ async function runClaudeLocalFastStart(
                                 }
                             }
 
-                // Extract SDK metadata in background and update session when ready
-                extractSDKMetadataAsync(async (sdkMetadata) => {
-                    updateMetadataBestEffort(
-                        session,
-                        (currentMetadata) => ({
-                            ...currentMetadata,
-                            tools: sdkMetadata.tools,
-                            slashCommands: sdkMetadata.slashCommands,
-                        }),
-                        '[claude]',
-                        'sdk_metadata',
-                    );
-                }, { claudeCodeIncludeInNativeHistory: currentClaudeRemoteMetaState.claudeCodeIncludeInNativeHistory });
+                extractSDKMetadataAsync(getSDKMetadataPublisher(artifacts.deferredSession).publishProbe,
+                    { claudeCodeIncludeInNativeHistory: currentClaudeRemoteMetaState.claudeCodeIncludeInNativeHistory });
 
                 // Set initial agent state (best-effort; failure is non-fatal).
                 updateAgentStateBestEffort(
@@ -2174,6 +2157,7 @@ async function runClaudeLocalFastStart(
                     }, installedRuntimeCapabilities), sessionRuntimeModeKind);
 
                     loopPromise = loop({
+                        sdkMetadataPublisher: getSDKMetadataPublisher(artifacts.deferredSession),
                         observeClaudePermissionTranscript: (value) => localPermissionBridge?.observeTranscript(value),
                         path: workingDirectory,
                         model: options.model,

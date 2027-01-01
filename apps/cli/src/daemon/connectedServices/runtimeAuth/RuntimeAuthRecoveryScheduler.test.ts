@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
+import { classifyCodexConnectedServiceAuthFailure } from '@/backends/codex/connectedServices/classifyCodexConnectedServiceAuthFailure';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1000,6 +1001,132 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     } finally {
       scheduler.dispose();
       otherMachine.dispose();
+    }
+  });
+
+  it.each([
+    { kind: 'capacity', retryAfterMs: null, continuationAtMs: 12_000 },
+    { kind: 'capacity', retryAfterMs: 10_000, continuationAtMs: 12_000 },
+    { kind: 'capacity', retryAfterMs: 60_000, continuationAtMs: 180_000 },
+    { kind: 'usage_limit', retryAfterMs: null, continuationAtMs: 12_000 },
+  ] as const)('rechecks an exhausted Codex pool on adoption ($kind, Retry-After $retryAfterMs)', async ({
+    kind, retryAfterMs, continuationAtMs,
+  }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const sessionId = 'codex-pool-wake';
+    const serviceId = 'openai-codex' as const;
+    const groupId = 'team';
+    const resetAtMs = 180_000;
+    const revisions: Readonly<Record<string, string>> = {
+      primary: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+      backup: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+      available: 'csr_cccccccccccccccccccccc',
+    };
+    const quota = (remainingPct: number): ConnectedServiceAuthGroupMemberRuntimeState => ({
+      quotaSnapshot: {
+        capturedAtMs: Date.now(), effectiveRemainingPercent: remainingPct, exhausted: remainingPct === 0,
+        meters: [{ meterId: 'weekly', limitCategory: 'usage_limit', remainingPct, resetAtMs, providerLimitId: null }],
+      },
+      ...(remainingPct === 0 ? { quotaExhaustedUntilMs: resetAtMs } : {}),
+    });
+    const memberStates = new Map([['primary', quota(5)], ['backup', quota(100)], ['available', quota(0)]]);
+    let state: ConnectedServiceAuthGroupSwitchState = {
+      serviceId, groupId, activeProfileId: 'primary', generation: 1, runtimeStateRevision: 0, credentialRevision: revisions.primary,
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+        strategy: 'least_limited', autoSwitch: true, softSwitchRemainingPercent: 15 },
+      members: Object.keys(revisions).map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: memberStates,
+    };
+    let installed = { serviceId, groupId, profileId: 'primary', generation: 1, credentialRevision: revisions.primary };
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: Date.now,
+      quotaFreshnessMs: 600_000,
+      loadState: async () => state,
+      commitSwitch: async ({ toProfileId }) => {
+        state = { ...state, activeProfileId: toProfileId, generation: state.generation + 1, credentialRevision: revisions[toProfileId] };
+        return state;
+      },
+      // Storage and provider credential application are the external boundaries.
+      applyGeneration: async ({ activeProfileId, generation }) => {
+        if (activeProfileId === null) throw new Error('Expected the pool switch to choose a profile');
+        installed = { ...installed, profileId: activeProfileId, generation, credentialRevision: revisions[activeProfileId] };
+        return { mode: 'hot_apply' };
+      },
+    });
+    const switchPool = () => coordinator.switchBeforeTurn({
+      sessionId, serviceId, groupId, reason: 'soft_threshold', observedProfileId: installed.profileId,
+    });
+    const continuations: Array<{ profileId: string | null; atMs: number }> = [];
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      durableStore: createSerializedRecoveryStore(),
+      nowMs: Date.now,
+      jitterMs: () => 0,
+      recover: input => handleConnectedServiceRuntimeAuthFailureForSession({
+        ...input,
+        recoveryInvocationSource: input.source,
+        switchCoordinator: coordinator,
+        getChildren: () => [{ startedBy: 'daemon', happySessionId: sessionId, pid: 123 }],
+        resolveRegisteredRuntimeAuthFailureSource: () => installed,
+        continueAfterRuntimeAuthSwitch: async ({ target }) => {
+          continuations.push({ profileId: target?.profileId ?? null, atMs: Date.now() });
+        },
+      }),
+    });
+
+    try {
+      const failure = classifyCodexConnectedServiceAuthFailure({
+        providerErrorPath: true,
+        serviceId, groupId, profileId: installed.profileId,
+        sourceAccountIdentity: { groupGeneration: installed.generation, credentialRevision: installed.credentialRevision },
+        error: kind === 'capacity'
+          ? new Error('Fatal error: application network permission was revoked')
+          : { codexErrorInfo: 'usage_limit_exceeded' },
+      });
+      expect(failure?.kind).toBe(kind);
+      if (!failure) throw new Error('Expected a recoverable Codex report');
+      await expect(switchPool()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup' });
+      memberStates.set('primary', quota(0)).set('backup', quota(0));
+
+      await scheduler.beginClassifiedFailure({
+        sessionId, reportId: 'late-codex-pool-report', switchesThisTurn: 0,
+        classification: { ...failure, retryAfterMs }, resumePromptMode: 'standard', deferToScheduler: true,
+      });
+      if (kind === 'capacity') {
+        await scheduler.wakeAfterPoolSwitch({ sessionId, target: installed });
+        expect(scheduler.read(sessionId)).toMatchObject({ attemptCount: 0 });
+      }
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(scheduler.read(sessionId)).toMatchObject({
+        status: 'waiting', lastError: 'no_eligible_member', nextRetryAtMs: resetAtMs,
+      });
+
+      memberStates.set('available', quota(60));
+      await expect(switchPool()).resolves.toMatchObject({ status: 'switched', activeProfileId: 'available' });
+      if (kind === 'capacity') {
+        await scheduler.wakeMatchingQuotaRecoveries({
+          providerAccountId: 'codex-account', providerOrganizationId: null, fetchedAtMs: Date.now(),
+          matchesSource: () => true, matchesAllowance: () => true, matchesRecoveredPoolMember: () => true,
+        });
+      }
+      await scheduler.wakeAfterPoolSwitch({ sessionId, target: { ...installed, groupId: 'other-pool' } });
+      expect(continuations).toEqual([]);
+
+      await scheduler.wakeAfterPoolSwitch({ sessionId, target: installed });
+      if (continuationAtMs === 12_000) {
+        expect(continuations).toEqual([{ profileId: 'available', atMs: 12_000 }]);
+        const recoveryKey = buildRuntimeAuthRecoveryKey({ sessionId, ...failure });
+        await scheduler.markProviderOutcomeProofByKey({ recoveryKey, proofKind: 'provider_activity' });
+        await scheduler.wakeAfterPoolSwitch({ sessionId, target: installed });
+      } else {
+        expect(continuations).toEqual([]);
+      }
+      await vi.advanceTimersByTimeAsync(resetAtMs - Date.now());
+      expect(continuations).toEqual([{ profileId: 'available', atMs: continuationAtMs }]);
+    } finally {
+      scheduler.dispose();
+      vi.useRealTimers();
     }
   });
 

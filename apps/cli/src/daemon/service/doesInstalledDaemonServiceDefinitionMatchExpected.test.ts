@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
+import { renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 
 import { withTempDir } from '@/testkit/fs/tempDir';
 
@@ -93,6 +93,24 @@ describe('doesInstalledDaemonServiceDefinitionMatchExpected', () => {
     env: { PATH: path, HAPPIER_HOME_DIR: '/home/test/.happier', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' },
     killMode: 'process',
     restart: 'on-failure',
+  });
+
+  it.each([
+    { workingDirectory: 'C:\\Users\\Renée', matchesWithoutBom: false },
+    { workingDirectory: 'C:\\Users\\Alice', matchesWithoutBom: true },
+  ])('checks Windows wrapper encoding for $workingDirectory', async ({ workingDirectory, matchesWithoutBom }) => {
+    await withTempDir('windows-wrapper-encoding-', async (dir) => {
+      const installedPath = join(dir, 'happier-daemon.default.ps1');
+      const expectedContents = renderWindowsScheduledTaskWrapperPs1({
+        workingDirectory,
+        programArgs: ['happier.exe', 'daemon', 'start-sync'],
+      });
+      writeFileSync(installedPath, expectedContents.replace(/^\uFEFF/u, ''));
+      expect(doesInstalledDaemonServiceDefinitionMatchExpected({ installedPath, expectedContents })).toBe(matchesWithoutBom);
+
+      writeFileSync(installedPath, expectedContents);
+      expect(doesInstalledDaemonServiceDefinitionMatchExpected({ installedPath, expectedContents })).toBe(true);
+    });
   });
 
   it('matches systemd units across inherited PATH changes, including quoted values', async () => {

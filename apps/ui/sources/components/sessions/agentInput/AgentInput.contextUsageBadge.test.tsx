@@ -717,6 +717,85 @@ describe('AgentInput (context usage badge)', () => {
         act(() => screen.tree.unmount());
     });
 
+    it('shows one usage popover at a time when switching between the visible gauge and the overflow', async () => {
+        windowDimensionsState.width = 360;
+        const { AgentInput } = await import('./AgentInput');
+        const providerUsageGauge: ConnectedServiceQuotaGaugeViewModel = {
+            serviceId: 'claude-subscription',
+            providerDisplayName: 'Claude',
+            activeAccountDisplayLabel: null,
+            remainingPct: 80,
+            usedPct: 20,
+            primaryValueSemantics: 'remaining',
+            valueLabel: '80% left',
+            ringValueLabel: '80',
+            badgeLabel: '80% left',
+            scopePrefix: null,
+            detailRightLabel: '80% left',
+            usedLimitLabel: null,
+            resetLabel: null,
+            tone: 'neutral',
+            isStale: false,
+            recoveryCreditSummary: null,
+            effectiveMeter: {
+                meterId: 'weekly',
+                label: 'Weekly',
+                used: 20,
+                limit: 100,
+                unit: 'count',
+                utilizationPct: null,
+                resetsAt: null,
+                status: 'ok',
+                details: {},
+            },
+            usageRings: [],
+            allMeterRows: [],
+        };
+        const screen = await renderScreen(
+            <AgentInput
+                value=""
+                placeholder="Type"
+                onChangeText={() => {}}
+                onSend={() => {}}
+                autocompleteKinds={[]}
+                autocompleteSuggestions={async () => []}
+                agentType={"claude" as any}
+                usageData={{
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    cacheCreation: 0,
+                    cacheRead: 0,
+                    contextSize: 38_691,
+                    contextSizeIsReported: true,
+                }}
+                alwaysShowContextSize={true}
+                {...{ providerUsageGauge }}
+            />,
+        );
+        const press = (testID: string) => act(() => {
+            screen.findByTestId(testID)?.props.onPress?.();
+        });
+
+        const openPopovers = () => screen.findAll((node) => String(node.type) === 'Popover' && node.props.open === true);
+
+        press('agent-input-context-usage-badge');
+        expect(openPopovers()).toHaveLength(1);
+        expect(screen.findByTestId('agent-input-context-usage-popover')).toBeTruthy();
+
+        press('agent-input-hidden-usage-overflow');
+        expect(openPopovers()).toHaveLength(1);
+        expect(screen.findByTestId('agent-input-context-usage-popover')).toBeNull();
+
+        press('agent-input-context-usage-badge');
+        expect(openPopovers()).toHaveLength(1);
+        expect(screen.findByTestId('agent-input-context-usage-popover')).toBeTruthy();
+
+        press('agent-input-context-usage-badge');
+        expect(openPopovers()).toHaveLength(0);
+
+        act(() => screen.tree.unmount());
+    });
+
     it('hides the context badge for a reported-only provider until it reports active context', async () => {
         captured.last = null;
         const { AgentInput } = await import('./AgentInput');

@@ -36,3 +36,19 @@ test('missing and overlong store projections fail closed rather than using regen
     assert.throws(() => projection.readBoundStoreNotes({ bundlePath, ...binding }), { code: 'missing_store_release_notes' });
   }
 });
+
+test('store publication refuses third-party names from an already bound iOS bundle', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'store-notes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bundlePath = path.join(dir, 'notes.json');
+  const value = bundle();
+  value.projections.appStore.whatsNew = 'Improved cOdEx support.';
+  value.projections.playStore.whatsNew = 'Improved cOdEx support.';
+  fs.writeFileSync(bundlePath, JSON.stringify(value));
+
+  assert.throws(() => projection.readBoundStoreNotes({ bundlePath, ...binding }), {
+    code: 'third_party_app_store_product_name',
+    message: /cOdEx/,
+  });
+  assert.equal(projection.readBoundStoreNotes({ bundlePath, ...binding, platform: 'android' }), 'Improved cOdEx support.');
+});

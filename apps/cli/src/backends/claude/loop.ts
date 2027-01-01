@@ -14,6 +14,7 @@ import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFla
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { installClaudeProviderOwnedUserMessageEchoClassifier } from './utils/claudeProviderOwnedUserMessageEcho';
 import type { SessionRuntimeActivityContributionHandle } from '@/session/runtimeActivity/types';
+import type { createClaudeSDKMetadataPublisher } from './sdk/metadataPublisher';
 
 // Re-export permission mode type from api/types
 // Single unified type with 7 modes - Codex modes mapped at SDK boundary
@@ -103,6 +104,7 @@ interface LoopOptions {
     claudeCodeIncludeInNativeHistory?: boolean
     onModeChange: (mode: 'local' | 'remote') => void
     session: SessionClientPort
+    sdkMetadataPublisher?: ReturnType<typeof createClaudeSDKMetadataPublisher>
     pushSender?: PushNotificationClient | null
     accountSettings?: AccountSettings | null
     accountSettingsSecretsReadKeys?: readonly Uint8Array[]
@@ -280,6 +282,7 @@ export async function loop(opts: LoopOptions): Promise<number> {
                 logger.infoFile('[CLAUDE_STARTUP] stage=provider_launcher_entered', { runtime: 'agent-sdk' });
                 const reason = await claudeRemoteLauncher(session, {
                     initialMode: opts.initialClaudeUnifiedTerminalMode,
+                    sdkMetadataPublisher: opts.sdkMetadataPublisher,
                     signal: opts.signal,
                 });
                 switch (reason) {

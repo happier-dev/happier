@@ -103,7 +103,7 @@ export function DetectedClisList({ state, layout = 'inline' }: Props) {
         <>
             {entries.map(([name, entry], index) => {
                 const available = entry.available;
-                const iconName = available === true ? 'checkmark-circle' : available === false ? 'close-circle' : 'time-outline';
+                const iconName = available === true ? 'check-circle' : available === false ? 'x-circle' : 'clock';
                 const iconColor = available === true ? theme.colors.status.connected : theme.colors.text.secondary;
                 const version = name === 'tmux' ? (entry.version ?? null) : extractSemver(entry.version);
 
@@ -152,7 +152,7 @@ export function DetectedClisList({ state, layout = 'inline' }: Props) {
                         subtitleLines={0}
                         showChevron={false}
                         showDivider={index !== entries.length - 1}
-                        leftElement={<Icon name={iconName as any} size={16} color={iconColor} />}
+                        leftElement={<Icon name={iconName} size={16} color={iconColor} />}
                     />
                 );
             })}

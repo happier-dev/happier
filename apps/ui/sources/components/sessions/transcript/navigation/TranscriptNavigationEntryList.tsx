@@ -51,6 +51,7 @@ export type TranscriptNavigationEntryListProps = Readonly<{
     entries: readonly TranscriptNavigationEntry[];
     activeEntryId: string | null;
     onEntryPress: TranscriptNavigationEntryPressHandler;
+    onRetryPinPreview?: (entry: TranscriptNavigationEntry) => void;
     onRequestClose?: () => void;
     testIDPrefix: string;
     footer?: React.ReactElement | null;
@@ -333,6 +334,7 @@ type TimelineEntryRowProps = Readonly<{
     nowMs: number;
     onPress: (entry: TranscriptNavigationEntry) => void;
     pressState: EntryPressState | null;
+    onRetryPinPreview?: TranscriptNavigationEntryListProps['onRetryPinPreview'];
     reducedMotion: boolean;
     staggerIndex: number;
     testIDPrefix: string;
@@ -346,7 +348,7 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
     const entry = props.entry;
     const primaryText = resolveTranscriptNavigationEntryPrimaryText(entry);
     const secondaryText = resolveTranscriptNavigationEntrySecondaryText(entry);
-    const pendingReplyText = secondaryText
+    const pendingReplyText = secondaryText || entry.kind === 'pinned-user'
         ? null
         : entry.loaded === false
             ? t('session.transcriptNavigation.replyNotLoaded')
@@ -402,14 +404,23 @@ const TimelineEntryRow = React.memo((props: TimelineEntryRowProps) => {
                                 {pendingReplyText}
                             </Text>
                         ) : null}
-                        {props.pressState === 'error' ? (
+                        {entry.pinPreviewStatus === 'loading' ? (
+                            <Text style={styles.pendingText} accessibilityLiveRegion="polite">{t('common.loading')}</Text>
+                        ) : null}
+                        {props.pressState === 'error' || entry.pinPreviewStatus === 'unavailable' ? (
                             <View testID={`${props.testIDPrefix}-entry-error:${entry.id}`} style={styles.errorRow}>
-                                <Text numberOfLines={1} style={styles.errorText}>
-                                    {t('session.transcriptNavigation.jumpFailed')}
-                                </Text>
+                                {props.pressState === 'error' ? (
+                                    <Text numberOfLines={1} style={styles.errorText}>
+                                        {t('session.transcriptNavigation.jumpFailed')}
+                                    </Text>
+                                ) : null}
                                 <Pressable
-                                    testID={`${props.testIDPrefix}-entry-retry:${entry.id}`}
-                                    onPress={() => props.onPress(entry)}
+                                    testID={`${props.testIDPrefix}-${props.pressState === 'error' ? 'entry-retry' : 'pin-preview-retry'}:${entry.id}`}
+                                    onPress={event => {
+                                        event?.stopPropagation?.();
+                                        if (props.pressState === 'error') props.onPress(entry);
+                                        else props.onRetryPinPreview?.(entry);
+                                    }}
                                     accessibilityRole="button"
                                     accessibilityLabel={t('common.retry')}
                                     hitSlop={6}
@@ -607,6 +618,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
                 nowMs={nowMs}
                 onPress={handleEntryPress}
                 pressState={pressStates.get(item.entry.id) ?? null}
+                onRetryPinPreview={props.onRetryPinPreview}
                 reducedMotion={reducedMotion}
                 staggerIndex={index < TIMELINE_STAGGER_ROW_LIMIT ? index : -1}
                 testIDPrefix={testIDPrefix}
@@ -620,6 +632,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         focusedIndex,
         handleEntryPress,
         nowMs,
+        props.onRetryPinPreview,
         pressStates,
         reducedMotion,
         rows.length,

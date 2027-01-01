@@ -185,6 +185,7 @@ class ApiSocket {
 
     // State
     private socket: Socket | null = null;
+    private readonly pendingSocketAcks = new Set<(reason: Error) => void>();
     private socketTransportKey: string | null = null;
     private config: SyncSocketConfig | null = null;
     private encryption: Encryption | null = null;
@@ -267,15 +268,7 @@ class ApiSocket {
         // Reset these flags so the next successful connect becomes a new baseline (no onReconnected callback).
         this.hasConnectedOnce = false;
         this.pendingReconnectNotification = false;
-        for (const detach of this.detachSocketTransportListeners.splice(0)) {
-            detach();
-        }
-        const transport = this.socketTransport;
-        this.socketTransport = null;
-        this.socketTransportKey = null;
-        void transport?.disconnect({ intentional: true });
-        void transport?.destroy();
-        this.socket = null;
+        this.retireSocketTransport();
         // Unsubscribing above means the supervisor's own teardown state can no longer reach our listeners, so
         // the last state we published would stay `online` for the whole background window. Consumers would then
         // read "endpoint online, socket down" on resume and surface it as a server outage. A diagnosed problem
@@ -457,19 +450,28 @@ class ApiSocket {
         if (this.currentConnectionState.phase === 'auth_failed') {
             throw createNotAuthenticatedError();
         }
-        if (!this.socket) {
+        const socket = this.socket;
+        if (!socket) {
             throw new Error('Socket not connected');
         }
         const timeoutMs = opts?.timeoutMs;
+        let cancel!: (reason: Error) => void;
         try {
-            const socketEmission = typeof timeoutMs === 'number' && timeoutMs > 0
-                ? this.socket.timeout(timeoutMs)
-                : this.socket;
-            opts?.onIssued?.();
-            const ackPromise = socketEmission.emitWithAck(event, data) as Promise<T>;
-            return await raceSocketIoAckTimeout(ackPromise, timeoutMs ?? undefined);
+            const ack = new Promise<T>((resolve, reject) => {
+                cancel = reject;
+                this.pendingSocketAcks.add(cancel);
+                opts?.onIssued?.();
+                if (!this.pendingSocketAcks.has(cancel)) return;
+                const emission = typeof timeoutMs === 'number' && timeoutMs > 0
+                    ? socket.timeout(timeoutMs)
+                    : socket;
+                (emission.emitWithAck(event, data) as Promise<T>).then(resolve, reject);
+            });
+            return await raceSocketIoAckTimeout(ack, timeoutMs ?? undefined);
         } catch (error) {
             throw await this.coerceAckTimeoutAuthError(error);
+        } finally {
+            this.pendingSocketAcks.delete(cancel);
         }
     }
 
@@ -664,7 +666,28 @@ class ApiSocket {
     private stopSocketSupervisor(): void {
         const supervisor = this.socketSupervisor;
         this.socketSupervisor = null;
+        this.cancelPendingSocketAcks();
         void supervisor?.stop();
+    }
+
+    private cancelPendingSocketAcks(): void {
+        if (this.pendingSocketAcks.size === 0) return;
+        const reason = this.currentConnectionState.phase === 'auth_failed'
+            ? createNotAuthenticatedError()
+            : new Error('socket has been disconnected');
+        for (const cancel of this.pendingSocketAcks) cancel(reason);
+        this.pendingSocketAcks.clear();
+    }
+
+    private retireSocketTransport(): void {
+        this.cancelPendingSocketAcks();
+        for (const detach of this.detachSocketTransportListeners.splice(0)) detach();
+        const transport = this.socketTransport;
+        this.socket = null;
+        this.socketTransport = null;
+        this.socketTransportKey = null;
+        void transport?.disconnect({ intentional: true });
+        void transport?.destroy();
     }
 
     private ensureSocketTransport(forceNew = false): void {
@@ -674,13 +697,7 @@ class ApiSocket {
             return;
         }
 
-        for (const detach of this.detachSocketTransportListeners.splice(0)) {
-            detach();
-        }
-        void this.socketTransport?.disconnect({ intentional: true });
-        void this.socketTransport?.destroy();
-        this.socketTransport = null;
-        this.socket = null;
+        this.retireSocketTransport();
 
         const { socket, transport } = createSyncSocketTransport({
             endpoint: this.config.endpoint,
@@ -703,6 +720,7 @@ class ApiSocket {
                 this.pendingReconnectNotification = false;
             }),
             transport.onDisconnected((event: TransportDisconnectEvent) => {
+                this.cancelPendingSocketAcks();
                 this.updateStatus('disconnected');
                 if (event.intentional) {
                     return;

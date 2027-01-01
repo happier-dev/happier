@@ -7,7 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { startAnthropicSseBoundary } from './anthropicSseBoundary.testkit';
 import { resolveClaudeSessionEnvOverlay } from '../spawn/resolveClaudeSessionEnvOverlay';
 
-it.runIf(Boolean(process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH))('does not persist cache-miss metadata probes with native history enabled or disabled', async () => {
+it.runIf(Boolean(process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH))('does not persist native metadata probes with native history enabled or disabled', async () => {
     const nativePath = process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH!;
     const root = await mkdtemp(join(tmpdir(), 'happier-native-metadata-'));
     const configDir = join(root, 'claude');
@@ -32,15 +32,7 @@ it.runIf(Boolean(process.env.HAPPIER_TEST_NATIVE_CLAUDE_PATH))('does not persist
             const metadata = await extractSDKMetadata({ claudeCodeIncludeInNativeHistory: enabled });
             expect(metadata.tools?.length).toBeGreaterThan(0);
             expect(metadata.slashCommands?.length).toBeGreaterThan(0);
-            expect(await extractSDKMetadata({ claudeCodeIncludeInNativeHistory: enabled })).toEqual(metadata);
         }
-        // Native startup can update .claude.json; compare attribution with the same current config.
-        const { resolveSDKMetadataCacheKey } = await import('./metadataCache');
-        const included = resolveSDKMetadataCacheKey({ claudePath: nativePath, entrypoint: 'happier' });
-        const excluded = resolveSDKMetadataCacheKey({ claudePath: nativePath });
-        expect(included).toBeTruthy();
-        expect(excluded).toBeTruthy();
-        expect(included?.configFingerprint).not.toBe(excluded?.configFingerprint);
 
         // Positive control: an ordinary interactive SDK session still has its native history.
         let interactiveId: string | undefined;

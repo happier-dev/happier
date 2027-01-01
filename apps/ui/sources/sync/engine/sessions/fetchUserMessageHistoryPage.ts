@@ -1,6 +1,7 @@
 import type { SessionMessageRole } from '@happier-dev/protocol';
 
 import { buildSessionMessagesPath } from '@/sync/api/session/sessionMessagesApi';
+import { transcriptBlockIndexFromContentIndex } from '@/sync/domains/messages/transcriptOrdering';
 import type { NormalizedMessage } from '@/sync/typesRaw';
 
 import {
@@ -40,6 +41,7 @@ export type SessionMessageHistoryRemoteRow = Readonly<{
     seq: number;
     createdAt: number;
     role: SessionMessageHistoryRemoteRole;
+    transcriptBlockIndex?: number;
     text: string;
 }>;
 
@@ -78,23 +80,22 @@ function clampAgentHistoryText(value: string): string {
  */
 function readAgentHistoryText(
     content: Extract<NormalizedMessage, { role: 'agent' }>['content'],
-): Readonly<{ role: SessionMessageHistoryRemoteRole; text: string }> | null {
-    let agentText: string | null = null;
-    let toolText: string | null = null;
-    for (const block of content) {
+): Pick<SessionMessageHistoryRemoteRow, 'role' | 'text' | 'transcriptBlockIndex'> | null {
+    let agentPreview: ReturnType<typeof readAgentHistoryText> = null;
+    let toolPreview: ReturnType<typeof readAgentHistoryText> = null;
+    for (const [index, block] of content.entries()) {
+        const transcriptBlockIndex = transcriptBlockIndexFromContentIndex(index);
         if (block.type === 'text') {
             const text = block.text.trim();
-            if (text) agentText = text;
+            if (text) agentPreview = { role: 'assistant', text: clampAgentHistoryText(text), transcriptBlockIndex };
             continue;
         }
         if (block.type === 'tool-call') {
             const text = (block.description ?? block.name).trim();
-            if (text) toolText = text;
+            if (text) toolPreview = { role: 'tool', text: clampAgentHistoryText(text), transcriptBlockIndex };
         }
     }
-    if (agentText) return { role: 'assistant', text: clampAgentHistoryText(agentText) };
-    if (toolText) return { role: 'tool', text: clampAgentHistoryText(toolText) };
-    return null;
+    return agentPreview ?? toolPreview;
 }
 
 function buildHistoryRow(message: NormalizedMessage): SessionMessageHistoryRemoteRow | null {

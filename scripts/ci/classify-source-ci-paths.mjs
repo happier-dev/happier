@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { KEYBOARD_REFERENCE_INPUTS, OUTPUT_PATH as KEYBOARD_REFERENCE_OUTPUT } from '../../apps/docs/scripts/generateKeyboardReference.mjs';
 import { collectInternalWorkspaceDependencyNames } from '../../apps/stack/scripts/utils/proc/workspace_dependencies.mjs';
 import { resolveBuiltInPromptsPaths } from '../generateBuiltInPrompts.mjs';
-import { buildReleaseNotesBundle, RELEASE_NOTES_SOURCE_PATH } from '../pipeline/release/release-notes/project-release-notes.mjs';
+import { validateReleaseNotesStructure, RELEASE_NOTES_SOURCE_PATH } from '../pipeline/release/release-notes/project-release-notes.mjs';
 import { projectSourceSuiteReuse } from '../pipeline/release/source-suite-evidence.mjs';
 import { resolveOrdinaryAffectedLaneSelections } from '../pipeline/release/resolve-source-validation-plan.mjs';
 import { CHANGELOG_BUNDLE_PATH } from '../pipeline/release/release-notes/changelog-sections.mjs';
@@ -99,7 +99,7 @@ export async function resolveNotesOnlySourceCi(input) {
   const releaseIds = [...changelog.matchAll(/^## Release ([a-z0-9][a-z0-9._-]*) - \d{4}-\d{2}-\d{2}$/gmu)].map((match) => match[1]);
   if (releaseIds.length === 0) throw new Error('Notes-only source has no canonical release-note section');
   const ui = JSON.parse(readSourceText(input.repoRoot, input.sourceSha, 'apps/ui/package.json'));
-  for (const releaseId of releaseIds) buildReleaseNotesBundle(changelog, { releaseId, sourceSha: input.sourceSha, componentVersions: { ui: ui.version } });
+  for (const releaseId of releaseIds) validateReleaseNotesStructure(changelog, { releaseId, sourceSha: input.sourceSha, componentVersions: { ui: ui.version } });
   try {
     for (const baseline of listSuccessfulCanonicalPushRuns(input.repository, { head_sha: input.baseSha })) {
       const baseRunId = String(baseline.id);

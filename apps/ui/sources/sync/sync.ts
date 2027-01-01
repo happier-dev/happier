@@ -4921,6 +4921,22 @@ class Sync {
         });
     }
 
+    public async readSessionTranscriptSelection(sessionId: string, seqs: readonly number[], signal: AbortSignal) {
+        const session = storage.getState().sessions[sessionId];
+        if (!session || getSessionStorageKind(session) !== 'persisted') return [];
+        const guard = this.createSessionTranscriptSourceGuard(sessionId);
+        const { readSessionTranscriptSelection } = await import('./api/session/readSessionTranscriptSelection');
+        return readSessionTranscriptSelection({
+            sessionId,
+            seqs,
+            encryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+            request: this.createSessionMessagesRequest(sessionId, signal),
+            getSessionEncryption: id => this.encryption.getSessionEncryption(id),
+            shouldContinue: () => guard() && !signal.aborted
+                && getSessionStorageKind(storage.getState().sessions[sessionId]) === 'persisted',
+        });
+    }
+
     private createSessionMessagesRequest = (sessionId: string, signal?: AbortSignal): ((path: string) => Promise<Response>) => {
         const request = this.createSessionRequest(sessionId);
         // The messages route enforces limit <= 500 (default 150). Unlike unpaged session

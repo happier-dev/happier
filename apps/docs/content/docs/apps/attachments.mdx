@@ -134,6 +134,7 @@ If an image is too large for the in-app preview budget, or the preview cannot be
 
 - the attachment still remains attached to the message
 - Happier falls back to a placeholder/open-file path instead of pretending the preview succeeded
+- in development source, a preview that failed to load is tried again when the app reconnects
 
 This protects transcript performance while preserving access to the underlying file.
 

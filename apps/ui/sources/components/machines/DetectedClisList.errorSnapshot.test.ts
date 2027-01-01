@@ -26,8 +26,9 @@ installMachineComponentCommonModuleMocks({
     },
 });
 
+vi.unmock('@/components/ui/icons/Icon');
 vi.mock('@/components/ui/lists/Item', () => ({
-    Item: (props: Record<string, unknown>) => React.createElement('Item', props),
+    Item: (props: { leftElement?: React.ReactNode }) => React.createElement('Item', props, props.leftElement),
 }));
 
 vi.mock('@/agents/hooks/useEnabledAgentIds', () => ({
@@ -145,6 +146,9 @@ describe('DetectedClisList', () => {
         expect(codexItem).toBeTruthy();
         expect(cursorItem).toBeTruthy();
         expect(tmuxItem).toBeTruthy();
+        for (const item of [claudeItem, codexItem, cursorItem, tmuxItem]) {
+            expect(item?.findAll((node) => String(node.type) === 'Path').length).toBeGreaterThan(0);
+        }
         expect(subtitleContainsText(cursorItem?.props.subtitle, '/usr/bin/cursor-agent')).toBe(true);
         expect(subtitleContainsText(codexItem?.props.subtitle, 'machine.detectedCliUnknown')).toBe(true);
         expect(subtitleContainsText(tmuxItem?.props.subtitle, 'machine.detectedCliNotDetected')).toBe(true);

@@ -33,6 +33,11 @@ export function doesInstalledDaemonServiceDefinitionMatchExpected(params: Readon
     return false;
   }
 
+  // trim() would make an unmarked script look current even when PowerShell needs the BOM.
+  if (/\.ps1$/iu.test(params.installedPath)) {
+    return installedRaw.trimEnd() === params.expectedContents.trimEnd();
+  }
+
   // Fast-path: exact byte-equal (post-trim). Cheap win for freshly-installed
   // services where nothing has drifted yet.
   if (installedRaw.trim() === params.expectedContents.trim()) return true;

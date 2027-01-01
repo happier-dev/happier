@@ -62,10 +62,10 @@ export function ProfileRequirementsBadge(props: ProfileRequirementsBadgeProps) {
         : t('secrets.badgeRequired');
 
     const iconName = isLoading
-        ? 'time-outline'
+        ? 'clock'
         : isReady
-            ? 'checkmark-circle-outline'
-            : 'key-outline';
+            ? 'check-circle'
+            : 'key';
 
     return (
         <Pressable
@@ -86,7 +86,7 @@ export function ProfileRequirementsBadge(props: ProfileRequirementsBadgeProps) {
             ]}
         >
             <View style={styles.badgeRow}>
-                {normalizeNodeForView(<Icon name={iconName as any} size={14} color={statusColor} />)}
+                {normalizeNodeForView(<Icon name={iconName} size={14} color={statusColor} />)}
                 <Text style={[styles.badgeText, { color: statusColor }]} numberOfLines={1}>
                     {label}
                 </Text>

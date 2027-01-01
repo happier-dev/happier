@@ -14,18 +14,7 @@ const actEnvironment = globalThis as typeof globalThis & {
 actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
 
 installProfilesCommonModuleMocks();
-
-vi.mock('@expo/vector-icons', () => ({
-    Ionicons: () => <>{'.'}</>,
-}));
-
-vi.mock('@/hooks/session/useProfileEnvRequirements', () => ({
-    useProfileEnvRequirements: () => ({ isReady: false, isLoading: false }),
-}));
-
-vi.mock('@/sync/domains/profiles/profileSecrets', () => ({
-    hasRequiredSecret: () => true,
-}));
+vi.unmock('@/components/ui/icons/Icon');
 
 type TextMockProps = {
     children?: React.ReactNode;
@@ -54,16 +43,23 @@ const profile: AIBackendProfile = {
 };
 
 describe('ProfileRequirementsBadge', () => {
-    it('does not emit raw text nodes under View when icons render as text on web', async () => {
+    it.each([
+        { state: 'required', isReady: false, isLoading: false, label: 'secrets.badgeRequired' },
+        { state: 'checking', isReady: false, isLoading: true, label: 'secrets.badgeRequired' },
+        { state: 'ready', isReady: true, isLoading: false, label: 'secrets.badgeReady' },
+    ])('draws an icon beside the $state label', async ({ isReady, isLoading, label }) => {
         const { ProfileRequirementsBadge } = await import('./ProfileRequirementsBadge');
 
         const screen = await renderScreen(
             <ProfileRequirementsBadge
                 profile={profile}
                 machineId={null}
+                machineEnvOverride={{ isReady, isLoading }}
             />,
         );
 
+        expect(screen.getTextContent()).toContain(label);
+        expect(screen.findAllByType('Path').length).toBeGreaterThan(0);
         expect(collectUnexpectedRawTextNodes(screen.tree.toJSON())).toEqual([]);
 
         act(() => {
