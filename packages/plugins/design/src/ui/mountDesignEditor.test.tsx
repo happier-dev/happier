@@ -5484,7 +5484,7 @@ describe('Studio tools on a brand-new Work', () => {
         heading.dispatchEvent(new FocusEvent('blur'));
     });
 
-    it.each([true, false])('keeps waiting checkout text safe after adopting an Agent edit (overlap: %s)', async overlaps => {
+    it.each(['same frame', 'changed sibling', 'unchanged sibling'] as const)('keeps waiting checkout text safe after adopting an Agent edit (%s)', async target => {
         const { ref, opened, read, invoke, editFrameFile, frameId, siblingId } = await checkoutStudioFixture();
         const reading = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
@@ -5511,9 +5511,10 @@ describe('Studio tools on a brand-new Work', () => {
         const result = await invoke(DESIGN_ACTION_IDS.edit, input, 'agent');
         await act(async () => receive({ action: DESIGN_ACTION_IDS.edit, input, result: result! }));
         await reading.promise;
-        const sibling = () => checkoutLayer(studio.host, siblingId, 'h1[data-sc-layer]');
-        await typeCheckoutHeading(sibling(), 'Local checkout');
-        if (overlaps) {
+        const editedId = target === 'same frame' ? frameId : siblingId;
+        const headingElement = () => checkoutLayer(studio.host, editedId, 'h1[data-sc-layer]');
+        await typeCheckoutHeading(headingElement(), 'Local checkout');
+        if (target === 'changed sibling') {
             const peer = structuredClone(opened.work.frames[siblingId]!.layerTree);
             const text = Object.values(peer.nodes).find(node => node.kind === 'text')!;
             text.text = 'Peer checkout';
@@ -5523,27 +5524,29 @@ describe('Studio tools on a brand-new Work', () => {
 
         const stored = async (id: string) => Object.values((await read()).work.frames[id]!.layerTree.nodes)
             .find(node => node.kind === 'text');
+        await studio.settle();
         expect(await stored(frameId)).toMatchObject({ text: 'Agent pricing' });
-        if (!overlaps) {
-            await vi.waitFor(async () => expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' }));
+        if (target === 'unchanged sibling') {
+            await vi.waitFor(async () => expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' }));
             return;
         }
         await vi.waitFor(async () => {
-            if (!studio.button('Refresh')) expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' });
+            if (!studio.button('Refresh')) expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
         });
-        expect(await stored(siblingId)).toMatchObject({ text: 'Peer checkout' });
+        const peerText = target === 'same frame' ? 'Agent pricing' : 'Peer checkout';
+        expect(await stored(editedId)).toMatchObject({ text: peerText });
         await vi.waitFor(() => expect(studio.button('Refresh')?.disabled).toBe(false));
-        expect(sibling().textContent).toBe('Local checkout');
+        expect(headingElement().textContent).toBe('Local checkout');
         await act(async () => studio.button('Refresh').click());
-        expect(await stored(siblingId)).toMatchObject({ text: 'Peer checkout' });
-        await vi.waitFor(() => expect(sibling().textContent).toBe('Peer checkout'));
+        expect(await stored(editedId)).toMatchObject({ text: peerText });
+        await vi.waitFor(() => expect(headingElement().textContent).toBe(peerText));
         await act(async () => studio.button('Undo').click());
-        expect(sibling().textContent).toBe('Local checkout');
-        expect(await stored(siblingId)).toMatchObject({ text: 'Peer checkout' });
+        expect(headingElement().textContent).toBe('Local checkout');
+        expect(await stored(editedId)).toMatchObject({ text: peerText });
         const save = status.mock.lastCall?.[1];
         expect(save?.label).toBe('Save draft');
         await act(async () => save!.run());
-        expect(await stored(siblingId)).toMatchObject({ text: 'Local checkout' });
+        expect(await stored(editedId)).toMatchObject({ text: 'Local checkout' });
     });
 
     it.each(['font', 'Reset picture'] as const)('keeps the inserted template’s %s in an offline checkout recovery copy', async choice => {

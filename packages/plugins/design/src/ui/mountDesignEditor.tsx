@@ -4663,7 +4663,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           const matches = current.work.frames[frameId]?.frameRevision === frameRevision
             && matchesRepoSharedBasis(nextBasis, current.repoSaveBasis);
           const acceptedFrameId = matches ? frameId : undefined;
-          markPendingCheckoutOverlaps(checkout, current.work, acceptedFrameId);
+          markPendingCheckoutOverlaps(checkout, current.work, draft ? acceptedFrameId : undefined);
           installRepoWork(current, acceptedFrameId, matches ? nextBasis : undefined);
           if (!matches) return false;
           acceptRepoSave(checkout.basis, result.workspaceFileWrite);
