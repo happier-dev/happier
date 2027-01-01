@@ -1324,10 +1324,13 @@ describe('WorkflowEditorHostScreen saved-entry intents', () => {
             triggerId: '00000000-0000-4000-8000-000000000471', workflowDefinitionId: definitionId });
         const recipe = row.executionRecipe;
         if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved recipe');
-        automation.rows.set(row.id, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: {
-            ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v), visibleTeamId: null,
-            workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId: 'account-a' } },
-        } } } });
+        const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        automation.rows.set(row.id, AutomationDefinitionDetailSchema.parse({
+            ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: {
+                ...AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v), visibleTeamId: null,
+                workflowTarget: { workflowDefinitionId: definitionId, owner: { kind: 'account', accountId: 'account-a' } },
+            } } },
+        }));
         let resultsDown = false;
         home.answer(serverId, '/v3/automations/runs/workflow-storage', { select: () => {
             if (resultsDown) return { status: 503, body: { error: 'unavailable' } };

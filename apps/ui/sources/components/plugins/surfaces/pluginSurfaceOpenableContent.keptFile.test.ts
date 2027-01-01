@@ -1,4 +1,5 @@
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { buildPlainArtifactRevisionFrameV1, encodeArtifactRevisionDetailsFrameV1 } from '@happier-dev/protocol/artifacts/artifactRevisionDetailsV1';
 import { readArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { expect, it, onTestFinished } from 'vitest';
@@ -323,7 +324,7 @@ it('opens later versions of one Document under the ref its page was given, and s
     const first = edition(2, '4a294370-7575-4e56-9220-ea2c06025f32');
     const second = edition(3, 'b6f2914d-6d3e-4128-aee1-4f842ed1efae');
     const third = edition(4, 'c6f2914d-6d3e-4128-aee1-4f842ed1efae');
-    const slow = Promise.withResolvers<void>();
+    const slow = createDeferred<void>();
     let thirdAnswers = false;
     const { createArtifactOpenableContentBinding } = await import('./pluginSurfaceOpenableContent');
     const binding = createArtifactOpenableContentBinding({ artifactId: 'slides', bodyVersion: 2, name: first.name, reference: first.reference,

@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { TranscriptSessionPort } from '../../../../../cli/src/api/session/transcriptPort';
+import type { SessionPlanOfferV1 } from '@happier-dev/protocol/messages/structured/sessionPlanOfferV1';
 import { TodoItemV1StoredSchema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -98,19 +100,21 @@ it('uses one saved job across Session plan offers and reloads their change page 
     let agentState: NonNullable<ReturnType<NonNullable<SessionPort['getAgentStateSnapshot']>>> = { controlledByUser: false };
     const rows = new Map<string, { id: string; localId: string; seq: number; createdAt: number; updatedAt: number; content: unknown }>();
     const updateAgentState: SessionPort['updateAgentState'] = updater => { agentState = updater(agentState); };
+    const enqueueAgentMessageCommitted: NonNullable<TranscriptSessionPort['enqueueAgentMessageCommitted']> =
+        async (agentId, data, options) => {
+            const { localId, createdAt, updatedAt, meta } = options ?? {};
+            if (!localId || createdAt === undefined) throw new Error('Expected a stable offer row');
+            const seq = rows.get(localId)?.seq ?? rows.size + 1;
+            rows.set(localId, { id: localId, localId, seq, createdAt, updatedAt: updatedAt ?? createdAt,
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId, data }, meta } } });
+            return { persisted: true, delivered: true };
+        };
     const store = new AgentStateRequestStore({
         logPrefix: '[plan change test]',
         session: {
             sessionId: 'lead', getAgentStateSnapshot: () => agentState,
             updateAgentState, updateAgentStateRequestSettlement: async updater => { await updateAgentState(updater); },
-            enqueueAgentMessageCommitted: async (agentId, data, options) => {
-                const { localId, createdAt, updatedAt, meta } = options ?? {};
-                if (!localId || createdAt === undefined) throw new Error('Expected a stable offer row');
-                const seq = rows.get(localId)?.seq ?? rows.size + 1;
-                rows.set(localId, { id: localId, localId, seq, createdAt, updatedAt: updatedAt ?? createdAt,
-                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId, data }, meta } } });
-                return { persisted: true, delivered: true };
-            },
+            enqueueAgentMessageCommitted,
         },
     });
     const readMessages = async () => Response.json({
@@ -207,7 +211,7 @@ const TRACKER = { source: { pluginId: 'happier.linear', localId: 'issues' }, sou
 function offerPlan(serverId: string, ids: readonly string[], tracked: boolean) {
     const offer = { offerId: 'second', revisesOfferId: 'first', mode: 'wait', held: true, status: 'waiting', plan: {
         summary: 'Open the shop', sections: [], tasks: ids.map(id => ({ id, title: `Do ${id}` })), ...(tracked ? { trackerDestination: TRACKER } : {}),
-    } } as const;
+    } } satisfies SessionPlanOfferV1;
     const session = createSessionFixture({ id: 'lead', serverId, active: true, agentState: { controlledByUser: false, waitingSessionPlanOfferV1: { createdAt: 2, offer } } });
     storage.getState().applySessions([session]);
     return { offer, session };

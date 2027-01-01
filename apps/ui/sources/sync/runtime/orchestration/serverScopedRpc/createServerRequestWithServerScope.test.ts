@@ -28,7 +28,7 @@ const credentialRollbacks: Array<() => Promise<void>> = [];
 async function storeCredentials(home: { id: string; serverUrl: string }, token: string) {
     const write = await TokenStorage.setCredentialsForServerUrlWithRollback(home.serverUrl, { serverId: home.id }, { token });
     if (!write) throw new Error('Test Home credentials could not be stored');
-    credentialRollbacks.push(() => write.rollback());
+    credentialRollbacks.push(async () => { await write.rollback(); });
 }
 const requests: Array<{ url: string; init: RequestInit }> = [];
 let activeHome: Awaited<ReturnType<typeof upsertServerProfile>>;

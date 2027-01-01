@@ -1244,7 +1244,7 @@ describe('default Action executor mode and catalog contracts', () => {
       });
       homes.answer(serverId, 'GET /v1/machines', { body: [computer.machine] });
       await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createMachineFixture({
-        ...computer.machine, active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+        ...computer.machineProjection, active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
       })]);
       const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
       const baseline = createRootLayoutFeaturesResponse();

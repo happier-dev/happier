@@ -228,7 +228,7 @@ async function harness(outcome: 'approval' | 'approval_canceled' | 'approval_rej
         storage: { execute: storageBoundary }, resolveAccountId: async () => accountId,
         definitions: { get: async ({ definitionId }) => {
             if (!additive || definitionId !== sharedWorkflowId) throw new Error('unexpected_saved_workflow');
-            return { definitionId, revision, definition, metadata: null };
+            return { definitionId, revision, definition, metadata: undefined };
         } },
         resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
         normalizeAbsolutePath: resolveAbsolutePath,

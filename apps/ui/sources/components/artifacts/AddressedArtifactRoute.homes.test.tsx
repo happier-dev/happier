@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -280,7 +281,7 @@ describe('A link naming a Home', () => {
     const { other, current, serverId } = await createHomes(namedFile);
     const page = await openLink(current, serverId);
     await vi.waitFor(() => expect(page.findByTestId('artifact:download')).not.toBeNull(), WAIT);
-    const answer = Promise.withResolvers<void>();
+    const answer = createDeferred<void>();
     other.gate.until = answer.promise;
     const before = bodyReads(other).length;
     other.store(namedFile('other-home', serverId), 2);
