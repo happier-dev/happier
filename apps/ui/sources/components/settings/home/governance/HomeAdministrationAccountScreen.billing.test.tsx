@@ -468,7 +468,11 @@ describe('a person’s Plan & usage', () => {
 
   it('reads unverified provider facts as unverified, never as no payer', async () => {
     const home = await addHome({
-      person: { ...polarPerson(), providerFactsVerified: false },
+      person: {
+        ...polarPerson(),
+        effective: { planId: 'pro', source: 'polar', endsAt: Date.now() + 30 * 86_400_000 },
+        providerFactsVerified: false,
+      },
     });
 
     const screen = await renderWithBilling(home);
@@ -476,8 +480,8 @@ describe('a person’s Plan & usage', () => {
     const subtitle = screen.tree.root.findByProps({
       testID: 'home-billing-person-plan',
     }).props.subtitle as string;
-    expect(subtitle).toContain(t('homeGovernance.billing.person.unverified'));
-    expect(subtitle).not.toContain(t('homeGovernance.billing.person.noPayer'));
+    // The date may be a renewal, so the line names no end.
+    expect(subtitle).toBe(t('homeGovernance.billing.person.unverified'));
     for (const testID of ['home-billing-person-set-plan', 'home-billing-person-cancel']) {
       expect(screen.tree.root.findByProps({ testID }).props.disabled).toBe(true);
     }

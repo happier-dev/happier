@@ -195,7 +195,9 @@ export function homeBillingFacts(
   // A renewing plan's end is its renewal, which the payer's own line below says.
   const renewsEffective = payer?.renews === true && payer.endsAt !== null
     && payer.source === effective.source && !homeBillingPlanEnded(person);
-  if (effective.endsAt !== null && !renewsEffective) {
+  // Without the provider's answer, its date may be a renewal; only a grant's end or a past end is certain.
+  const endKnown = person.providerFactsVerified || effective.source === 'manual' || homeBillingPlanEnded(person);
+  if (endKnown && effective.endsAt !== null && !renewsEffective) {
     facts.push(
       // An ended plan stays the effective one while its history limits last.
       t(homeBillingPlanEnded(person)
@@ -204,7 +206,7 @@ export function homeBillingFacts(
         date: formatHomeBillingDay(effective.endsAt, locale),
       }),
     );
-  } else if (effective.planId !== null && !payer?.renews) {
+  } else if (endKnown && effective.planId !== null && !payer?.renews) {
     facts.push(t('homeGovernance.billing.person.noEndDate'));
   }
   // A Home grant another source outranks still counts: it is what they fall back to, and the Home can end it.
