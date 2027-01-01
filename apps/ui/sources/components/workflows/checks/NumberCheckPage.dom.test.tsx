@@ -181,6 +181,23 @@ it('joins the numbers it told about with straight lines', async () => {
     expect(paths.filter(path => path.includes('C'))).toEqual([]);
 });
 
+it.each([false, true])('names the hours under the numbers of one day (phone: %s)', async (phone) => {
+    measureCharts();
+    const { CheckToldChart } = await import('@/components/workflows/checks/CheckToldChart');
+    const { formatCheckPeriod } = await import('@/components/workflows/checks/checkFormat');
+    const hour = 3_600_000;
+    const start = Date.UTC(2027, 0, 1, 9);
+    const points = [15, 20, 25, 77, 30, 10].map((value, index) => ({
+        value, periodStart: start + index * hour, periodEnd: start + (index + 1) * hour,
+    }));
+    const curve = { points, pointIndex: 3, limit: { side: 'above' as const, value: 50 } };
+    const page = await renderPage(<div data-testid="number-check.page"><CheckToldChart testID="hourly" name="Orders" curve={curve} phone={phone} onPress={() => {}} /></div>);
+    await page.shown('hourly.told');
+    for (const index of [0, 3, 5]) {
+        expect(page.text('hourly')).toContain(formatCheckPeriod(points[index]!.periodStart, false, 'hourTick'));
+    }
+});
+
 it('writes the number before a fall above its peak, clear of the line, also right under the top of the plot', async () => {
     measureCharts();
     const { CheckToldChart } = await import('@/components/workflows/checks/CheckToldChart');

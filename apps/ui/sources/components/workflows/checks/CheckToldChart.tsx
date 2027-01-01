@@ -70,9 +70,10 @@ export const CheckToldChart = React.memo(function CheckToldChart(props: CurvePro
         ({ period: { from: periodStart, to: periodEnd }, value })), limit?.value ?? null), [limit, points]);
     const axisTicks = React.useMemo(() => {
         const count = Math.min(phone ? 3 : 4, points.length);
+        const kind = tickKind(points, 'tick');
         return Array.from({ length: count }, (_, index) => {
             const bucket = count === 1 ? 0 : Math.round(index * (points.length - 1) / (count - 1));
-            return { bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, 'tick') };
+            return { bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, kind) };
         });
     }, [daily, phone, points]);
     const scaleTicks = React.useMemo(() => domain.ticks.map(value => ({ value, label: formatCheckNumber(value) })), [domain]);
@@ -96,7 +97,7 @@ export const CheckLooksChart = React.memo(function CheckLooksChart(props: CurveP
     const domain = React.useMemo(() => readCurveRange(points.map(({ value }) => value), limit?.value), [limit, points]);
     const ahead = Math.max(1, Math.round(points.length * AHEAD_SHARE));
     const axisTicks = React.useMemo(() => {
-        const kind = daily || points.at(-1)!.periodStart - points[0]!.periodStart >= DAY_MS ? 'since' : 'hourTick';
+        const kind = tickKind(points, 'since');
         return readCurveMarks(points.map(({ periodStart }) => periodStart), daily, Math.ceil((points.length + ahead) * (phone ? 0.34 : 0.13)))
             .map(bucket => ({ bucket, label: formatCheckPeriod(points[bucket]!.periodStart, daily, kind) }));
     }, [ahead, daily, phone, points]);
@@ -106,6 +107,10 @@ export const CheckLooksChart = React.memo(function CheckLooksChart(props: CurveP
 });
 
 const isDaily = (points: WorkflowMetricNoticeCurveV1['points']) => points.every(({ periodStart, periodEnd }) => periodEnd - periodStart >= DAY_MS);
+
+/** Numbers within one day are told apart by their hour. */
+const tickKind = <K extends 'tick' | 'since'>(points: WorkflowMetricNoticeCurveV1['points'], days: K) =>
+    isDaily(points) || points.at(-1)!.periodStart - points[0]!.periodStart >= DAY_MS ? days : 'hourTick';
 
 function CurveChart({ testID, name, drawn, onPress, ahead, washFrom, ...chart }: Omit<CurveProps, 'curve' | 'phone'> & Readonly<{ drawn: WorkflowMetricNoticeCurveV1; ahead: number;
         /** The bottom of the plot, for a light wash between it and the line. */ washFrom?: number }>
