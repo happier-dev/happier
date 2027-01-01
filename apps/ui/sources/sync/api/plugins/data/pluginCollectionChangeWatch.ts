@@ -118,7 +118,9 @@ export function captureActivePluginCollectionRead(input: Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
 }> & CollectionReadSelection): (result?: CollectionReadSettlement) => void {
     const owner = readServerAccountScopeOwnerLifetime(input.lifetime);
-    const watches = [...activeWatches].flatMap(watch => {
+    const watches = [...activeWatches].flatMap((watch): Readonly<{
+        watch: ActivePluginCollectionChangeWatch; broad: boolean; acquiring: boolean;
+    }>[] => {
         if (watch.pluginId !== input.pluginId || watch.collectionId !== input.collectionId) return [];
         const broad = watch.readBasis === undefined && watch.rowId === undefined;
         if (broad) return readServerAccountScopeOwnerLifetime(watch.lifetime) === owner ? [{ watch, broad, acquiring: false }] : [];
