@@ -637,6 +637,134 @@ describe('shared guest Send through the screen action caller', () => {
         }
     });
 
+    it.each(['accepted', 'refused'] as const)('presents a Restricted computer start while its first message settles as %s', async outcome => {
+        const scope = { serverId: runtime.serverId, accountId: 'account-a' };
+        const custodian = { accountId: 'guest-owner', displayName: 'Guest owner' };
+        const text = 'Plan the migration before delegating';
+        const draftId = 'restricted-first-turn';
+        const sessionId = 'restricted-created-session';
+        const address = { serverId: runtime.serverIdentityId, machineId: 'm1', operationId: 'restricted-start' };
+        const router = { push: vi.fn(), replace: vi.fn() };
+        const session = createSessionFixture({ id: sessionId, serverId: scope.serverId, active: false, encryptionMode: 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { writeNewSessionDraft, deleteSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { resolveSessionViewRuntimeDisplayState } = await import('@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState');
+        const { getPendingMessageVisualState, isLaunchOwnedPendingMessage } = await import('@/components/sessions/pending/pendingMessageVisualState');
+        const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
+        const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { SessionSpawnNewMachineActionInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const terminal = createDeferred<SessionSpawnNewResultV1>();
+        let operationRead = false;
+        sharedGuestMachine = true;
+        const inputs = await readCurrentProjection();
+        let birthRequested = false;
+        let grantsPublished = false;
+        const boundary = { serverUrl: 'https://session-pane.test', serverIdentityId: runtime.serverIdentityId,
+            accountId: scope.accountId, machineId: address.machineId, custodian, accessClass: 'restricted' as const,
+            sessionStart: 'scoped' as const, tokenEpoch: 0 };
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ ...boundary,
+            actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requesterInvocation: 'optional',
+            execute: input => {
+                expect(SessionSpawnNewMachineActionInputV2Schema.parse(input)).toMatchObject({
+                    observeSessionCommit: true, initialInput: { text },
+                });
+                birthRequested = true;
+                storage.getState().applySessions([session]);
+                return projectSessionSpawnNewActionResultV1({
+                    type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId, operation: address,
+                });
+            },
+        });
+        const operationHttp = await createExternalActionAccountHttpBoundary({ ...boundary,
+            actionId: 'action.operations.get', requesterInvocation: 'none',
+            execute: async input => {
+                expect(input).toMatchObject({ operationId: address.operationId, waitForTerminal: true });
+                expect(grantsPublished).toBe(true);
+                operationRead = true;
+                return { kind: 'found', operation: ActionOperationSnapshotV1Schema.parse({
+                    version: 1, operationId: address.operationId, revision: 2, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+                    state: 'succeeded', scope: { accountId: scope.accountId, machineId: address.machineId },
+                    title: 'Start Session', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+                    result: projectSessionSpawnNewActionResultV1(await terminal.promise),
+                }) };
+            },
+        });
+        homePictureHttp = async (url, init) => {
+            if (birthRequested && url.pathname === `/v1/access-keys/${sessionId}/${address.machineId}` && init?.method === 'POST') {
+                return Response.json({ success: true });
+            }
+            if (birthRequested && url.pathname === `/v1/sessions/${sessionId}/machine-secret-grants`) {
+                grantsPublished = true;
+                return Response.json({ ok: true, grants: [] });
+            }
+            if (birthRequested && url.pathname === `/v2/sessions/${sessionId}`) {
+                return Response.json(createPlainSessionByIdResponseFixture(session));
+            }
+            return operationHttp.handle(url, init);
+        };
+        writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { text } });
+        onTestFinished(() => deleteSessionDraft({ scope, address: { kind: 'newSession', draftId } }).then(() => {}));
+        const machine = createMachineFixture({ ...managedActionHttp.machineProjection, isShared: true, access: managedActionHttp.machine.access });
+        const hook = await mount(inputs, {
+            router, draftId, draftScope: scope, selectedMachine: machine, promptStore: createNewSessionPromptStore(text),
+            authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+                directory: '/tmp', prompt: text, agentTarget, connectedServices: null,
+                executionTarget: { kind: 'machine', target: { serverId: scope.serverId, machineId: address.machineId } },
+            }),
+        }, params => params, true);
+        let send: Promise<void> | undefined;
+        function readSessionPage() {
+            const state = storage.getState();
+            const pendingMessages = state.sessionPending[sessionId]?.messages ?? [];
+            const { inactiveUi } = resolveSessionViewRuntimeDisplayState({
+                session: state.sessions[sessionId]!, isSessionActive: false, isResumable: true,
+                isMachineReachable: true, machineReachability: 'reachable', allowInputWhileInactive: false,
+                localLaunchStarting: pendingMessages.some(message =>
+                    isLaunchOwnedPendingMessage(message) && message.pendingLaunch?.state === 'starting'),
+                externalOperationBlocksNewOperation: false, externalControlFooter: null, machineAccessRemoved: false,
+                machineListing: 'listed', machineName: custodian.displayName, providerName: 'Codex',
+            });
+            const items = projectPendingTranscriptItems({
+                items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages, ownerAccountId: scope.accountId,
+            });
+            const firstTurn = items.find(item => item.kind === 'pending-queue')?.pendingMessages[0];
+            return { status: inactiveUi.inactiveStatusTextKey, firstTurn };
+        }
+        try {
+            await act(async () => { send = startCreation(hook, {}); });
+            await vi.waitFor(() => expect(operationRead).toBe(true), { timeout: 8000 });
+            expect(readSessionPage()).toMatchObject({
+                status: 'newSession.startingSession', firstTurn: { text, pendingLaunch: { state: 'starting' } },
+            });
+            expect(router.replace).toHaveBeenCalledWith(expect.stringContaining(`/session/${sessionId}`), expect.anything());
+            const localId = readSessionPage().firstTurn!.localId!;
+            await hook.unmount();
+            const refusal = { type: 'error' as const, code: 'spawn_failed' as const, retryable: false,
+                launchError: { kind: 'launch_error' as const, code: 'provider_model_not_found', message: 'Model is unavailable' } };
+            terminal.resolve(outcome === 'accepted'
+                ? { type: 'success', disposition: 'created', sessionId,
+                    executionTarget: { serverId: address.serverId, machineId: address.machineId },
+                    organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'accepted', localId } }
+                : refusal);
+            await act(async () => { await send; });
+
+            const page = readSessionPage();
+            if (outcome === 'refused') {
+                expect(page.status).toBe('session.inactiveResumable');
+                expect(page.firstTurn).toMatchObject({ text, localId, pendingLaunch: { state: 'failed' } });
+                expect(getPendingMessageVisualState(page.firstTurn!).kind).toBe('launch_failed');
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe(text);
+            } else {
+                expect(page.firstTurn).toMatchObject({ text, localId, deliveryStatus: 'accepted' });
+            }
+        } finally {
+            terminal.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
+            await send;
+            await hook.unmount();
+        }
+    });
+
     it('dispatches a brokered Team model without reading suppressed native Account defaults or passing settings', async () => {
         purposeRowForbidden = true;
         sharedGuestMachine = true;

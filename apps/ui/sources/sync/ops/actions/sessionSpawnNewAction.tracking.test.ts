@@ -220,7 +220,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
         expect(frontDoorExecute.mock.calls[0]?.[1]).toEqual(projectSessionSpawnNewActionAuthoringInputV2(input));
     });
 
-    it('does not inherit another observer\'s flag or present an unsolicited committed field', async () => {
+    it('presents a committed operation receipt without sending an unnegotiated observation flag', async () => {
         const onCommitted = vi.fn();
         const terminal: ActionOperationSnapshotV1 = { version: 1, operationId: 'legacy-operation', revision: 3,
             actionId: 'session.spawn_new', state: 'succeeded', scope: { accountId: 'account-1', machineId: 'machine-1' },
@@ -233,7 +233,7 @@ describe('executeSessionSpawnNewAction tracking', () => {
             await expect(executeSessionSpawnNewAction({ ...input, observeSessionCommit: true }, { surface: 'ui', expectedAccountId: 'account-1' }, undefined, {
                 operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2] } }, onCommitted,
             })).resolves.toEqual({ ok: true, result });
-            expect(onCommitted).not.toHaveBeenCalled();
+            expect(onCommitted).toHaveBeenCalledExactlyOnceWith({ sessionId: result.sessionId, executionTarget: input.executionTarget });
             expect(frontDoorExecute.mock.calls.map(([actionId]) => actionId)).toEqual(['session.spawn_new', 'action.operations.get']);
             expect(frontDoorExecute.mock.calls[0]?.[1]).toEqual(projectSessionSpawnNewActionAuthoringInputV2(input));
         } finally {

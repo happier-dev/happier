@@ -276,8 +276,8 @@ export async function executeSessionSpawnNewAction(
     // Observation belongs to this caller, never a retained recipe or another
     // observer. Strict older daemons must never receive an unnegotiated field.
     const { observeSessionCommit: _previousObservation, ...terminalInput } = input;
-    const onCommitted = observation?.onCommitted;
-    const observeCommit = input.reviewHandover === undefined && onCommitted !== undefined
+    const onCommitted = input.reviewHandover === undefined ? observation?.onCommitted : undefined;
+    const observeCommit = onCommitted !== undefined
         && supportsMachineSessionSpawnProtocolVersionV1(observation?.operationProtocolCapabilities, 3);
     // On a computer made for this Session, the Send or Retry already confirmed the whole creation, its Start included.
     const dispatch = input.isolationOverride === 'directly' || input.managedCreation ? execute.confirmed : execute;
@@ -325,12 +325,14 @@ export async function executeSessionSpawnNewAction(
         }
     };
     if (observation?.onAccepted && spawn.type === 'pending' && spawn.outcome === 'accepted' && spawn.operation) await announceAccepted();
-    const presentedSessionId = observeCommit && spawn.type === 'pending' && spawn.outcome === 'accepted'
-        ? spawn.sessionId : undefined;
-    if (requestedTarget && observeCommit && spawn.type === 'pending' && spawn.outcome === 'accepted' && spawn.sessionId) {
-        if (!spawn.operation) return unavailable();
+    // A Restricted start's carrier asks for the birth receipt to publish grants even
+    // when the Machine projection did not advertise observation to the caller.
+    const accepted = spawn.type === 'pending' && spawn.outcome === 'accepted' ? spawn : undefined;
+    const presentedSessionId = onCommitted && (observeCommit || accepted?.operation) ? accepted?.sessionId : undefined;
+    if (requestedTarget && onCommitted && presentedSessionId) {
+        if (!accepted?.operation) return unavailable();
         try {
-            await onCommitted?.({ sessionId: spawn.sessionId, executionTarget: requestedTarget });
+            await onCommitted({ sessionId: presentedSessionId, executionTarget: requestedTarget });
         } catch {
             // Presentation failure does not retire the original creation or
             // erase a later typed launch refusal. Its owner can retry the route.
