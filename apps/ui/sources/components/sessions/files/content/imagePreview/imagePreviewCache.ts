@@ -2,6 +2,7 @@ export type ImagePreviewCacheKey = Readonly<{
     sessionId: string;
     signature: string;
     filePath: string;
+    transient?: boolean;
 }>;
 
 export type ImagePreviewCacheValue =
@@ -15,6 +16,10 @@ export type ImagePreviewCacheValue =
     // `failedOnConnection` is the connection a read failed on: a newer one may read it again.
     // It is absent when reading again cannot help.
     | Readonly<{ status: 'error'; error: string; failedOnConnection?: number | null }>;
+
+type ImagePreviewReadResult =
+    | Extract<ImagePreviewCacheValue, { status: 'loaded' }>
+    | Readonly<{ status: 'error'; error: string; retryOnReconnect: boolean }>;
 
 export type ImagePreviewCacheEntry = Readonly<{
     value: ImagePreviewCacheValue;
@@ -33,6 +38,8 @@ export type ImagePreviewCacheOptions = Readonly<{
 
 export class ImagePreviewCache {
     private readonly entries = new Map<string, ImagePreviewCacheEntry>();
+    private readonly readers = new Map<string, Set<() => void>>();
+    private readonly pending = new Map<string, { controller: AbortController; connectedAt: number | null }>();
     private totalBytes = 0;
     private maxEntries: number;
     private maxTotalBytes: number;
@@ -40,6 +47,71 @@ export class ImagePreviewCache {
     constructor(private readonly options: ImagePreviewCacheOptions) {
         this.maxEntries = Number.isFinite(options.maxEntries) ? Math.max(0, options.maxEntries) : 0;
         this.maxTotalBytes = Number.isFinite(options.maxTotalBytes) ? Math.max(0, options.maxTotalBytes) : 0;
+    }
+
+    peek(key: ImagePreviewCacheKey): ImagePreviewCacheValue | null {
+        return this.entries.get(this.toStorageKey(key))?.value ?? null;
+    }
+
+    subscribe(key: ImagePreviewCacheKey, listener: () => void): () => void {
+        const storageKey = this.toStorageKey(key);
+        const readers = this.readers.get(storageKey) ?? new Set();
+        readers.add(listener);
+        this.readers.set(storageKey, readers);
+        return () => {
+            readers.delete(listener);
+            if (readers.size > 0) return;
+            this.readers.delete(storageKey);
+            const pending = this.pending.get(storageKey);
+            this.pending.delete(storageKey);
+            pending?.controller.abort();
+            if (key.transient) this.remove(storageKey);
+            this.evictIfNeeded();
+        };
+    }
+
+    load(
+        key: ImagePreviewCacheKey,
+        connectedAt: number | null,
+        read: (signal: AbortSignal) => Promise<ImagePreviewReadResult>,
+    ): void {
+        const cached = this.get(key);
+        if (cached && (cached.status === 'loaded' || cached.failedOnConnection === undefined
+            || cached.failedOnConnection === connectedAt)) return;
+
+        const storageKey = this.toStorageKey(key);
+        const pending = this.pending.get(storageKey);
+        if (pending) {
+            if (connectedAt !== null && (pending.connectedAt === null || connectedAt > pending.connectedAt)) {
+                pending.connectedAt = connectedAt;
+            }
+            return;
+        }
+        const controller = new AbortController();
+        const fill = { controller, connectedAt };
+        this.pending.set(storageKey, fill);
+        void (async () => {
+            try {
+                while (!controller.signal.aborted) {
+                    const startedOnConnection = fill.connectedAt;
+                    const value = await read(controller.signal);
+                    if (controller.signal.aborted) {
+                        this.cleanupValue(value);
+                        return;
+                    }
+                    if (value.status === 'error' && value.retryOnReconnect) {
+                        // A read can report the outage after the next connection is already live.
+                        if (fill.connectedAt !== startedOnConnection) continue;
+                        this.set(key, { status: 'error', error: value.error, failedOnConnection: startedOnConnection });
+                    } else {
+                        this.set(key, value);
+                    }
+                    return;
+                }
+            } finally {
+                if (this.pending.get(storageKey) === fill) this.pending.delete(storageKey);
+            }
+        })();
     }
 
     get(key: ImagePreviewCacheKey): ImagePreviewCacheValue | null {
@@ -63,12 +135,7 @@ export class ImagePreviewCache {
         if (!key.sessionId || !key.signature || !key.filePath) return;
         const storageKey = this.toStorageKey(key);
 
-        const previous = this.entries.get(storageKey) ?? null;
-        if (previous) {
-            this.totalBytes -= previous.byteSize;
-            this.entries.delete(storageKey);
-            this.cleanupEntry(previous);
-        }
+        this.remove(storageKey);
 
         const byteSize = this.estimateBytes(value);
         const entry: ImagePreviewCacheEntry = {
@@ -82,30 +149,15 @@ export class ImagePreviewCache {
         this.entries.set(storageKey, entry);
         this.totalBytes += byteSize;
         this.evictIfNeeded();
+        for (const listener of this.readers.get(storageKey) ?? []) listener();
     }
 
-    invalidateSession(sessionId: string): void {
-        if (!sessionId) return;
-        for (const [storageKey, entry] of this.entries) {
-            if (entry.sessionId !== sessionId) continue;
-            this.entries.delete(storageKey);
-            this.totalBytes -= entry.byteSize;
-            this.cleanupEntry(entry);
-        }
-    }
-
-    invalidatePaths(input: Readonly<{ sessionId: string; paths: ReadonlySet<string> }>): void {
-        const sessionId = input.sessionId;
-        if (!sessionId) return;
-        if (!(input.paths instanceof Set) && typeof (input.paths as any)?.has !== 'function') return;
-
-        for (const [storageKey, entry] of this.entries) {
-            if (entry.sessionId !== sessionId) continue;
-            if (!input.paths.has(entry.filePath)) continue;
-            this.entries.delete(storageKey);
-            this.totalBytes -= entry.byteSize;
-            this.cleanupEntry(entry);
-        }
+    private remove(storageKey: string): void {
+        const entry = this.entries.get(storageKey);
+        if (!entry) return;
+        this.entries.delete(storageKey);
+        this.totalBytes -= entry.byteSize;
+        this.cleanupValue(entry.value);
     }
 
     private estimateBytes(value: ImagePreviewCacheValue): number {
@@ -120,8 +172,7 @@ export class ImagePreviewCache {
         return Math.max(0, value.error.length * 2);
     }
 
-    private cleanupEntry(entry: ImagePreviewCacheEntry): void {
-        const value = entry.value;
+    private cleanupValue(value: ImagePreviewCacheValue): void {
         if (value.status !== 'loaded' || typeof value.cleanup !== 'function') return;
         void Promise.resolve(value.cleanup()).catch(() => undefined);
     }
@@ -134,15 +185,10 @@ export class ImagePreviewCache {
         const maxEntries = this.maxEntries;
         const maxTotalBytes = this.maxTotalBytes;
 
-        while (this.entries.size > maxEntries || (maxTotalBytes > 0 && this.totalBytes > maxTotalBytes)) {
-            const oldestKey = this.entries.keys().next().value as string | undefined;
-            if (!oldestKey) break;
-            const oldest = this.entries.get(oldestKey);
-            this.entries.delete(oldestKey);
-            if (oldest) {
-                this.totalBytes -= oldest.byteSize;
-                this.cleanupEntry(oldest);
-            }
+        for (const key of this.entries.keys()) {
+            if (this.entries.size <= maxEntries && (maxTotalBytes <= 0 || this.totalBytes <= maxTotalBytes)) break;
+            if (this.readers.has(key)) continue;
+            this.remove(key);
         }
     }
 }

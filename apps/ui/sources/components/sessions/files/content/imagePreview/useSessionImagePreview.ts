@@ -1,20 +1,30 @@
 import * as React from 'react';
 
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getImageMimeTypeFromPath } from '@/scm/utils/filePresentation';
-import { t } from '@/text';
-import { useSetting, useSocketLastConnectedAt } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useActiveServerAccountScope, useSetting, useSocketLastConnectedAt } from '@/sync/domains/state/storage';
 import {
     createSessionFilePreviewSource,
-    SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR,
+    resolveSessionFilePreviewMaxBytes,
 } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
+import {
+    peekServerReachabilityState,
+    subscribeServerReachabilityState,
+} from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
+import { t } from '@/text';
 
-import { ImagePreviewCache, type ImagePreviewCacheKey, type ImagePreviewCacheValue } from './imagePreviewCache';
+import { ImagePreviewCache, type ImagePreviewCacheKey } from './imagePreviewCache';
 
 export type SessionImagePreviewState =
     | Readonly<{ status: 'disabled'; uri: null; error: null }>
     | Readonly<{ status: 'loading'; uri: null; error: null }>
     | Readonly<{ status: 'loaded'; uri: string; svgXml: string | null; error: null }>
     | Readonly<{ status: 'error'; uri: null; error: string }>;
+
+const DISABLED = { status: 'disabled', uri: null, error: null } as const;
+const LOADING = { status: 'loading', uri: null, error: null } as const;
 
 const imagePreviewCache = new ImagePreviewCache({
     maxEntries: 32,
@@ -23,24 +33,27 @@ const imagePreviewCache = new ImagePreviewCache({
 });
 
 function resolveImageMimeType(input: Readonly<{ filePath: string; mimeType?: string | null }>): string | null {
-    const raw = typeof input.mimeType === 'string' && input.mimeType.trim().length > 0 ? input.mimeType.trim() : null;
-    const resolved = raw ?? getImageMimeTypeFromPath(input.filePath);
-    if (!resolved || !resolved.startsWith('image/')) return null;
-    return resolved;
+    const resolved = input.mimeType?.trim() || getImageMimeTypeFromPath(input.filePath);
+    return resolved?.startsWith('image/') ? resolved : null;
 }
 
-function readCachedPreview(
-    key: ImagePreviewCacheKey,
-    connectedAt: number | null,
-): ImagePreviewCacheValue | null {
-    const cached = imagePreviewCache.get(key);
-    if (cached?.status !== 'error' || cached.failedOnConnection === undefined) return cached;
-    return cached.failedOnConnection === connectedAt ? cached : null;
-}
+function useSessionPreviewConnection(serverId: string | null, enabled: boolean): number | null {
+    const activeServerId = useActiveServerSnapshot().serverId;
+    const usesActiveSocket = !serverId || areServerProfileIdentifiersEquivalent(serverId, activeServerId);
+    const activeConnectedAt = useSocketLastConnectedAt(enabled && usesActiveSocket);
+    const scopedServerUrl = enabled && serverId && !usesActiveSocket
+        ? getServerProfileById(serverId)?.serverUrl
+        : null;
 
-function runCleanup(cleanup: (() => void | Promise<void>) | null | undefined): void {
-    if (typeof cleanup !== 'function') return;
-    void Promise.resolve(cleanup()).catch(() => undefined);
+    // A non-active Home acquires its RPC socket on demand after its endpoint becomes reachable.
+    const subscribe = React.useCallback((listener: () => void) => scopedServerUrl
+        ? subscribeServerReachabilityState(scopedServerUrl, listener)
+        : () => {}, [scopedServerUrl]);
+    const getSnapshot = React.useCallback(() => scopedServerUrl
+        ? peekServerReachabilityState(scopedServerUrl)?.lastConnectedAt ?? null
+        : null, [scopedServerUrl]);
+    const scopedConnectedAt = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+    return usesActiveSocket ? activeConnectedAt : scopedConnectedAt;
 }
 
 export function useSessionImagePreview(input: Readonly<{
@@ -51,210 +64,68 @@ export function useSessionImagePreview(input: Readonly<{
     mimeType?: string | null;
     sizeBytes?: number | null;
 }>): SessionImagePreviewState {
-    const sessionId = input.sessionId;
-    const filePath = input.filePath;
-    const enabled = input.enabled === true;
-    const cacheKey =
-        typeof input.cacheKey === 'string' && input.cacheKey.trim().length > 0
-            ? input.cacheKey.trim()
-            : null;
-    const sizeBytes =
-        typeof input.sizeBytes === 'number' && Number.isFinite(input.sizeBytes)
-            ? Math.max(0, input.sizeBytes)
-            : null;
+    const { sessionId, filePath, enabled } = input;
+    const revision = input.cacheKey?.trim() || null;
+    const acquisition = React.useId();
+    const mime = resolveImageMimeType({ filePath, mimeType: input.mimeType });
+    const serverId = usePreferredServerIdForSession(sessionId);
+    const accountId = useActiveServerAccountScope()?.accountId ?? null;
 
-    const mime = React.useMemo(() => resolveImageMimeType({ filePath, mimeType: input.mimeType }), [filePath, input.mimeType]);
-    const canCache = Boolean(cacheKey);
-    const connectedAt = useSocketLastConnectedAt();
-    const connectedAtRef = React.useRef(connectedAt);
-    connectedAtRef.current = connectedAt;
-
-    const cacheMaxEntriesSetting = useSetting('filesImagePreviewCacheMaxEntries');
-    const cacheMaxTotalBytesSetting = useSetting('filesImagePreviewCacheMaxTotalBytes');
-    const maxPreviewBytesSetting = useSetting('filesImagePreviewMaxBytes');
-
-    const cacheLimits = React.useMemo(() => {
-        const maxEntries = typeof cacheMaxEntriesSetting === 'number' && Number.isFinite(cacheMaxEntriesSetting)
-            ? Math.max(0, cacheMaxEntriesSetting)
-            : 0;
-        const maxTotalBytes = typeof cacheMaxTotalBytesSetting === 'number' && Number.isFinite(cacheMaxTotalBytesSetting)
-            ? Math.max(0, cacheMaxTotalBytesSetting)
-            : 0;
-        return { maxEntries, maxTotalBytes };
-    }, [cacheMaxEntriesSetting, cacheMaxTotalBytesSetting]);
-
-    const maxPreviewBytes = React.useMemo(() => {
-        const raw = typeof maxPreviewBytesSetting === 'number' && Number.isFinite(maxPreviewBytesSetting) ? maxPreviewBytesSetting : 0;
-        return Math.max(0, raw);
-    }, [maxPreviewBytesSetting]);
-
-    const lastAppliedLimitsRef = React.useRef<typeof cacheLimits | null>(null);
-    React.useEffect(() => {
-        const last = lastAppliedLimitsRef.current;
-        if (last && last.maxEntries === cacheLimits.maxEntries && last.maxTotalBytes === cacheLimits.maxTotalBytes) {
-            return;
-        }
-        imagePreviewCache.setLimits(cacheLimits);
-        lastAppliedLimitsRef.current = cacheLimits;
-    }, [cacheLimits]);
-
-    const [state, setState] = React.useState<SessionImagePreviewState>(() => {
-        if (!enabled || !mime) return { status: 'disabled', uri: null, error: null };
-        if (canCache) {
-            const cached = readCachedPreview({ sessionId, signature: cacheKey!, filePath }, connectedAt);
-            if (cached?.status === 'loaded') return { status: 'loaded', uri: cached.uri, svgXml: cached.svgXml ?? null, error: null };
-            if (cached?.status === 'error') return { status: 'error', uri: null, error: cached.error };
-        }
-        return { status: 'loading', uri: null, error: null };
-    });
-    // The connection the shown failure happened on. Undefined when reading again cannot help.
-    const failedOnConnectionRef = React.useRef<number | null | undefined>(undefined);
-    const [retryCount, retry] = React.useReducer((count: number) => count + 1, 0);
-    const lastRunRef = React.useRef({ sessionId, filePath, cacheKey, retryCount });
-    const transientCleanupRef = React.useRef<(() => void | Promise<void>) | null>(null);
-
-    const clearTransientPreview = React.useCallback(() => {
-        const cleanup = transientCleanupRef.current;
-        transientCleanupRef.current = null;
-        runCleanup(cleanup);
-    }, []);
+    const maxEntries = useSetting('filesImagePreviewCacheMaxEntries');
+    const maxTotalBytes = useSetting('filesImagePreviewCacheMaxTotalBytes');
+    const maxPreviewBytes = resolveSessionFilePreviewMaxBytes(useSetting('filesImagePreviewMaxBytes'));
+    const sizeBytes = input.sizeBytes;
+    const tooLarge = maxPreviewBytes !== null && typeof sizeBytes === 'number'
+        && Number.isFinite(sizeBytes) && sizeBytes > maxPreviewBytes;
+    const admitted = !!(enabled && mime && sessionId && filePath && !tooLarge);
+    const connectedAt = useSessionPreviewConnection(serverId, admitted);
 
     React.useEffect(() => {
-        const lastRun = lastRunRef.current;
-        lastRunRef.current = { sessionId, filePath, cacheKey, retryCount };
-        // Another picture opened in the same render as the retry starts from its own loading state.
-        const isRetry = lastRun.retryCount !== retryCount
-            && lastRun.sessionId === sessionId
-            && lastRun.filePath === filePath
-            && lastRun.cacheKey === cacheKey;
-        failedOnConnectionRef.current = undefined;
+        imagePreviewCache.setLimits({ maxEntries, maxTotalBytes });
+    }, [maxEntries, maxTotalBytes]);
 
-        if (!enabled || !mime) {
-            clearTransientPreview();
-            setState({ status: 'disabled', uri: null, error: null });
-            return;
-        }
+    const key = React.useMemo<ImagePreviewCacheKey | null>(() => admitted ? {
+        sessionId,
+        filePath,
+        signature: JSON.stringify([serverId, accountId, mime, maxPreviewBytes, revision, revision ? null : acquisition]),
+        transient: revision === null,
+    } : null, [accountId, acquisition, admitted, filePath, maxPreviewBytes, mime, revision, serverId, sessionId]);
+    const subscribe = React.useCallback((listener: () => void) => key
+        ? imagePreviewCache.subscribe(key, listener)
+        : () => {}, [key]);
+    const getSnapshot = React.useCallback(() => key ? imagePreviewCache.peek(key) : null, [key]);
+    const value = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-        const tooLarge =
-            maxPreviewBytes > 0 &&
-            sizeBytes != null &&
-            sizeBytes > maxPreviewBytes;
-        if (tooLarge) {
-            const errorMessage = t('files.imagePreviewTooLarge');
-            if (canCache) {
-                imagePreviewCache.set(
-                    { sessionId, signature: cacheKey!, filePath },
-                    { status: 'error', error: errorMessage },
-                );
-            }
-            clearTransientPreview();
-            setState({ status: 'error', uri: null, error: errorMessage });
-            return;
-        }
-
-        if (canCache) {
-            const cached = readCachedPreview({ sessionId, signature: cacheKey!, filePath }, connectedAtRef.current);
-            if (cached?.status === 'loaded') {
-                clearTransientPreview();
-                setState({ status: 'loaded', uri: cached.uri, svgXml: cached.svgXml ?? null, error: null });
-                return;
-            }
-            if (cached?.status === 'error') {
-                clearTransientPreview();
-                failedOnConnectionRef.current = cached.failedOnConnection;
-                setState({ status: 'error', uri: null, error: cached.error });
-                return;
-            }
-        }
-
-        let cancelled = false;
-        const readConnectedAt = connectedAtRef.current;
-        // Another view of the same picture may have loaded it meanwhile. Replacing its entry would
-        // delete the file that view is showing.
-        const showPictureLoadedElsewhere = (): boolean => {
-            const cached = canCache ? imagePreviewCache.get({ sessionId, signature: cacheKey!, filePath }) : null;
-            if (cached?.status !== 'loaded') return false;
-            setState({ status: 'loaded', uri: cached.uri, svgXml: cached.svgXml ?? null, error: null });
-            return true;
-        };
-        const reportFailure = (error: string) => {
-            if (showPictureLoadedElsewhere()) return;
-            const canReadAgain = error !== SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR;
-            if (canReadAgain && readConnectedAt !== connectedAtRef.current) {
-                // Cut off by a connection that has been replaced since: not a failure to show, read it again.
-                retry();
-                return;
-            }
-            const failedOnConnection = canReadAgain ? readConnectedAt : undefined;
-            if (canCache) {
-                imagePreviewCache.set(
-                    { sessionId, signature: cacheKey!, filePath },
-                    { status: 'error', error, failedOnConnection },
-                );
-            }
-            failedOnConnectionRef.current = failedOnConnection;
-            setState({ status: 'error', uri: null, error });
-        };
-        clearTransientPreview();
-        // A retry keeps showing what is on screen until the picture arrives.
-        if (!isRetry) setState({ status: 'loading', uri: null, error: null });
-
-        void (async () => {
+    React.useEffect(() => {
+        if (!key || !mime) return;
+        imagePreviewCache.load(key, connectedAt, async (signal) => {
             try {
-                const res = await createSessionFilePreviewSource({
+                const result = await createSessionFilePreviewSource({
                     sessionId,
                     filePath,
                     mimeType: mime,
-                    maxBytes: maxPreviewBytes > 0 ? maxPreviewBytes : undefined,
+                    maxBytes: maxPreviewBytes,
+                    signal,
                 });
-                if (!res.ok) {
-                    if (cancelled) return;
-                    reportFailure(res.error.trim().length > 0 ? res.error : t('files.fileReadFailed'));
-                    return;
-                }
-
-                const source = res.source;
-                if (cancelled || showPictureLoadedElsewhere()) {
-                    runCleanup(source.cleanup);
-                    return;
-                }
-
-                if (canCache) {
-                    imagePreviewCache.set(
-                        { sessionId, signature: cacheKey!, filePath },
-                        {
-                            status: 'loaded',
-                            uri: source.uri,
-                            svgXml: source.svgXml,
-                            cacheSizeBytes: source.cacheSizeBytes,
-                            cleanup: source.cleanup,
-                        },
-                    );
-                } else {
-                    transientCleanupRef.current = source.cleanup;
-                }
-                setState({ status: 'loaded', uri: source.uri, svgXml: source.svgXml, error: null });
-            } catch (err) {
-                if (cancelled) return;
-                reportFailure(err instanceof Error ? err.message : t('files.fileReadFailed'));
+                if (result.ok) return { status: 'loaded', ...result.source };
+                return {
+                    status: 'error',
+                    error: result.error.trim() || t('files.fileReadFailed'),
+                    retryOnReconnect: result.reason !== 'size_limit',
+                };
+            } catch (error) {
+                return {
+                    status: 'error',
+                    error: error instanceof Error ? error.message : t('files.fileReadFailed'),
+                    retryOnReconnect: true,
+                };
             }
-        })();
+        });
+    }, [connectedAt, filePath, key, maxPreviewBytes, mime, sessionId]);
 
-        return () => {
-            cancelled = true;
-        };
-    }, [cacheKey, canCache, clearTransientPreview, enabled, filePath, maxPreviewBytes, mime, retryCount, sessionId, sizeBytes]);
-
-    // A dropped connection cuts off whatever was being read. Read it once more on each newer connection.
-    React.useEffect(() => {
-        const failedOnConnection = failedOnConnectionRef.current;
-        if (state.status !== 'error' || failedOnConnection === undefined) return;
-        if (failedOnConnection !== connectedAt) retry();
-    }, [connectedAt, state]);
-
-    React.useEffect(() => () => {
-        clearTransientPreview();
-    }, [clearTransientPreview]);
-
-    return state;
+    if (!enabled || !mime) return DISABLED;
+    if (tooLarge) return { status: 'error', uri: null, error: t('files.imagePreviewTooLarge') };
+    if (value?.status === 'loaded') return { status: 'loaded', uri: value.uri, svgXml: value.svgXml ?? null, error: null };
+    if (value?.status === 'error') return { status: 'error', uri: null, error: value.error };
+    return LOADING;
 }

@@ -8,7 +8,7 @@ import { createNativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileS
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
 
 const PREVIEW_CACHE_DIRECTORY_NAME = 'happier-previews';
-export const SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR = 'File exceeds preview size limit';
+const SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR = 'File exceeds preview size limit';
 
 export type SessionFilePreviewSource = Readonly<{
     uri: string;
@@ -38,7 +38,7 @@ export type CreateSessionFilePreviewDestination = (input: Readonly<{
 
 export type CreateSessionFilePreviewSourceResult =
     | Readonly<{ ok: true; source: SessionFilePreviewSource }>
-    | Readonly<{ ok: false; error: string }>;
+    | Readonly<{ ok: false; error: string; reason?: 'size_limit' }>;
 
 function normalizeMaxBytes(value: number | null | undefined): number | null {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null;
@@ -159,6 +159,11 @@ export function createDefaultSessionFilePreviewDestination(input: Readonly<{
     return createNativeFilePreviewDestination(input);
 }
 
+export function resolveSessionFilePreviewMaxBytes(maxBytes: number | null | undefined): number | null {
+    const requested = normalizeMaxBytes(maxBytes);
+    return Platform.OS === 'web' ? Math.min(requested ?? Infinity, resolveWebFileBufferMaxBytes()) : requested;
+}
+
 export async function createSessionFilePreviewSource(input: Readonly<{
     sessionId: string;
     filePath: string;
@@ -167,10 +172,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
     signal?: AbortSignal | null;
     createDestination?: CreateSessionFilePreviewDestination;
 }>): Promise<CreateSessionFilePreviewSourceResult> {
-    const requestedMaxBytes = normalizeMaxBytes(input.maxBytes);
-    const maxBytes = Platform.OS === 'web'
-        ? Math.min(requestedMaxBytes ?? Infinity, resolveWebFileBufferMaxBytes())
-        : requestedMaxBytes;
+    const maxBytes = resolveSessionFilePreviewMaxBytes(input.maxBytes);
     const destinationResult = await (input.createDestination ?? createDefaultSessionFilePreviewDestination)({
         filePath: input.filePath,
         mimeType: input.mimeType,
@@ -179,6 +181,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
 
     const destination = destinationResult.destination;
     let downloadedBytes = 0;
+    let sizeLimitExceeded = false;
     const download = await downloadDaemonSessionFileToDestination({
         sessionId: input.sessionId,
         request: { path: input.filePath, asZip: false },
@@ -186,6 +189,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
             writeBytes: async (bytes) => {
                 downloadedBytes += bytes.byteLength;
                 if (maxBytes !== null && downloadedBytes > maxBytes) {
+                    sizeLimitExceeded = true;
                     throw new Error(SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR);
                 }
                 await destination.writeBytes(bytes);
@@ -195,6 +199,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
         },
         onInit: async (init) => {
             if (maxBytes !== null && init.sizeBytes > maxBytes) {
+                sizeLimitExceeded = true;
                 return { success: false, error: SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR };
             }
         },
@@ -203,7 +208,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
 
     if (!download.ok) {
         await destination.cleanup();
-        return { ok: false, error: download.error };
+        return { ok: false, error: download.error, ...(sizeLimitExceeded ? { reason: 'size_limit' } : {}) };
     }
 
     return {

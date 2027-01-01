@@ -2,7 +2,10 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
 
-import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
+import { createSessionFixture, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { getActiveServerId, removeServerProfile, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { storage } from '@/sync/domains/state/storageStore';
 
 import { useSessionImagePreview } from './useSessionImagePreview';
 
@@ -11,6 +14,11 @@ const downloadDaemonSessionFileToDestination = vi.hoisted(() => vi.fn());
 const createObjectURL = vi.hoisted(() => vi.fn(() => 'blob:happier-preview-1'));
 const revokeObjectURL = vi.hoisted(() => vi.fn<(url: string) => void>());
 const socket = vi.hoisted(() => ({ lastConnectedAt: 1 }));
+const scopedReachability = vi.hoisted(() => ({
+    states: new Map<string, { lastConnectedAt: number }>(),
+    listeners: new Map<string, () => void>(),
+}));
+const settings = vi.hoisted(() => ({ maxEntries: 32, maxPreviewBytes: 3 * 1024 * 1024 }));
 const originalPlatformOS = Platform.OS;
 
 vi.mock('@/sync/ops', () => ({
@@ -23,12 +31,22 @@ vi.mock('@/sync/domains/transfers/runtime/bulkTransferPipeline', () => ({
 
 vi.mock('@/sync/domains/state/storage', () => ({
     useSetting: (key: string) => {
-        if (key === 'filesImagePreviewCacheMaxEntries') return 32;
+        if (key === 'filesImagePreviewCacheMaxEntries') return settings.maxEntries;
         if (key === 'filesImagePreviewCacheMaxTotalBytes') return 128 * 1024 * 1024;
-        if (key === 'filesImagePreviewMaxBytes') return 3 * 1024 * 1024;
+        if (key === 'filesImagePreviewMaxBytes') return settings.maxPreviewBytes;
         return null;
     },
-    useSocketLastConnectedAt: () => socket.lastConnectedAt,
+    useActiveServerAccountScope: () => null,
+    useSocketLastConnectedAt: (enabled = true) => enabled ? socket.lastConnectedAt : null,
+}));
+
+vi.mock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool')>(),
+    peekServerReachabilityState: (url: string) => scopedReachability.states.get(url) ?? null,
+    subscribeServerReachabilityState: (url: string, listener: () => void) => {
+        scopedReachability.listeners.set(url, listener);
+        return () => scopedReachability.listeners.delete(url);
+    },
 }));
 
 vi.mock('@/text', async () => {
@@ -53,11 +71,11 @@ async function completeDownload(params: DownloadMockParams) {
     return { ok: true, name: 'photo.jpg', sizeBytes: 3 };
 }
 
-async function renderPhotoPreview(filePath: string, sizeBytes: number | null = 3) {
+async function renderPhotoPreview(filePath: string, sizeBytes: number | null = 3, sessionId = 'session-1') {
     Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
     vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
     return await renderHook(() => useSessionImagePreview({
-        sessionId: 'session-1', filePath, enabled: true, cacheKey: 'photo-sha', mimeType: 'image/jpeg', sizeBytes,
+        sessionId, filePath, enabled: true, cacheKey: 'photo-sha', mimeType: 'image/jpeg', sizeBytes,
     }));
 }
 
@@ -68,6 +86,9 @@ describe('useSessionImagePreview', () => {
         createObjectURL.mockClear();
         revokeObjectURL.mockClear();
         socket.lastConnectedAt = 1;
+        scopedReachability.states.clear();
+        settings.maxEntries = 32;
+        settings.maxPreviewBytes = 3 * 1024 * 1024;
         Object.defineProperty(Platform, 'OS', { value: originalPlatformOS, configurable: true });
         standardCleanup();
     });
@@ -141,7 +162,7 @@ describe('useSessionImagePreview', () => {
         expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
         expect(hook.getCurrent().status).toBe('error');
 
-        secondDownload.resolve();
+        await act(async () => { secondDownload.resolve(); });
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
 
         socket.lastConnectedAt = 3;
@@ -164,11 +185,11 @@ describe('useSessionImagePreview', () => {
         await hook.rerender();
         expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(1);
 
-        firstDownload.resolve(CUT_OFF);
+        await act(async () => { firstDownload.resolve(CUT_OFF); });
         await vi.waitFor(() => expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2));
         expect(hook.getCurrent().status).toBe('loading');
 
-        secondDownload.resolve();
+        await act(async () => { secondDownload.resolve(); });
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
     });
 
@@ -189,36 +210,85 @@ describe('useSessionImagePreview', () => {
         await vi.waitFor(() => expect(nextConnection.getCurrent().status).toBe('loaded'));
     });
 
-    it.each(['succeeds', 'fails'] as const)('keeps a picture loaded in one view when a second view\'s retry %s later', async (outcome) => {
-        const filePath = `shared-${outcome}.jpg`;
+    it('shares one reconnect retry and its result between the thumbnail and full-screen preview', async () => {
+        const filePath = 'shared-retry.jpg';
         downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
         const thumbnail = await renderPhotoPreview(filePath);
         await vi.waitFor(() => expect(thumbnail.getCurrent().status).toBe('error'));
         const fullScreen = await renderPhotoPreview(filePath);
         expect(fullScreen.getCurrent().status).toBe('error');
 
-        const firstRetry = createDeferred<void>();
-        const secondRetry = createDeferred<void>();
+        const retry = createDeferred<void>();
         downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
-            await firstRetry.promise;
+            await retry.promise;
             return await completeDownload(params);
-        });
-        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
-            await secondRetry.promise;
-            return outcome === 'succeeds' ? await completeDownload(params) : CUT_OFF;
         });
         socket.lastConnectedAt = 2;
         await thumbnail.rerender();
         await fullScreen.rerender();
-        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(3);
-
         createObjectURL.mockReturnValueOnce('blob:first');
-        firstRetry.resolve();
+        await act(async () => { retry.resolve(); });
         await vi.waitFor(() => expect(thumbnail.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:first' }));
-        if (outcome === 'succeeds') createObjectURL.mockReturnValueOnce('blob:second');
-        secondRetry.resolve();
         await vi.waitFor(() => expect(fullScreen.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:first' }));
-        expect(revokeObjectURL.mock.calls).toEqual(outcome === 'succeeds' ? [['blob:second']] : []);
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
+        expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:first');
+    });
+
+    it('retries a non-active Home preview only when its own Home recovers', async () => {
+        const previousServer = getActiveServerId();
+        const active = upsertServerProfile({ serverUrl: 'https://preview-active.example.test' });
+        const owner = upsertServerProfile({ serverUrl: 'https://preview-owner.example.test' });
+        setActiveServerId(active.id);
+        const sessionId = 'scoped-preview-session';
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: owner.id })]);
+        scopedReachability.states.set(owner.serverUrl, { lastConnectedAt: 1 });
+        downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
+        try {
+            const hook = await renderPhotoPreview('scoped.jpg', 3, sessionId);
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+
+            socket.lastConnectedAt = 2;
+            await hook.rerender();
+            expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledOnce();
+
+            downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
+            await act(async () => {
+                scopedReachability.states.set(owner.serverUrl, { lastConnectedAt: 2 });
+                scopedReachability.listeners.get(owner.serverUrl)?.();
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
+            expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(2);
+            await hook.unmount();
+        } finally {
+            if (previousServer) setActiveServerId(previousServer);
+            removeServerProfile(owner.id);
+            removeServerProfile(active.id);
+        }
+    });
+
+    it('keeps the displayed image alive when retaining previews after unmount is disabled', async () => {
+        settings.maxEntries = 0;
+        createObjectURL.mockReturnValueOnce('blob:only-while-open');
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(completeDownload);
+        const hook = await renderPhotoPreview('not-retained.jpg');
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:only-while-open' }));
+        expect(revokeObjectURL).not.toHaveBeenCalledWith('blob:only-while-open');
+
+        await hook.unmount();
+        expect(revokeObjectURL).toHaveBeenCalledWith('blob:only-while-open');
+    });
+
+    it('tries a previously rejected image when the preview budget increases', async () => {
+        downloadDaemonSessionFileToDestination.mockImplementation(async (params: DownloadMockParams) => {
+            const init = await params.onInit?.({ name: 'within-new-budget.jpg', sizeBytes: 4 * 1024 * 1024 });
+            return init?.success === false ? { ok: false, error: init.error } : await completeDownload(params);
+        });
+        const hook = await renderPhotoPreview('within-new-budget.jpg', null);
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+
+        settings.maxPreviewBytes = 5 * 1024 * 1024;
+        await hook.rerender();
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
     });
 
     it('shows progress for another picture opened at the moment the failed one is read again', async () => {
@@ -226,7 +296,8 @@ describe('useSessionImagePreview', () => {
         vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
         downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
         const nextPicture = createDeferred<void>();
-        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
+        downloadDaemonSessionFileToDestination.mockImplementation(async (params: DownloadMockParams & Readonly<{ request: { path: string } }>) => {
+            if (params.request.path !== 'swiped-to.jpg') return CUT_OFF;
             await nextPicture.promise;
             return await completeDownload(params);
         });
@@ -245,7 +316,7 @@ describe('useSessionImagePreview', () => {
         await hook.rerender();
         expect(hook.getCurrent()).toEqual({ status: 'loading', uri: null, error: null });
 
-        nextPicture.resolve();
+        await act(async () => { nextPicture.resolve(); });
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('loaded'));
     });
 
