@@ -126,19 +126,28 @@ function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifeti
     const router = useRouter();
     const { theme } = useUnistyles();
     const { picture, settled } = useArtifactPicture({ serverId, artifactId, bodyVersion }, null, target, lifetime, undefined, true);
+    const frame = (drawn?: React.ReactElement) => <View testID="returned-artifact-frame" style={[returnedPictureStyle, returnedFrameStyle, { borderColor: theme.colors.border.default }]}>{drawn}</View>;
     const shown = picture === null ? null : <Pressable testID="returned-artifact-preview" accessibilityRole="link"
         accessibilityLabel={t('sessionWork.cameBack.open.document')} style={picture.kind === 'words' ? [returnedPictureStyle, returnedWordsStyle, { borderColor: theme.colors.border.default }] : undefined}
         onPress={() => router.push(artifactViewRoute(artifactId, { serverId, bodyVersion }))}>
-        {picture.kind === 'words' ? <Drawn picture={picture} fallback={null} /> : <ReturnedPicture picture={picture} />}
+        {picture.kind === 'words' ? <Drawn picture={picture} fallback={null} /> : frame(<FittedPicture picture={picture} />)}
     </Pressable>;
     // Keep the first readable beginning in view while looking for an actual picture.
     if (settled && (picture === null || picture.kind === 'words') && results[index + 1] !== undefined) {
         return <ReturnedArtifactCandidate results={results} index={index + 1} fallback={fallback}
             beginning={beginning ?? shown ?? undefined} lifetime={lifetime} target={target} />;
     }
-    // Its place is held while it is read, so the buttons below don't move away under a press.
-    const waiting = <View testID="returned-artifact-waiting" style={[returnedPictureStyle, { aspectRatio: PAGE_SHAPE, maxWidth: PAGE_SHAPE * RETURNED_PICTURE_HEIGHT, borderColor: theme.colors.border.default }]} />;
-    return <>{(picture?.kind === 'words' ? beginning : null) ?? shown ?? beginning ?? (settled ? fallback : waiting)}</>;
+    // A picture's frame stands before it is read, so the buttons below don't move away under a press.
+    return <>{(picture?.kind === 'words' ? beginning : null) ?? shown ?? beginning ?? (settled ? fallback : frame())}</>;
+}
+
+/** The whole picture within the frame that was there before it; of a very long one, its top. */
+function FittedPicture({ picture }: Readonly<{ picture: Exclude<ArtifactPicture, { kind: 'words' }> }>) {
+    const shape = usePictureShape(picture);
+    const box = Math.max(shape, TALLEST_SHAPE);
+    return <View style={{ width: `${Math.min(1, box / RETURNED_FRAME_SHAPE) * 100}%`, maxWidth: box * (RETURNED_PICTURE_HEIGHT - 2), aspectRatio: box, overflow: 'hidden' }}>
+        <View style={{ aspectRatio: shape }}><ArtifactPictureFill picture={picture} /></View>
+    </View>;
 }
 
 /** A returned picture in its own shape (lab 13-8): a tall screenshot stays tall, and a very long one shows its top. */
@@ -193,6 +202,9 @@ const PAGE_SHAPE = 1.6;
 /** A phone's screen. */
 const TALLEST_SHAPE = 9 / 20;
 const RETURNED_PICTURE_HEIGHT = 416;
+/** 337 high in a phone's card, and never higher than on a computer. */
+const RETURNED_FRAME_SHAPE = 308 / 337;
+const returnedFrameStyle = { aspectRatio: RETURNED_FRAME_SHAPE, maxHeight: RETURNED_PICTURE_HEIGHT, alignItems: 'center', justifyContent: 'center' } as const;
 const returnedStyle = { gap: 12 } as const;
 const returnedPictureStyle = { width: '100%', overflow: 'hidden', borderRadius: 12, borderWidth: 1 } as const;
 const returnedWordsStyle = { aspectRatio: 2, maxWidth: 480 } as const;

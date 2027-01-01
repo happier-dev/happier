@@ -133,7 +133,7 @@ it.each([
     }
 });
 
-it('holds the place of a returned result until it is read', async () => {
+it.each(['picture', 'words'] as const)('keeps one frame from before the read until a returned picture stands in it, and lets words have their own height (%s)', async result => {
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);
     onTestFinished(() => homes.reset());
@@ -145,9 +145,13 @@ it('holds the place of a returned result until it is read', async () => {
         headerVersion: 3, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1,
     });
     const answered = Promise.withResolvers<void>();
-    const body = 'What the notes say.';
+    const words = 'What the notes say.';
+    const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><path d="M0 0h12v8H0z"/></svg>');
+    const image = { blobId: '4a294370-7575-4e56-9220-ea2c06025f32', mime: 'image/svg+xml', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
     homes.answer(serverId, '/v1/artifacts/notes/revisions/2', { respondAfter: answered.promise,
-        body: { bodyVersion: 2, body: encodePlainArtifactStoredContent({ body }), createdAt: 2, sizeBytes: body.length } });
+        body: { bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: result === 'picture' ? image : words }), createdAt: 2,
+            sizeBytes: result === 'picture' ? bytes.length : words.length } });
+    homes.answer(serverId, `/v1/artifacts/notes/blobs/${image.blobId}`, { body: { blobId: image.blobId, content: { t: 'plain', v: encodeBase64(bytes) } } });
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { ReturnedArtifactPreview } = await import('./ArtifactCardPreview');
     const account = await captureLazyActionAccountContext(serverId);
@@ -155,10 +159,15 @@ it('holds the place of a returned result until it is read', async () => {
     const screen = await renderScreen(<ReturnedArtifactPreview lifetime={account.accountLifetime} results={[{ artifactId: 'notes', bodyVersion: 2 }]} />);
     try {
         await vi.waitFor(() => expect(homes.requestsFor('/v1/artifacts/notes/revisions/2')).toHaveLength(1));
-        expect(screen.findByTestId('returned-artifact-waiting')).not.toBeNull();
+        const held = screen.findByTestId('returned-artifact-frame')?.props.style;
+        expect(held).toBeDefined();
         await act(async () => { answered.resolve(); });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(body));
-        expect(screen.findByTestId('returned-artifact-waiting')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('returned-artifact-preview')).not.toBeNull());
+        if (result === 'picture') expect(screen.findByTestId('returned-artifact-frame')?.props.style).toEqual(held);
+        else {
+            expect(screen.getTextContent()).toContain(words);
+            expect(screen.findByTestId('returned-artifact-frame')).toBeNull();
+        }
     } finally {
         answered.resolve();
         await screen.unmount();
