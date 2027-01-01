@@ -37,6 +37,7 @@ import {
     sessionMetadataOwnerAccountCurrentnessSelect,
 } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { iterateBoundedSessionPersonalAttentionRows, SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE } from "@/app/session/personal/attentionQuery";
+import { createSessionPersonalAttentionProjectionSelect, type SessionPersonalAttentionProjectionRow } from "@/app/session/personal/projection";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
 import { readAccountDefaultFollowPreferences, type AccountFollowRuleProjectionRows } from "@/app/session/follow/accountFollowRuleService";
 import {
@@ -81,9 +82,9 @@ export type SessionListReadSource = Readonly<{
     ruleRows?: AccountFollowRuleProjectionRows;
 }>;
 
-export type SessionListRowAdmission = (
-    rows: ReadonlyArray<V2SessionListRowCompat>,
-) => Promise<ReadonlyArray<V2SessionListRowCompat>>;
+export type SessionListRowAdmission = <Row extends SessionPersonalAttentionProjectionRow>(
+    rows: readonly Row[],
+) => Promise<readonly Row[]>;
 
 type FindV2SessionListRowsParams = Readonly<{
     userId: string;
@@ -97,11 +98,27 @@ type FindV2SessionListRowsParams = Readonly<{
     | Readonly<{ source?: undefined; authentication: SessionAccessAuthentication }>
 );
 
+async function withV2SessionListReadScope<Result>(
+    params: FindV2SessionListRowsParams,
+    readFrom: (
+        reader: Pick<Tx, "session">,
+        visibilityWhere: Prisma.SessionWhereInput,
+        collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot,
+        visibilityWhereBranches?: readonly Prisma.SessionWhereInput[],
+    ) => Promise<Result>,
+): Promise<Result> {
+    if (params.source) return await readFrom(
+        params.source.reader, params.source.baseWhere, params.source.collectiveAccessSnapshot, params.source.baseWhereBranches,
+    );
+    return await captureReadSnapshot(async (tx) => {
+        const access = await resolveEffectiveSessionAccessWhere({ tx, accountId: params.userId, capability: "readTranscript", mode: "effective_access_v1", authentication: params.authentication });
+        return await readFrom(tx, access.where, access.collectiveAccessSnapshot, access.queryBranches);
+    });
+}
+
 export async function findV2SessionListRows(params: FindV2SessionListRowsParams): Promise<V2SessionListRowCompat[]> {
     const { userId, orderBy, take, cursor } = params;
-    const readFrom = async (reader: Pick<Tx, "session">, visibilityWhere: Prisma.SessionWhereInput,
-        collectiveAccessSnapshot?: SessionCollectiveAccessSnapshot,
-        visibilityWhereBranches = params.source?.baseWhereBranches) => {
+    return await withV2SessionListReadScope(params, async (reader, visibilityWhere, collectiveAccessSnapshot, visibilityWhereBranches) => {
         const read = (
             select: SessionListRowSelect,
             page: Readonly<{ cursor?: V2SessionListMeaningfulActivityCursor; take?: number }> = {},
@@ -145,12 +162,6 @@ export async function findV2SessionListRows(params: FindV2SessionListRowsParams)
         };
         const projectionContext = { userId, mode: params.source?.accessMode, collectiveAccessSnapshot };
         return await readWithAdmission(createV2SessionCompactListRowSelect(projectionContext));
-    };
-
-    if (params.source) return await readFrom(params.source.reader, params.source.baseWhere, params.source.collectiveAccessSnapshot);
-    return await captureReadSnapshot(async (tx) => {
-        const access = await resolveEffectiveSessionAccessWhere({ tx, accountId: userId, capability: "readTranscript", mode: "effective_access_v1", authentication: params.authentication });
-        return await readFrom(tx, access.where, access.collectiveAccessSnapshot, access.queryBranches);
     });
 }
 
@@ -164,18 +175,42 @@ export async function findV2SessionListCandidatePage(params: FindV2SessionListRo
     candidateLimit?: number;
     onCandidatesExamined?: (count: number, limit: number) => void;
 }>) {
-    const candidateLimit = params.candidateLimit ?? Math.max(params.limit, SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE);
-    const candidates = await findV2SessionListRows({ ...params, take: candidateLimit + 1, rowAdmission: undefined });
-    const candidatePage = createV2SessionListRowPage({ rows: candidates, limit: candidateLimit });
-    params.onCandidatesExamined?.(candidatePage.rows.length, candidateLimit);
-    const admitted = params.rowAdmission ? [...await params.rowAdmission(candidatePage.rows)] : candidatePage.rows;
-    if (admitted.length > params.limit) {
-        const lastEmittedId = admitted[params.limit - 1]!.id;
-        const lastEmittedIndex = candidates.findIndex(row => row.id === lastEmittedId);
-        const continuation = createV2SessionListRowPage({ rows: candidates, limit: lastEmittedIndex + 1 });
-        return { ...continuation, rows: admitted.slice(0, params.limit) };
-    }
-    return { ...candidatePage, rows: admitted };
+    const { userId, limit, where, cursor, rowAdmission } = params;
+    const candidateLimit = params.candidateLimit ?? Math.max(limit, SESSION_PERSONAL_ATTENTION_SCAN_BATCH_SIZE);
+    return await withV2SessionListReadScope(params, async (reader, visibilityWhere, collectiveAccessSnapshot, visibilityWhereBranches) => {
+        const candidates = await findV2SessionListActivityRows({
+            reader, userId, where, cursor, visibilityWhere, visibilityWhereBranches, take: candidateLimit + 1,
+        });
+        const candidatePage = createV2SessionListRowPage({ rows: candidates, limit: candidateLimit });
+        params.onCandidatesExamined?.(candidatePage.rows.length, candidateLimit);
+        const projectionContext = { userId, mode: params.source?.accessMode, collectiveAccessSnapshot };
+
+        const attentionRows: readonly SessionPersonalAttentionProjectionRow[] | null = rowAdmission && candidatePage.rows.length > 0
+            ? await rowAdmission(await readV2SessionListRowsById(reader, candidatePage.rows, ids => reader.session.findMany({
+                where: { id: { in: ids } },
+                select: {
+                    ...createSessionPersonalAttentionProjectionSelect(userId, projectionContext),
+                    ...(isActiveReadSnapshotTx(reader) ? { _count: LISTING_SNAPSHOT_RELATION_COUNT_SELECT } : {}),
+                },
+            })))
+            : null;
+        const admitted = attentionRows ?? candidatePage.rows;
+        const selected = admitted.slice(0, limit);
+        const lastEmittedId = selected.at(-1)?.id;
+        const { nextCursor, hasNext } = admitted.length > limit
+            ? createV2SessionListRowPage({ rows: candidates, limit: candidates.findIndex(row => row.id === lastEmittedId) + 1 })
+            : candidatePage;
+
+        const rows = await hydrateV2SessionListRows(reader, createV2SessionCompactListRowSelect(projectionContext), selected);
+        // Keep facts already read by the attention owner for the emitted rows.
+        if (attentionRows) for (const [index, row] of rows.entries()) {
+            const { pendingFromOthersCount, unansweredNativeRequestHeldByAwayMachine,
+                openQuestionOfLostProcess, retainedNativeAnswerCounts } = attentionRows[index]!;
+            Object.assign(row, { pendingFromOthersCount, unansweredNativeRequestHeldByAwayMachine,
+                openQuestionOfLostProcess, retainedNativeAnswerCounts });
+        }
+        return { rows, nextCursor, hasNext };
+    });
 }
 
 const LISTING_SNAPSHOT_RELATION_COUNT_SELECT = {
@@ -402,8 +437,8 @@ export const V2_ACTIVE_SESSION_LIST_ORDER_BY = [
  */
 export const V2_ACTIVE_SESSION_LIST_ROW_LIMIT = 500;
 
-export function createV2SessionListRowPage(params: Readonly<{
-    rows: ReadonlyArray<V2SessionListRowCompat>;
+export function createV2SessionListRowPage<Row extends Pick<V2SessionListRowCompat, "id" | "createdAt" | "meaningfulActivityAt">>(params: Readonly<{
+    rows: readonly Row[];
     limit: number;
 }>) {
     const { rows, limit } = params;
@@ -762,17 +797,25 @@ async function tryReadSimpleOwnerActivityBranchRowsPostgres(params: Readonly<{
     }));
 }
 
-async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
+type SessionListActivityRead = Readonly<{
     reader: Pick<Tx, "session">;
-    select: SessionListRowSelect;
     userId: string;
     visibilityWhere: Prisma.SessionWhereInput;
     visibilityWhereBranches?: readonly Prisma.SessionWhereInput[];
     where?: Prisma.SessionWhereInput;
     take?: number;
     cursor?: V2SessionListMeaningfulActivityCursor;
+}>;
+
+async function findV2SessionListRowsByEffectiveActivity(params: SessionListActivityRead & Readonly<{
+    select: SessionListRowSelect;
 }>): Promise<V2SessionListRowCompat[]> {
-    const { reader, select, userId, visibilityWhere, where, take, cursor } = params;
+    const candidates = await findV2SessionListActivityRows(params);
+    return await hydrateV2SessionListRows(params.reader, params.select, candidates);
+}
+
+async function findV2SessionListActivityRows(params: SessionListActivityRead): Promise<SessionListActivityRow[]> {
+    const { reader, userId, visibilityWhere, where, take, cursor } = params;
     const branchTake = typeof take === "number" ? take + 1 : undefined;
     // Queries inside one transaction share one connection, so run branches sequentially to
     // avoid queueing concurrent queries on one pg.PoolClient (and pg@9 deprecation warnings).
@@ -826,20 +869,32 @@ async function findV2SessionListRowsByEffectiveActivity(params: Readonly<{
     }
 
     const merged = mergeV2SessionListRowsByEffectiveActivity(branchRows.flat());
-    const candidates = typeof take === "number" ? merged.slice(0, take) : merged;
-    if (candidates.length === 0) return [];
-    // The publication/recency branches decide membership from this same
-    // snapshot. Load private relations, envelopes and turns only for their
-    // merged page, instead of repeating the full projection in every branch.
-    const rows: V2SessionListRowCompat[] = [];
+    return typeof take === "number" ? merged.slice(0, take) : merged;
+}
+
+function hydrateV2SessionListRows(
+    reader: Pick<Tx, "session">,
+    select: SessionListRowSelect,
+    candidates: readonly { id: string }[],
+): Promise<V2SessionListRowCompat[]> {
     const hydratedSelect = withSessionContentSelect(withListingSnapshotSelect(select, reader));
+    return readV2SessionListRowsById(reader, candidates, ids => reader.session.findMany({
+        where: { id: { in: ids } },
+        select: hydratedSelect,
+    }).then(decodeSessionStoredContent));
+}
+
+async function readV2SessionListRowsById<Row extends { id: string; accountId: string }>(
+    reader: Pick<Tx, "session">,
+    candidates: readonly { id: string }[],
+    readRows: (ids: string[]) => Promise<Row[]>,
+): Promise<Row[]> {
+    if (candidates.length === 0) return [];
+    const rows: Row[] = [];
     for (const chunk of portableQueryChunks({ values: candidates.map(row => row.id), bindingsPerValue: 1, fixedBindings: 8 })) {
         rows.push(...captureListingSnapshotRowFacts(
             reader,
-            await reader.session.findMany({
-                where: { id: { in: [...chunk] } },
-                select: hydratedSelect,
-            }).then(decodeSessionStoredContent),
+            await readRows([...chunk]),
         ));
     }
     const byId = new Map(rows.map(row => [row.id, row]));

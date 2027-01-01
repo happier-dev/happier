@@ -81,8 +81,8 @@ export function createSessionPersonalProjectionSelect(accountId: string, context
 }
 
 /** Content-free subset for exact attention membership and badge counting. */
-export function createSessionPersonalAttentionProjectionSelect(accountId: string) {
-    return createSessionPersonalAttentionProjectionSelectForAccounts([accountId]);
+export function createSessionPersonalAttentionProjectionSelect(accountId: string, context?: SessionAccessProjectionContext) {
+    return createSessionPersonalAttentionProjectionSelectForAccounts([accountId], context);
 }
 
 /**
@@ -90,10 +90,10 @@ export function createSessionPersonalAttentionProjectionSelect(accountId: string
  * viewer-private relation is restricted to the requested Accounts while the
  * access projection stays owned by Lane 04's canonical multi-Account select.
  */
-export function createSessionPersonalAttentionProjectionSelectForAccounts(accountIds: readonly string[]) {
+export function createSessionPersonalAttentionProjectionSelectForAccounts(accountIds: readonly string[], context?: SessionAccessProjectionContext) {
     const ids = [...new Set(accountIds)];
     return {
-        ...buildSessionAccessProjectionSelectForAccounts(ids),
+        ...buildSessionAccessProjectionSelectForAccounts(ids, context),
         active: true,
         archivedAt: true,
         responsibleAccountId: true,

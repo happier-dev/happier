@@ -6,7 +6,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountS
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 
@@ -59,6 +59,39 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
             createdByAccountId: other.id, accessLevel: "view" } });
         return { viewer, owned, teamPinned, teamResponsible, both, direct };
     }
+
+    it("hydrates only the Sessions emitted by the filtered attention page", async () => {
+        const { viewer, owned } = await fixture();
+        await db.sessionPin.deleteMany({ where: { accountId: viewer.id } });
+        const expected = [owned[49]!.id, owned[51]!.id];
+        for (const sessionId of [...expected, owned[52]!.id]) {
+            await db.sessionAttentionStanding.create({ data: { accountId: viewer.id, sessionId, standing: true } });
+        }
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const hydrated: string[] = [];
+            const snapshots = new Set<string>();
+            const stop = observeSqliteRequests({ after: (request, rows) => {
+                if (request.model !== "Session" || request.action !== "findMany") return;
+                if (request.transactionId) snapshots.add(request.transactionId);
+                if (selectsField(request, "turns") && Array.isArray(rows)) {
+                    for (const row of rows) hydrated.push(row.id);
+                }
+            } });
+            const response = await app.inject({ method: "POST", url: "/v2/sessions/query",
+                headers: { "x-test-user-id": viewer.id,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+                payload: { ...QUERY, attention: "needs_my_attention", includeAttention: false, limit: 2 },
+            }).finally(stop);
+            expect(response.statusCode, response.body).toBe(200);
+            const page = SessionListQueryResponseV1Schema.parse(response.json());
+            // The pinned row has no attention and does not enter the page.
+            expect(page.sessions.map(row => row.id)).toEqual(expected);
+            expect(page.hasNext).toBe(true);
+            expect(page.nextCursor).toBeTruthy();
+            expect(hydrated.toSorted()).toEqual(expected.toSorted());
+            expect(snapshots.size).toBe(1);
+        });
+    });
 
     it.each([false, true])("carries the exact ordinary page including requested active rows (%s)", async includeActive => {
         const f = await fixture();

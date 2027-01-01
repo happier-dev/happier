@@ -12,7 +12,7 @@ import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/
 import type { V2SessionListCursorV2, V2SessionListResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
-import { SessionListQueryResponseV1Schema, SessionRuntimeManagedSubtreeListResponseV1Schema,
+import { SessionRuntimeManagedSubtreeListResponseV1Schema,
     type SessionRuntimeManagedSubtreeListResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import type { Prisma } from "@prisma/client";
 import { db, getDbProviderFromEnv } from "@/storage/db";
@@ -135,7 +135,9 @@ type EmbedFilteredSessionListSource = Readonly<{
 type AccountSessionListSource = LegacySessionListSource | FilteredSessionListSource;
 type SessionListSource = AccountSessionListSource | EmbedFilteredSessionListSource;
 
-type AccountSessionListPage = V2SessionListResponse | SessionListQueryResponseV1 | SessionRuntimeManagedSubtreeListResponseV1;
+// The HTTP serializer checks the wire row after request-specific projection.
+type AccountSessionListQueryPage = Omit<SessionListQueryResponseV1, "sessions"> & Pick<V2SessionListResponse, "sessions">;
+type AccountSessionListPage = V2SessionListResponse | AccountSessionListQueryPage | SessionRuntimeManagedSubtreeListResponseV1;
 type SessionListParams<Source extends SessionListSource> = Readonly<{
     userId: string;
     authentication: SessionAccessAuthentication;
@@ -145,6 +147,9 @@ type SessionListParams<Source extends SessionListSource> = Readonly<{
     retentionEnv?: NodeJS.ProcessEnv;
 }>;
 /** One service owns legacy and strict-query cursor, row, pin and attention mechanics. */
+export function listSessionsForAccount(params: SessionListParams<LegacySessionListSource>): Promise<V2SessionListResponse | null>;
+export function listSessionsForAccount(params: SessionListParams<FilteredSessionListSource>): Promise<AccountSessionListQueryPage | SessionRuntimeManagedSubtreeListResponseV1 | null>;
+export function listSessionsForAccount(params: SessionListParams<FilteredSessionListSource | EmbedFilteredSessionListSource>): Promise<AccountSessionListQueryPage | SessionRuntimeManagedSubtreeListResponseV1 | SessionEmbedFilteredListResponseV1 | null>;
 export function listSessionsForAccount(params: SessionListParams<AccountSessionListSource>): Promise<AccountSessionListPage | null>;
 export function listSessionsForAccount(params: SessionListParams<SessionListSource>): Promise<AccountSessionListPage | SessionEmbedFilteredListResponseV1 | null>;
 export async function listSessionsForAccount(params: SessionListParams<SessionListSource>): Promise<AccountSessionListPage | SessionEmbedFilteredListResponseV1 | null> {
@@ -270,7 +275,7 @@ async function listLegacySessionsForAccount(params: Readonly<{
  * the query page's row of the same Session sent once, by id.
  */
 function projectOrdinarySessionListPage(ordinary: V2SessionListResponse,
-    queryRows: SessionListQueryResponseV1["sessions"]): SessionListOrdinaryPageV1 {
+    queryRows: AccountSessionListQueryPage["sessions"]): SessionListOrdinaryPageV1 {
     // The ordinary page doesn't say which Teams a Session is shared with. That alone is no difference: the query row says it.
     const queryRowsById = new Map(queryRows.map(row => [row.id, row.effectiveAccess
         ? { ...row, effectiveAccess: { ...row.effectiveAccess, audienceContext: undefined } } : row]));
@@ -474,15 +479,12 @@ async function listSessionRowsForAccount(params: Readonly<{
         if (!decoded) throw new SessionListInvalidCursorError();
         cursor = decoded;
     }
-    const page = await timing.measureAsync("query", async () => params.rowAdmission
-        ? await findV2SessionListCandidatePage({
-            userId, where, cursor, ...readAdmission, orderBy: V2_SESSION_LIST_ORDER_BY, limit,
-            candidateLimit: resolveV2SessionListCandidateWindowLimit(Boolean(params.cursor)),
-            rowAdmission: params.rowAdmission, onCandidatesExamined: timing.recordCandidates,
-        })
-        : createV2SessionListRowPage({ rows: await findV2SessionListRows({
-            userId, where, cursor, ...readAdmission, orderBy: V2_SESSION_LIST_ORDER_BY, take: limit + 1,
-        }), limit }));
+    const page = await timing.measureAsync("query", () => findV2SessionListCandidatePage({
+        userId, where, cursor, ...readAdmission, orderBy: V2_SESSION_LIST_ORDER_BY, limit,
+        candidateLimit: params.rowAdmission ? resolveV2SessionListCandidateWindowLimit(Boolean(params.cursor)) : limit,
+        rowAdmission: params.rowAdmission,
+        onCandidatesExamined: params.rowAdmission ? timing.recordCandidates : undefined,
+    }));
     const includeAttention = params.storage === "active" && !params.cursor && params.includeAttention === true;
     const includeActive = params.storage === "active" && !params.cursor && params.includeActive === true;
     if (!params.cursor && (pinnedSessionIds.length > 0 || includeAttention || includeActive)) {
@@ -569,7 +571,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
     retentionEnv?: NodeJS.ProcessEnv;
-}>): Promise<SessionListQueryResponseV1 | SessionEmbedFilteredListResponseV1 | null> {
+}>): Promise<AccountSessionListQueryPage | SessionEmbedFilteredListResponseV1 | null> {
     const { query } = params.source;
     const embedTokenId = params.source.kind === "embed" ? params.source.embedTokenId : undefined;
     // Decided before the listing transaction opens, on the Home-effective configuration.
@@ -840,9 +842,10 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 ruleReceiverCounts,
                 withinWhere,
             });
-        const response = SessionListQueryResponseV1Schema.parse({
+        const response: AccountSessionListQueryPage = {
             sessions: tagAssignments ? sessions.map(session => ({ ...session,
-                viewer: { ...session.viewer, tagIds: tagAssignments.get(session.id) ?? [] },
+                // The Account query's compact row selector includes the viewer projection.
+                viewer: { ...session.viewer!, tagIds: tagAssignments.get(session.id) ?? [] },
             })) : sessions,
             ...(membershipUnavailableReason ? { membershipUnavailableReason } : {}),
             nextCursor: page.nextCursor ?? null,
@@ -852,7 +855,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
             ...(page.metadataUpgradeRequiredCount !== undefined
                 ? { metadataUpgradeRequiredCount: page.metadataUpgradeRequiredCount }
                 : {}),
-        });
+        };
         const { ordinaryPage } = query;
         if (!ordinaryPage) return response;
         // Membership, cursors and access stay page-specific. Both pages use the

@@ -43,9 +43,18 @@ const EMBED_FILTERED_LISTING_QUERY_SCHEMA = z.pick(z.strictObject(SessionListQue
     && query.audiences.include.length === 0 && query.audiences.exclude.length === 0
     && ((query.folderIds?.length ?? 0) > 0 || query.tagIds.include.length > 0)));
 
+const FILTERED_LISTING_FORBIDDEN_RESPONSE_SCHEMA = z.strictObject({ error: z.enum(['present_user_required', 'credential_scope_denied']) });
+
 /** The route stays unavailable until the canonical feature catalog enables it. */
 export function registerSessionFilteredListingRoute(app: Fastify): void {
-    app.post('/v2/sessions/query', {
+    app.post<{
+        Body: z.infer<typeof SessionListQueryV1Schema>;
+        Reply: NonNullable<Awaited<ReturnType<typeof listSessionsForAccount>>>
+            | z.infer<typeof FILTERED_LISTING_INVALID_CURSOR_RESPONSE_SCHEMA>
+            | z.infer<typeof FILTERED_LISTING_FORBIDDEN_RESPONSE_SCHEMA>
+            | z.infer<typeof FILTERED_LISTING_UNAVAILABLE_RESPONSE_SCHEMA>
+            | z.infer<typeof FILTERED_LISTING_METADATA_UPGRADE_RESPONSE_SCHEMA>;
+    }>('/v2/sessions/query', {
         preSerialization: projectSessionTurnWaitingHttpResponse,
         preHandler: [
             createServerFeatureGatePreHandler('sessions.filteredListing'),
@@ -57,7 +66,7 @@ export function registerSessionFilteredListingRoute(app: Fastify): void {
                 200: z.union([SessionListQueryResponseV1Schema, SessionRuntimeManagedSubtreeListResponseV1Schema,
                     SessionEmbedFilteredListResponseV1Schema]),
                 400: FILTERED_LISTING_INVALID_CURSOR_RESPONSE_SCHEMA,
-                403: z.strictObject({ error: z.enum(['present_user_required', 'credential_scope_denied']) }),
+                403: FILTERED_LISTING_FORBIDDEN_RESPONSE_SCHEMA,
                 404: FILTERED_LISTING_UNAVAILABLE_RESPONSE_SCHEMA,
                 409: FILTERED_LISTING_METADATA_UPGRADE_RESPONSE_SCHEMA,
             },
@@ -91,10 +100,9 @@ export function registerSessionFilteredListingRoute(app: Fastify): void {
             });
             if (!payload) return;
             timing.apply(reply);
-            const schema = principal ? SessionEmbedFilteredListResponseV1Schema
-                : request.sessionRuntimePrincipal ? SessionRuntimeManagedSubtreeListResponseV1Schema
-                    : SessionListQueryResponseV1Schema;
-            return reply.send(schema.parse(payload));
+            if (principal) return reply.send(SessionEmbedFilteredListResponseV1Schema.parse(payload));
+            if (request.sessionRuntimePrincipal) return reply.send(SessionRuntimeManagedSubtreeListResponseV1Schema.parse(payload));
+            return reply.send(payload);
         } catch (error) {
             if (error instanceof SessionListCredentialScopeDeniedError) {
                 return reply.code(403).send({ error: error.code });
