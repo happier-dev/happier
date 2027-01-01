@@ -18,14 +18,14 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { mountVoiceBrowserPicker } from './browserPicker.js';
 import { createBrowserPictures } from './browserPictures.js';
-import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment, shouldReuseComputerPicture } from './computerSharing.js';
+import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
 import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
 import { createBrowserWatchSource, createComputerRegionWatchSource, createRunWatchSource, createVoiceWatch } from './watch.js';
 
 export type { VoiceVisualFeatureModule } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 export { connectDesktopGuidancePresenter, presentDesktopGuidance } from './desktopGuidancePresentation.js';
-export { readComputerPictureConcealment, recordComputerPicturePoint, shouldReuseComputerPicture } from './computerSharing.js';
+export { readComputerPictureConcealment, recordComputerPicturePoint } from './computerSharing.js';
 
 const PAGE_DATA = ['page_text', 'page_structure', 'screenshots'] as const;
 
@@ -182,7 +182,8 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     if (actionId === COMPUTER_QUERY_ACTION_ID && readComputerPictureConcealment(held.person)) return refuse('access_denied');
                     if (actionId !== COMPUTER_CAPTURE_ACTION_ID) return;
                     const needsNewPicture = refreshPicture === true || held.picture.id === outdatedPictureId;
-                    if (!shouldReuseComputerPicture(held.person, !needsNewPicture && refreshPicture === 'automatic' && !share.marks.isDrawingAnswered())) return;
+                    const mode = !needsNewPicture && refreshPicture === 'automatic' ? 'automatic' : 'explicit';
+                    if (!share.marks.shouldReusePicture(mode)) return;
                     if (needsNewPicture) return refuse('access_denied');
                     if (!held.picture.geometry) return refuse('target_unavailable');
                     if (refreshPicture === false) share.marks.present({ ...held.picture, chosen: true });

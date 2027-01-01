@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import type { ImageMarksOperationV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type { VoiceVisualBrowserCall } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -389,7 +390,7 @@ it.runIf(packagePresent)('takes a fresh automatic picture after Voice draws on t
     }
 });
 
-it.runIf(packagePresent)('shows Voice the live window again after a finished drawing went with one question', async () => {
+it.runIf(packagePresent).each(['before', 'after'] as const)('handles the next question when Voice draws %s Done', async (when) => {
     const scope = { serverId: 'home', accountId: 'requester' };
     const attempt = new AbortController();
     try {
@@ -413,8 +414,9 @@ it.runIf(packagePresent)('shows Voice the live window again after a finished dra
                 (await feature.executeComputerAction('computer.capture', {}, scope, dispatch, signal, held, 'automatic')).ok,
             false, undefined, undefined, true);
             const image = await source?.readImage(attempt.signal);
-            if (image) source?.didSendImage?.();
-            return image && 'captureId' in image ? image.captureId : null;
+            if (!image || !('captureId' in image) || !image.captureId) throw new Error('Expected the observed capture');
+            source?.didSendImage?.();
+            return image.captureId;
         };
         const arrow = (id: string) => ({ id, kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 20, y: 20 }, color: 'blue', size: 'm' }) as const;
 
@@ -422,12 +424,35 @@ it.runIf(packagePresent)('shows Voice the live window again after a finished dra
         const drawn = binding.marks.read()!.picture;
         binding.marks.setPersonDrawing(true);
         binding.marks.update(drawn, 'person', [arrow('person-arrow')]);
-        expect(await ask()).toBe('picture-1');
-        // The person still draws here, so nothing takes the picture from under their hand.
-        expect(await ask()).toBe('picture-1');
-        binding.marks.update(drawn, 'voice', [arrow('voice-arrow')]);
-        binding.marks.setPersonDrawing(false);
+        const apply = (captureRef: string, operation: ImageMarksOperationV1) => feature.executeComputerAnnotation({
+            actionId: 'media.annotation.apply', input: { scope, target: { kind: 'capture', captureRef }, operations: [operation] },
+        });
+        const voiceArrow = { ...arrow('voice-arrow'), to: { x: 500, y: 500 } };
+        if (when === 'before') {
+            const answerPicture = await ask();
+            expect(answerPicture).toBe('picture-1');
+            expect(await ask()).toBe('picture-1'); // The person is still drawing.
+            expect(apply(answerPicture, { kind: 'mark.add', mark: voiceArrow })).toMatchObject({ status: 'replaced' });
+            binding.marks.setPersonDrawing(false);
+        } else {
+            expect(apply(drawn.id, { kind: 'mark.add', mark: arrow('prior-arrow') })).toMatchObject({ status: 'replaced' });
+            binding.marks.setPersonDrawing(false);
+            const answerPicture = await ask();
+            expect(answerPicture).toBe('picture-1');
+            expect(apply(answerPicture, { kind: 'mark.add', mark: voiceArrow })).toMatchObject({ status: 'replaced' });
+            const movePicture = await ask();
+            expect(apply(movePicture, {
+                kind: 'mark.update', mark: { ...voiceArrow, to: { x: 750, y: 500 } },
+            })).toMatchObject({ status: 'replaced' });
+            expect(binding.marks.read()).toMatchObject({
+                picture: { id: 'picture-1' }, voice: { marks: [{ id: 'prior-arrow' }, { id: voiceArrow.id, to: { x: 30, y: 15 } }] },
+            });
+            expect(dispatch).toHaveBeenCalledTimes(1);
+            expect(apply(await ask(), { kind: 'mark.remove', id: voiceArrow.id })).toMatchObject({ status: 'replaced' });
+            expect(binding.marks.read()?.voice.marks).toMatchObject([{ id: 'prior-arrow' }]);
+        }
         expect(await ask()).toBe('picture-2');
+        expect(dispatch).toHaveBeenCalledTimes(2);
         expect(binding.marks.read()?.person.marks).toEqual([]);
         // "Send that to Willow" is a later question and still means the drawing.
         expect(binding.marks.readChosen()).toMatchObject({ picture: { id: 'picture-1' }, person: { marks: [{ id: 'person-arrow' }] } });

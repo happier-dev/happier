@@ -163,7 +163,7 @@ export type VoiceVisualPictureMarksController = Readonly<{
     /** While the person draws, no live picture replaces the one under their hand. */
     setPersonDrawing(drawing: boolean): void;
     didSendDrawing(document: ImageMarksDocumentV1): void;
-    isDrawingAnswered(): boolean;
+    shouldReusePicture(mode: 'explicit' | 'automatic' | 'reconnect'): boolean;
     subscribe(listener: () => void): () => void;
     update(picture: VoiceVisualHeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean;
 }>;

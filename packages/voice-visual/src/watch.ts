@@ -15,52 +15,60 @@ import type {
 export type { VoiceWatchEvent, VoiceWatchSource } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 type Region = Readonly<ImageRectV1>;
-type HeldRegion = Readonly<{ image: ImageMarksImageV1; region: Region }>;
+type FrameSize = Readonly<{ width: number; height: number }>;
+type RegionBounds = Readonly<{
+    left: number; top: number; right: number; bottom: number;
+    includesRight?: boolean; includesBottom?: boolean;
+}>;
+type HeldRegion = Readonly<{ image: ImageMarksImageV1; region: RegionBounds }>;
+type BoundPoint = Readonly<{ x: number; y: number; exclusive?: true }>;
 
-function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly Readonly<{ x: number; y: number }>[] {
+function markBounds(mark: ImageMarksDocumentV1['marks'][number]): readonly BoundPoint[] {
     switch (mark.kind) {
         case 'arrow': return [mark.from, mark.to];
         case 'freehand': case 'highlighter': return mark.points;
         case 'text': case 'step': return [mark.at];
-        default: return [mark.rect, { x: mark.rect.x + mark.rect.width, y: mark.rect.y + mark.rect.height }];
+        default: return [mark.rect, { x: mark.rect.x + mark.rect.width, y: mark.rect.y + mark.rect.height, exclusive: true }];
     }
 }
 
-/** The crop or bounds of the person's marks in held image pixels, when they marked an area. */
-export function readHeldRegion(document: ImageMarksDocumentV1): Region | null {
-    const { width, height } = document.image;
-    const clip = (rect: ImageRectV1): Region | null => {
-        const x = Math.floor(rect.x);
-        const y = Math.floor(rect.y);
-        const x0 = Math.max(0, x);
-        const y0 = Math.max(0, y);
-        const x1 = Math.min(width, rect.width === 0 ? x + 1 : Math.ceil(rect.x + rect.width));
-        const y1 = Math.min(height, rect.height === 0 ? y + 1 : Math.ceil(rect.y + rect.height));
-        return x1 > x0 && y1 > y0 ? { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } : null;
-    };
-    if (document.crop) return clip(document.crop);
-    const points = document.marks.flatMap(markBounds);
-    if (!points.length) return null;
-    const xs = points.map(point => point.x);
-    const ys = points.map(point => point.y);
-    const x = Math.min(...xs);
-    const y = Math.min(...ys);
-    // A single point or a straight line still watches the pixel row or column it covers.
-    return clip({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
-}
-
-/** Select pixels in the decoded frame's own dimensions. Without a held picture, watch the whole frame. */
-function frameRegion(frame: Readonly<{ width: number; height: number }>, held: HeldRegion | null): Region {
+function frameRegion(frame: FrameSize, held: HeldRegion | null): Region {
     if (!held) return { x: 0, y: 0, width: frame.width, height: frame.height };
     const { image, region } = held;
     const scaleX = frame.width / image.width;
     const scaleY = frame.height / image.height;
-    const x0 = Math.max(0, Math.floor(region.x * scaleX));
-    const y0 = Math.max(0, Math.floor(region.y * scaleY));
-    const x1 = Math.min(frame.width, Math.ceil((region.x + region.width) * scaleX));
-    const y1 = Math.min(frame.height, Math.ceil((region.y + region.height) * scaleY));
+    const x0 = Math.max(0, Math.floor(region.left * scaleX));
+    const y0 = Math.max(0, Math.floor(region.top * scaleY));
+    const right = region.right * scaleX;
+    const bottom = region.bottom * scaleY;
+    const x1 = Math.min(frame.width, region.includesRight ? Math.floor(right) + 1 : Math.ceil(right));
+    const y1 = Math.min(frame.height, region.includesBottom ? Math.floor(bottom) + 1 : Math.ceil(bottom));
+    return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+}
+
+/** Keep the chosen bounds in held-image coordinates. Rasterize only in the decoded frame. */
+export function readHeldRegion(document: ImageMarksDocumentV1): RegionBounds | null {
+    const { crop, image } = document;
+    const region = crop
+        ? { left: crop.x, top: crop.y, right: crop.x + crop.width, bottom: crop.y + crop.height }
+        : readMarkBounds(document.marks);
+    if (!region) return null;
+    const overlap = frameRegion(image, { image, region });
+    return overlap.width && overlap.height ? region : null;
+}
+
+function readMarkBounds(marks: ImageMarksDocumentV1['marks']): RegionBounds | null {
+    const points = marks.flatMap(markBounds);
+    if (!points.length) return null;
+    const xs = points.map(point => point.x);
+    const ys = points.map(point => point.y);
+    const right = Math.max(...xs);
+    const bottom = Math.max(...ys);
+    // A point endpoint covers its pixel. Area marks end at an exclusive edge.
     return {
-        x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0),
+        left: Math.min(...xs), top: Math.min(...ys), right, bottom,
+        includesRight: points.some(point => !point.exclusive && point.x === right),
+        includesBottom: points.some(point => !point.exclusive && point.y === bottom),
     };
 }
 
@@ -70,11 +78,10 @@ export function subscribeComputerRegionChanges(
     held: HeldRegion | null,
     receive: (event: VoiceWatchEvent<'region'>) => void,
     operation: AbortSignal,
-    continueOnChange = false,
+    options: Readonly<{ continueOnChange?: boolean; rebaseOnResize?: boolean }> = {},
 ): () => void {
-    let baseline: Uint8Array | undefined;
-    let width = 0;
-    let height = 0;
+    let sourceSize: FrameSize | undefined;
+    let baseline: Readonly<{ rgba: Uint8Array; width: number; height: number; sourceSize: FrameSize | undefined }> | undefined;
     return subscribeFrames(frame => {
         if (operation.aborted) return;
         if (frame.status === 'unavailable') {
@@ -82,30 +89,37 @@ export function subscribeComputerRegionChanges(
             return;
         }
         const current = baseline;
-        if (current && (width !== frame.width || height !== frame.height)) {
+        if (current && !options.rebaseOnResize && (current.width !== frame.width || current.height !== frame.height)) {
             receive({ status: 'unavailable', code: 'region_geometry_changed' });
             return;
         }
-        width = frame.width;
-        height = frame.height;
-        let changed = false;
-        if (current) {
+        const rebased = current && current.sourceSize !== sourceSize;
+        if (current && !rebased) {
+            let changed = false;
             for (let byte = 0; byte < frame.rgba.length; byte += 1) {
-                if (frame.rgba[byte] !== current[byte]) {
+                if (frame.rgba[byte] !== current.rgba[byte]) {
                     changed = true;
                     break;
                 }
             }
             if (!changed) return;
         }
-        // Copy only the seed or the next baseline of a continuing watch.
-        if (!current || continueOnChange) {
-            baseline = current ?? new Uint8Array(frame.rgba.length);
-            baseline.set(frame.rgba);
+        // Copy only the seed, a resized seed, or the next baseline of a continuing watch.
+        if (!current || rebased || options.continueOnChange) {
+            const rgba = current?.rgba.length === frame.rgba.length ? current.rgba : new Uint8Array(frame.rgba.length);
+            rgba.set(frame.rgba);
+            baseline = { rgba, width: frame.width, height: frame.height, sourceSize };
         }
         if (!current) receive({ status: 'observing' });
-        else if (changed) receive({ status: 'changed' });
-    }, operation, frame => frameRegion(frame, held));
+        else if (!rebased) receive({ status: 'changed' });
+    }, operation, frame => {
+        // The decoder selects and delivers one frame at a time. A resized source may keep
+        // the same crop dimensions while changing its origin and pixel correspondence.
+        if (options.rebaseOnResize && (sourceSize?.width !== frame.width || sourceSize.height !== frame.height)) {
+            sourceSize = { width: frame.width, height: frame.height };
+        }
+        return frameRegion(frame, held);
+    });
 }
 
 /**
@@ -128,7 +142,9 @@ export function createComputerRegionWatchSource(
         signal: binding.signal,
         continueOnChange,
         subscribe(receive, operation) {
-            return subscribeComputerRegionChanges(subscribeFrames, held, receive, operation, continueOnChange);
+            return subscribeComputerRegionChanges(subscribeFrames, held, receive, operation, {
+                continueOnChange, rebaseOnResize: held !== null,
+            });
         },
     };
 }

@@ -43,11 +43,6 @@ export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 
     return document.crop ? 'crop' : null;
 }
 
-/** A person's drawing holds an automatic view. Crop and covers hold even an explicit look. */
-export function shouldReuseComputerPicture(document: ImageMarksDocumentV1, automatic: boolean): boolean {
-    return !!readComputerPictureConcealment(document) || (automatic && document.marks.length > 0);
-}
-
 /** A picture nobody has marked yet. */
 export function unmarkedPicture<Picture extends HeldPicture>(picture: Picture): PictureMarks & { picture: Picture } {
     return { picture, person: { v: 1, image: picture.image, marks: [] }, voice: { v: 1, image: picture.image, marks: [] } };
@@ -59,7 +54,8 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
     let current: Current | null = null;
     /** What the person asked for or drew on, after a live picture took its place. */
     let earlierChosen: Current | null = null;
-    let personDraws = false;
+    // Done marks the boundary between the answers already on the picture and new Voice marks.
+    let drawing: 'editing' | ReadonlySet<string> | null = null;
     const sentDrawings = new WeakSet<ImageMarksDocumentV1>();
     const isChosen = (held: Current) => !!held.picture.chosen || held.person.marks.length > 0 || !!held.person.crop;
     const listeners = new Set<() => void>();
@@ -68,7 +64,11 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
         current = next;
         for (const listener of listeners) listener();
     };
-    selectionSignal.addEventListener('abort', () => { earlierChosen = null; publish(null); }, { once: true });
+    selectionSignal.addEventListener('abort', () => {
+        earlierChosen = null;
+        drawing = null;
+        publish(null);
+    }, { once: true });
 
     return {
         present(picture: Picture | null) {
@@ -79,15 +79,25 @@ export function createVoicePictureMarks<Picture extends HeldPicture = HeldPictur
             }
             if (!picture) earlierChosen = null;
             else if (current && isChosen(current)) earlierChosen = current;
+            if (drawing !== 'editing') drawing = null;
             publish(picture && unmarkedPicture(picture));
         },
         read: () => current,
         readChosen: () => current && isChosen(current) ? current : earlierChosen,
         isEarlierChosenCapture: (captureRef: string) => earlierChosen?.picture.id === captureRef,
-        setPersonDrawing(drawing: boolean) { personDraws = drawing; },
+        setPersonDrawing(editing: boolean) {
+            if (editing) drawing = 'editing';
+            else if (drawing === 'editing') drawing = current && new Set(current.voice.marks.map(mark => mark.id));
+        },
         didSendDrawing(document: ImageMarksDocumentV1) { sentDrawings.add(document); },
-        /** The person finished this drawing and Voice has it, so the next look is live again. */
-        isDrawingAnswered: () => !!current && !personDraws && sentDrawings.has(current.person),
+        shouldReusePicture(mode: Parameters<VoiceVisualComputerBinding['marks']['shouldReusePicture']>[0]): boolean {
+            if (!current) return false;
+            if (readComputerPictureConcealment(current.person)) return true;
+            if (mode === 'explicit') return false;
+            if (current.person.marks.length && (mode === 'reconnect' || drawing === 'editing' || !sentDrawings.has(current.person))) return true;
+            const marksAtDone = drawing === 'editing' ? null : drawing;
+            return !!marksAtDone && current.voice.marks.some(mark => !marksAtDone.has(mark.id));
+        },
         subscribe(listener: () => void) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };

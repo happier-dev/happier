@@ -376,7 +376,6 @@ type VoiceVisualAttemptHost = Pick<VoiceVisualFeatureHost, 'attemptId' | 'signal
 type OptionalVoiceVisualModule = Readonly<{
     createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule;
     readComputerPictureConcealment(document: ImageMarksDocumentV1): 'blur' | 'crop' | null;
-    shouldReuseComputerPicture(document: ImageMarksDocumentV1, automatic: boolean): boolean;
     recordComputerPicturePoint(binding: VoiceVisualComputerBinding, pictureKey: string, point: ImagePointV1, makeMarkId: () => string): boolean;
     presentDesktopGuidance(
         open: (source: VoiceVisualGuidanceSource, presentation: VoiceVisualOverlayPresentation) => Promise<VoiceVisualGuidanceResult>,
@@ -1208,8 +1207,8 @@ export async function registerVoiceVisualFeature(
             if (addressed && (initial?.picture.id !== addressed.captureId || initial.person.crop)) return null;
             const annotated = !!(initial?.person.marks.length || initial?.person.crop || initial?.voice.marks.length);
             if ((!capture && !initial?.picture.uri) || (requireMarks && !annotated)) return null;
-            const reuse = !!initial && (!capture || feature.shouldReuseComputerPicture(initial.person,
-                delivery === 'reconnect' || !selection.marks.isDrawingAnswered()));
+            const reuse = !!initial && (!capture
+                || selection.marks.shouldReusePicture(delivery === 'reconnect' ? 'reconnect' : 'automatic'));
             // A replacement connection has never received the still-shared drawing.
             const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
             // With a picture for every question, a drawing that stays goes with each: Voice keeps no earlier picture.

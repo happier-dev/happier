@@ -116,6 +116,8 @@ it.each([
   const outside = await picture(6, [...corners, [0, 1], [5, 4]]);
   const outsideAgain = await picture(6, [...corners, [2, 0], [3, 5]]);
   const resized = await picture(10);
+  const resizedOutside = await picture(10, [[1, 2]]);
+  const resizedInside = await picture(10, [[1, 2], [2, 2]]);
   const Canvas = OffscreenCanvas;
   const readbacks: number[] = [];
   vi.stubGlobal('OffscreenCanvas', class extends Canvas {
@@ -209,8 +211,15 @@ it.each([
     await resizing.started.promise;
     await relay(8, resized);
     resizing.gate.resolve();
-    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'unavailable', code: 'region_geometry_changed' }));
-    expect(readbacks.slice(-2)).toEqual([4 * 4 * 4, 6 * 6 * 4]);
+    await vi.waitFor(() => expect(readbacks.slice(6)).toEqual([4 * 4 * 4, 6 * 6 * 4]));
+    expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'watching', changes: 4 });
+    await relay(9, resizedOutside);
+    await vi.waitFor(() => expect(readbacks.slice(8)).toEqual([6 * 6 * 4]));
+    expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'watching', changes: 4 });
+    await relay(10, resizedInside);
+    await vi.waitFor(() => expect(feature.regionWatch.read(binding)).toMatchObject({ status: 'watching', changes: 5 }));
+    expect(admissions).toHaveLength(2);
+    await act(async () => feature.stopWatching(binding));
 
     await act(() => { started = feature.regionWatch.startOffered(binding); });
     await vi.waitFor(() => expect(admissions).toHaveLength(3));
@@ -487,9 +496,9 @@ describe('ComputerScreenViewer', () => {
 
       // Done is what lets the next question see the live window again.
       binding.marks.didSendDrawing(binding.marks.read()!.person);
-      expect(binding.marks.isDrawingAnswered()).toBe(false);
+      expect(binding.marks.shouldReusePicture('automatic')).toBe(true);
       await screen.pressByTestIdAsync('computer-voice-mark');
-      expect(binding.marks.isDrawingAnswered()).toBe(true);
+      expect(binding.marks.shouldReusePicture('automatic')).toBe(false);
 
       const next = await feature.reviewComputerShare({
         source: { ...source, machineId: 'other-machine' }, access: 'use', processingDestination: 'Voice',

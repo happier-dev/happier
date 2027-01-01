@@ -1,9 +1,10 @@
 import { expect, it, vi } from 'vitest';
+import type { ImageMarksDocumentV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import type { VoiceVisualComputerBinding, VoiceVisualComputerFrame, VoiceVisualComputerFrameSubscription } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { createVoicePictureMarks } from './computerSharing.js';
 import {
-    createBrowserWatchSource, createComputerRegionWatchSource, createVoiceWatch, readHeldRegion,
+    createBrowserWatchSource, createComputerRegionWatchSource, createVoiceWatch,
     type VoiceWatchEvent, type VoiceWatchSource,
 } from './watch.js';
 
@@ -130,9 +131,14 @@ function heldComputer(rect: { x: number; y: number; width: number; height: numbe
 
 /** A 4x2 RGBA frame (8 pixels); `lit` pixels are white, the rest black. */
 function frame(...lit: number[]): VoiceVisualComputerFrame {
-    const rgba = new Uint8Array(4 * 2 * 4);
-    for (let index = 0; index < 8; index += 1) rgba.set(lit.includes(index) ? [255, 255, 255, 255] : [0, 0, 0, 255], index * 4);
-    return { status: 'frame', width: 4, height: 2, rgba };
+    return computerFrame(4, 2, ...lit);
+}
+
+function computerFrame(width: number, height: number, ...lit: number[]): VoiceVisualComputerFrame {
+    const rgba = new Uint8Array(width * height * 4);
+    for (let byte = 3; byte < rgba.length; byte += 4) rgba[byte] = 255;
+    for (const index of lit) rgba.fill(255, index * 4, index * 4 + 3);
+    return { status: 'frame', width, height, rgba };
 }
 
 /** A decoder boundary fixture: the Watch supplies the region for each input picture. */
@@ -156,15 +162,6 @@ function frameFeed(release: () => void = () => {}) {
     };
     return { subscribe, deliver: (next: VoiceVisualComputerFrame) => deliver(next) };
 }
-
-it('uses the person\'s crop or marks when selecting a region', () => {
-    const image = { width: 4, height: 2, scale: 1 };
-    expect(readHeldRegion({ v: 1, image, marks: [] })).toBeNull();
-    expect(readHeldRegion({ v: 1, image, marks: [
-        { id: 'a', kind: 'arrow', color: 'red', size: 'm', from: { x: 1, y: 0.5 }, to: { x: 2.5, y: 1 } },
-    ] })).toEqual({ x: 1, y: 0, width: 2, height: 1 });
-    expect(readHeldRegion({ v: 1, image, crop: { x: 2, y: 0, width: 2, height: 2 }, marks: [] })).toEqual({ x: 2, y: 0, width: 2, height: 2 });
-});
 
 it.each([
     { x: -3, y: 0, width: 2, height: 2 },
@@ -222,8 +219,63 @@ it('alerts on a change inside the marked region only, with no work for unchanged
     expect(release).toHaveBeenCalledOnce();
 });
 
-it('releases the watch when the region changes shape with the same byte count', () => {
-    const { binding } = heldComputer({ x: 0, y: 0, width: 4, height: 2 });
+function watchMarkedArea(marks: ImageMarksDocumentV1['marks'], width: number, height: number) {
+    const scope = new AbortController();
+    const picture = { id: 'held', image: { width, height, scale: 1 } };
+    const controller = createVoicePictureMarks(scope.signal);
+    controller.present(picture);
+    controller.update(picture, 'person', marks);
+    const binding = { signal: scope.signal, marks: controller } as unknown as VoiceVisualComputerBinding;
+    const publish = vi.fn();
+    const release = vi.fn();
+    const feed = frameFeed(release);
+    const watch = createVoiceWatch(scope.signal)(publish, vi.fn());
+    const source = createComputerRegionWatchSource(binding, feed.subscribe);
+    if (!source) throw new Error('Expected to watch the marked area');
+    watch.start(source);
+    return { deliver: feed.deliver, states: () => publish.mock.calls.flat(), release };
+}
+
+it('keeps watching when the screen narrows without a change inside the chosen area', () => {
+    const { deliver, states, release } = watchMarkedArea([
+        { id: 'box', kind: 'rectangle', color: 'red', size: 'm', rect: { x: 50, y: 0, width: 10, height: 10 } },
+    ], 100, 10);
+    deliver(computerFrame(100, 10, 54));
+    deliver(computerFrame(98, 10, 54));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }]);
+    expect(release).not.toHaveBeenCalled();
+    deliver(computerFrame(60, 10, 30));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }]);
+    deliver(computerFrame(60, 10, 30, 31));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
+    expect(release).toHaveBeenCalledOnce();
+});
+
+it('reports a change at the right endpoint of a right-to-left arrow', () => {
+    const { deliver, states } = watchMarkedArea([
+        { id: 'arrow', kind: 'arrow', color: 'blue', size: 'm', from: { x: 11, y: 1 }, to: { x: 10, y: 1 } },
+    ], 16, 2);
+    deliver(computerFrame(16, 2));
+    deliver(computerFrame(16, 2, 16 + 12));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }]);
+    deliver(computerFrame(16, 2, 16 + 11, 16 + 12));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
+});
+
+it('projects the chosen fractional area before rounding a decoded frame to pixels', () => {
+    const { deliver, states } = watchMarkedArea([
+        { id: 'box', kind: 'rectangle', color: 'red', size: 'm', rect: { x: 50.9, y: 0, width: 9.2, height: 2 } },
+    ], 100, 2);
+    deliver(computerFrame(200, 2));
+    deliver(computerFrame(200, 2, 100));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }]);
+    deliver(computerFrame(200, 2, 100, 102));
+    expect(states()).toEqual([{ kind: 'region', status: 'watching' }, { kind: 'region', status: 'changed' }]);
+});
+
+it('releases a whole-picture watch when its shape changes with the same byte count', () => {
+    const share = new AbortController();
+    const binding = { signal: share.signal, marks: createVoicePictureMarks(share.signal) } as unknown as VoiceVisualComputerBinding;
     const publish = vi.fn();
     const release = vi.fn();
     const { subscribe, deliver } = frameFeed(release);

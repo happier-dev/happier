@@ -98,6 +98,22 @@ it('keeps personal marks for automatic turns and replaces them on an explicit lo
         result: { captureId: 'new-2' },
     });
     expect(share.marks.read()?.person.marks).toEqual([]);
+
+    const drawn = share.marks.read()!.picture;
+    share.marks.setPersonDrawing(true);
+    share.marks.update(drawn, 'person', [{ id: 'point', kind: 'step', color: 'blue', size: 'm', at: { x: 5, y: 5 } }]);
+    share.marks.setPersonDrawing(false);
+    share.marks.didSendDrawing(share.marks.read()!.person);
+    const arrow = { id: 'answer', kind: 'arrow', color: 'blue', size: 'm', from: { x: 100, y: 100 }, to: { x: 200, y: 200 } } as const;
+    expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+        scope, target: { kind: 'capture', captureRef: drawn.id }, operations: [{ kind: 'mark.add', mark: arrow }],
+    } })).toMatchObject({ status: 'replaced' });
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch, undefined, share, 'automatic'))
+        .resolves.toMatchObject({ result: { captureId: drawn.id } });
+    expect(dispatch).toHaveBeenCalledTimes(2);
+    await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toMatchObject({
+        result: { captureId: 'new-3' },
+    });
 });
 
 it.each(['query', 'held marked capture'] as const)('allows Computer input after consent for the same running source and a fresh %s', async (observation) => {
