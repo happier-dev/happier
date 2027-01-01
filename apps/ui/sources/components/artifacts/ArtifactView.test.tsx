@@ -2279,10 +2279,10 @@ describe('Artifact composed view reads', () => {
                 status: 'ready', data: { review: { reviewId: row.id },
                     recordFailure: { code: 'database_transaction_conflict_exhausted', httpStatus: 503, retryable: true } },
             }));
-            // ReviewReadFailure has used a common title and the exact typed reason since 148e52e64431.
+            // ReviewReadFailure has used a title naming the Review and the exact typed reason since 148e52e64431.
             const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
             await vi.waitFor(() => expect(screen.findByType(SurfaceStateCard).props).toMatchObject({
-                title: 'common.error', reason: 'approvals.transientFailureTitle',
+                title: expect.stringContaining('pluginSurfaces.state.namedFailed'), reason: 'approvals.transientFailureTitle',
                 diagnosticCode: 'database_transaction_conflict_exhausted',
             }));
             await screen.pressByTestIdAsync('review-detail:failed-details-toggle');

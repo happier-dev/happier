@@ -196,7 +196,9 @@ it('keeps transcript findings and the metadata retry visible after a cold Home f
         rows={[{ rowId: 'finding-1', title: 'Handle an empty selection', severity: 'low', reviewer: 'Reviewer' }]}
         onOpenReview={open} />);
     try {
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.error')));
+        // The Home named no reason: the line says what couldn't load, and nothing beside it.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.namedFailed', { name: t('detailsSurface.review.title') })));
+        expect(screen.getTextContent()).not.toContain(t('common.error'));
         expect(screen.getTextContent()).toContain('Handle an empty selection');
         await screen.pressByTestIdAsync('review-summary:open');
         expect(open).toHaveBeenCalledOnce();

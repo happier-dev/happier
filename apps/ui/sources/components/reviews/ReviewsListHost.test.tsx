@@ -370,7 +370,7 @@ describe('/reviews live host', () => {
             // A failed read is not an empty Account: the section stays, says so, and offers Retry.
             expect(screen.findHostByTestId('reviews:home')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('homeSettings.groups.reviews'));
-            expect(screen.getTextContent()).toContain(t('common.error'));
+            expect(screen.getTextContent()).toContain(t('pluginSurfaces.state.namedFailed', { name: t('homeSettings.groups.reviews') }));
             const retryLabel = t('common.retry');
             const retry = screen.root.findAll(node => typeof node.props.onPress === 'function' && (node.props.accessibilityLabel === retryLabel
                 || node.findAll(child => child.children.includes(retryLabel)).length > 0)).at(-1);

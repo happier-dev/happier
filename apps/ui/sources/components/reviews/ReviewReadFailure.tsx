@@ -33,9 +33,10 @@ export function ReviewReadFailure(props: Readonly<{
         return <SurfaceStateCard testID={props.testID} kind="warning" size={props.size} title={locked.title} reason={locked.body} />;
     }
     const failure = homeDomainActionFailureFromDomainFailure(props.actionId ?? 'review.get', props.failure);
-    const presentation = presentActionExecutionFailure(failure, t('common.error'), { safeToRetry: props.failure.retryable });
+    const presentation = presentActionExecutionFailure(failure, '', { safeToRetry: props.failure.retryable });
     return <SurfaceStateCard testID={props.testID} kind="error" size={props.size} replacesContent={props.replacesContent} note={props.note}
-        title={t('common.error')} reason={presentation.reason} diagnosticCode={failure.errorCode}
+        title={t('pluginSurfaces.state.namedFailed', { name: t(props.actionId === 'review.list' ? 'homeSettings.groups.reviews' : 'detailsSurface.review.title') })}
+        reason={presentation.reason || undefined} diagnosticCode={failure.errorCode}
         diagnosticDetail={presentation.technicalDetails.filter(detail => detail.key !== 'code')
             .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined}
         accessibilitySemantics="alert"
