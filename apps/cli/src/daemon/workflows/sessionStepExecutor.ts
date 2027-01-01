@@ -55,7 +55,8 @@ import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/ac
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { readAutomaticWorkflowStartupAvailabilityWait, rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity } from './workflowSessionStartupFailure';
+import { readAutomaticPoolWorkerAvailabilityWait } from '@/daemon/lifecycle/startingMachinePoolWorkers';
+import { rethrowWorkflowSessionStartupFailure, retryWorkflowSessionStartupForCapacity } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isAnotherPersonsMachine } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
@@ -525,7 +526,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
         ...(retainedStartupOperation ? { retainedOperation: retainedStartupOperation, retainedOperationSnapshot: retainedStartupOperationSnapshot } : {}),
         ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, serverId) } : {}),
         ...(waitForPoolCapacity ? { pendingPoolCapacityWait, waitForPoolCapacity,
-          automaticStartupAvailabilityWait: readAutomaticWorkflowStartupAvailabilityWait(poolWorkerStart, workspace.machineId),
+          automaticStartupAvailabilityWait: readAutomaticPoolWorkerAvailabilityWait(poolWorkerStart, workspace.machineId),
         } : {}),
       });
       await confirmDiscussionBinding(sessionId);

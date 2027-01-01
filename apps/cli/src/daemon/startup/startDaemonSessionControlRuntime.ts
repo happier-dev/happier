@@ -124,7 +124,7 @@ import { createSessionBrokerApplicationEvidence, recordSessionBrokerApplicationE
 import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode } from '@/mcp/runtime/mcpRequestAuth';
 import { createDaemonRunnerPluginMcp } from '../agentRuntime/runnerPluginMcp';
 import { createGuardLeftBehindActionExecutor } from '../guard/actions';
-import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
+import { projectSessionSpawnAdmissionRefusal, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { mayStartAgain, neededAccountKey } from '../identity/waitingForAccountKey';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
@@ -654,8 +654,8 @@ import type {
   SpawnSessionOptions,
   SpawnSessionResult,
 } from '@/session/shared/spawnSessionContract';
-import { projectSessionRuntimeFailureCause, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, projectSessionRunnerLaunchAdmissionFailure } from '@/session/shared/spawnSessionContract';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, projectDaemonSpawnUnavailable, projectSessionSpawnCapacityRefusal, projectRequesterSessionCustodyLaunchError, projectSessionRunnerLaunchAdmissionFailure } from '@/session/shared/spawnSessionContract';
 import { isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -5620,8 +5620,7 @@ export async function startDaemonSessionControlRuntime(
               ? Symbol() : undefined;
             if (!workerKey) return await launchWorker(undefined);
             const admission = startingWorkers.begin(workerKey, options.poolWorkerStart);
-            if (!admission.admitted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-              errorMessage: admission.wait.kind, errorDetail: admission.wait, effectAttempted: false };
+            if (!admission.admitted) return projectSessionSpawnCapacityRefusal(admission.wait);
             let awaitingTurn = false;
             const onTracked = options.workerHasInitialInput ? (tracked: TrackedSession) => {
               tracked.settleMachinePoolStart = () => {
@@ -5699,13 +5698,13 @@ export async function startDaemonSessionControlRuntime(
         try {
           const refusal = await waitForSessionSpawnAdmission(drain, signal);
           if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
-          if (refusal) return projectDaemonSpawnUnavailable(refusal, SESSION_PREPARATION_FAILURE_PREVIEWS[refusal]);
+          if (refusal) return projectSessionSpawnAdmissionRefusal(refusal, params.machineId, options.poolWorkerStart);
         } catch (error) {
           if (signal?.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' };
           throw error;
         }
       } else if (!drain && params.isShuttingDown?.() === true) {
-        return projectDaemonSpawnUnavailable('daemon_shutting_down', 'Daemon is shutting down');
+        return projectSessionSpawnAdmissionRefusal('daemon_shutting_down', params.machineId, options.poolWorkerStart, 'Daemon is shutting down');
       }
     }
     // The one sessions-role refusal for every Session start (Machine RPC, control route, workflow

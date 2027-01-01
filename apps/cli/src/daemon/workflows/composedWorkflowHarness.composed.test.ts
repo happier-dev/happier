@@ -1,5 +1,11 @@
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { createDaemonAdmissionDrain, projectSessionSpawnAdmissionRefusal, waitForSessionSpawnAdmission } from '@/daemon/lifecycle/admissionDrain';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { projectDaemonSpawnUnavailable } from '@/session/shared/spawnSessionContract';
+import { projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createStartingMachinePoolWorkers } from '@/daemon/lifecycle/startingMachinePoolWorkers';
 import { readWorkflowRunEditedLeafV1, readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1, type WorkflowRunEditedLeafV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { openWorkflowRunRevisionRecordV1, sealWorkflowRunRevisionStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -1674,10 +1680,15 @@ it.each([
   { count: 1, mode: 'plain', restart: false, stop: false, receiverRefuses: true, homeAlreadyHasRoom: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker offline' },
   { count: 1, mode: 'plain', restart: false, stop: true, startupFault: 'worker offline' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down' },
+  { count: 1, mode: 'plain', restart: false, stop: true, startupFault: 'worker shutting down' },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', loseReceiverWaitReply: true, lostReply: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', receiverAlreadyBack: true },
+  { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'worker shutting down', shutdownOutcomeUnproven: true },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'Home offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'target preparation offline' },
   { count: 1, mode: 'plain', restart: false, stop: false, startupFault: 'reply lost before discovery' },
-] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault)', async ({ count, mode, restart, stop, ...scenario }) => {
+] as const)('waits once for a batch of $count fresh $mode Sessions (restart=$restart, starter=$starter, stop=$stop, receiver refuses=$receiverRefuses, lost reply=$lostReply, edit=$editWaiting, cut wait=$cutWait, chosen wait cut=$chosenWaitCut, pool emptied=$poolEmptied, local refusal=$localRefusal, Home room=$homeAlreadyHasRoom, lead chosen after wait=$selectLeadAfterWait, Home shutdown=$homeShutdown, refusal=$refusal, startup fault=$startupFault, wait reply lost=$loseReceiverWaitReply, receiver already back=$receiverAlreadyBack, shutdown outcome unproven=$shutdownOutcomeUnproven)', async ({ count, mode, restart, stop, ...scenario }) => {
   const directory = await projectDirectory();
   const runId = randomUUID();
   const poolId = randomUUID();
@@ -1718,15 +1729,19 @@ it.each([
     ...(origin.kind === 'automation' ? { scheduledBy: { automationId: origin.automationId, cause: origin.cause } } : {}),
     newSessionPlacement: { kind: 'pool', homeId: 'stable-home', poolId } });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requester, origin, acceptedEnvelope, keyCensus });
-  const capacityWait = { kind: 'waiting_for_capacity', poolId, blockers: [
+  const capacityWait: MachinePoolCapacityWaitV1 = { kind: 'waiting_for_capacity', poolId, blockers: [
     { machineId: receiver, reason: 'machine_busy' },
-    ...(selectLeadAfterWait ? [{ machineId: 'pool-worker', reason: 'machine_busy' }] : []),
+    ...(selectLeadAfterWait ? [{ machineId: 'pool-worker', reason: 'machine_busy' as const }] : []),
   ] };
-  const poolWorkerStart = { startOrigin: 'automatic', poolId, minimumFreeMemoryPercent: 40 };
+  const poolWorkerStart = { startOrigin: 'automatic', poolId, minimumFreeMemoryPercent: 40 } as const;
   const batches: string[][] = [];
   const observers: AbortSignal[] = [];
   const receiverRefuses = 'receiverRefuses' in scenario;
   const startupFault = 'startupFault' in scenario ? scenario.startupFault : undefined;
+  const workerShuttingDown = startupFault === 'worker shutting down';
+  const loseReceiverWaitReply = 'loseReceiverWaitReply' in scenario;
+  const receiverAlreadyBack = 'receiverAlreadyBack' in scenario;
+  const shutdownOutcomeUnproven = 'shutdownOutcomeUnproven' in scenario;
   const lostReply = 'lostReply' in scenario;
   const cutWait = 'cutWait' in scenario;
   const chosenWaitCut = 'chosenWaitCut' in scenario;
@@ -1774,6 +1789,8 @@ it.each([
     if (starter && room) return { status: 200, data: { kind: 'changed' } };
     const signal = options?.signal as AbortSignal;
     observers.push(signal);
+    if (waitingForReceiver && receiverAlreadyBack) return { status: 200, data: { kind: 'changed' } };
+    if (loseReceiverWaitReply && observers.length === 2) throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
     if (startupFault === 'Home offline' && observers.length === 2) {
       throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
     }
@@ -1873,22 +1890,33 @@ it.each([
         }
       }
       const operationId = randomUUID();
+      const refusedForShutdown = workerShuttingDown && startKeys.length === 1;
       const first = !startupFault && !refusals.has(requestId);
       if (homeAlreadyHasRoom) {
         attemptTimes.push(performance.now());
         if (attemptTimes.length > 3) throw new Error('receiver retried without room');
       }
-      const id = first || homeAlreadyHasRoom && attemptTimes.length < 3 ? undefined : await remote(request);
-      if (id && lostReply) return { ok: false, errorCode: 'action_outcome_unknown' };
-      const result = id
+      const id = first || refusedForShutdown || homeAlreadyHasRoom && attemptTimes.length < 3 ? undefined : await remote(request);
+      if (id && lostReply) return { ok: false, errorCode: 'action_outcome_unknown', error: 'action_outcome_unknown' };
+      const shutdownRefusal = async () => {
+        const drain = createDaemonAdmissionDrain();
+        drain.beginShutdown();
+        const code = await waitForSessionSpawnAdmission(drain, request.context.signal);
+        if (!code) throw new Error('Expected the receiver admission owner to refuse startup');
+        return projectSessionSpawnFailure(shutdownOutcomeUnproven
+          ? projectDaemonSpawnUnavailable(code, SESSION_PREPARATION_FAILURE_PREVIEWS[code])
+          : projectSessionSpawnAdmissionRefusal(code, receiver, poolWorkerStart));
+      };
+      const result: SessionSpawnNewActionResultV1 = id
         ? { type: 'success', disposition: 'created', sessionId: id, executionTarget: request.input.executionTarget,
           organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' } }
-        : { type: 'error', code: 'waiting_for_capacity', retryable: true, effectAttempted: false, details: capacityWait };
+        : refusedForShutdown ? await shutdownRefusal()
+          : { type: 'error', code: 'waiting_for_capacity', retryable: true, effectAttempted: false, details: capacityWait };
       refusals.set(requestId, ActionOperationSnapshotV1Schema.parse({
         version: 1, title: 'Start Session', operationId, revision: 2, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
         state: id ? 'succeeded' : 'failed', scope: { accountId: requester, machineId: receiver }, requestId,
         createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', result,
-        ...(id ? {} : { error: { ok: false, errorCode: 'waiting_for_capacity', error: 'waiting_for_capacity', effectAttempted: false } }),
+        ...(result.type === 'error' ? { error: projectSessionSpawnNewRefusalFailureV1(result) } : {}),
       }));
       return { ok: true, result: { status: 'accepted', machineId: receiver, operationId } };
     },
@@ -2036,10 +2064,18 @@ it.each([
       expect(dispatches.size).toBe(0);
       return;
     }
-    if (startupFault) {
+    if (shutdownOutcomeUnproven) {
+      await expect(active.settled).resolves.toMatchObject({ value: { state: 'failed' } });
+      expect(leaves()[0]?.progress.reason).toMatchObject({ code: 'daemon_shutting_down' });
+      expect(observers).toHaveLength(1);
+      expect(startKeys).toHaveLength(1);
+      expect(dispatches.size).toBe(0);
+      return;
+    }
+    if (startupFault && !receiverAlreadyBack) {
       await Promise.race([
         vi.waitFor(() => {
-          expect(observers).toHaveLength(startupFault === 'Home offline' ? 3 : 2);
+          expect(observers).toHaveLength(startupFault === 'Home offline' || loseReceiverWaitReply ? 3 : 2);
           expect(leaves()[0]?.index.lifecycle).toBe('waiting_for_capacity');
         }, { timeout: 6000 }),
         active.settled.then(outcome => {
@@ -2050,16 +2086,23 @@ it.each([
       ]);
       expect(dispatches.size).toBe(0);
       expect(startKeys).toHaveLength(startupFault === 'target preparation offline' ? 0 : 1);
+      if (workerShuttingDown) {
+        expect(leaves()[0]?.progress).toMatchObject({
+          poolCapacityWait: capacityWait,
+          workspace: { descriptor: { machineId: receiver }, sessionCreationKey: startKeys[0], poolWorkerStart },
+        });
+      }
       if (stop) {
         await cancel();
         receiverRecovered.resolve();
         expect(startKeys).toHaveLength(1);
-        expect(deliveryAttempts).toBe(1);
+        expect(deliveryAttempts).toBe(workerShuttingDown ? 0 : 1);
         return;
       }
       receiverRecovered.resolve();
     }
     await expect(active.settled).resolves.toMatchObject({ value: { state: 'succeeded' } });
+    if (receiverAlreadyBack) expect(observers).toHaveLength(2);
     if (startupFault) {
       const key = readWorkflowStepSessionCreationKey(runId, leaves()[0]!.index.id);
       expect(startKeys).toEqual(startupFault === 'target preparation offline' ? [key] : [key, key]);

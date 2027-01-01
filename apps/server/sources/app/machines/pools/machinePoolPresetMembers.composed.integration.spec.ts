@@ -404,6 +404,70 @@ describe('a Machine Pool that starts computers from a saved setup', () => {
         }
     }, 20_000);
 
+    it.each(['while waiting', 'before waiting'] as const)(
+        'releases a committed Workflow wait when the same computer rejoins %s, without seeing it offline',
+        async when => {
+            const { poolId } = await savePool([{ machineId: ownMachineId, priorityTier: 0, enabled: true }]);
+            const home = createAuthenticatedTestApp();
+            const closeSockets = startSocket(home);
+            registerMachinePoolRoutes(home, { io: home.machineDaemonPresence });
+            const homeOrigin = await home.listen({ host: '127.0.0.1', port: 0 });
+            const auth = await enrollMachineForSocket(ownMachineId);
+            const socket = (runtimeId: string, takeover = false) => connectSocket(homeOrigin, {
+                path: '/v1/updates', transports: ['websocket'], forceNew: true, reconnection: false, autoConnect: false,
+                auth: { ...auth, runtimeId, startupSource: 'manual', serviceManaged: false, takeover },
+            });
+            const oldDaemon = socket('old-daemon');
+            const newDaemon = socket('new-daemon', true);
+            const connect = async (daemon: ReturnType<typeof socket>) => {
+                await new Promise<void>((ready, reject) => {
+                    daemon.once('connect', ready);
+                    daemon.once('connect_error', reject);
+                    daemon.connect();
+                });
+                await daemon.timeout(7_500).emitWithAck('ping');
+            };
+            const abort = new AbortController();
+            let watched = false;
+            oldDaemon.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (_policy: MachinePoolPressureWatchV1, ack: (verdict: MachinePoolPressureReplyV1) => void) => {
+                ack('full');
+                watched = true;
+            });
+            newDaemon.on(MACHINE_POOL_PRESSURE_WATCH_EVENT_V1, (_policy: MachinePoolPressureWatchV1, ack: (verdict: MachinePoolPressureReplyV1) => void) => {
+                ack('room');
+            });
+            let answer: unknown;
+            const wait = () => fetch(`${homeOrigin}/v1/machines/pools/workflow-placement`, {
+                method: 'POST', signal: abort.signal,
+                headers: { 'x-test-user-id': owner, 'content-type': 'application/json', connection: 'close' },
+                body: JSON.stringify({ operation: 'wait', poolId, committed: true, allowedMachineIds: [ownMachineId],
+                    blockers: [{ machineId: ownMachineId, reason: 'machine_busy' }] }),
+            }).then(async reply => { answer = { status: reply.status, body: await reply.json() }; }).catch(() => undefined);
+            let held: ReturnType<typeof wait> | undefined;
+            try {
+                await connect(oldDaemon);
+                if (when === 'while waiting') {
+                    held = wait();
+                    await expect.poll(() => watched).toBe(true);
+                    expect(answer).toBeUndefined();
+                }
+                // The successor claims the live connection without an offline observation by the wait.
+                await connect(newDaemon);
+                await expect.poll(() => oldDaemon.connected).toBe(false);
+                held ??= wait();
+                await expect.poll(() => answer).toEqual({ status: 200, body: { kind: 'changed' } });
+            } finally {
+                abort.abort();
+                await held;
+                oldDaemon.disconnect();
+                newDaemon.disconnect();
+                await closeSockets();
+                await home.close();
+            }
+        },
+        20_000,
+    );
+
     it('releases the same pressure hold when the full stopped computer disconnects', async () => {
         const presetId = await savePreset();
         const { poolId } = await savePool([presetMember(presetId)]);

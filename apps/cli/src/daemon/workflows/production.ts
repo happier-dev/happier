@@ -111,7 +111,8 @@ import type { WorkflowRepositoryDefinitionGetResultV1 } from '@happier-dev/proto
 import { bindReviewWorkflowTurnScopeV1, readAdmittedReviewWorkflowDocumentV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { resolveWorkflowRetainedConversationAttemptV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { readAutomaticWorkflowStartupAvailabilityWait, readFailedWorkflowSessionStartup, retryWorkflowSessionStartupForCapacity, WorkflowSessionCapacityRefusal } from './workflowSessionStartupFailure';
+import { readAutomaticPoolWorkerAvailabilityWait } from '@/daemon/lifecycle/startingMachinePoolWorkers';
+import { readFailedWorkflowSessionStartup, retryWorkflowSessionStartupForCapacity, WorkflowSessionCapacityRefusal } from './workflowSessionStartupFailure';
 import { placeWorkflowPoolRunV1, readWorkflowStepSessionCreationKey, prepareWorkflowReplacementWorkspaceV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_API_TOKEN_REMOTE_SESSION_REQUIRES_LEAD_V1,
   WORKFLOW_ENCRYPTED_REMOTE_SESSION_REQUIRES_OWN_LEAD_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, WorkflowWorkspaceResolutionV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -5499,7 +5500,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const waitForTarget = recordWait && waitForCommittedPoolCapacity
         ? (wait: MachinePoolCapacityWaitV1) => recordWait(wait, () => waitForCommittedPoolCapacity(wait, signal))
         : undefined;
-      const availabilityWait = waitForTarget && readAutomaticWorkflowStartupAvailabilityWait(poolWorkerStart, machineId);
+      const availabilityWait = waitForTarget && readAutomaticPoolWorkerAvailabilityWait(poolWorkerStart, machineId);
       const sessionCreationTag = deriveWorkflowSessionCreationTag(serverId, claim.runId, requestId);
       const target = await retryWorkflowSessionStartupForCapacity(async () => {
         signal.throwIfAborted();

@@ -4,6 +4,7 @@ import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/lau
 import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { z } from 'zod/mini';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { MachinePoolCapacityWaitV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { SessionIdSchema, TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
@@ -389,6 +390,16 @@ export function projectSpawnValidationFailure(
 export function projectAcpCatalogSpawnFailure(error: AcpCatalogUnavailableError) {
   return projectSpawnValidationFailure({ kind: 'launch_error', code: error.code,
     message: 'The selected Custom ACP definition is unavailable.', failureCause: error.failureCause });
+}
+
+export function projectSessionSpawnCapacityRefusal(wait: MachinePoolCapacityWaitV1): Extract<SpawnSessionResult, { type: 'error' }> {
+  return {
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+    errorMessage: wait.kind,
+    errorDetail: wait,
+    effectAttempted: false,
+  };
 }
 
 export function projectDaemonSpawnUnavailable(
