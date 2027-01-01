@@ -1,3 +1,4 @@
+import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
     START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, StartHomeViewCheckResponseInputV1Schema, StartHomeViewCheckResponseResultV1Schema,
@@ -819,7 +820,8 @@ export function registerAutomationV3Routes(
     app.post(START_HOME_VIEW_CHECK_RESPONSE_HTTP_PATH_V1, {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { params: AutomationTriggerReferenceV1Schema, body: StartHomeViewCheckResponseInputV1Schema,
-            response: { 200: StartHomeViewCheckResponseResultV1Schema } },
+            response: { 200: StartHomeViewCheckResponseResultV1Schema, 403: AccountRouteAuthenticationForbiddenResponseSchema,
+                404: z.strictObject({ error: z.literal('check_response_not_found') }) } },
     }, async (request, reply) => {
         if (request.authOtherComputer) return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         const result = await startHomeViewCheckResponse({ accountId: request.userId, trigger: request.params, input: request.body });
