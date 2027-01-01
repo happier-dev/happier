@@ -784,7 +784,6 @@
   "plugins.triage.surface.bulk.takenBy": "Preso in carico da {session}",
   "plugins.triage.surface.bulk.giveBackFailed": "Impossibile restituire questa attività.",
   "plugins.triage.surface.bulk.alreadyTaken": "Già preso in carico",
-  "plugins.triage.tasks.ready.takenFirst": "Qualcuno ha modificato o preso questa attività prima di te, quindi non è stato inviato nulla alla nuova sessione.",
   "plugins.triage.tasks.body": "Note",
   "plugins.triage.tasks.scope": "Repository o progetto",
   "plugins.triage.tasks.edit": "Modifica attività",

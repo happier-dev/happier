@@ -312,8 +312,3 @@ export const TRIAGE_SEVERAL_TASKS_COPY_V1 = {
     key: 'plugins.triage.surface.actions.severalTasks',
     fallback: 'Nothing was started: several of your Tasks are about this. Open the one you want done and start it there.',
 } as const;
-
-export const TRIAGE_TASK_TAKEN_FIRST_COPY_V1 = {
-    key: 'plugins.triage.tasks.ready.takenFirst',
-    fallback: 'Somebody changed or took this task first, so nothing was sent to the new session.',
-} as const;

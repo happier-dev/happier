@@ -186,7 +186,7 @@ it('opens the chosen Task when one issue has several Tasks', async () => {
 
   expect(document.body.textContent).toContain('several of your Tasks');
   expect(document.body.textContent).not.toContain('Try again');
-  expect(document.body.textContent).not.toContain('Somebody changed or took this task first');
+  expect(document.body.textContent).not.toContain('took this task first');
   await fixture!.getByRole('button', { name: 'First' });
   await act(async () => { await fixture!.press(await fixture!.getByRole('button', { name: 'Second' })); });
   const request = openSurface.mock.calls[0]?.[0];

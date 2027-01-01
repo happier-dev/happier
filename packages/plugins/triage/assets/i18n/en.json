@@ -785,7 +785,6 @@
   "plugins.triage.surface.bulk.takenBy": "Taken by {session}",
   "plugins.triage.surface.bulk.giveBackFailed": "Could not give this task back.",
   "plugins.triage.surface.bulk.alreadyTaken": "Already taken",
-  "plugins.triage.tasks.ready.takenFirst": "Somebody changed or took this task first, so nothing was sent to the new session.",
   "plugins.triage.tasks.body": "Notes",
   "plugins.triage.tasks.scope": "Repository or project",
   "plugins.triage.tasks.edit": "Edit task",

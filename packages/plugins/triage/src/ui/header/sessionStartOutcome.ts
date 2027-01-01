@@ -3,7 +3,7 @@ import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-
 import { readTaskTakeRefusalCopyV1, type TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
-import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, readTriageStoppedTakeCodeV1, readTriageTaskChoicesV1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1, readTriageStoppedTakeCodeV1, readTriageTaskChoicesV1 } from '../list/bulkSessionOutcome.js';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
@@ -329,10 +329,9 @@ export function describeTriageStoppedTakeV1(result: TriageStartEntrySessionResul
   if (result.type !== 'linkPending') return null;
   const failureCode = readTriageStoppedTakeCodeV1(result);
   if (failureCode === undefined) return null;
-  const reason = failureCode === 'task_claimed'
-    ? undefined : readTaskTakeRefusalCopyV1(failureCode);
-  const { key, fallback } = TRIAGE_TASK_TAKEN_FIRST_COPY_V1;
-  return Object.freeze({ ...notice('warning', reason?.labelKey ?? key, reason?.label ?? fallback, result.failure), failureCode });
+  const { labelKey, label } = readTaskTakeRefusalCopyV1(failureCode)
+    ?? { labelKey: 'plugins.triage.surface.session.handoffUnavailable', label: 'This action could not be completed.' };
+  return Object.freeze({ ...notice('warning', labelKey, label, result.failure), failureCode });
 }
 
 function linkPendingTakeNotice(

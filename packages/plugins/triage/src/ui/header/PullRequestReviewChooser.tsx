@@ -23,7 +23,7 @@ import { TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1 } from '../../actio
 import { prepareTriagePullRequestReviewContinuationV1, settleTriagePullRequestReviewContinuationV1, type TriagePullRequestReviewContinuationOutcomeV1 } from '../../sessions/pullRequestReviewContinuation.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
-import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1 } from '../list/bulkSessionOutcome.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import {
   isTriageReviewChooserBusyV1,
@@ -195,8 +195,7 @@ export function TriagePullRequestReviewChooser(
       ? refusalDetails.source : refusalDetails);
   const sourceFailure = sourceResult.success ? sourceResult.data : undefined;
   const take = takeResult?.success === true ? takeResult.data : undefined;
-  const taskCopy = take?.status === 'task_claimed'
-    ? { labelKey: TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key, label: TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback }
+  const taskCopy = take?.status === 'task_claimed' ? readTaskTakeRefusalCopyV1(take.status)
     : take?.status === 'refused' ? readTaskTakeRefusalCopyV1(take.reason) : undefined;
   const holderTitle = take?.status === 'task_claimed' ? props.linkedSessionTitle?.(take.holder.sessionId) : undefined;
   const sourceRefusal = sourceFailure === undefined ? undefined : describeTriageSourceFailureV1(sourceFailure,

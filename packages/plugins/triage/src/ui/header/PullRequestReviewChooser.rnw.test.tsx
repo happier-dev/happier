@@ -494,7 +494,7 @@ describe('the mounted selected-PR review chooser', () => {
     });
 
     const page = document.body.textContent;
-    expect(page).toContain('nothing was sent');
+    expect(page).toContain('Someone else took this task first. Nothing was sent.');
     expect(page?.includes('Fixing the issue')).toBe(canReadTitle);
     expect(page).not.toContain('old-worker');
     await fixture.press(await fixture.getByRole('button', { name: 'Open session' }));

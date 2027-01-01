@@ -784,7 +784,6 @@
   "plugins.triage.surface.bulk.takenBy": "Pris en charge par {session}",
   "plugins.triage.surface.bulk.giveBackFailed": "Impossible de rendre cette tâche.",
   "plugins.triage.surface.bulk.alreadyTaken": "Déjà pris en charge",
-  "plugins.triage.tasks.ready.takenFirst": "Quelqu’un a modifié ou pris cette tâche avant vous ; rien n’a été envoyé à la nouvelle session.",
   "plugins.triage.tasks.body": "Notes",
   "plugins.triage.tasks.scope": "Dépôt ou projet",
   "plugins.triage.tasks.edit": "Modifier la tâche",

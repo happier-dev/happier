@@ -784,7 +784,6 @@
   "plugins.triage.surface.bulk.takenBy": "Agafat per {session}",
   "plugins.triage.surface.bulk.giveBackFailed": "No s’ha pogut retornar aquesta tasca.",
   "plugins.triage.surface.bulk.alreadyTaken": "Ja agafat",
-  "plugins.triage.tasks.ready.takenFirst": "Algú ha canviat o agafat aquesta tasca abans, així que no s’ha enviat res a la sessió nova.",
   "plugins.triage.tasks.body": "Notes",
   "plugins.triage.tasks.scope": "Repositori o projecte",
   "plugins.triage.tasks.edit": "Edita la tasca",

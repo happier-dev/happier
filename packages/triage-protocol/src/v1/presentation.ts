@@ -358,6 +358,7 @@ export const TRIAGE_SOURCE_FAILURE_COPY_V1: Readonly<Record<TriageSourceFailureV
 /** Why a Task was not given, in the words of the Task's own refusal. Nothing was sent in any of them. */
 const TASK_TAKE_REFUSAL_COPY: Readonly<Record<string, Readonly<{ key: string; title: string }>>> = Object.freeze({
   task_claimed: { key: 'claimed', title: 'Someone else took this task first. Nothing was sent.' },
+  task_claim_lost: { key: 'claimed', title: 'Someone else took this task first. Nothing was sent.' },
   on_hold: { key: 'paused', title: 'New work is paused on this task. Nothing was sent.' },
   task_not_ready: { key: 'waiting', title: 'This task still waits for another one. Nothing was sent.' },
   task_version_conflict: { key: 'changed', title: 'This task changed meanwhile. Nothing was sent. Look at it, then try again.' },

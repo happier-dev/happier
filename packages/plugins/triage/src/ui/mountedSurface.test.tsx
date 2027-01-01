@@ -1689,18 +1689,18 @@ describe('the mounted PRs & Issues surface', () => {
         await shell.getByRole('button', { name: 'Open' });
 
         await take('Ready task 1');
-        await vi.waitFor(() => expect(document.body.textContent).toContain('Somebody changed or took this task first, so nothing was sent to the new session.'));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Someone else took this task first. Nothing was sent.'));
         await vi.waitFor(() => expect(taskReads).toBe(4));
         expect(document.querySelector('[aria-label="Try again"]')).toBeNull();
         expect(document.body.textContent).not.toContain('Started ·');
         // The lost task is not left chosen, so the others can be taken at once and the reason stays readable.
         await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-bulk-action-bar"]')).toBeNull());
-        expect(document.body.textContent).toContain('Somebody changed or took this task first');
+        expect(document.body.textContent).toContain('Someone else took this task first');
         if (count > 2) {
             await take('Ready task 2');
             await vi.waitFor(() => expect(starts).toHaveLength(4));
             await vi.waitFor(() => expect(document.body.textContent).toContain('Started · Ready task 2'));
-            expect(document.body.textContent).not.toContain('Somebody changed or took this task first');
+            expect(document.body.textContent).not.toContain('Someone else took this task first');
         }
         await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Close' })); });
         expect(document.body.textContent).not.toMatch(/Started ·|took this task first/u);

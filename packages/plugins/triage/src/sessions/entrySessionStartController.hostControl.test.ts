@@ -578,7 +578,7 @@ describe('Session start host-control preparation', () => {
     });
 
     it.each([
-        ['task_claimed', 'plugins.triage.tasks.ready.takenFirst'],
+        ['task_claimed', 'plugins.triage.tasks.give.refused.claimed'],
         ['task_version_conflict', 'plugins.triage.tasks.give.refused.changed'],
         ['failed', 'plugins.triage.surface.session.handoffUncertain'],
         ['uncertain', 'plugins.triage.surface.session.handoffUncertain'],

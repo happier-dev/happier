@@ -784,7 +784,6 @@
   "plugins.triage.surface.bulk.takenBy": "Von {session} übernommen",
   "plugins.triage.surface.bulk.giveBackFailed": "Diese Aufgabe konnte nicht zurückgegeben werden.",
   "plugins.triage.surface.bulk.alreadyTaken": "Bereits übernommen",
-  "plugins.triage.tasks.ready.takenFirst": "Jemand hat diese Aufgabe vorher geändert oder übernommen. An die neue Session wurde nichts gesendet.",
   "plugins.triage.tasks.body": "Notizen",
   "plugins.triage.tasks.scope": "Repository oder Projekt",
   "plugins.triage.tasks.edit": "Aufgabe bearbeiten",

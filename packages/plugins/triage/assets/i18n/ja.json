@@ -784,7 +784,6 @@
   "plugins.triage.surface.bulk.takenBy": "{session} が担当中",
   "plugins.triage.surface.bulk.giveBackFailed": "このタスクを返却できませんでした。",
   "plugins.triage.surface.bulk.alreadyTaken": "すでに担当者がいます",
-  "plugins.triage.tasks.ready.takenFirst": "ほかの人が先にこのタスクを変更または着手したため、新しいセッションには何も送信されていません。",
   "plugins.triage.tasks.body": "メモ",
   "plugins.triage.tasks.scope": "リポジトリまたはプロジェクト",
   "plugins.triage.tasks.edit": "タスクを編集",
