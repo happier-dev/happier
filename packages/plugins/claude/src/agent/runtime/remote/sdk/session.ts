@@ -33,11 +33,13 @@ import { parseMcpToolWireNameV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeNativeLaunchArgs } from '../../terminal/unified/launchIntent.js';
 import { buildClaudeMcpConfigArgs, materializeClaudeMcpConfigArgsForSpawn } from '../../../mcp/materializeConfigArgs.js';
 import {
+    buildQualifiedPluginContributionKey,
     projectPluginFailureText,
     redactBugReportSensitiveText,
     PluginError,
     type JsonValue,
 } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { SessionWorkStateV1 } from '@happier-dev/plugin-sdk/sessions/work-state';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivityPublisher.js';
@@ -281,6 +283,7 @@ import { readClaudeProviderIdentityValue } from '../../../../protocol/providerId
 import { normalizeClaudeToolNameToCanonicalToolNameV2 } from '../../../transcripts/toolUseNames.js';
 const readString = readClaudeRuntimeString;
 const CLAUDE_CONTEXT_USAGE_REFRESH_CONFIG_OPTION_ID = 'context_usage_refresh';
+const CLAUDE_ANTHROPIC_CONNECTED_SERVICE_ID = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
 
 function isSdkSystemMessage(message: SDKMessage): message is SDKSystemMessage {
     return message.type === 'system';
@@ -2441,7 +2444,7 @@ export function createClaudeAgentSdkTurnOperations(
 
     const launchAuth = resolveClaudeRuntimeAuthEnvDiagnostic(params.launchEnv);
     const connectedAuth = readClaudeLaunchAuth(params.launchEnv);
-    const usesConnectedAnthropicKey = connectedAuth.serviceId === 'happier.agent.claude/anthropic' && connectedAuth.materialized;
+    const usesConnectedAnthropicKey = connectedAuth.serviceId === CLAUDE_ANTHROPIC_CONNECTED_SERVICE_ID && connectedAuth.materialized;
     const canUsePersonalApiKey = !claudeSubscriptionRuntimeAuthSelection
         && !launchAuth.hasClaudeCodeOauthToken && !launchAuth.hasAnthropicOauthToken && !launchAuth.hasClaudeCodeSetupToken;
 

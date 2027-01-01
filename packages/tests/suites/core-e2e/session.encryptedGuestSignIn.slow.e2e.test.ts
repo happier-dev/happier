@@ -18,7 +18,8 @@ import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } f
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { refuseAgentActionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -49,6 +50,7 @@ import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFa
 import { CLAUDE_ACCOUNT_SERVICE as SERVICE, connectClaudeAccountForReconnect, connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { fetchJson } from '../../src/testkit/http';
+import { startConnectedServiceRecoveryTokenServer } from '../../src/testkit/connectedServicesRecovery';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -133,7 +135,7 @@ async function readRunner(homeDir: string, sessionId: string): Promise<{ pid: nu
 
 /** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
 async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-user-text' | 'review-json', workspaceDir?: string,
-  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true }>) {
+  guestJourney?: Readonly<{ mode?: 'plain' | 'e2ee'; holdProviderReceipt?: true; ownComputer?: true; plainOwner?: true; providers?: true; approveInstallationWithRecoveryKey?: true; existingTerminal?: true; receiverQuietPolicy?: true; inferenceUrl?: string }>) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
@@ -143,6 +145,7 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
   const releaseProviderReceipt = join(testDir, 'release-provider-receipt');
   const reviewFailurePath = /^\/v1\/reviews(?:\/|$)/u;
   const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite',
+    ...(guestJourney?.inferenceUrl ? { serverStartupTimeoutMs: 240_000 } : {}),
     ...(guestJourney?.existingTerminal ? { daemonAuthentication: 'existing-terminal' } : {}),
     ...(guestJourney?.mode ? {
       advertiseRequestObservationEndpoint: true,
@@ -186,7 +189,7 @@ async function shareComputer(scenario: 'auth-refused-while-stale-key' | 'echo-us
   }
   const agent = await createIsolatedFakeClaudeControlShim({ testDir,
     captureEnvironmentKeys: scenario === 'auth-refused-while-stale-key' ? ['ANTHROPIC_API_KEY'] : SHOP_NAMES,
-    logFullStdin: true, scenario, keepLaunchConfigDir: true,
+    logFullStdin: true, scenario, keepLaunchConfigDir: true, inferenceUrl: guestJourney?.inferenceUrl,
     ...(guestJourney?.holdProviderReceipt ? { runtimeContinuityReleaseFile: releaseProviderReceipt } : {}),
     captureStartupInstructions: true });
   let policyEnv: Record<string, string> = {};
@@ -556,6 +559,90 @@ it.each(['full', 'restricted'] as const)('sends an encrypted guest message from 
   expect(JSON.stringify(await readFakeClaudeLogEvents(agent.logPath)).includes(wrongPin)).toBe(false);
   if (accessClass === 'restricted') expect(await holdsGuestSignIn()).toBe(false);
 });
+
+it('answers a guest message on the guest’s replacement Anthropic key after a 401', async () => {
+  const { getActiveServerAccountScope, captureActiveServerAccountScopeLifetime } = await import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope');
+  const { storage } = await import('../../../../apps/ui/sources/sync/domains/state/storage');
+  const { getSyncSingleton } = await import('../../../../apps/ui/sources/sync/runtime/getSyncSingleton');
+  const { SESSION_OWNER_METADATA_PROJECTION } = await import('../../../../apps/ui/sources/sync/domains/session/readSessionOwnerMetadataView');
+  const { preparePickedSessionConnectedAccount } = await import('../../../../apps/ui/sources/sync/ops/connectedAccounts/renewLentConnectedAccounts');
+  const { settleGuestSessionConnectedServiceAuthSwitch } = await import('../../../../apps/ui/sources/sync/ops/connectedServices/sessionAuthSwitch');
+  const service = ANTHROPIC_CONNECTED_ACCOUNT_SERVICE;
+  const serviceKey = buildQualifiedPluginContributionKey(service);
+  const guestOldKey = 'sk-ant' + '-synthetic-guest-stale';
+  const guestNewKey = 'sk-ant' + '-synthetic-guest-replacement';
+  const ownerKey = 'sk-ant' + '-synthetic-owner-decoy';
+  const received: Array<{ apiKey: string; userText: string; status: number }> = [];
+  const vendor = await startConnectedServiceRecoveryTokenServer({
+    respond: ({ path, body }) => {
+      if (path !== '/v1/messages') return { status: 404, body: {} };
+      const { apiKey, userText } = JSON.parse(body);
+      const status = apiKey === guestNewKey ? 200 : 401;
+      received.push({ apiKey, userText, status });
+      return { status, body: status === 401 ? { error: { type: 'authentication_error', message: 'Invalid API key.' } } : {} };
+    },
+  });
+  onTestFinished(() => vendor.stop());
+  const shared = await shareComputer('auth-refused-while-stale-key', undefined, {
+    mode: 'plain', inferenceUrl: new URL('/v1/messages', vendor.tokenUrl).href,
+  });
+  const { fixture, owner, guest, machine } = shared;
+  expect(accountIdOf(guest)).not.toBe(accountIdOf(owner));
+  const { baseUrl } = fixture.server;
+  await connectEncryptedClaudeAccount(baseUrl, owner, ownerKey, 'plain');
+  const originalBindings = await connectEncryptedClaudeAccount(baseUrl, guest, guestOldKey, 'plain');
+  const replacement = await connectEncryptedClaudeAccount(baseUrl, guest, guestNewKey, 'plain');
+  const originalBinding = originalBindings.bindingsByServiceId[serviceKey];
+  const replacementBinding = replacement.bindingsByServiceId[serviceKey];
+  if (!originalBinding || !replacementBinding) throw new Error('The guest App has no saved Anthropic accounts');
+
+  await guest.withPersonActionClient(async (execute, compose, openSession) => {
+    const { start } = guestCalls(execute, { ...shared, connectedServices: originalBindings });
+    const sessionId = await start({ creationKey: randomUUID() }, true);
+    const page = await openSession(sessionId);
+    try {
+      const original = `guest-original-${randomUUID()}`;
+      const readSession = () => fetchSessionV2(baseUrl, guest.auth.token, sessionId);
+      expect(await compose(sessionId, original)).toMatchObject({ type: 'success' });
+      await waitForApi(async () => (await readSession()).latestTurnStatus === 'failed', {
+        timeoutMs: 90_000, context: 'the guest Session receives the runner’s original refusal',
+      });
+      expect((await readSession()).lastRuntimeIssue).toMatchObject({
+        source: 'auth_error', code: 'claude_authentication_failed',
+        usageLimit: { connectedService: { serviceId: serviceKey, profileId: originalBinding.profileId } },
+      });
+      expect(received).toEqual([
+        { apiKey: guestOldKey, userText: expect.stringContaining(original), status: 401 },
+        { apiKey: guestOldKey, userText: expect.stringContaining(original), status: 401 },
+      ]);
+      const scope = getActiveServerAccountScope();
+      if (!scope) throw new Error('The guest App has no Home');
+      const session = storage.getState().sessions[sessionId];
+      const pick = { machineId: machine.target.machineId, ref: { service, accountId: replacementBinding.profileId } };
+      expect(await preparePickedSessionConnectedAccount({ scope, sessionId, encryptionMode: 'plain',
+        start: session?.[SESSION_OWNER_METADATA_PROJECTION], pick })).toBeUndefined();
+      const result = await execute(SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, {
+        sessionId, machineId: pick.machineId, routing: { agentId: agentTarget.identity.localId, selectedServiceId: serviceKey, bindings: replacement },
+      });
+      const accountLifetime = captureActiveServerAccountScopeLifetime();
+      const choice = await settleGuestSessionConnectedServiceAuthSwitch(result, {
+        bindings: replacement,
+        writeOwnerMetadata: update => getSyncSingleton().patchSessionMetadataWithRetry(sessionId, update, { accountLifetime, serverId: scope.serverId }),
+      });
+      expect(choice, JSON.stringify({ result, choice })).toMatchObject({ ok: true, continuationV1: { status: 'admitted' } });
+      await waitForApi(async () => {
+        const accepted = received.find(({ status }) => status === 200);
+        return Boolean(accepted && page.text().includes(fakeClaudeEchoResponseText(accepted.userText))
+          && (await readSession()).latestTurnStatus === 'completed');
+      }, { timeoutMs: 90_000, context: 'the shared computer answers the exact guest message on the lent replacement' });
+      const accepted = received.filter(({ status }) => status === 200);
+      expect(accepted).toEqual([{ apiKey: guestNewKey, userText: expect.stringContaining(original), status: 200 }]);
+      expect(received.some(({ apiKey }) => apiKey === ownerKey)).toBe(false);
+      const answer = fakeClaudeEchoResponseText(accepted[0]!.userText);
+      expect(Object.values(JSON.parse(page.text())).filter(message => JSON.stringify(message).includes(answer))).toHaveLength(1);
+    } finally { page.close(); }
+  });
+}, 600_000);
 
 it.each(['shared', 'own'] as const)('keeps the message available for resend when Claude exits on a vendor refusal (%s computer)', async computer => {
   const ownComputer = computer === 'own';

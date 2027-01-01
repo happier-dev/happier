@@ -13,7 +13,6 @@ import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { activePendingMessageWhere, ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
-import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import { parseStoredSessionRuntimeIssue } from '@/app/session/turns/parseSessionTurnState';
 import type { PendingClaimCustody, PendingTogetherClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -53,6 +52,7 @@ import {
     readPendingSteerCustody,
     holdsPendingSessionInput,
     RETURNED_CONDITIONAL_STEER_REASON,
+    isReleasedCredentialInput,
     isUnavailablePendingProviderPredecessor,
     selectPendingProviderInvocation,
     wasRefusedInputSentAgain,
@@ -63,7 +63,7 @@ import { reconcilePendingActivationAuthorizationForRemovedRequestInTx } from "@/
 import { isSessionFollowReport } from '@/app/session/follow/sessionFollowRuleProgress';
 import { readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx } from '@/app/session/messages/sessionInputAdmission';
 import { settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
-import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { readSessionProviderModelTeamCredentialBindingsInTx, validateExistingSessionTeamCredentialResourceInTx } from '@/app/teams/credentials/sessionBinding';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -898,7 +898,7 @@ async function materializePendingTargetInTx(
                         orderBy: [{ position: 'asc' }, { localId: 'asc' }],
                         select: { position: true, updatedAt: true, deliveryFailure: true },
                     });
-                    if (head?.deliveryFailure && isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(head.deliveryFailure).data)) {
+                    if (head && isReleasedCredentialInput(head)) {
                         releasedHead = head;
                         exactActionWhere = makeExactActionWhere(exactActions);
                         earliestExact = await readEarliestExact();
@@ -1002,6 +1002,7 @@ async function materializePendingTargetInTx(
                 sendAsNewHeadLocalId: sendAsNewHead?.localId,
                 allowConditionalSteerPriority: params.targetExecutionRunId !== null,
                 allowBackgroundSteering: ordinarySessionClaim,
+                allowReleasedCredentialInput: ordinarySessionClaim,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,
                 canSteerWaitingInput,
                 readRuntimeActivity,
@@ -1299,7 +1300,7 @@ async function materializePendingTargetInTx(
                         deliveryBlockedReason: deliveringFields.deliveryBlockedReason,
                         discardedReason: deliveringFields.discardedReason,
                         providerAction,
-                        ...(nextPending.deliveryFailure && isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(nextPending.deliveryFailure).data)
+                        ...(isReleasedCredentialInput(nextPending)
                             ? { deliveryFailure: getActivePrismaRuntime().DbNull } : {}),
                         updatedAt: claimUpdatedAt,
                     },

@@ -524,7 +524,8 @@ async function runSdkStreamUntilEof() {
     return {
       type: 'system',
       subtype: 'init',
-      apiKeySource: 'project',
+      apiKeySource: scenario === 'auth-refused-while-stale-key' && process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL
+        ? 'ANTHROPIC_API_KEY' : 'project',
       claude_code_version: '0.0.0-fake',
       cwd: process.cwd(),
       tools,
@@ -1088,16 +1089,37 @@ async function runSdkStreamUntilEof() {
     }
 
     if (scenario === 'auth-refused-while-stale-key') {
-      const refused = !submittedPrompt.includes('ACCEPT_BEFORE_KEY_REFUSAL_')
-        && !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '');
-      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
+      const apiKey = process.env.ANTHROPIC_API_KEY ?? '';
+      const inferenceUrl = process.env.HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL;
+      let userText = submittedPrompt;
+      let refused = !submittedPrompt.includes('ACCEPT_BEFORE_KEY_REFUSAL_')
+        && !/^sk-ant-synthetic-renewed-/u.test(apiKey);
+      if (inferenceUrl) {
+        if (resumeSessionId && submittedPrompt.trimEnd().endsWith('Continue where you left off')) {
+          const userRows = fs.readFileSync(transcriptPath, 'utf8').trimEnd().split('\n')
+            .map(line => JSON.parse(line)).filter(row => row.type === 'user');
+          userText = readSubmittedPromptText(userRows.at(-2)) ?? userText;
+        }
+        const infer = () => fetch(inferenceUrl, { method: 'POST', body: JSON.stringify({ apiKey, userText }) });
+        // The native CLI retries a refused API key once before returning the turn error.
+        let response = await infer();
+        if (response.status === 401) response = await infer();
+        if (!response.ok && response.status !== 401) throw new Error(`Unexpected stand-in inference status ${response.status}`);
+        refused = response.status === 401;
+      }
+      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText, ts: now });
       if (refused) {
+        if (inferenceUrl) {
+          emitSdk({ type: 'system', subtype: 'api_retry', error: 'authentication_failed', error_status: 401,
+            attempt: 1, max_retries: 10, retry_delay_ms: 502, uuid: randomUUID(), session_id: sessionId });
+          continue;
+        }
         const text = 'API Error: 401 Invalid API key.';
         emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), error: 'authentication_failed',
           api_error_type: 'authentication_error', api_error_status: 401 });
         emitSdk({ ...createResultSuccess(), is_error: true, api_error_status: 401, result: text });
       } else {
-        emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(submittedPrompt) }]));
+        emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(userText) }]));
         emitSdk(createResultSuccess());
       }
       continue;

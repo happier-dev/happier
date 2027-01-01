@@ -58,6 +58,8 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   captureNativeLaunch?: boolean;
   /** Send native OAuth inference to this test's vendor stand-in. */
   nativeOAuthInferenceUrl?: string;
+  /** Send API-key inference to this test’s vendor stand-in. */
+  inferenceUrl?: string;
   logFullStdin: boolean;
   scenario?: string;
   mcpAskTool?: string;
@@ -84,6 +86,7 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   const controlledEnvironment = {
     ...(params.captureNativeLaunch ? { HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES: '1' } : {}),
     HAPPIER_E2E_FAKE_CLAUDE_LOG: logPath,
+    ...(params.inferenceUrl ? { HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: params.inferenceUrl } : {}),
     ...(params.nativeOAuthInferenceUrl ? {
       HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: params.nativeOAuthInferenceUrl,
       HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',

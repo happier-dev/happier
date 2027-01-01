@@ -974,7 +974,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
     });
     const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
-      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false } = {}) => {
+      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off', waitingWithHelpers = false, rejectedInput = false } = {}) => {
       http.post.mockClear();
       const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
       fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
@@ -983,11 +983,14 @@ describe('continueSessionAfterUsageLimitReset', () => {
         http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
           ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', createdAt: 150,
             personMessageAt: 150, requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
-        http.patch.mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'send_now' } } });
+        http.patch.mockImplementation(async (_url: string, body: { requestedAction: unknown }) => ({
+          status: 200, data: { ok: true, didUpdate: true, requestedAction: body.requestedAction },
+        }));
       }
       await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: null, resumePromptMode,
         ...(waitingWithHelpers ? { pendingQueueDeliveryTiming: 'after_runtime_idle',
-          signInRepair: { refusedAt: 120, signal: new AbortController().signal } } as const : {}),
+          signInRepair: { refusedAt: 120, signal: new AbortController().signal,
+            ...(rejectedInput ? { rejectedInput: { localId: 'refused', occurredAt: 120 } } : {}) } } as const : {}),
         resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input, interruptedSessionId: sessionId }),
       })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
       return http.post.mock.calls.map(([, body]) => body);
@@ -1011,8 +1014,6 @@ describe('continueSessionAfterUsageLimitReset', () => {
       const [sent, ...more] = await signInAgain();
       expect(more).toEqual([]);
       expect(sent).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
-        // Home adds nothing when a newer message already waits there.
-        deliveryMode: 'continuation_if_no_queued_user_input',
         content: { v: { content: { text: 'Continue where you left off' } } } });
       // A second press, another tab, or a computer that restarted in between offers the same message.
       expect((await signInAgain()).map(body => body.localId)).toEqual([sent.localId]);
@@ -1035,29 +1036,43 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect((await signInAgain({ latestTurnId: 'later-failed-turn' })).map(body => body.localId)).toEqual([second.localId]);
     });
 
-    it('leaves the start to a message that already waits, with Continue switched on', async () => {
-      const waiting = ['my-own-message'];
-      http.post.mockImplementation(async (_url: string, body: { localId: string; deliveryMode?: string }) => {
-        // Home's own rule for a continuation while a person's message waits.
-        const suppressed = body.deliveryMode === 'continuation_if_no_queued_user_input' && waiting.length > 0;
-        if (!suppressed) waiting.push(body.localId);
-        return { status: 200, data: { didWrite: !suppressed, terminal: false, ...(suppressed ? { suppressed: true } : {}) } };
-      });
-      await signInAgain();
-      expect(waiting).toEqual(['my-own-message']);
-      waiting.pop();
-      const [sent] = await signInAgain();
-      expect(waiting).toEqual([sent.localId]);
+    it('admits the interrupted Turn with priority when a newer message is queued', async () => {
+      if (!active) {
+        // Home accepted the prompt and owns waking this managed Session.
+        http.post.mockImplementation(async (_url, body: { localId: string }) => ({
+          status: 200, data: { didWrite: true, terminal: false, managedActivationLocalId: body.localId },
+        }));
+      }
+      const prompts = await signInAgain({}, ownAccount, { waitingWithHelpers: true });
+      expect(prompts).toEqual([expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } })]);
+      expect(prompts[0].deliveryMode).toBeUndefined();
     });
 
-    it.runIf(active)('starts the newer waiting message after sign-in while helpers still run', async () => {
+    it.runIf(active)('continues the interrupted Turn ahead of waiting messages while helpers still run', async () => {
       const prompts = await signInAgain({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
         runtimeActivityObservedAt: 140, runtimeActivityRevision: 3 }, ownAccount, { waitingWithHelpers: true });
-      expect(http.patch).toHaveBeenCalledWith(
-        expect.stringContaining(`/v2/sessions/${sessionId}/pending/newer/action`),
-        { requestedAction: { v: 1, kind: 'send_now' } }, expect.anything(),
+      expect(http.patch).not.toHaveBeenCalled();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toMatchObject({
+        requestedAction: { v: 1, kind: 'send_now' },
+        content: { v: { content: { text: 'Continue where you left off' } } },
+      });
+      expect(prompts[0].deliveryMode).toBeUndefined();
+    });
+
+    it('releases the exact unaccepted input before newer messages', async () => {
+      if (!active) http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
+      const prompts = await signInAgain(
+        { runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: 140, runtimeActivityRevision: 3 },
+        ownAccount,
+        { waitingWithHelpers: true, rejectedInput: true },
       );
-      expect(prompts).toEqual([]);
+      expect(http.patch).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending/refused/action`),
+        { requestedAction: { v: 1, kind: 'enqueue' }, expectedQuotaRefusalAtMs: 120 },
+        expect.anything(),
+      );
+      expect(prompts.map(body => body.deliveryMode)).toEqual(active ? [] : ['queued_user_input_only']);
     });
 
     it('only lets waiting messages go when the person switched the Continue message off', async () => {

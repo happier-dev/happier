@@ -806,9 +806,15 @@ switch still succeeds with a warning. A suppressed continuation for an inactive
 Session arms the start of the first queued input that its sender may still start.
 With resume prompts off, the daemon asks for only that start
 (`queued_user_input_only`), which stores no input of its own.
-Queued input that waits for the Session's helpers (`after_runtime_idle`, helpers still active) starts nothing,
-so the daemon then sends the continuation without that condition: the stopped turn goes on and the queue keeps waiting.
-`sendSessionContinuationMessage` decides this once for account switches and resets.
+Queued input that waits for the Session's helpers (`after_runtime_idle`) defers until those helpers finish.
+On the quota recovery path, `sendSessionContinuationMessage` lets the stopped turn go on while its helpers are still active.
+
+After the person repairs a refused connected account, the interrupted Turn goes first.
+If the Agent refused the input before accepting it, the Home releases that exact Pending input
+and can claim it while helpers are still active. The following messages keep the Session's configured
+delivery timing. For a failed Turn the Agent already accepted, the daemon admits its continuation
+ahead of queued input when resume prompts are enabled.
+
 A wait run by a connected account's own recovery is projected the same way; every
 settlement of that recovery wakes the delivery that writes its end to the Home. A
 recovery that its computer no longer has, or that was superseded, ends its wait

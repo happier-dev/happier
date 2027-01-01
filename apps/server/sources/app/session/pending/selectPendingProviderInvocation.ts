@@ -11,12 +11,19 @@ import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pendi
 import { isComposerAttachmentResolutionIssue, isPersonMustActStartRefusal, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PendingDeliveryFailureV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
+import { isSessionCredentialRefusal } from '@/app/session/turns/decideSessionTurnMutation';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 
 export type PendingClaimForegroundState = PendingForegroundState;
 export type PendingClaimDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 export type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
+
+/** An exact credential release keeps its refusal until the same input is claimed. */
+export function isReleasedCredentialInput(row: Readonly<{ deliveryState?: string | null; deliveryFailure?: unknown }>): boolean {
+    return row.deliveryState == null && row.deliveryFailure != null
+        && isSessionCredentialRefusal(SessionRuntimeIssueV1Schema.safeParse(row.deliveryFailure).data);
+}
 
 /** A definitive pre-claim Run refusal stays visible without fencing fresh input after recovery. */
 export function isUnclaimedUnavailableExecutionRunInput(targetExecutionRunId: string | null, row: Readonly<{
@@ -114,6 +121,7 @@ type PendingInvocationCandidate = Readonly<{
     inputAdmissionReceipt?: unknown;
     deliveryState?: string | null;
     deliveryBlockedReason?: string | null;
+    deliveryFailure?: unknown;
     providerAction?: string | null;
 }>;
 
@@ -253,6 +261,7 @@ export function selectPendingProviderInvocation<T extends PendingInvocationCandi
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
     allowConditionalSteerPriority?: boolean;
     allowBackgroundSteering?: boolean;
+    allowReleasedCredentialInput?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
     sendAsNewHeadLocalId?: string;
     canSteerWaitingInput?: (candidate: T) => boolean;
@@ -351,7 +360,11 @@ export function selectPendingProviderInvocation<T extends PendingInvocationCandi
     const runtimeActivity = params.deliveryTiming === 'after_runtime_idle'
         ? readRuntimeActivity()
         : 'idle';
-    if (runtimeActivity !== 'idle') {
+    // Home released this exact input to continue the interrupted work.
+    // The following inputs still use the configured idle boundary.
+    const continuingWithHelpers = runtimeActivity === 'active'
+        && params.allowReleasedCredentialInput && isReleasedCredentialInput(candidate);
+    if (runtimeActivity !== 'idle' && !continuingWithHelpers) {
         return {
             deferredReason: runtimeActivity === 'active'
                 ? 'waiting_for_runtime_activity'

@@ -6456,35 +6456,70 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await restorePendingMessage(input)).toEqual({ ok: false, error: "delivery-settlement-conflict" });
     });
 
-    it("releases the refused input ahead of an already-waiting Send now", async () => {
+    it.each([
+        { timing: "after_foreground_ready", waitingAction: "send_now" },
+        { timing: "after_runtime_idle", waitingAction: "enqueue" },
+    ] as const)("releases the refused input before waiting messages with $timing", async ({ timing, waitingAction }) => {
         const owner = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
         const actor = { actorUserId: owner.id, sessionId: session.id, authentication };
         const input = { ...actor, localId: randomUUID(), publisherAuthority };
-        const claim = () => materializeNextPendingMessage({ ...actor, publisherAuthority });
-        const laterId = randomUUID();
-        expect(await enqueuePendingMessage({ ...input, ciphertext: "first", messageRole: "user" })).toMatchObject({ ok: true });
-        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: input.localId } });
-        const issue = {
-            v: 1, scope: "primary_session", status: "failed", occurredAt: Date.now(),
-            source: "agent_session_error", code: "claude_send_rejected",
-            failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 },
-        } as const;
-        expect(await blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: issue }))
-            .toMatchObject({ ok: true, didUpdate: true });
-        expect(await enqueuePendingMessage({ ...actor, localId: laterId, ciphertext: "second",
-            requestedAction: { v: 1, kind: "send_now" } })).toMatchObject({ ok: true });
-        const requestedAction = { v: 1, kind: "enqueue" } as const;
-        expect(await updatePendingRequestedActionWithAuthentication({ ...input, requestedAction,
-            expectedQuotaRefusalAtMs: issue.occurredAt })).toMatchObject({ ok: true, didUpdate: true });
+        const claim = () => materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryTiming: timing });
+        const activity = createHostRuntimeActivityProjection({
+            sessionId: session.id,
+            agentRuntimeApplicability: "not_applicable",
+            enqueueRegisteredSessionStateFieldMutation: async mutation => {
+                if (mutation.op.kind !== "set") throw new Error("expected an Activity snapshot");
+                const result = await publisherAuthority.presence.publishSnapshot({
+                    socket: publisherAuthority.socket,
+                    binding: publisherAuthority,
+                    completeSnapshot: mutation.op.value,
+                });
+                expect(["applied", "unchanged"]).toContain(result.status);
+            },
+        });
+        try {
+            const runActivity = activity.bindExecutionRuns();
+            await runActivity.observeSnapshot({ state: "idle", activeCount: 0 });
+            const waitingIds = [randomUUID(), randomUUID()];
+            expect(await enqueuePendingMessage({ ...input, ciphertext: "first", messageRole: "user" })).toMatchObject({ ok: true });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: input.localId } });
+            const issue = {
+                v: 1, scope: "primary_session", status: "failed", occurredAt: Date.now(),
+                source: "agent_session_error", code: "claude_send_rejected",
+                failureCause: { phase: "authentication", failureReason: "authentication_required", httpStatus: 401 },
+            } as const;
+            expect(await blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: issue }))
+                .toMatchObject({ ok: true, didUpdate: true });
+            for (const localId of waitingIds) {
+                expect(await enqueuePendingMessage({ ...actor, localId, ciphertext: "later", messageRole: "user",
+                    requestedAction: { v: 1, kind: waitingAction } })).toMatchObject({ ok: true });
+            }
+            if (timing === "after_runtime_idle") {
+                await runActivity.observeSnapshot({ state: "active", activeCount: 1 });
+            }
+            const requestedAction = { v: 1, kind: "enqueue" } as const;
+            expect(await updatePendingRequestedActionWithAuthentication({ ...input, requestedAction,
+                expectedQuotaRefusalAtMs: issue.occurredAt })).toMatchObject({ ok: true, didUpdate: true });
 
-        expect(await listPendingMessages(actor)).toMatchObject({ ok: true, pending: expect.arrayContaining([
-            expect.objectContaining({ localId: input.localId, deliveryStatus: expect.not.objectContaining({ runtimeIssueV1: expect.anything() }) }),
-        ]) });
-        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: input.localId } });
-        expect(await resolveAcceptedPendingDelivery(input)).toMatchObject({ ok: true, didResolve: true });
-        expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: laterId } });
+            expect(await listPendingMessages(actor)).toMatchObject({ ok: true, pending: expect.arrayContaining([
+                expect.objectContaining({ localId: input.localId, deliveryStatus: expect.not.objectContaining({ runtimeIssueV1: expect.anything() }) }),
+            ]) });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId: input.localId } });
+            expect(await resolveAcceptedPendingDelivery(input)).toMatchObject({ ok: true, didResolve: true });
+            if (timing === "after_runtime_idle") {
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: false, deferredReason: "waiting_for_runtime_activity" });
+                await runActivity.observeSnapshot({ state: "idle", activeCount: 0 });
+            }
+            for (const localId of waitingIds) {
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                expect(await resolveAcceptedPendingDelivery({ ...input, localId })).toMatchObject({ ok: true, didResolve: true });
+            }
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false, pendingCount: 0 });
+        } finally {
+            activity.dispose();
+        }
     });
 
     it("keeps a person's verified resend when automatic quota recovery releases it", async () => {

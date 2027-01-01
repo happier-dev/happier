@@ -6,16 +6,15 @@ import type { AccountSettings, ConnectedAccountServiceKey, ConnectedServiceBindi
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { listPendingQueueV2DeliveryStatusesFromServer, readPendingQueueV2DeliveryEntryByLocalIdFromServer, updatePendingQueueV2RequestedAction } from '@/api/session/pendingQueueV2Transport';
+import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { readPendingWaitForReplacedAccount } from '@/daemon/connectedServices/sessionAuthSwitch/bindingPersistence';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { resolvePendingPriorityInvocation } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { readSessionRuntimeActivityProjectionForPendingDrain } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { releaseRefusedSessionInput } from './releaseRefusedSessionInput';
 import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
 import type { TrackedSession } from "@/daemon/types";
@@ -175,42 +174,21 @@ export function createConnectedServiceContinuationHandler(
         ? session.lastRuntimeIssue?.occurredAt ?? session.latestTurnStatusObservedAt ?? 0
         : session.latestTurnStatusObservedAt ?? 0) > repair.refusedAt;
     const isRepairCurrent = async () => !repair?.signal.aborted && (await params.isCurrent?.() ?? true);
-    const startWaitingInputDuringHelpers = async (
-      waiting: Awaited<ReturnType<typeof listPendingQueueV2DeliveryStatusesFromServer>>[number],
-    ): Promise<void> => {
-      if (!repair || interruptedSession?.active !== true || params.pendingQueueDeliveryTiming !== 'after_runtime_idle'
-        || readSessionRuntimeActivityProjectionForPendingDrain(interruptedSession)?.state !== 'active'
-        || (waiting.requestedAction && resolvePendingPriorityInvocation(waiting.requestedAction.kind, 'ready', true))
-        || !await isRepairCurrent()) return;
-      await updatePendingQueueV2RequestedAction({
-        token, sessionId, localId: waiting.localId, requestedAction: { v: 1, kind: 'send_now' }, signal: repair.signal,
-        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }),
-      });
-    };
     if (afterSignIn && repair?.rejectedInput && interruptedSession) {
       // The provider refused this Pending input before accepting it as a Turn.
       // Home retains the original author and compares the exact refusal when releasing it.
       if (interruptedSession.archivedAt != null || isAfterRefusal(interruptedSession) || !await isRepairCurrent()) return;
       const refused = repair.rejectedInput;
-      const pending = await listPendingQueueV2DeliveryStatusesFromServer({ token, sessionId, signal: repair.signal });
-      // If another message is ready, keep the old refusal parked and start that message.
-      const original = pending.find(entry => entry.localId === refused.localId);
-      const waiting = pending.find(entry => entry.status === 'queued' && entry.personMessageAt !== undefined
-        && entry.localId !== refused.localId && entry.personMessageAt >= (original?.createdAt ?? 0));
-      if (waiting) {
-        await startWaitingInputDuringHelpers(waiting);
-      } else {
-        const released = await releaseRefusedSessionInput({
-          token, sessionId, refused, signal: repair.signal, isCurrent: isRepairCurrent,
-        });
-        if (released.status === 'not_ready') throw released.error;
-        if (released.status !== 'released') return;
-      }
+      const released = await releaseRefusedSessionInput({
+        token, sessionId, refused, signal: repair.signal, isCurrent: isRepairCurrent,
+      });
+      if (released.status === 'not_ready') throw released.error;
+      if (released.status !== 'released') return;
       if (!interruptedSession.active && await isRepairCurrent()) {
         const sent = await sendSessionContinuationMessage({
           credentials: params.credentials, idOrPrefix: sessionId, localId: refused.localId,
           message: '', requestedAction: { v: 1, kind: 'send_now' }, pendingAdmissionMode: 'queued_user_input_only',
-          wait: false, signal: repair.signal,
+          wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(), signal: repair.signal,
           canAdmitPendingInput: async ({ rawSession, metadata }) => !isAfterRefusal(rawSession)
             && await isRepairCurrent()
             && resolveSessionAutoResumeAdmissionV1({ metadata, archivedAt: rawSession.archivedAt,
@@ -222,16 +200,6 @@ export function createConnectedServiceContinuationHandler(
     }
     const signInTurnId = afterSignIn && interruptedSession && !isAfterRefusal(interruptedSession)
       ? readTurnEndedBySignIn(interruptedSession, afterSignIn) : null;
-    if (repair && signInTurnId && interruptedSession?.active === true
-      && params.pendingQueueDeliveryTiming === 'after_runtime_idle'
-      && readSessionRuntimeActivityProjectionForPendingDrain(interruptedSession)?.state === 'active') {
-      const queued = await listPendingQueueV2DeliveryStatusesFromServer({ token, sessionId, signal: repair.signal });
-      const waiting = queued.find(entry => entry.status === 'queued' && entry.personMessageAt !== undefined);
-      if (waiting) {
-        await startWaitingInputDuringHelpers(waiting);
-        return;
-      }
-    }
     if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
     const interruptedOriginId = endedWait && interruptedSession
       ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
@@ -284,6 +252,7 @@ export function createConnectedServiceContinuationHandler(
             || readPendingWaitForReplacedAccount(metadata, endedWait)));
       } } : {}),
       ...(afterSignIn && signInTurnId ? {
+        continueBeforeQueuedInput: true,
         isCurrent: ({ rawSession, metadata }) => !isAfterRefusal(rawSession)
           && readTurnEndedBySignIn(rawSession, afterSignIn) === signInTurnId
           && resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'eligible',

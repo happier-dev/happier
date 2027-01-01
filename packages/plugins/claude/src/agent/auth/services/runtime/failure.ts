@@ -1,4 +1,8 @@
-import { readClaudeOauthCredentialOrganizationId } from '@happier-dev/plugin-sdk/connected-accounts';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import {
+  ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  readClaudeOauthCredentialOrganizationId,
+} from '@happier-dev/plugin-sdk/connected-accounts';
 import { readClaudeNativeAccountIdentity, reconcileClaudeNativeAccountConfig } from '../native/accountIdentity.js';
 import type {
     OauthCredentialRecord,
@@ -52,6 +56,7 @@ export type ClaudeConnectedServiceRuntimeFailureKind =
 
 export const CLAUDE_AUTHENTICATION_FAILED_CODE = 'claude_authentication_failed';
 const CLAUDE_MACHINE_SIGN_IN_CODE = 'provider_endpoint_auth_required';
+const CLAUDE_ANTHROPIC_CONNECTED_SERVICE_ID = buildQualifiedPluginContributionKey(ANTHROPIC_CONNECTED_ACCOUNT_SERVICE);
 
 export function isClaudeNativeAssistantApiError(record: Readonly<Record<string, unknown>>): boolean {
   return record.type === 'assistant' && (record.isApiErrorMessage === true || record.is_api_error_message === true);
@@ -354,11 +359,12 @@ export function classifyClaudeConnectedServiceRuntimeAuthFailure(
     ?? mapClaudeProviderFailureToUsageDetails(input.error);
   if (!details) {
     const issue = readRecord(input.error);
-    if (issue?.source === 'auth_error' && issue.code === CLAUDE_AUTHENTICATION_FAILED_CODE) return null;
+    const projectedClaudeAuthenticationFailure = issue?.source === 'auth_error' && issue.code === CLAUDE_AUTHENTICATION_FAILED_CODE;
+    if (projectedClaudeAuthenticationFailure && input.serviceId !== CLAUDE_ANTHROPIC_CONNECTED_SERVICE_ID) return null;
     const projectedMachineSignIn = issue?.source === 'auth_error' && issue.code === CLAUDE_MACHINE_SIGN_IN_CODE;
-    const decision = projectedMachineSignIn ? undefined : readClaudeSignInFailure(input.error);
+    const decision = projectedMachineSignIn || projectedClaudeAuthenticationFailure ? undefined : readClaudeSignInFailure(input.error);
     const organizationRejectsOAuth = decision?.failureCause.failureReason === 'plan';
-    const signInFailed = projectedMachineSignIn || decision?.source === 'auth_error';
+    const signInFailed = projectedMachineSignIn || projectedClaudeAuthenticationFailure || decision?.source === 'auth_error';
     if (!organizationRejectsOAuth && !signInFailed) {
       return classifyGenericRuntimeAuthFailure(input);
     }
