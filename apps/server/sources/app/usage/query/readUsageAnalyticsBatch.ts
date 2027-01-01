@@ -4,6 +4,8 @@ import { createUsageModelCostEstimator, priceUsageObservation } from '@happier-d
 import { readUsagePricingTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import { prepareUsageAnalyticsBatchResultDelivery, type UsageContributionPageSource } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { setImmediate } from 'node:timers/promises';
+import { log } from '@/utils/logging/log';
+import { readWebLatencyRequestId } from '@/utils/webLatencyTrace';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { countedTimeDemand } from '../counted/readCountedUsage';
 import { readUsageCountState } from '../counted/usageCount';
@@ -20,6 +22,21 @@ export interface UsageAnalyticsBatchSnapshot {
     populations: Map<string, UsageAnalyticsPopulation>;
     priceCatalog: CapturedUsageModelPriceCatalog;
     workRequests?: ReadonlySet<string>;
+}
+
+function logUsageBatchProjectionFallback(error: unknown, stage: 'projection' | 'summary'): void {
+    // Exceptions can interpolate Account data. Only emit known constant messages.
+    try {
+        const errorName = error instanceof RangeError ? 'RangeError'
+            : error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'UnknownError';
+        const message = error instanceof Error ? error.message : undefined;
+        const errorMessage = message === 'Invalid time value' || message === 'Invalid usage calendar date'
+            ? message : 'Usage projection failed';
+        const requestId = readWebLatencyRequestId();
+        log({ level: 'warn', module: 'usage-query', event: 'usage-batch-projection-fallback',
+            stage, errorName, errorMessage, ...(requestId ? { requestId } : {}) },
+        'Shared Usage batch projection fell back to individual queries');
+    } catch { /* Logging must preserve the scalar fallback. */ }
 }
 
 /** Selection and its entity reads are shared across chart resolutions and offsets. */
@@ -133,6 +150,12 @@ export async function projectUsageAnalyticsBatch(snapshot: UsageAnalyticsBatchSn
     const projections = new Map<string, Awaited<ReturnType<typeof projectUsageAnalyticsDemands>>>();
     const batch: UsageAnalyticsQueryBatchResponse = { v: 1,
         ...(queries.some(query => query.includePriceCatalog === true) ? { priceCatalog } : {}), results: [] };
+    let reportedFallback = false;
+    const reportFallback = (error: unknown, stage: 'projection' | 'summary') => {
+        if (reportedFallback) return;
+        reportedFallback = true;
+        logUsageBatchProjectionFallback(error, stage);
+    };
     const updateProjectTiming = () => {
         if (timing) timing.durations.project = performance.now() - startedAt - timing.durations.fold - timing.durations.price;
     };
@@ -158,16 +181,18 @@ export async function projectUsageAnalyticsBatch(snapshot: UsageAnalyticsBatchSn
                     project = async (demand, owned) => {
                         try {
                             return await union(demand, owned);
-                        } catch {
+                        } catch (error) {
                             assertUsageReaderOpen(isReaderClosed);
+                            reportFallback(error, 'summary');
                             // Summary calendars are prepared lazily. Isolate
                             // their failures at the same per-demand boundary.
                             projections.set(coordinate, scalar);
                             return scalar(demand, owned);
                         }
                     };
-                } catch {
+                } catch (error) {
                     assertUsageReaderOpen(isReaderClosed);
+                    reportFallback(error, 'projection');
                     // Preserve the existing per-slice error contract when an
                     // optional section cannot project captured data. The same
                     // scalar owner isolates it; no reads or DB admission repeat.
