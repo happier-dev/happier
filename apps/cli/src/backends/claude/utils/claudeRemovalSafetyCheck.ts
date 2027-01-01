@@ -2,7 +2,9 @@
  * Claude Code checks `rm`/`rmdir` commands even in bypassPermissions mode and asks the host about
  * the ones it considers dangerous. The pinned Agent SDK forwards only the reason text, not its
  * type, so the check is recognized by the sentences Claude opens the reason with. A reason that is
- * not recognized keeps the ordinary approval request.
+ * not recognized keeps the ordinary approval request. Claude forwards a hook's own reason unchanged,
+ * so on that SDK a hook that opens with one of these sentences is refused as well. The stream-json
+ * runner knows when a hook asked and excludes it.
  */
 const REMOVAL_SAFETY_CHECK_REASON = new RegExp(
     '^(?:'

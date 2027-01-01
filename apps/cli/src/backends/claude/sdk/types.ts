@@ -190,6 +190,8 @@ export interface CanCallToolCallback {
             blockedPath?: string
             decisionReason?: string
             requireExplicitApproval?: true
+            /** The reason text was written by a hook, not by Claude. */
+            requestedByHook?: true
         },
     ): Promise<PermissionResult>
 }

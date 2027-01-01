@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { EnhancedMode } from '../loop';
+import { Query } from '../sdk/query';
 import { PermissionHandler, type ClaudeRemotePermissionOptions } from './permissionHandler';
 import { createPermissionHandlerSessionStub } from './permissionHandler.testkit';
 
@@ -65,13 +68,59 @@ describe('Claude PermissionHandler - removal safety check', () => {
     });
   });
 
-  it('answers the legacy runner request that is marked for explicit approval', async () => {
-    const { client, request } = setup('removal-yolo-legacy');
+  describe('stream-json runner', () => {
+    function sendRequest(name: string, request: Record<string, unknown>) {
+      const { client, handler } = setup(name);
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      // Same callback wiring as claudeRemote.
+      new Query(stdin, stdout, Promise.resolve(), (toolName, input, options) =>
+        handler.handleToolCall(toolName, input, yolo, { ...options, nativePrompt: true }));
+      stdout.write(`${JSON.stringify({
+        type: 'control_request',
+        request_id: 'request-removal',
+        request: {
+          subtype: 'can_use_tool',
+          tool_name: 'Bash',
+          input: { command: 'rm -rf $S/$v/.cache' },
+          tool_use_id: 'toolu_removal',
+          ...request,
+        },
+      })}\n`);
+      return { client, stdin, stdout };
+    }
 
-    const decision = request(yolo, { decisionReason: possiblyEmptyVariable, requireExplicitApproval: true });
+    it('returns the denial to Claude for its own removal check', async () => {
+      const { client, stdin, stdout } = sendRequest('removal-stream-json', {
+        permission_suggestions: [],
+        decision_reason: possiblyEmptyVariable,
+        decision_reason_type: 'safetyCheck',
+        suppress_always_allow_rule: true,
+      });
 
-    expect(client.agentState.requests).toEqual({});
-    await expect(decision).resolves.toMatchObject({ behavior: 'deny' });
+      const [line] = await once(stdin, 'data');
+
+      expect(JSON.parse(String(line))).toMatchObject({
+        response: {
+          request_id: 'request-removal',
+          response: { behavior: 'deny', message: expect.stringContaining(possiblyEmptyVariable) },
+        },
+      });
+      expect(client.agentState.requests).toEqual({});
+      stdout.end();
+    });
+
+    it('asks the user when a hook reason opens with the same words', async () => {
+      const { client, stdin, stdout } = sendRequest('removal-stream-json-hook', {
+        decision_reason: 'Dangerous rm operation: team policy asks a person first',
+        decision_reason_type: 'hook',
+        decision_reason_hook_event: 'PreToolUse',
+      });
+
+      await vi.waitFor(() => expect(client.agentState.requests).toHaveProperty('toolu_removal'));
+      expect(stdin.readableLength).toBe(0);
+      stdout.end();
+    });
   });
 
   it('uses the live YOLO choice when the turn still carries the default mode', async () => {

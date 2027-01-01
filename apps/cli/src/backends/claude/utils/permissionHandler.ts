@@ -87,6 +87,8 @@ export type ClaudeRemotePermissionOptions = {
     decisionReason?: string | null;
     nativePrompt?: true;
     requireExplicitApproval?: true;
+    /** The reason text was written by a hook. Only the stream-json runner receives this. */
+    requestedByHook?: true;
 };
 
 function isRequestOwnedOutsideRemotePermissionHandler(request: unknown): boolean {
@@ -637,7 +639,7 @@ export class PermissionHandler {
         }
 
         // YOLO promises not to wait for the user. Claude can correct these commands itself.
-        const removalSafetyDenial = buildClaudeRemovalSafetyDenial(options.decisionReason);
+        const removalSafetyDenial = options.requestedByHook ? null : buildClaudeRemovalSafetyDenial(options.decisionReason);
         if (removalSafetyDenial && this.resolveEffectiveClaudeModeForToolCall(mode) === 'bypassPermissions') {
             return { behavior: 'deny', message: removalSafetyDenial };
         }
