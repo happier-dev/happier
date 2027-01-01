@@ -13,6 +13,8 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createAppCloseTracker } from "../../../testkit/appLifecycle";
 import { startOidcStubServer, type OidcStubServer } from "../../../testkit/oidcStub";
 import { createExternalAuthorizeAttempt, createExternalAuthorizeUrl } from "./createExternalAuthorizeUrl";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { registerTeamIdentityRoutes } from "@/app/teams/identity/registerTeamIdentityRoutes";
 import { registerOAuthCallbackRoute } from "./registerOAuthCallbackRoute";
 import { connectConnectExternalRoutes } from "../connectRoutes.connectExternal";
 import { resolveAuthEntry } from "@/app/auth/entry/resolveAuthEntry";
@@ -522,6 +524,84 @@ describe("OAuth callback provider security binding", () => {
         }
     });
 
+    it("returns an installed Team connection Test and settles it only for the initiating Account", async () => {
+        harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_WEBAPP_URL: "https://home.example.test/private",
+            WORKOS_API_KEY: "sk_test",
+            WORKOS_CLIENT_ID: "client_test",
+        });
+        const initiator = await db.account.create({ data: {} });
+        const otherAdmin = await db.account.create({ data: {} });
+        const team = await db.team.create({ data: { name: "Company" } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: initiator.id, role: "owner" },
+            { teamId: team.id, accountId: otherAdmin.id, role: "owner" },
+        ] });
+        await db.homeGovernancePolicy.create({ data: {
+            id: "home",
+            teamProviderPolicy: { v: 1, allowedTeamProviderKinds: ["workos_sso"], teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] },
+        } });
+        const provider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: team.id, kind: "workos_sso", displayName: "Company SSO", enabled: true,
+            firstEnabledAt: new Date(), config: { v: 1, kind: "workos_sso" },
+        } });
+        const connection = await db.teamIdentityConnection.create({ data: {
+            teamId: team.id, providerInstanceId: provider.id, enabled: true,
+            externalReference: { v: 1, kind: "workos_sso", organizationId: "org_exact", connectionId: "conn_exact" },
+            settings: { v: 1, kind: "workos_sso" },
+        } });
+        workosExchange.mockResolvedValue({
+            accessToken: "ephemeral", profile: { id: "profile_exact", email: "person@example.test",
+                organizationId: "org_exact", connectionId: "conn_exact" },
+        });
+        await withAuthenticatedTestApp(app => {
+            registerTeamIdentityRoutes(app);
+            registerOAuthCallbackRoute(app);
+        }, async app => {
+            const target = { v: 1, teamId: team.id, connectionId: connection.id };
+            const browserTest = async (schemeQuery: string) => {
+                const start = await app.inject({
+                    method: "POST", url: `/v1/teams/identity/connections/test/start${schemeQuery}`,
+                    headers: { "x-test-user-id": initiator.id },
+                    payload: { ...target, expectedRevision: connection.revision },
+                });
+                expect(start.statusCode).toBe(200);
+                const authorize = new URL(start.json().authorizeUrl);
+                const query = new URLSearchParams({ state: authorize.searchParams.get("state")!, code: "code" });
+                const callback = await app.inject({ method: "GET", url: `/v1/oauth/${provider.id}/callback?${query}` });
+                expect(callback.statusCode).toBe(302);
+                return new URL(callback.headers.location as string);
+            };
+            const finish = (actorAccountId: string, address: URL) => app.inject({
+                method: "POST",
+                url: "/v1/teams/identity/connections/test/consume",
+                headers: { "x-test-user-id": actorAccountId },
+                payload: { ...target, resultHandle: address.searchParams.get("resultHandle") },
+            });
+
+            const web = await browserTest("");
+            expect(web.origin).toBe("https://home.example.test");
+            expect(web.pathname).toContain("/private/settings/teams/");
+            const refusedScheme = await browserTest("?desktopCallbackScheme=unregistered");
+            expect(refusedScheme.origin).toBe(web.origin);
+
+            const native = await browserTest("?desktopCallbackScheme=happier");
+            expect.soft(native.protocol).toBe("happier:");
+            expect.soft(native.pathname).toMatch(/^\/settings\/teams\//);
+            expect(native.searchParams.get("purpose")).toBe("identity_connection_test");
+            const refused = await finish(otherAdmin.id, native);
+            expect(refused.json()).toMatchObject({ error: "identity_connection_test_invalid" });
+            expect((await db.teamIdentityConnection.findUniqueOrThrow({ where: { id: connection.id } })).lastSuccessfulTestAt)
+                .toBeNull();
+
+            const retry = await browserTest("?desktopCallbackScheme=happier");
+            expect((await finish(initiator.id, retry)).statusCode).toBe(200);
+            expect((await db.teamIdentityConnection.findUniqueOrThrow({ where: { id: connection.id } })).lastSuccessfulTestAt)
+                .toBeInstanceOf(Date);
+        });
+    });
+
     it.each(["home", "team"] as const)("refuses a %s WorkOS binding changed during the external exchange before writing a test result", async (scope) => {
         harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
             HAPPIER_WEBAPP_URL: "https://app.example.test", WORKOS_API_KEY: "sk_test", WORKOS_CLIENT_ID: "client_test" });
@@ -711,10 +791,13 @@ describe("OAuth callback provider security binding", () => {
         registerOAuthCallbackRoute(typed);
         await app.ready();
 
+        const scheme = cancel ? undefined : "happier";
         const start = await app.inject({ method: "GET", url: `/v1/connect/external/${providerRow.id}/params?${new URLSearchParams({
             purpose: "team_admission", origin: "team", teamId: team.id, connectionId: connection.id,
+            ...(scheme ? { desktopCallbackScheme: scheme } : {}),
         }).toString()}` });
         expect(start.statusCode, start.body).toBe(200);
+        expect(start.json()).not.toHaveProperty("desktopAttemptId");
         workosExchange.mockResolvedValue({ accessToken: "ephemeral", profile: {
             id: `profile_${subject}`, idpId: subject, email: "person@example.test",
             organizationId: "org_exact", connectionId: "conn_exact",
@@ -724,7 +807,13 @@ describe("OAuth callback provider security binding", () => {
             `/v1/oauth/${providerRow.id}/callback?state=${encodeURIComponent(state)}&code=code`,
         });
         expect(callback.statusCode).toBe(302);
-        const result = new URL(callback.headers.location as string).searchParams;
+        const address = new URL(callback.headers.location as string);
+        expect(address.protocol).toBe(scheme ? "happier:" : "https:");
+        if (scheme) {
+            expect(address.hostname).toBe("oauth");
+            expect(address.pathname).toBe(`/${providerRow.id}`);
+        }
+        const result = address.searchParams;
         const pending = result.get("pending");
         expect(pending).toBeTruthy();
 

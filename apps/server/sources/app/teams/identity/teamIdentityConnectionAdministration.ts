@@ -13,7 +13,7 @@ import type {
     TeamIdentityConnectionTestStartResultV1,
     TeamIdentityErrorCodeV1,
 } from "@happier-dev/protocol/teams";
-import { TeamIdentityConnectionExternalReferenceV1Schema, WORKOS_BROKER_ACTIONS } from "@happier-dev/protocol/teams";
+import { resolveWorkosConnectionReturnPath, TeamIdentityConnectionExternalReferenceV1Schema, WORKOS_BROKER_ACTIONS } from "@happier-dev/protocol/teams";
 import type { BrokerJobV1 } from "@happier-dev/protocol/broker/brokerJobV1";
 import { z } from "zod/mini";
 import type { HomeIdentityConnectionListResultV1, HomeIdentityConnectionRemovalPreflightV1, HomeIdentityConnectionTestConsumeResultV1 } from "@happier-dev/protocol/home";
@@ -222,6 +222,7 @@ export async function startTeamIdentityConnectionTestForActor(
     input: ScopedInput<TeamIdentityConnectionTestStartInputV1> & Partial<TeamOperationAuthenticationContext> & Readonly<{
         actorAccountId: string;
         env: NodeJS.ProcessEnv;
+        desktopCallbackScheme?: string;
     }>,
 ): Promise<Result<TeamIdentityConnectionTestStartResultV1>> {
     const preflight = await inTx(async (tx) => {
@@ -264,12 +265,8 @@ export async function startTeamIdentityConnectionTestForActor(
     }
     try {
         const homeServerIdentityId = await getOrCreateServerIdentityId(input.env);
-        const returnUrl = resolveTeamIdentityConnectionReturnUrl({
-            env: input.env,
-            homeServerIdentityId,
-            teamId: input.teamId,
-            connectionId: input.connectionId,
-        });
+        const returnRoute = { homeServerIdentityId, teamId: input.teamId, connectionId: input.connectionId };
+        const returnUrl = resolveTeamIdentityConnectionReturnUrl({ env: input.env, ...returnRoute });
         if (!returnUrl) return { ok: false, error: "identity_connection_invalid" };
         const attempt = await createExternalAuthorizeAttempt({
             flow: "connect",
@@ -284,6 +281,8 @@ export async function startTeamIdentityConnectionTestForActor(
                 revision: input.expectedRevision,
             },
             webAppOAuthReturnUrl: returnUrl,
+            desktopCallbackScheme: input.desktopCallbackScheme,
+            appReturnPath: resolveWorkosConnectionReturnPath(returnRoute),
         });
         return attempt
             ? { ok: true, value: { authorizeUrl: attempt.url, attemptId: attempt.attemptId } }

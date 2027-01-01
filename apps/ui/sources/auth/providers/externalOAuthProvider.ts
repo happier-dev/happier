@@ -10,8 +10,7 @@ import {
     RetryableServerResponseError,
 } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
-import { desktopHostKind } from '@/utils/platform/desktopHost';
-import { resolveAppUrlScheme } from '@/utils/url/appScheme';
+import { withInstalledOAuthReturnScheme } from './withInstalledOAuthReturnScheme';
 
 import type {
     AccountDirectoryOAuthRequestContext,
@@ -81,9 +80,6 @@ export function createExternalOAuthProvider(params: {
             ? context
             : null;
         const homeSignIn = context && 'signIn' in context && context.signIn === true;
-        const desktopCallbackQuery = (homeSignIn || directoryContext || teamContext) && desktopHostKind() === 'tauri'
-            ? `&desktopCallbackScheme=${encodeURIComponent(resolveAppUrlScheme())}`
-            : '';
         const query =
             input.mode === 'keyless'
                 ? (() => {
@@ -123,9 +119,16 @@ export function createExternalOAuthProvider(params: {
                     `origin=${encodeURIComponent(teamContext.origin)}`,
                 ].join('&')
                 : '';
+        const path = `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}${restrictedContextQuery ? `&${restrictedContextQuery}` : ''}`;
+        const homeContext = teamContext ?? (homeSignIn ? context : undefined);
+        const requestPath = homeContext || directoryContext
+            ? await withInstalledOAuthReturnScheme(path, homeContext
+                ? { serverId: homeContext.target.serverId, request: homeContext.request }
+                : undefined)
+            : path;
         const request = context?.request ?? serverFetch;
         const response = await request(
-            `/v1/auth/external/${encodeURIComponent(providerId)}/params?${query}${restrictedContextQuery ? `&${restrictedContextQuery}` : ''}${desktopCallbackQuery}`,
+            requestPath,
             teamContext?.invitationToken ? {
                 headers: { [TEAM_OAUTH_INVITATION_HEADER_V1]: teamContext.invitationToken },
             } : undefined,
@@ -149,7 +152,7 @@ export function createExternalOAuthProvider(params: {
             await response.json().catch(() => null),
         );
         if (!parsed.success) throw new Error('external-auth-unavailable');
-        const desktopAttemptId = desktopCallbackQuery ? parsed.data.desktopAttemptId : undefined;
+        const desktopAttemptId = requestPath !== path ? parsed.data.desktopAttemptId : undefined;
         const start = { url: parsed.data.url, ...(desktopAttemptId ? { desktopAttemptId } : {}) };
         if (teamContext) {
             if (!('purpose' in parsed.data)
@@ -205,20 +208,24 @@ export function createExternalOAuthProvider(params: {
         credentials: AuthCredentials,
         context?: TeamOAuthRequestContext,
     ): Promise<string | TeamOAuthStart> {
+        // Team admission is finalized by the authenticated connect finalizer, so the server
+        // pins that finalization itself. Ordinary linking still asks for it explicitly.
+        const query = context
+            ? [
+                'purpose=team_admission',
+                `teamId=${encodeURIComponent(context.teamId)}`,
+                `origin=${encodeURIComponent(context.origin)}`,
+            ].join('&')
+            : 'connectFinalization=credential_adoption_v1';
+        const path = `/v1/connect/external/${encodeURIComponent(providerId)}/params?${query}`;
+        const request = context?.request ?? serverFetch;
+        // A signed-in Team join already returns to the Tauri renderer.
+        const startPath = context
+            ? await withInstalledOAuthReturnScheme(path, { serverId: context.target.serverId, request }, false)
+            : path;
         return await backoff(async () => {
-            // Team admission is finalized by the authenticated connect finalizer, so
-            // the server pins that finalization itself; the ordinary link start still
-            // asks for it explicitly.
-            const query = context
-                ? [
-                    'purpose=team_admission',
-                    `teamId=${encodeURIComponent(context.teamId)}`,
-                    `origin=${encodeURIComponent(context.origin)}`,
-                ].join('&')
-                : 'connectFinalization=credential_adoption_v1';
-            const request = context?.request ?? serverFetch;
             const response = await request(
-                `/v1/connect/external/${encodeURIComponent(providerId)}/params?${query}`,
+                startPath,
                 {
                     method: 'GET',
                     headers: {

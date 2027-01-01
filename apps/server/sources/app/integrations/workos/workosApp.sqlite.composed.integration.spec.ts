@@ -15,6 +15,7 @@ import { registerAuthEntryRoute } from '@/app/api/routes/auth/registerAuthEntryR
 import { registerKeyChallengeAuthRoute } from '@/app/api/routes/auth/registerKeyChallengeAuthRoute';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { connectOAuthExternalRoutes } from '@/app/api/routes/connect/connectRoutes.oauthExternal';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { registerHomeIdentityRoutes } from '@/app/api/routes/home/homeIdentityRoutes';
 import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
@@ -88,6 +89,7 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         registerAccountErasureRoute(app);
         registerAuthEntryRoute(app, { isEmailDeliveryReady: () => false });
         registerKeyChallengeAuthRoute(app);
+        featuresRoutes(app);
         connectOAuthExternalRoutes(app);
         return app;
     };
@@ -238,6 +240,11 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         connection = await restoreServerAccountForTest({ serverUrl: homeOrigin, serverIdentityId: homeId, accountId, credentials,
             configureSocket: configureConnectedServerSocketBoundary, request: async (input, init) => {
                 const url = new URL(String(input));
+                if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
+                    const answer = await homeApi.inject({ method: 'GET', url: url.pathname,
+                        headers: Object.fromEntries(new Headers(init?.headers)) });
+                    return new Response(answer.body, { status: answer.statusCode, headers: { 'content-type': 'application/json' } });
+                }
                 if (!homePaths.has(url.pathname)) return homes.request(input, init);
                 const payload = init?.body == null ? undefined : String(init.body);
                 const answer = await homeApi.inject({ method: 'POST', url: url.pathname + url.search,
@@ -410,7 +417,10 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
             headers: { cookie: testBrowser.browserCookie } });
         expect(testCallback.statusCode, testCallback.body).toBe(302);
         const testReturn = new URL(String(testCallback.headers.location));
-        expect(testReturn.origin + testReturn.pathname).toBe(`${appOrigin}/settings/home/${homeId}/sign-in-providers/connections/${company.id}`);
+        const { resolveNativeAppLinkHref } = await import('../../../../../ui/sources/utils/url/nativeAppLink');
+        expect.soft(testReturn.protocol).toBe('happier:');
+        expect(resolveNativeAppLinkHref(testReturn.href)?.split('?')[0])
+            .toBe(`/settings/home/${homeId}/sign-in-providers/connections/${company.id}`);
         const { runTeamIdentityProviderTestReturn } = await import('../../../../../ui/sources/components/settings/home/identity/identityProviderTestReturn');
         const tested = await runTeamIdentityProviderTestReturn({
             purpose: testReturn.searchParams.get('purpose'), resultHandle: testReturn.searchParams.get('resultHandle'),
@@ -498,7 +508,10 @@ it.each(['remove connection', 'close connecting Account', 'omitted WorkOS projec
         const resumed = await homeApi.inject({ method: 'GET', url: callbackPath, headers: { cookie: browserCookie } });
         expect(resumed.statusCode, resumed.body).toBe(302);
         const appReturn = new URL(String(resumed.headers.location));
-        expect(appReturn.origin + appReturn.pathname).toBe(`${appOrigin}/oauth/${providerId}`);
+        expect(appReturn.protocol).toBe('happier:');
+        expect(resolveNativeAppLinkHref(appReturn.href)?.split('?')[0]).toBe(`/oauth/${providerId}`);
+        expect(start.desktopAttemptId).toBeTruthy();
+        expect(appReturn.searchParams.get('desktopAttemptId')).toBe(start.desktopAttemptId);
         const pending = appReturn.searchParams.get('pending');
         expect(pending).toBeTruthy();
         if (!pending) throw new Error('The App did not receive a sign-in continuation');

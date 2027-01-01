@@ -22,7 +22,7 @@ import { ExternalOAuthErrorResponseSchema, ExternalOAuthParamsResponseSchema, TE
 import { readAuthOauthKeylessFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import {
-    resolveDesktopOAuthReturnScheme,
+    desktopCallbackSchemeQueryField,
     resolveOauthStateAttemptTtlMsFromEnv,
     resolveWebAppOAuthReturnUrlFromRequestHeaders,
 } from "./oauthExternal/oauthExternalConfig";
@@ -81,7 +81,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     teamId: z.optional(z.string()),
                     connectionId: z.optional(z.string()),
                     origin: z.optional(z.enum(["home", "team"])),
-                    desktopCallbackScheme: z.optional(z.string()),
+                    desktopCallbackScheme: desktopCallbackSchemeQueryField,
                 }).check(z.refine((q) => {
                     if (q.purpose === "account_encryption_first_key" || q.purpose === "account_password_enrollment") {
                         return q.mode === "keyless"
@@ -348,14 +348,12 @@ export function connectAuthExternalRoutes(app: Fastify) {
         }
 
         try {
-            const desktopCallbackScheme = resolveDesktopOAuthReturnScheme(request.query.desktopCallbackScheme);
-            const returnTarget = desktopCallbackScheme
-                ? { desktopCallbackScheme }
-                : {
-                    webAppOAuthReturnUrl: resolveWebAppOAuthReturnUrlFromRequestHeaders({
-                        env: requestHomeEnv, providerId, headers: request.headers,
-                    }),
-                };
+            const returnTarget = {
+                desktopCallbackScheme: request.query.desktopCallbackScheme,
+                webAppOAuthReturnUrl: resolveWebAppOAuthReturnUrlFromRequestHeaders({
+                    env: requestHomeEnv, providerId, headers: request.headers,
+                }),
+            };
             if (teamAdmission) {
                 const attempt = await createExternalAuthorizeAttempt({
                     flow: "auth",
@@ -376,7 +374,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
                     purpose: "team_admission" as const,
                     teamId,
                     admissionReference: attempt.attemptId,
-                    ...(desktopCallbackScheme ? { desktopAttemptId: attempt.attemptId } : {}),
+                    ...(attempt.desktopAttemptId ? { desktopAttemptId: attempt.desktopAttemptId } : {}),
                 });
             }
             const attempt = await createExternalAuthorizeAttempt({
@@ -406,7 +404,7 @@ export function connectAuthExternalRoutes(app: Fastify) {
             }
             const start = {
                 url: attempt.url,
-                ...(desktopCallbackScheme ? { desktopAttemptId: attempt.attemptId } : {}),
+                ...(attempt.desktopAttemptId ? { desktopAttemptId: attempt.desktopAttemptId } : {}),
             };
             return reply.send(accountDirectoryTarget
                 ? {

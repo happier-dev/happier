@@ -473,6 +473,7 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
     id: string;
     expectedRevision: number;
     expectedSecurityRevision: number;
+    desktopCallbackScheme?: string;
 }> & TeamOperationAuthenticationContext) {
     const env = input.env ?? process.env;
     const selected = await inTx(async (tx) => {
@@ -513,6 +514,7 @@ export async function startHomeManagedIdentityProviderTest(input: Readonly<{
             env,
             userId: input.actorAccountId,
             purpose: "identity_connection_test",
+            desktopCallbackScheme: input.desktopCallbackScheme,
         });
         return attempt
             ? { status: "started" as const, attempt }

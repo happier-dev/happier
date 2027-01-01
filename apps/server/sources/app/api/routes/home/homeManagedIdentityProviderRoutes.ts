@@ -6,6 +6,7 @@ import {
 import type { FastifyReply } from "fastify";
 import { z } from "zod/mini";
 
+import { desktopCallbackSchemeQueryField } from "@/app/api/routes/connect/oauthExternal/oauthExternalConfig";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { createRequestAbortSignal } from "@/app/api/utils/createRequestAbortSignal";
@@ -422,6 +423,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             attachValidation: true,
             schema: {
                 body: ManagedIdentityProviderTestStartInputV1Schema,
+                querystring: z.object({ desktopCallbackScheme: desktopCallbackSchemeQueryField }),
                 response: { 200: ManagedIdentityProviderTestStartResultV1Schema, ...ERROR_RESPONSES },
             },
             config: {
@@ -432,6 +434,7 @@ export function registerHomeManagedIdentityProviderRoutes(app: Fastify): void {
             if (request.validationError) return await rejectInvalidProviderInput(reply);
             const result = await startHomeManagedIdentityProviderTest({
                 actorAccountId: request.userId,
+                desktopCallbackScheme: request.query?.desktopCallbackScheme,
                 owner: request.body.owner,
                 id: request.body.id,
                 expectedRevision: request.body.expectedRevision,

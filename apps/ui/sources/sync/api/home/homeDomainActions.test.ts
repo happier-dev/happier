@@ -1,3 +1,8 @@
+import { Platform } from 'react-native';
+
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -15,6 +20,7 @@ import { ManagedResourceDependencyV1Schema } from '@happier-dev/protocol/machine
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { readFriendMutationProfile } from '@/sync/ops/friends';
 
 installDisconnectedServerSocketBoundary();
@@ -170,6 +176,36 @@ afterEach(async () => {
 });
 
 describe('createHomeDomainActionExecutorForScope', () => {
+    it.each([
+        { actionId: 'teams.identity.connections.test.start', input: { v: 1, teamId: 'team-1', connectionId: 'connection-1', expectedRevision: 1 } },
+        { actionId: 'home.identity.connections.test.start', input: { v: 1, connectionId: 'connection-1', expectedRevision: 1 } },
+        { actionId: 'identity.providers.test.start', input: { owner: { kind: 'home' }, id: 'provider-1', expectedRevision: 1, expectedSecurityRevision: 1 } },
+    ] as const)('carries the installed return preference with the existing $actionId wire body', async ({ actionId, input }) => {
+        const result = { attemptId: 'attempt-1', authorizeUrl: 'https://id.example.test/authorize' };
+        const { path } = bindHomeDomainActionHttpRequestV1(actionId, input);
+        const initialPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        try {
+            for (const [platform, expectedScheme] of [['ios', resolveAppUrlScheme()], ['web', null]] as const) {
+                Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+                const { scope, serverId } = await scopeForNewHome(`https://identity-tests-${platform}.example`);
+                installHomeGovernanceBoundaries(homes);
+                primeServerFeaturesSnapshot({ serverId, snapshot: {
+                    status: 'ready',
+                    features: createRootLayoutFeaturesResponse({ capabilities: { server: { webappUrl: 'https://identity-tests-ui.example' } } }),
+                } });
+                homes.answer(serverId, path, { body: result });
+                const execute = createHomeDomainActionExecutorForScope(scope);
+                await expect(execute({ actionId, input, context: { surface: 'ui', authority: 'present_user' } }))
+                    .resolves.toEqual(result);
+                const expectedPath = expectedScheme ? `${path}?desktopCallbackScheme=${encodeURIComponent(expectedScheme)}` : path;
+                expect(homes.requestsFor(expectedPath)).toEqual([expect.objectContaining({ method: 'POST', input })]);
+                await homes.reset();
+            }
+        } finally {
+            Object.defineProperty(Platform, 'OS', initialPlatform);
+        }
+    });
+
     it.each(['friends.add', 'friends.remove'] as const)('admits %s through the shared UI, Agent and MCP Home transport', async (actionId) => {
         const { scope, serverId } = await scopeForNewHome('https://friends-actions.example');
         const user = { id: 'friend-1', firstName: 'Ada', lastName: null, username: 'ada', avatar: null,

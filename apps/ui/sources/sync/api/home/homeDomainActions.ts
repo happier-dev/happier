@@ -3,6 +3,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/pr
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { ManagedIdentityProviderTestStartResultV1Schema } from '@happier-dev/protocol/identity/providers';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -28,6 +29,7 @@ import {
 } from '@happier-dev/protocol/home/governance';
 import {
     TeamCredentialErrorCodeV1Schema,
+    TeamIdentityConnectionTestStartResultV1Schema,
     teamCredentialErrorHttpStatusV1,
     TeamErrorCodeV1Schema,
     type TeamGroupsListInputV1,
@@ -35,6 +37,7 @@ import {
     teamErrorHttpStatusV1,
 } from '@happier-dev/protocol/teams';
 
+import { withInstalledOAuthReturnScheme } from '@/auth/providers/withInstalledOAuthReturnScheme';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -321,10 +324,15 @@ export function createHomeDomainActionExecutorForScope(
         }
         const outputSchema = homeDomainActionOutputSchemaV1(actionId, preparedRequest);
         const accept = leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
+        const path = context?.surface === 'ui' && context.authority === 'present_user'
+            && (outputSchema === TeamIdentityConnectionTestStartResultV1Schema
+                || outputSchema === ManagedIdentityProviderTestStartResultV1Schema)
+            ? await withInstalledOAuthReturnScheme(request.path, { serverId: scope.serverId })
+            : request.path;
         const result = await requestHomeDomain<unknown, string>({
             scope,
             method: request.method,
-            path: request.path,
+            path,
             input: request.body,
             schema: outputSchema,
             ...(accept ? { preference: { headerName: 'Accept', headerValue: accept } } : {}),

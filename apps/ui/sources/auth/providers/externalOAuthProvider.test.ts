@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
+
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resolveAppUrlScheme } from '@/utils/url/appScheme';
 
 import { HappyError } from '@/utils/errors/errors';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
@@ -11,6 +15,20 @@ import type { ExternalAuthStartInput, ExternalOAuthEndpointRequest } from './typ
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
     translate: (key: string, params?: Record<string, unknown>) =>
         typeof params?.provider === 'string' ? `${key}:${params.provider}` : key,
+}));
+
+vi.mock('expo-constants', () => ({
+    default: {
+        expoConfig: {
+            ios: { associatedDomains: ['applinks:cloud.happier.dev', 'applinks:app.happier.dev'] },
+            android: { intentFilters: [{
+                action: 'VIEW',
+                autoVerify: true,
+                data: [{ scheme: 'https', host: 'cloud.happier.dev', pathPrefix: '/' }],
+                category: ['BROWSABLE', 'DEFAULT'],
+            }] },
+        },
+    },
 }));
 
 function jsonResponse(params: { ok: boolean; status: number; body: unknown }): Response {
@@ -49,6 +67,63 @@ afterEach(async () => {
 });
 
 describe('createExternalOAuthProvider', () => {
+    it.each([
+        { platform: 'ios', webappUrl: 'https://cloud.happier.dev', useScheme: false },
+        { platform: 'ios', webappUrl: 'https://app.happier.dev', useScheme: false },
+        { platform: 'android', webappUrl: 'https://cloud.happier.dev', useScheme: false },
+        { platform: 'ios', webappUrl: 'https://app.private.example.test', useScheme: true },
+        { platform: 'android', webappUrl: 'https://app.private.example.test', useScheme: true },
+    ])('selects the $platform OAuth return for $webappUrl', async ({ platform, webappUrl, useScheme }) => {
+        const initialPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        let requestedScheme: string | null | undefined;
+        const request: ExternalOAuthEndpointRequest = async (path) => {
+            if (path === '/v1/features') {
+                return Response.json(createRootLayoutFeaturesResponse({ capabilities: { server: { webappUrl } } }));
+            }
+            requestedScheme = new URL(path, 'https://home.example.test').searchParams.get('desktopCallbackScheme');
+            return Response.json({ url: 'https://oauth.example.test/login' });
+        };
+
+        try {
+            await createProvider().getExternalAuthUrl({ mode: 'keyless', proofHash: 'abc123' }, {
+                signIn: true,
+                target: { serverId: 'native-oauth-home', serverUrl: 'https://home.example.test' },
+                request,
+            });
+        } finally {
+            Object.defineProperty(Platform, 'OS', initialPlatform);
+        }
+
+        expect(requestedScheme).toBe(useScheme ? resolveAppUrlScheme() : null);
+    });
+
+    it('preserves the renderer return for signed-in Tauri Team admission', async () => {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
+        const initialPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        const request = vi.fn<ExternalOAuthEndpointRequest>(async () => Response.json({
+            url: 'https://oauth.example.test/team',
+            purpose: 'team_admission',
+            teamId: 'team-1',
+            admissionReference: 'attempt-1',
+        }));
+        try {
+            await createProvider().getConnectUrl({ token: 't', secret: 's' }, {
+                purpose: 'team_admission',
+                teamId: 'team-1',
+                origin: 'team',
+                target: { serverId: 'desktop-home', serverUrl: 'https://home.example.test' },
+                request,
+            });
+            const start = new URL(request.mock.calls[0]![0], 'https://home.example.test');
+            expect(start.pathname).toBe('/v1/connect/external/github/params');
+            expect(start.searchParams.has('desktopCallbackScheme')).toBe(false);
+        } finally {
+            Object.defineProperty(Platform, 'OS', initialPlatform);
+        }
+    });
+
     it('provides the default restore notice for provider_already_linked redirects only', () => {
         const provider = createProvider();
         expect(provider.getRestoreRedirectNotice?.({ reason: 'provider_already_linked' })).toEqual({
