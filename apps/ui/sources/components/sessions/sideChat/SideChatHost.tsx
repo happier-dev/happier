@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Keyboard, Platform, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
@@ -787,11 +788,14 @@ const SideChatLauncherButton = React.memo(function SideChatLauncherButton(props:
     const { paddingRight: sideInset } = useHorizontalSafeAreaContentPadding();
     const { theme } = useUnistyles();
     const { inTitleStrip, inTitleRow = false } = props;
+    // On a device, a page such as Settings draws its sheets inside itself, where the floating launcher would stand on them.
+    const underDialog = React.useContext(VisibleModalIdContext) !== null && Platform.OS !== 'web';
     const launcherStyle = React.useMemo(
         () => inTitleStrip ? styles.launcherInTitleStrip
             : inTitleRow ? undefined
-            : [styles.launcher, { top: topInset + TITLE_ROW_LAUNCHER_TOP_PX, right: sideInset + theme.space.s8 }],
-        [inTitleRow, inTitleStrip, sideInset, theme.space.s8, topInset],
+            : [styles.launcher, { top: topInset + TITLE_ROW_LAUNCHER_TOP_PX, right: sideInset + theme.space.s8 },
+                underDialog ? styles.launcherUnderDialog : null],
+        [inTitleRow, inTitleStrip, sideInset, theme.space.s8, topInset, underDialog],
     );
     // A Session dragged onto the launcher opens in Side Chat; the switcher and menu stay the keyboard path.
     const runtime = useEntityDragDropRuntime();
@@ -1411,6 +1415,7 @@ const styles = StyleSheet.create(theme => ({
     dock: { flexDirection: 'row' },
     floatLayer: { position: 'absolute', top: 0, bottom: 0, right: 0, left: 0, zIndex: VOICE_ORB_Z_INDEX - 1 },
     launcher: { position: 'absolute', zIndex: VOICE_ORB_Z_INDEX - 1 },
+    launcherUnderDialog: { display: 'none' },
     // Voice follows in the strip's row: the gap its resting mic's hit area takes on its leading side.
     launcherInTitleStrip: { marginRight: TITLE_STRIP_LAUNCHER_TARGET_EDGES_PX.leading },
     header: {

@@ -70,6 +70,8 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
     useSideChatSwitcherShortcut: () => {},
 }));
 
+import { Platform } from 'react-native';
+import { VisibleModalIdContext } from '@/modal/context/ModalContentIdContext';
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { HorizontalSafeAreaProvider } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
@@ -206,6 +208,38 @@ describe('SideChatHost phone launcher placement', () => {
                 expect(Number(container.querySelector('[data-testid="header-end"]')!.textContent) > 0).toBe(room);
             });
         });
+
+    // Settings draws its own sheets below the launcher's layer on a device: it stood on a Share sheet's close button.
+    it('takes the floating launcher off a sheet on a device and brings it back after', async () => {
+        const shown = (container: HTMLElement) => {
+            for (let node = container.querySelector<HTMLElement>(LAUNCHER); node; node = node.parentElement) {
+                if (getComputedStyle(node).display === 'none') return false;
+            }
+            return container.querySelector(LAUNCHER) !== null;
+        };
+        const container = document.createElement('div');
+        document.body.append(container);
+        const root = createRoot(container);
+        const render = (dialog: string | null, page: React.ReactNode) => act(async () => root.render(
+            <VisibleModalIdContext.Provider value={dialog}><SideChatHost enabled>{page}</SideChatHost></VisibleModalIdContext.Provider>));
+        const web = Platform.OS;
+        viewport.width = 390;
+        Platform.OS = 'android';
+        try {
+            await render(null, <div />);
+            expect(shown(container)).toBe(true);
+            await render('share-sheet', <div />);
+            expect(shown(container)).toBe(false);
+            await render(null, <div />);
+            expect(shown(container)).toBe(true);
+            await render('share-sheet', titleRow);
+            expect(shown(container), 'in a title row it lies under the sheet with its page').toBe(true);
+        } finally {
+            Platform.OS = web;
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
 
     // An iPhone held sideways: the App's root keeps the page column inside the side insets, and the launcher added them
     // a second time, so it lay on the header's own button.
