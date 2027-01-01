@@ -1369,6 +1369,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.session.emptyInviteLinkDescription'
     | 'plugins.channels.session.emptyInviteTitle'
     | 'plugins.channels.session.emptyInviteTitleProviders'
+    | 'plugins.channels.session.errorOtherComputerDescription'
     | 'plugins.channels.session.errorTitle'
     | 'plugins.channels.session.gets'
     | 'plugins.channels.session.groupLive'
@@ -14372,6 +14373,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.session.emptyInviteLinkDescription",
   "plugins.channels.session.emptyInviteTitle",
   "plugins.channels.session.emptyInviteTitleProviders",
+  "plugins.channels.session.errorOtherComputerDescription",
   "plugins.channels.session.errorTitle",
   "plugins.channels.session.gets",
   "plugins.channels.session.groupLive",
