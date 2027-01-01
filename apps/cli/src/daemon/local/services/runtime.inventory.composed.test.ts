@@ -263,7 +263,8 @@ describe('Services inventory admission', () => {
         const facts = new Map<number, LocalServiceProcessFact>();
         for (const [pid, ppid, processStartTimeMs, command] of [
             [process.pid, 1, 1, 'daemon'], [1001, 1, 100, 'session runner'],
-            [1002, 1001, 150, 'python worker.py'], [1003, 1, 200, 'python unrelated.py'],
+            [1005, 1001, 125, 'agent'], [1002, 1005, 150, 'python worker.py'],
+            [1003, 1, 200, 'python unrelated.py'],
         ] as const) {
             const fact = { pid, ppid, processStartTimeMs, command, cwd: workspacePath };
             facts.set(pid, { ...fact, censusRow: { ...processFactToCensusRow(fact), principal: { kind: 'uid', value: 'test-user' } } });
@@ -379,7 +380,7 @@ describe('Services inventory admission', () => {
             }
 
             const scansWithWorker = scan.mock.calls.length;
-            const lateWorker = { pid: 1004, ppid: 1001, processStartTimeMs: 300, command: 'python late.py', cwd: workspacePath };
+            const lateWorker = { pid: 1004, ppid: 1005, processStartTimeMs: 300, command: 'python late.py', cwd: workspacePath };
             facts.set(1004, { ...lateWorker, censusRow: { ...processFactToCensusRow(lateWorker), principal: { kind: 'uid', value: 'test-user' } } });
             clock += 60_000;
             const abort = new AbortController();

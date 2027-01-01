@@ -21,6 +21,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createLocalServiceInventoryAnnotationsFileStore } from './inventory/annotationsFile';
 import {
     createLocalServiceInventoryRegistry,
+    indexSessionRunnerChildPids,
     projectSessionBackgroundPrograms,
     stopSessionBackgroundProgram,
     type LocalServiceInventoryAnnotationStore,
@@ -489,6 +490,11 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             processes: result.processes, now: generatedAt, terminalRegistry, listeners: result.listeners,
         });
         const processRoleCatalog = readProcessRoleCatalog();
+        const sessionHeldAgents = params.sessionHeldAgents?.();
+        const sessionRunnerChildPids = indexSessionRunnerChildPids({
+            processRoots: ownership?.roots, ownership: ownedProcesses, processes: result.processes,
+            sessionHeldAgents, processRoleCatalog,
+        });
         const snapshot = normalizeLocalServiceScan({
             machineId: params.machineId,
             now: generatedAt,
@@ -501,7 +507,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             terminalRegistry,
             ownership: ownedProcesses,
             staleAfterMs,
-            internalProcessPids,
+            internalProcessPids: [...internalProcessPids, ...sessionRunnerChildPids],
             internalEndpointUrls: params.internalEndpointUrls?.(),
         });
         const backgroundPrograms = projectSessionBackgroundPrograms({
@@ -509,7 +515,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
             processRoots: ownership?.roots, processBirthClock: ownership?.processBirthClock,
             processRoleCatalog, now: generatedAt,
-            sessionHeldAgents: params.sessionHeldAgents?.(),
+            sessionHeldAgents, sessionRunnerChildPids,
         });
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,

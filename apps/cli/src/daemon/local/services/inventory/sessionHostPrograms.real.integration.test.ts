@@ -2,6 +2,8 @@ import { readFile, symlink, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 
+import { projectLocalServiceProcessFacts } from '@/processes/census/projectLocalServiceProcessFacts';
+import { localServiceFactsSnapshot } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import { MachineProcessesScopedDetailV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { indexProcessDiscovery, projectMachineProcesses } from '@/daemon/processes/view/projectMachineProcesses';
@@ -15,6 +17,7 @@ import { isPidAlive, spawnInlineNodeTestProcess, waitForProcessExit } from '@/te
 import { createLocalServicesDaemonRuntime } from '../runtime';
 import { readSessionHeldAgents } from '../sessionHeldAgents';
 import type { TrackedSession } from '@/daemon/types';
+import { createLocalServiceInventoryRegistry, indexSessionRunnerChildPids, projectSessionBackgroundPrograms } from './registry';
 import { createTerminalProcessRegistry } from './terminalRegistry';
 
 // A Session's holder and the Agent it holds sit in the Session's process tree beside the
@@ -114,6 +117,119 @@ it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists 
             await runtime.stop();
             runner.kill('SIGKILL');
             vi.unstubAllEnvs();
+        }
+    });
+});
+
+it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('lists Session programs by their real parent, including a detached shell leftover', async () => {
+    await withTempDir('session-runner-programs-', async cwd => {
+        const sessionId = 'session-runner-programs';
+        const keepAlive = 'setInterval(() => {}, 1_000);';
+        const record = "require('node:fs').writeFileSync";
+        const configuredTool = join(cwd, 'configured-mcp');
+        await symlink('/bin/sleep', configuredTool);
+        const spawn = "require('node:child_process').spawn";
+        await writeFile(join(cwd, 'program.cjs'), `
+            if (process.env.PROGRAM_ROW === 'direct') {
+                ${spawn}(process.execPath, ['dev-server.cjs'], { stdio: 'ignore' });
+            }
+            const server = require('node:net').createServer();
+            server.listen(0, '127.0.0.1', () => {
+                ${record}(process.env.PROGRAM_ROW + '.port', String(server.address().port));
+                ${record}(process.env.PROGRAM_ROW + '.pid', String(process.pid));
+            });
+        `);
+        await writeFile(join(cwd, 'dev-server.cjs'), `${record}('dev.pid', String(process.pid)); ${keepAlive}`);
+        await writeFile(join(cwd, 'agent.cjs'), `
+            ${record}('holder.pid', String(process.ppid));
+            ${record}('agent.pid', String(process.pid));
+            ${spawn}(process.execPath, ['program.cjs'], { stdio: 'ignore', env: { ...process.env, PROGRAM_ROW: 'agent-child' } });
+            const tool = ${spawn}(${JSON.stringify(configuredTool)}, ['600'], { stdio: 'ignore' });
+            tool.once('spawn', () => ${record}('configured.pid', String(tool.pid)));
+            ${keepAlive}
+        `);
+        await writeFile(join(cwd, 'shell-request.cjs'), `
+            ${record}('shell.pid', String(process.pid));
+            ${spawn}(process.execPath, ['program.cjs'], {
+                detached: true, stdio: 'ignore', env: { ...process.env, PROGRAM_ROW: 'leftover' },
+            }).unref();
+        `);
+        const runner = spawnInlineNodeTestProcess(`
+            ${spawn}(process.execPath, ['program.cjs'], { stdio: 'ignore', env: { ...process.env, PROGRAM_ROW: 'direct' } });
+            ${spawn}('/bin/bash', ['-c', '"$1" agent.cjs & wait', 'holder', process.execPath], { stdio: 'ignore' });
+            ${spawn}('/bin/sh', ['-c', 'exec "$1" shell-request.cjs', 'shell', process.execPath], { stdio: 'ignore' });
+            ${keepAlive}
+        `, { cwd, env: withProcessOwnerEnvironment(process.env, { kind: 'session', sessionId }, cwd) });
+        const readPid = async (name: string) => Number(await readFile(join(cwd, `${name}.pid`), 'utf8'));
+        const programs = ['direct', 'agent', 'agent-child', 'dev', 'configured', 'leftover', 'holder'] as const;
+        try {
+            const [direct, agent, agentChild, dev, configured, leftover, holder, shell] = await vi.waitFor(() =>
+                Promise.all([readPid('direct'), readPid('agent'), readPid('agent-child'), readPid('dev'),
+                    readPid('configured'), readPid('leftover'), readPid('holder'), readPid('shell')]));
+            expect(await waitForProcessExit(shell)).toBe(true);
+            const processes = await projectLocalServiceProcessFacts({ seedPids: [runner.pid!, configured, leftover] });
+            expect(processes.get(direct)?.ppid).toBe(runner.pid);
+            expect(processes.get(agentChild)?.ppid).toBe(agent);
+            expect(processes.get(dev)?.ppid).toBe(direct);
+            expect(processes.get(configured)?.ppid).toBe(agent);
+            expect(processes.get(leftover)?.ppid).toBeGreaterThan(0);
+            expect(processes.get(leftover)?.ppid).not.toBe(shell);
+            expect(processes.get(leftover)?.ppid).not.toBe(runner.pid);
+
+            const daemonScopeKey = resolveProcessOwnerScopeKey(cwd);
+            const terminalRegistry = createTerminalProcessRegistry();
+            const ownershipRuntime = createProcessOwnershipRuntime({
+                platform: process.platform, daemonScopeKey,
+                listRoots: snapshot => listHappierProcessRoots({ snapshot, daemonScopeKey,
+                    trackedSessions: [{ pid: runner.pid!, happySessionId: sessionId, spawnOptions: { directory: cwd } }] }),
+            });
+            const ownership = await ownershipRuntime.resolveSnapshot(localServiceFactsSnapshot(processes, Date.now()), []);
+            if (ownership.status !== 'ok') throw new Error(ownership.reason);
+            const heldAgents = readSessionHeldAgents([{ heldAgentsV1: [
+                { role: 'primary', socketPath: join(cwd, 'holder.sock'), holderPid: holder, agentPid: agent },
+            ] }]);
+            const processFacts = {
+                processes, ownership: ownership.rows, processRoots: ownership.roots, sessionHeldAgents: heldAgents,
+                processRoleCatalog: { agentExecutables: [], mcpServers: [{ name: 'Configured tool', executable: 'configured-mcp' }] },
+            };
+            const listed = projectSessionBackgroundPrograms({
+                ...processFacts,
+                accountId: 'owner', terminalRegistry, snapshot: createLocalServiceInventoryRegistry().getSnapshot(),
+                sessionRunnerChildPids: indexSessionRunnerChildPids(processFacts),
+            }).map(row => row.pid);
+            expect.soft(listed).not.toContain(direct);
+            expect.soft(listed).toContain(agentChild);
+            expect.soft(listed).toContain(dev);
+            expect.soft(listed).not.toContain(configured);
+            expect.soft(listed).toContain(leftover);
+
+            const listeners = await Promise.all([
+                { name: 'direct', pid: direct }, { name: 'agent-child', pid: agentChild },
+            ].map(async ({ name, pid }) => ({
+                address: '127.0.0.1', protocol: 'tcp' as const, pid,
+                port: Number(await readFile(join(cwd, `${name}.port`), 'utf8')),
+            })));
+            const runtime = createLocalServicesDaemonRuntime({
+                machineId: 'runner-machine', accountId: 'owner', terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+                // Supply the OS socket observations for these real processes without depending on the worker's socket census.
+                scan: async () => ({ listeners, processes, workspaces: [], diagnostics: [] }),
+                activeSessionProcessPids: () => [runner.pid!],
+                processOwnershipRuntime: ownershipRuntime, sessionHeldAgents: () => heldAgents,
+            });
+            try {
+                const inventory = await runtime.refreshInventoryNow();
+                expect.soft(inventory.entries.find(row => row.port === listeners[0]!.port)).toBeUndefined();
+                expect.soft(inventory.entries.find(row => row.port === listeners[1]!.port)?.provenance?.session?.id)
+                    .toBe(sessionId);
+            } finally {
+                await runtime.stop();
+            }
+        } finally {
+            runner.kill('SIGKILL');
+            for (const name of programs) {
+                const pid = await readPid(name).catch(() => undefined);
+                if (pid && isPidAlive(pid)) process.kill(pid, 'SIGKILL');
+            }
         }
     });
 });
