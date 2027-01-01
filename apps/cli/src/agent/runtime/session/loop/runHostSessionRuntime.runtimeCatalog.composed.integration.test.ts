@@ -11650,6 +11650,25 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it.each([
+    { home: 'away', code: 'project_requester_home_unavailable', waits: true },
+    { home: 'refusing', code: 'project_requester_credentials_unavailable', waits: false },
+  ])('keeps a waiting message for the next runner only while the Home is $home as the Agent opens', async ({ code, waits }) => {
+    const { PluginError } = await import('@happier-dev/plugin-sdk');
+    const harness = createHarness();
+    harness.queue.pushIsolate({ text: 'Original request', localId: 'startup-original' }, { permissionMode: 'default' });
+    // The daemon's answer to the runner carries only the code.
+    const failure = new PluginError({ code, message: 'Plugin MCP preparation is unavailable' });
+    setSessionRuntimeFactory(harness.config, () => { throw failure; });
+    const ended: unknown = await runHostSessionRuntime(harness.opts, harness.config, harness.deps).catch((error: unknown) => error);
+    // Only a failed exit lets the daemon start the next runner.
+    expect(ended).toBe(waits ? failure : undefined);
+    expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
+    const settled = harness.session.observeProviderInputSettlement.mock.calls.map(([settlement]: readonly unknown[]) => settlement);
+    if (waits) expect(settled).toEqual([]);
+    else expect(settled).toContainEqual(expect.objectContaining({ localId: 'startup-original', kind: 'rejected_before_effect' }));
+  });
+
   it.each(['offline', 'pending_ack', 'deferred_ack', 'legacy_contract_discovery'] as const)('ends only the selected watched Session while its startup publisher is %s', async phase => {
     const [{ EventEmitter }, { startSessionHost }, { endLocalSessionHostSession, watchLocalSessionHostSession },
       { createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, resolveApiSessionSocketDefaultAck },

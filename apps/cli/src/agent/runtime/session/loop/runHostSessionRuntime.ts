@@ -95,6 +95,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import { isRetryableMcpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
+import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { HomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { clearInitialGoalFromEnv, readInitialGoalFromEnv } from '@/daemon/spawn/initialGoal';
@@ -5749,7 +5750,9 @@ async function runHostedSessionRuntime(
     let waitingInputsHeld = false;
     const metadataPublicationPending = error instanceof Error && 'code' in error
       && error.code === 'metadata_tuple_ambiguous';
+    const requesterHomeAway = readRequesterHomeActionFailure(error) !== undefined;
     const retryPreparationInReplacementRunner = metadataPublicationPending
+      || requesterHomeAway
       || readHttpStatus(error) !== null
       || isRetryableAccountEncryptionCurrentnessError(error)
       || isRetryableMcpServerCatalogUnavailableError(error)
@@ -5773,7 +5776,8 @@ async function runHostedSessionRuntime(
         if (startupIssue && !startupInputRefusal && !startupAdmissionRefusal) {
           const preparationPending = startupIssue.code === 'preparation_pending'
             && startupIssue.source === 'dependency_failure';
-          const retainPendingForReplacement = constructedRuntimeForConstructionCleanup !== null
+          // A Home that is away also fails preparation before the Agent opens, when it can't have taken anything.
+          const retainPendingForReplacement = (constructedRuntimeForConstructionCleanup !== null || requesterHomeAway)
             && preparationPending && retryPreparationInReplacementRunner;
           // Construction failures happen after Session custody but before the live
           // loop can own a turn. Publish through the same canonical lifecycle owner

@@ -43,6 +43,7 @@ import { readStructuredInputPreparationFailure } from '@/agent/runtime/turns/pre
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
+import { readRequesterHomeActionFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { isRetryableMcpServerCatalogUnavailableError, McpServerCatalogUnavailableError } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 import {
   DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE,
@@ -642,6 +643,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const homeError = input.error instanceof Error && input.error.cause instanceof HttpStatusError
     ? input.error.cause : input.error;
   const homeHttpFailure = input.cause === 'session_error' && (isRetryableAccountEncryptionCurrentnessError(input.error)
+    || readRequesterHomeActionFailure(input.error) !== undefined
     || isRetryableMcpServerCatalogUnavailableError(input.error) || (() => {
     if (homeError instanceof HttpStatusError) return true;
     if (!axios.isAxiosError(homeError) || !homeError.config?.url) return false;
