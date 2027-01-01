@@ -51,6 +51,7 @@ import {
   type AgentSessionPreAdmissionBuffer,
   readAgentInputImageReferences,
   resolveVerifiedAgentInputImages,
+  STEER_REQUIRES_OWN_TURN,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../auth/services/requestAuth/index.js';
@@ -630,6 +631,7 @@ function createRuntimeOperations(params: Readonly<{
   mcpServerNames?: readonly string[];
   cancelBlockingExtensionUiRequests: () => Promise<void>;
   adoptsHeldAgent?: boolean;
+  isTerminalConnected?: () => boolean;
 }>): RuntimeOperationsWithRecordHandler {
   const runtimeEventProjector = createPiRuntimeEventProjector(
     type => params.logger.debug('Unread Pi RPC event', { type }),
@@ -1439,8 +1441,16 @@ function createRuntimeOperations(params: Readonly<{
         const response = await params.rpc.send({
           type: 'prompt', message, streamingBehavior: 'steer',
           ...(images?.length ? { images } : {}),
-        }, null);
-        if (isRecord(response.data) && response.data.disposition === 'queued') {
+        }, params.isTerminalConnected?.()
+          ? { afterMs: 30_000, deferWhile: () => activeTurn?.turnId === request.delivery.turnId }
+          : null);
+        const disposition = isRecord(response.data) ? response.data.disposition : undefined;
+        if (disposition === 'stoppedUnconfirmed') {
+          publishSteeringCustody(request, {
+            kind: 'unknown',
+            diagnostic: diagnostic('input_stopped_delivery_uncertain', 'Pi stopped before confirming delivery of this message'),
+          });
+        } else if (disposition === 'queued') {
           if (activeTurn?.turnId === request.delivery.turnId) pendingSteering.push({ request, message });
           else publishUnconfirmedSteering(request);
         } else {
@@ -1475,7 +1485,8 @@ function createRuntimeOperations(params: Readonly<{
       if (!cancellation) return false;
       pendingCancellation = cancellation;
       try {
-        const cleared = await params.rpc.send({ type: 'clear_queue' }).catch((error: unknown) => {
+        // The native terminal's abort already clears its composer queue.
+        const cleared = params.isTerminalConnected?.() ? undefined : await params.rpc.send({ type: 'clear_queue' }).catch((error: unknown) => {
           if (isPluginError(error) && error.code === 'PLUGIN_EXEC_CLIENT_DISPOSED') throw error;
           params.logger.warn('[PiRuntime] Could not clear queued input before Stop');
         });
@@ -1618,7 +1629,10 @@ export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent
   AgentSessionRuntime,
   'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback' | 'describeExternalTranscriptSource' | 'prepareTerminalPresentation'
 > & Readonly<{
-  send(request: AgentSessionSendRequest, options?: AgentExecutionRunConversationSendOptionsV1): ReturnType<AgentSessionRuntime['send']>;
+  send(
+    request: AgentSessionSendRequest,
+    options?: AgentExecutionRunConversationSendOptionsV1 & NonNullable<Parameters<AgentSessionRuntime['send']>[1]>,
+  ): ReturnType<AgentSessionRuntime['send']>;
   watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
 }>;
 
@@ -1628,6 +1642,7 @@ function createPiConversationRuntime(params: Readonly<{
   readModelImageInput(): Promise<AgentModelImageInput>;
   prepareRemoteInput?(): Promise<void>;
   publishTerminalWriterNotice?: PiRuntimeOperationsParams['publishTerminalWriterNotice'];
+  isTerminalConnected?: () => boolean;
   tools?: PiRuntimeOperationsParams['happierToolsExtension'];
   permissionMode?: PiPermissionMode;
   workspaceWrites?: PiRuntimeOperationsParams['workspaceWrites'];
@@ -1720,6 +1735,12 @@ function createPiConversationRuntime(params: Readonly<{
         options?.signal?.throwIfAborted();
         await params.prepareRemoteInput?.();
         options?.signal?.throwIfAborted();
+        if (request.delivery.kind === 'steer' && params.isTerminalConnected?.()
+          && (options?.followsSessionPolicy !== true || references?.length)) {
+          // A steer can become a fresh native turn during preflight, under the Session owner's permissions.
+          // Pi can rewrite queued images before the event that would prove which message it delivered.
+          return { status: 'rejected', diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN, 'This input requires its own turn'), retryable: true };
+        }
         const modelImageInput = references?.length && params.inputFiles ? await params.readModelImageInput() : undefined;
         const verified = await resolveVerifiedAgentInputImages(references, params.inputFiles, {
           signal: options?.signal,
@@ -1771,7 +1792,10 @@ function createPiConversationRuntime(params: Readonly<{
           if (!error.starting) await params.publishTerminalWriterNotice?.(error.message);
           return { status: 'rejected', diagnostic: reason, retryable: true };
         }
-        if (error instanceof PiRpcNegativeAcknowledgementError && error.busy) {
+        if (error instanceof PiRpcNegativeAcknowledgementError && error.terminalDisposition === 'requiresOwnTurn') {
+          return { status: 'rejected', diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN, error.message), retryable: true };
+        }
+        if (error instanceof PiRpcNegativeAcknowledgementError && error.terminalDisposition === 'busy') {
           const reason = diagnostic('provider_temporarily_unavailable', error.message);
           publishAgentSessionInputCustody(request, { kind: 'rejected', diagnostic: reason, retryable: true }, publishCustody);
           return { status: 'rejected', diagnostic: reason, retryable: true };
@@ -2356,8 +2380,10 @@ async function createPiConversationRuntimeOperations(
     });
     return refresh;
   };
+  const isTerminalConnected = () => terminalBridge?.readRpc() != null;
   operations = createRuntimeOperations({
     rpc,
+    isTerminalConnected,
     logger: params.logger,
     initialSessionId: params.initialSessionId ?? null,
     supportsAgentSettled: requiresLaunchVersion || launchVersion !== undefined
@@ -2590,7 +2616,7 @@ async function createPiConversationRuntimeOperations(
         await bridge.retirement;
       }
     },
-    canSteer: () => terminalBridge === null,
+    canSteer: () => terminalBridge === null || isTerminalConnected(),
     canInterruptForPendingInput: () => terminalBridge === null,
     onPromptQueued() {},
     applyPermissionIntentDuringTurn: () => ({ status: 'unsupported', reason: 'pi_permission_change_requires_restart' }),
@@ -2599,7 +2625,7 @@ async function createPiConversationRuntimeOperations(
   }) : undefined;
   const runtime = createPiConversationRuntime({
     operations,
-    ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice } : {}),
+    ...(params.nativeTerminal ? { prepareRemoteInput, publishTerminalWriterNotice, isTerminalConnected } : {}),
     ...(!happierSessionId ? { tools: happierToolsExtension } : {}),
     inputFiles: params.inputFiles,
     async readModelImageInput() {

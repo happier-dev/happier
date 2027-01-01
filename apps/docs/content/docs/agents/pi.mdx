@@ -48,11 +48,21 @@ The App follows your conversation as you use the terminal, and you can send
 messages from either place. Both reach the same Pi process, so you don’t need to
 switch control or run `happier attach` between them.
 
-- **While Pi is working in the terminal:** messages you send from the App wait
-  until the turn finishes. [Add to turn](/sessions/steering) is unavailable
-  while the native terminal is open, because the Pi versions Happier supports
-  can’t reliably match a queued message to the one you sent from the App.
-- **MCP permission prompts:** answer them in the terminal.
+When you send a message while Pi is answering:
+
+- **Queue from the App:** your message runs next, after the current turn.
+- **Steer from the App:** if you own the Session, use
+  [**Steer** or **Steer now**](/sessions/steering#busy-session-send-policy) to
+  add your message to the current turn. Messages from other people, and messages
+  with attached images, wait for their own turn.
+- **Steer from the terminal:** Pi’s own steering works as usual.
+
+Messages also wait while Pi compacts the conversation. Answer MCP permission
+prompts in the terminal.
+
+If a Pi extension takes time to process a steering message, the current turn can
+end first. Pi then runs the message once as the next turn, but the App may show
+it with the previous one.
 
 Quitting Pi in the foreground ends the Session. Happier can then reopen the same
 conversation, and you continue from the App alone.

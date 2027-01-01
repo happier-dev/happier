@@ -62,7 +62,7 @@ export class PiRpcProcessExitError extends Error {
 export class PiRpcNegativeAcknowledgementError extends Error {
   readonly kind = 'negative_acknowledgement';
 
-  constructor(message: string, readonly busy = false) {
+  constructor(message: string, readonly terminalDisposition?: 'busy' | 'requiresOwnTurn') {
     super(message);
     this.name = 'PiRpcNegativeAcknowledgementError';
   }
@@ -155,7 +155,11 @@ export function createPiJsonStreamRpcClient(params: PiJsonStreamRpcClientParams)
       const response = isRecord(value) ? readResponse(value) : null;
       if (!response) throw new Error('Pi RPC returned an invalid response');
       if (!response.success) {
-        throw new PiRpcNegativeAcknowledgementError(response.error ?? 'Pi RPC command failed', !params.handle.wait && isRecord(response.data) && response.data.disposition === 'busy');
+        const disposition = !params.handle.wait && isRecord(response.data) ? response.data.disposition : undefined;
+        throw new PiRpcNegativeAcknowledgementError(
+          response.error ?? 'Pi RPC command failed',
+          disposition === 'busy' || disposition === 'requiresOwnTurn' ? disposition : undefined,
+        );
       }
       return response;
     },

@@ -71,6 +71,12 @@ it.skipIf(process.platform === 'win32').each([
     const fourthAnswer = new Promise<void>(resolve => { releaseFourthAnswer = resolve; });
     let releaseSixthAnswer!: () => void;
     const sixthAnswer = new Promise<void>(resolve => { releaseSixthAnswer = resolve; });
+    let releaseEighthAnswer!: () => void;
+    const eighthAnswer = new Promise<void>(resolve => { releaseEighthAnswer = resolve; });
+    let releaseFinalAnswer!: () => void;
+    const finalAnswer = new Promise<void>(resolve => { releaseFinalAnswer = resolve; });
+    let releaseStoppedAnswer!: () => void;
+    const stoppedAnswer = new Promise<void>(resolve => { releaseStoppedAnswer = resolve; });
     let markCompactionStarted!: () => void;
     const compactionStarted = new Promise<void>(resolve => { markCompactionStarted = resolve; });
     let releaseCompaction!: () => void;
@@ -86,6 +92,8 @@ it.skipIf(process.platform === 'win32').each([
         await compactionAnswer;
       } else {
         prompts.push(text);
+        if (text === 'Hold for preflight') await finalAnswer;
+        if (text === 'Hold for Stop') await stoppedAnswer;
       }
       const message = { id: 'fixture', type: 'message', role: 'assistant', model: 'fixture', content: [],
         stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } };
@@ -100,6 +108,7 @@ it.skipIf(process.platform === 'win32').each([
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       if (prompts.length === 4) await fourthAnswer;
       if (prompts.length === 6) await sixthAnswer;
+      if (prompts.length === 8) await eighthAnswer;
       res.end(frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''));
     });
     model.listen(0, '127.0.0.1');
@@ -150,7 +159,9 @@ it.skipIf(process.platform === 'win32').each([
       runtime.watch(event => snapshots.push(event));
       const faultProof = join(home, 'socket-dropped');
       const commandProof = join(home, 'command-ran');
-      const openNative = async () => {
+      const steerProof = join(home, 'steer-inputs');
+      const releaseSteer = join(home, 'release-steer');
+      const openNative = async (fixtureAfterBridge = false) => {
         const lifetime = new AbortController();
         const presentation = await runtime!.prepareTerminalPresentation!({ modelSelection: null, providerAttachLifetime: lifetime.signal });
         const readyForInput = waitForInputReady();
@@ -165,11 +176,18 @@ it.skipIf(process.platform === 'win32').each([
         if (presentation.kind !== 'provider_attach') throw new Error('Expected attached Pi');
         const ready = join(home, `terminal-ready-${children.length}`);
         const fixture = join(home, `terminal-fixture-${children.length}.mjs`);
-        await writeFile(fixture, `import { writeFileSync } from 'node:fs';
+        await writeFile(fixture, `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+          import { setTimeout } from 'node:timers/promises';
           export default pi => {
             pi.registerCommand('review-fixture-command', { handler: async () => {
               writeFileSync(${JSON.stringify(commandProof)}, 'ran');
             } });
+            pi.on('input', async ({ text, source, streamingBehavior }) => {
+              if (streamingBehavior === 'steer') appendFileSync(${JSON.stringify(steerProof)}, JSON.stringify({ text, source }) + '\\n');
+              if (source === 'extension' && text === 'Steer after preflight') {
+                while (!existsSync(${JSON.stringify(releaseSteer)})) await setTimeout(10);
+              }
+            });
             pi.on('session_start', () => {
               pi.registerCommand('drop-fixture-bridge', { handler: async () => {
                 for (const handle of process._getActiveHandles()) {
@@ -185,7 +203,7 @@ it.skipIf(process.platform === 'win32').each([
         const attach = createProviderCliAttachSurface({
           agentId: 'pi',
           ...piTerminalAttach,
-          resolveLaunchSpec: () => ({ command: process.execPath, args: [...prefix, '--extension', fixture] }),
+          resolveLaunchSpec: () => ({ command: process.execPath, args: fixtureAfterBridge ? prefix : [...prefix, '--extension', fixture] }),
         });
         const prepared = await runInHostedSessionScope({ environment: hostEnvironment }, () => attach.prepareInvocation({
           sessionId: 'happier-pi-terminal-test',
@@ -197,7 +215,8 @@ it.skipIf(process.platform === 'win32').each([
         }));
         if (!prepared.ok) throw new Error(prepared.message);
         const { invocation, childEnv } = prepared.value;
-        const shell = spawn('python3', ['-c', terminalRelay, invocation.command, ...invocation.args], { cwd: home, env: childEnv });
+        const args = fixtureAfterBridge ? [...invocation.args, '--extension', fixture] : invocation.args;
+        const shell = spawn('python3', ['-c', terminalRelay, invocation.command, ...args], { cwd: home, env: childEnv });
         children.push(shell);
         const exited = once(shell, 'exit');
         shell.once('exit', () => lifetime.abort());
@@ -209,7 +228,11 @@ it.skipIf(process.platform === 'win32').each([
         return { checkRemoteHandoff: presentation.checkRemoteHandoff,
           output: () => stripVTControlCharacters(output).slice(-2000), input: (text: string) => shell.stdin.write(`${text}\r`),
           escape: () => shell.stdin.write('\x1b'),
-          async quit() { shell.stdin.write('\x04'); expect(await exited).toEqual([0, null]); } };
+          async quit({ clearComposer = false } = {}) {
+            if (clearComposer) shell.stdin.write('\x15');
+            shell.stdin.write('\x04');
+            expect(await exited).toEqual([0, null]);
+          } };
       };
       const send = (id = 'app-turn', text = 'App turn') => runtime!.send({
         inputIds: [id], input: { text }, delivery: { kind: 'newTurn', turnId: id },
@@ -266,7 +289,7 @@ it.skipIf(process.platform === 'win32').each([
       second.input('Resumed terminal turn');
       await vi.waitFor(() => expect(prompts.at(-1)).toBe('Resumed terminal turn'), { timeout: 8_000 });
       await vi.waitFor(() => expect(activeInput?.isTurnInFlight()).toBe(true));
-      expect(activeInput?.canSteer()).toBe(false);
+      expect(activeInput?.canSteer()).toBe(true);
       let busyReady = false;
       const afterFourthAnswer = waitForInputReady().then(() => { busyReady = true; });
       expect(await send('live-app-turn', 'App turn with terminal open')).toMatchObject({ status: 'rejected', retryable: true });
@@ -293,6 +316,12 @@ it.skipIf(process.platform === 'win32').each([
         try {
           await expect(send('app-during-compact', 'App turn during compaction'))
             .resolves.toMatchObject({ status: 'rejected', retryable: true });
+          await expect(runtime.send({
+            inputIds: ['steer-during-compact'], input: { text: 'Steer during compaction' },
+            delivery: { kind: 'steer', turnId: 'native-turn-before-compaction' }, verifiedPresentOwner: true,
+          }, { followsSessionPolicy: true })).resolves.toMatchObject({
+            status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' },
+          });
           expect(prompts).toHaveLength(4);
           // The ACK and compaction event share a single ordered bridge stream.
           afterCompaction = waitForInputReady().then(() => { compactionReadinessSettled = true; });
@@ -350,10 +379,99 @@ it.skipIf(process.platform === 'win32').each([
       })).toMatchObject({ status: 'admitted' });
       await vi.waitFor(async () => expect((await readMessages()).slice(-2))
         .toEqual(['App turn after failed terminal launch', 'Answer 7']), { timeout: 8_000 });
+      const third = await openNative(true);
+      third.input('Hold for simultaneous steering');
+      await vi.waitFor(() => expect(prompts).toHaveLength(8), { timeout: 8_000 });
+      const held = snapshots.findLast(event => event.kind === 'turn-start');
+      if (held?.kind !== 'turn-start' || !held.turnId) throw new Error('Expected the held Pi turn');
+      const steer = (id: string) => runtime!.send({
+        inputIds: [id], input: { text: 'Identical steering input' },
+        delivery: { kind: 'steer', turnId: held.turnId }, verifiedPresentOwner: true,
+      }, { followsSessionPolicy: true });
+      await expect(runtime.send({
+        inputIds: ['other-sender-steer'], input: { text: 'Input from another sender' },
+        delivery: { kind: 'steer', turnId: held.turnId },
+      })).resolves.toMatchObject({
+        status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' },
+      });
+      const firstSteer = steer('app-steer-1');
+      const secondSteer = steer('app-steer-2');
+      third.input('Different terminal steering input');
+      await vi.waitFor(async () => {
+        const inputs = await readFile(steerProof, 'utf8');
+        expect(inputs.match(/"source":"extension"/g)).toHaveLength(2);
+        expect(inputs).toContain('"source":"interactive"');
+      }, { timeout: 8_000 });
+      releaseEighthAnswer();
+      await expect(Promise.all([firstSteer, secondSteer])).resolves.toEqual([
+        { status: 'admitted' }, { status: 'admitted' },
+      ]);
+      await vi.waitFor(() => {
+        expect(snapshots.filter(event => event.kind === 'input-accepted' &&
+          event.inputIds[0].startsWith('app-steer-'))).toEqual(['app-steer-1', 'app-steer-2'].map(id =>
+          expect.objectContaining({ inputIds: [id], delivery: { kind: 'steer', turnId: held.turnId } })));
+        expect(snapshots.filter(event => event.kind === 'transcript-message-committed' &&
+          event.role === 'user' && event.text.endsWith('steering input'))).toEqual([
+            expect.objectContaining({ text: 'Different terminal steering input' }),
+          ]);
+        expect(prompts.slice(8).sort()).toEqual([
+          'Different terminal steering input', 'Identical steering input', 'Identical steering input',
+        ]);
+        expect(third.output()).toContain('Answer 11');
+      }, { timeout: 8_000 });
+      if (folder === 'default') {
+        third.input('Hold for preflight');
+        await vi.waitFor(() => expect(prompts.at(-1)).toBe('Hold for preflight'), { timeout: 8_000 });
+        const old = snapshots.findLast(event => event.kind === 'turn-start');
+        if (old?.kind !== 'turn-start') throw new Error('Expected a Pi turn before preflight');
+        const lateSteer = runtime.send({
+          inputIds: ['late-steer'], input: { text: 'Steer after preflight' },
+          delivery: { kind: 'steer', turnId: old.turnId }, verifiedPresentOwner: true,
+        }, { followsSessionPolicy: true });
+        await vi.waitFor(async () => expect(await readFile(steerProof, 'utf8')).toContain('Steer after preflight'), { timeout: 8_000 });
+        releaseFinalAnswer();
+        await vi.waitFor(() => expect(snapshots).toContainEqual(expect.objectContaining({
+          kind: 'turn-complete', turnId: old.turnId,
+        })), { timeout: 8_000 });
+        await writeFile(releaseSteer, '');
+        await expect(lateSteer).resolves.toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => {
+          expect(prompts.filter(prompt => prompt === 'Steer after preflight')).toHaveLength(1);
+          const actual = snapshots.findLast(event => event.kind === 'turn-start');
+          if (actual?.kind !== 'turn-start') throw new Error('Expected a fresh Pi turn after preflight');
+          expect(actual.turnId).not.toBe(old.turnId);
+          expect(snapshots.filter(event => event.kind === 'input-accepted' && event.inputIds[0] === 'late-steer'))
+            .toHaveLength(1);
+          expect(snapshots.some(event => event.kind === 'turn-complete' && event.turnId === actual.turnId)).toBe(true);
+        }, { timeout: 8_000 });
+        third.input('Hold for Stop');
+        await vi.waitFor(() => expect(prompts.at(-1)).toBe('Hold for Stop'), { timeout: 8_000 });
+        const stopping = snapshots.findLast(event => event.kind === 'turn-start');
+        if (stopping?.kind !== 'turn-start') throw new Error('Expected the turn to stop');
+        const dropping = runtime.send({
+          inputIds: ['stopped-steer'], input: { text: 'Steer interrupted by Stop' },
+          delivery: { kind: 'steer', turnId: stopping.turnId }, verifiedPresentOwner: true,
+        }, { followsSessionPolicy: true });
+        await vi.waitFor(async () => expect(await readFile(steerProof, 'utf8')).toContain('Steer interrupted by Stop'), { timeout: 8_000 });
+        await expect(runtime.cancel!({ turnId: stopping.turnId, reason: 'user' })).resolves.toMatchObject({ status: 'requested' });
+        await expect(dropping).resolves.toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => {
+          expect(snapshots.find(event => event.kind === 'input-custody-unknown' && event.inputIds[0] === 'stopped-steer'))
+            .toMatchObject({ issue: { code: 'input_stopped_delivery_uncertain' } });
+          expect(snapshots.some(event => event.kind === 'turn-cancelled' && event.turnId === stopping.turnId)).toBe(true);
+        }, { timeout: 8_000 });
+        expect(prompts).not.toContain('Steer interrupted by Stop');
+        releaseStoppedAnswer();
+      }
+      await third.quit({ clearComposer: folder === 'default' });
     } finally {
       releaseFourthAnswer();
       releaseSixthAnswer();
+      releaseEighthAnswer();
+      releaseFinalAnswer();
+      releaseStoppedAnswer();
       releaseCompaction();
+      await writeFile(join(home, 'release-steer'), '');
       for (const child of children) child.stdin.end();
       await runtime?.dispose('runtime_recovery');
       control.abort();

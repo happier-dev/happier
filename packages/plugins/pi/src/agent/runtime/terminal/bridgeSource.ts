@@ -38,6 +38,8 @@ export default function(pi) {
   let compactionSignal;
   const dispatch = new AsyncLocalStorage();
   const appMessages = new WeakSet();
+  const steering = [];
+  let cancelled = false;
   const recordWriter = Symbol.for(${JSON.stringify(PI_TERMINAL_RECORD_WRITER)});
   globalThis[recordWriter] = () => {};
   const endpoint = ${JSON.stringify(endpoint)};
@@ -57,15 +59,18 @@ export default function(pi) {
       if (ctx.sessionManager.getSessionId() !== originalSessionId) return socket.destroy();
       switch (type) {
         case 'prompt': {
-          if (command.streamingBehavior === 'steer' || !ctx.isIdle() || ctx.hasPendingMessages()
+          const steer = command.streamingBehavior === 'steer';
+          if ((steer ? ctx.isIdle() || cancelled : !ctx.isIdle() || ctx.hasPendingMessages())
             || (compactionSignal && !compactionSignal.aborted)) {
-            respond(false, { disposition: 'busy' }, 'Pi cannot take this input during the current turn');
+            respond(false, { disposition: steer ? 'requiresOwnTurn' : 'busy' }, 'Pi cannot take this input during the current turn');
             return;
           }
           const content = command.images?.length
             ? [{ type: 'text', text: command.message }, ...command.images]
             : command.message;
-          const options = { expandPromptTemplates: endpoint.expandPromptTemplates };
+          const options = steer
+            ? { deliverAs: 'steer', expandPromptTemplates: false }
+            : { expandPromptTemplates: endpoint.expandPromptTemplates };
           const commandName = options.expandPromptTemplates && readLeadingPiExtensionCommandName(command.message);
           if (commandName && pi.getCommands().some(command => command.source === 'extension' && command.name === commandName)) {
             pi.sendUserMessage(content, options);
@@ -73,9 +78,8 @@ export default function(pi) {
             return;
           }
           // The extension API returns void. Confirm the exact prompt at message_start.
-          dispatch.run({ respond, startsUserTurn: false }, () => {
-            pi.sendUserMessage(content, options);
-          });
+          const submission = { respond, startsUserTurn: false, steer, text: command.message };
+          dispatch.run(submission, () => pi.sendUserMessage(content, options));
           return;
         }
         case 'get_state':
@@ -108,6 +112,7 @@ export default function(pi) {
           respond(true);
           return;
         case 'abort':
+          cancelled = true;
           ctx.abort();
           respond(true);
           return;
@@ -169,16 +174,44 @@ export default function(pi) {
   pi.on('session_compact_failed', finishCompaction);
   forward('agent_start', () => {
     finishCompaction();
+    cancelled = false;
     return { type: 'agent_start' };
+  });
+  pi.on('input', (event, ctx) => {
+    const submission = dispatch.getStore();
+    if (!submission?.steer || event.source !== 'extension') return;
+    if (event.streamingBehavior !== 'steer' || cancelled || (compactionSignal && !compactionSignal.aborted) || ctx.isIdle()) {
+      // Pi has not queued the input yet. Let the host run its Pending entry.
+      submission.respond(false, { disposition: 'requiresOwnTurn' }, 'Pi cannot take this steering input now');
+      submission.respond = null;
+      return { action: 'handled' };
+    }
+    if (event.text !== submission.text || event.images?.length) {
+      submission.respond(false, { disposition: 'requiresOwnTurn' }, 'Pi changed this steering input during preflight');
+      submission.respond = null;
+      return { action: 'handled' };
+    }
+    steering.push(submission);
   });
   pi.on('before_agent_start', event => {
     const submission = dispatch.getStore();
     if (submission) submission.startsUserTurn = event.messageType === undefined || event.messageType === 'user';
   });
+  function matchesSteeringInput(submission, { content }) {
+    return typeof content === 'string' ? content === submission.text
+      : Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && content[0].text === submission.text;
+  }
   forward('message_start', event => {
-    const submission = dispatch.getStore();
-    if (submission?.startsUserTurn && submission.respond && event.message?.role === 'user') {
+    if (event.message?.role !== 'user') return event;
+    const direct = dispatch.getStore();
+    const startsTurn = direct?.startsUserTurn && direct.respond;
+    const submission = startsTurn ? direct : steering.find(candidate => matchesSteeringInput(candidate, event.message));
+    if (submission?.respond) {
+      const index = steering.indexOf(submission);
+      if (index >= 0) steering.splice(index, 1);
       appMessages.add(event.message);
+      // A steer whose preflight outlives the original turn can start a native turn.
+      // The host currently files its custody receipt under the requested turn.
       submission.respond(true, { disposition: 'started' });
       submission.respond = null;
     }
@@ -210,8 +243,20 @@ export default function(pi) {
     }
     return event;
   });
-  for (const type of ['tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'turn_end']) forward(type);
-  forward('agent_settled', event => ({ type: 'agent_end', willRetry: false, aborted: event.aborted === true }));
+  for (const type of ['tool_execution_start', 'tool_execution_update', 'tool_execution_end']) forward(type);
+  forward('turn_end', event => {
+    if (event.message?.stopReason === 'aborted') cancelled = true;
+    return event;
+  });
+  forward('agent_settled', event => {
+    const aborted = cancelled || event.aborted === true;
+    for (const submission of steering.splice(0)) {
+      if (!aborted) continue; // An in-flight preflight can still become a new native turn via dispatch.
+      submission.respond?.(true, { disposition: 'stoppedUnconfirmed' });
+      submission.respond = null;
+    }
+    return { type: 'agent_end', willRetry: false, aborted };
+  });
   pi.on('session_shutdown', () => socket?.end());
 }
 `;

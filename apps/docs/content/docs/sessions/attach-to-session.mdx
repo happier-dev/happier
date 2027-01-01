@@ -214,7 +214,7 @@ In unreleased 0.3 development builds, Pi can share control between its own termi
 
 - Turn on [Use Pi’s native terminal](/agents/pi#use-pis-native-terminal), then start the session with `happier pi`. The option is off by default.
 - The app follows the conversation and can send messages while the terminal stays open. One Pi process owns the session.
-- App messages wait while a turn is running in the terminal. **Add to turn** is unavailable while the native terminal is open.
+- While Pi is answering, queued app messages run next. The Session owner can also [steer the current turn from the app](/agents/pi#use-pis-native-terminal).
 - MCP permission prompts are answered in the terminal.
 - If Happier loses its connection to the terminal, it won’t start a second Pi while the first is still running. After Pi exits, Happier can reopen the same conversation for you to continue from the app.
 
