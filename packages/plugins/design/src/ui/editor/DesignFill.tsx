@@ -1859,6 +1859,9 @@ export function DesignFill(props: {
       options={[['single-work', say('plugins.design.ui.oneWork', 'One design')], ['per-row', say('plugins.design.ui.oneWorkPerRow', 'One design per row')]]}
       onPick={output => draft.set({ perRow: output === 'per-row' })} />
   ) : null;
+  const bulkMapping = !batch && bulk.bulk
+    ? <BulkMapping bulk={bulk.bulk} parameters={parameters} onMap={bulk.map} />
+    : null;
   const downloadSlides = slides ? <>
     {downloadError ? <p className="dcf-err" role="alert">{downloadError}</p> : null}
     <button type="button" className="dce-btn secondary" disabled={!ready || downloading || bulk.readingPicture} onClick={downloadBulkPngs}>
@@ -2121,6 +2124,7 @@ export function DesignFill(props: {
                 <div className="dcf-acts">{addRow}</div>
                 {formatPicker}
                 {outputChoice}
+                {bulkMapping}
               </div>
               <div className="dcf-foot">{downloadSlides}{createSlides}</div>
             </DesignSheet>
@@ -2169,13 +2173,7 @@ export function DesignFill(props: {
               {!bulk.bulk ? <div className="dcf-acts">{addRow}</div> : null}
               {formatPicker}
               {outputChoice}
-              {!batch && bulk.bulk ? (
-                <BulkMapping
-                  bulk={bulk.bulk}
-                  parameters={parameters}
-                  onMap={bulk.map}
-                />
-              ) : null}
+              {bulkMapping}
             </>
           )}
         </div>

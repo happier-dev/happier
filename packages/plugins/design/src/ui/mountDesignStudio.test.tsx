@@ -5028,6 +5028,31 @@ it.each(['one input row', 'one usable row of two'] as const)('fills grouped Bulk
   });
 });
 
+it.each(['required', 'defaulted'] as const)('maps an imported column to a %s headline on a phone and reopens the copy', async type => {
+  const fixture = await mountCheckoutFill(false, work => {
+    if (type === 'required') work.parameters = [{ key: 'headline', kind: 'text', label: 'Headline', required: true }];
+  });
+  const studio = await fixture.mount();
+  await act(async () => { window.innerWidth = 390; window.dispatchEvent(new Event('resize')); });
+  await prepareRepoBulk(studio.root, false, 'Hero · Desktop', 'offer\nFirst offer\nSecond offer');
+  await act(async () => button(studio.root, 'Parameter for offer').click());
+  const headline = [...studio.root.querySelectorAll<HTMLButtonElement>('button[role="menuitemradio"]')]
+    .find(option => option.querySelector('.t')?.textContent === 'Headline');
+  expect(headline).toBeDefined();
+  await act(async () => headline!.click());
+  await act(async () => button(studio.root, 'Select row 2').click());
+  expect(studio.root.querySelector<HTMLInputElement>('input[aria-label="Row 2 offer"]')?.value).toBe('Second offer');
+  await act(async () => button(studio.root, 'Create 2 slides').click());
+
+  await vi.waitFor(() => expect(studio.replacePageLocation).toHaveBeenCalledTimes(1));
+  const folder = (await readdir(join(fixture.directory, '.happier/designs'))).find(folder => folder !== 'pricing');
+  expect(folder).toBeDefined();
+  const { work } = await fixture.open(`.happier/designs/${folder}/work.json`);
+  const headlines = Object.values(work.frames).flatMap(frame =>
+    Object.values(frame.layerTree.nodes).flatMap(node => node.kind === 'text' ? [node.text] : []));
+  expect(headlines).toEqual(expect.arrayContaining(['First offer', 'Second offer']));
+});
+
 it.each(['resize', 'phone to wide', 'scroll away', 'Escape', 'Enter', 'blur'] as const)('submits the bulk cell after %s through the checkout Action', async finish => {
   const fixture = await mountCheckoutFill();
   const studio = await fixture.mount();
