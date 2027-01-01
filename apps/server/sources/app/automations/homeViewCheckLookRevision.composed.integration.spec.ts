@@ -3,6 +3,10 @@ import { expect, it, vi } from 'vitest';
 
 import { AutomationTriggerIdSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { buildHomeViewCheckReachedOccurrenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { WorkflowRunListRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { listWorkflowRuns } from '@/app/workflows/workflowRunService';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -179,6 +183,43 @@ it.each(['Look', 'experiment', 'chosen Workflow'] as const)('keeps another trigg
             })).toBe(true);
             const runs = await db.automationRun.findMany({ where: { accountId, causeTriggerKind: 'pluginEvent' } });
             expect(runs).toEqual([expect.objectContaining({ state: 'queued' })]);
+            if (kind === 'Look') {
+                const first = runs[0]!;
+                await db.automationRun.update({ where: { id: first.id }, data: { state: 'running', startedAt: scheduledAt } });
+                await db.automationAssignment.updateMany({ where: { automationId: first.automationId }, data: { enabled: false } });
+                const nextAt = occurredAt + 86_400_000;
+                const secondScheduledAt = new Date(scheduledAt.getTime() + 86_400_000);
+                const { id: secondRun } = await db.automationRun.create({ data: {
+                    accountId, linkedAccountId: accountId, automationId, cloudJobKind: 'data_view_run',
+                    cloudDataViewId: view.id, cloudDataViewRevision: 2, triggerId, causeTriggerRevision: currentTrigger.revision,
+                    causeKind: 'trigger', causeTriggerKind: 'schedule', causeOccurredAt: secondScheduledAt,
+                    causeScheduledFor: secondScheduledAt, scheduledAt: secondScheduledAt, dueAt: secondScheduledAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: secondScheduledAt.getTime() } }),
+                    state: 'running', startedAt: secondScheduledAt, claimedByWorkerId: workerId, attempt: 1, leaseExpiresAt: new Date(Date.now() + 60_000),
+                } });
+                expect(await settleCloudAutomationRun({ runId: secondRun, workerId, attempt: 1, investigationPeriod: nextAt,
+                    outcome: { kind: 'succeeded', alertObservation: { conditionFingerprint: 'alert-condition',
+                        signal: 'active', lastDeliveredAt: null, lastObservedPeriodTo: nextAt } },
+                })).toBe(true);
+                await expect(db.automationRun.findMany({ where: { automationId: first.automationId, causeTriggerKind: 'pluginEvent' },
+                    select: { id: true, state: true } })).resolves.toEqual([{ id: first.id, state: 'running' }]);
+                const companionTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: first.triggerId! } });
+                const companionTriggerId = AutomationTriggerIdSchema.parse(companionTrigger.id);
+                const readCrossing = async (at: number) => {
+                    const { occurrenceKey } = buildHomeViewCheckReachedOccurrenceV1({ at, source: {
+                        ...check, viewId: view.viewArtifactId, viewRevision: 2,
+                    }, triggerId: companionTriggerId, sourceSelectorId: companionTrigger.sourceSelectorId! });
+                    const input = WorkflowRunListRequestV1Schema.parse({ limit: 1, automationId: first.automationId,
+                        triggerId: companionTriggerId, occurrenceKey, includeTriggerDispositions: true });
+                    return listWorkflowRuns({ accountId, authentication, automationId: input.automationId,
+                        triggerId: input.triggerId, occurrenceKey: input.occurrenceKey, includeTriggerDispositions: input.includeTriggerDispositions,
+                        limit: input.limit, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+                };
+                await expect(readCrossing(nextAt)).resolves.toMatchObject({ runs: [],
+                    triggerDispositions: [{ disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment' }] });
+                await expect(readCrossing(occurredAt)).resolves.toMatchObject({ runs: [expect.objectContaining({ id: first.id, state: 'running' })],
+                    triggerDispositions: [] });
+            }
             const sets = await list();
             const editingSet = sets.find(candidate => candidate.automationId === second.set.automationId);
             expect(editingSet?.triggers ?? [], 'The other trigger on the companion survives').toContainEqual(

@@ -143,11 +143,11 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
                 || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
                 || isAccountCurrentnessEntityIdV1(id)) === true
         ));
-        if (occurrence && params.runId === undefined && event.entityIds !== undefined && !occurrenceChanged) return;
         const triggerChanged = triggerEntityId !== undefined && (entityIdSet?.has(triggerEntityId) === true
             || (event.workflowRunChanges !== undefined && Array.from(event.workflowRunChanges.values()).some(
                 change => change.summary?.triggerId === params.triggerId,
             )));
+        if (occurrence && params.runId === undefined && event.entityIds !== undefined && !occurrenceChanged && !triggerChanged) return;
         if (!triggerChanged && !accessChanged && !occurrenceChanged && !accountChangeAffectsWorkflowRunList(event, entityIdSet, params.runId, params.source)) return;
         if (!params.isVisibleWindowLoaded()) return;
         if (triggerChanged) {

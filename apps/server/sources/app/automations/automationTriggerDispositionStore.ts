@@ -149,8 +149,8 @@ type TriggerDispositionSelection = Readonly<{
     visibleRunScope?: Prisma.Sql;
     machineId?: string;
     limit?: number;
-}> & (Readonly<{ triggerId: string; automationId?: string; visibleTriggerAudience?: Readonly<{ automationId: string; visibleTeamId: string }> }>
-    | Readonly<{ triggerId?: undefined; automationId: string; visibleTriggerAudience?: never }>);
+}> & (Readonly<{ triggerId: string; automationId?: string; occurrenceKey?: string; visibleTriggerAudience?: Readonly<{ automationId: string; visibleTeamId: string }> }>
+    | Readonly<{ triggerId?: undefined; automationId: string; occurrenceKey?: never; visibleTriggerAudience?: never }>);
 
 type TriggerDispositionRow = Readonly<{
     id: string;
@@ -220,6 +220,11 @@ export async function listAutomationTriggerDispositionsInSnapshot(
         )`;
     const triggerFilter = params.triggerId === undefined ? empty : sql`AND d.${id('triggerId')} = ${params.triggerId}`;
     const automationFilter = params.automationId === undefined ? empty : sql`AND d.${id('automationId')} = ${params.automationId}`;
+    const occurrenceId = params.triggerId !== undefined && params.occurrenceKey !== undefined
+        ? eventOccurrenceDispositionId({ triggerId: params.triggerId, occurrenceKey: params.occurrenceKey }) : undefined;
+    const occurrencePrefix = `${occurrenceId}:`;
+    const occurrenceFilter = occurrenceId === undefined ? empty
+        : sql`AND (d.${id('id')} = ${occurrenceId} OR substr(d.${id('id')}, 1, ${occurrencePrefix.length}) = ${occurrencePrefix})`;
     const terminal = workflowRunSqlEnumList('AutomationRunState', AUTOMATION_RUN_TERMINAL_STATES);
     const limit = Math.max(1, Math.min(params.limit ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
         DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1));
@@ -235,7 +240,7 @@ export async function listAutomationTriggerDispositionsInSnapshot(
             AND r.${id('state')} IN (${terminal}) AND ${runScope} ${runMachineScope}
         WHERE ((d.${id('disposition')} IS NOT NULL AND ${nonRunScope} ${nonRunMachineScope})
             OR (d.${id('disposition')} IS NULL AND r.${id('id')} IS NOT NULL))
-            ${triggerFilter} ${automationFilter}
+            ${triggerFilter} ${automationFilter} ${occurrenceFilter}
         ORDER BY d.${id('observedAt')} DESC, d.${id('id')} DESC
         LIMIT ${limit}
     `);

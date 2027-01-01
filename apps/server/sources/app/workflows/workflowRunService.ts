@@ -2671,7 +2671,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             const batch = await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted);
             const triggerDispositions = dispositionTriggerId !== undefined
                 ? await listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: dispositionTriggerId,
-                    automationId: params.automationId, machineId: params.machineId, visibleTriggerAudience,
+                    automationId: params.automationId, occurrenceKey: params.occurrenceKey, machineId: params.machineId, visibleTriggerAudience,
                     visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
                 : undefined;
             return { callerScope, readPageKeys, batch, triggerDispositions };

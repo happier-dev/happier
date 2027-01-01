@@ -33,6 +33,7 @@ import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
+import { formatTriggerDispositionTitle } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
@@ -46,6 +47,7 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
+import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
@@ -130,7 +132,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
         ? { looksInto: { ...metric.looksInto, own: true as const, ...(ownRef === undefined ? {} : { workflowRef: ownRef }) } } : {}) }), [metric, name, ownRuns, ownRef]);
     const read = React.useMemo(() => new Map([[metric.key, looks.readings]]), [metric.key, looks.readings]);
     const investigation = useNumberCheckInvestigation(named, looks.readings, props.crossing, lifetime, presented);
-    const currentLook = props.crossing === null ? investigation : undefined;
+    const currentLook = props.crossing === null ? investigation.look : undefined;
     const row = React.useMemo(() => metricCheckListRows(lifetime.scope, [named], read,
         currentLook ? new Map([[metric.key, currentLook]]) : undefined)[0]!, [lifetime, named, read, metric.key, currentLook]);
     const byComputer = record?.kind === 'window' && record.looker === 'computer' ? record : null;
@@ -147,7 +149,7 @@ function SavedNumberCheck(props: Readonly<{ metric: MetricCheckRow; lifetime: Se
     }, [lifetime, hostedSigner, viewId, automationId, triggerId, name]);
     return <MetricCheckActionsContext.Provider value={actions}>
         <NumberCheckDetail row={row} looks={looks} crossing={props.crossing}
-            crossingLook={props.crossing === null ? undefined : investigation}
+            crossingLook={props.crossing === null ? undefined : investigation.look} crossingRefusal={investigation.refusal}
             onOpenCrossing={crossing => router.push(buildNumberCheckHref({ automationId, triggerId, serverId, crossing }))}
             record={record} sealed={sealed} viewTitle={viewId ? viewTitle ?? metricCheckTitle(named) : null} looker={machine}
             channelOptions={channels.result?.kind === 'ready' ? channels.result.options : []}
@@ -184,6 +186,7 @@ export function NumberCheckDetail(props: Readonly<{
     onOpenWorkflow: () => void;
     /** The Agent's own work on the crossing. */
     crossingLook?: MetricCheckLook;
+    crossingRefusal?: AutomationTriggerDispositionEntryV1;
     onOpenLook: (route: MetricCheckLook['route']) => void;
     nowMs?: number;
 }>) {
@@ -307,6 +310,8 @@ export function NumberCheckDetail(props: Readonly<{
             title={crossingLook.words} description={crossingLook.own?.returned ?? undefined} action={{ testID: 'number-check.look',
                 label: metricCheckLookAction(crossingLook),
                 onPress: () => props.onOpenLook(crossingLook.route) }} /> : null}
+        {props.crossingRefusal ? <PageNotice testID="number-check.crossing-refusal" tone="warning" iconName="warning-circle"
+            title={formatTriggerDispositionTitle(props.crossingRefusal)} /> : null}
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
         {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}

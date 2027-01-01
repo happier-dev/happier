@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { buildHomeViewCheckReachedOccurrenceV1, type AutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
@@ -101,7 +102,8 @@ type OpenedOccurrence = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     automationId: string;
     occurrenceKey: AutomationOccurrenceKeyV1;
-    run: WorkflowRunSummaryV1;
+    run?: WorkflowRunSummaryV1;
+    refusal?: AutomationTriggerDispositionEntryV1;
 }>;
 
 /** An opened check or notice selects its own period. Computer notices already name their Run. */
@@ -109,7 +111,15 @@ export function useOpenedMetricCheckLook(
     metric: MetricCheckRow | undefined, at: number | null, localRunId: string | null,
     lifetime: ServerAccountScopeLifetime | null, opened: boolean,
 ): MetricCheckLook | undefined {
+    return useOpenedMetricCheckInvestigation(metric, at, localRunId, lifetime, opened, false).look;
+}
+
+function useOpenedMetricCheckInvestigation(
+    metric: MetricCheckRow | undefined, at: number | null, localRunId: string | null,
+    lifetime: ServerAccountScopeLifetime | null, opened: boolean, includeRefusal: boolean,
+): Readonly<{ look?: MetricCheckLook; refusal?: AutomationTriggerDispositionEntryV1 }> {
     const { automationId, homeOccurrence } = metric?.looksInto ?? {};
+    const triggerId = includeRefusal ? homeOccurrence?.triggerId : undefined;
     const occurrenceKey = React.useMemo(() => opened && homeOccurrence && at !== null
         ? buildHomeViewCheckReachedOccurrenceV1({ ...homeOccurrence, at }).occurrenceKey : null,
     [opened, homeOccurrence, at]);
@@ -122,42 +132,46 @@ export function useOpenedMetricCheckLook(
             pending?.abort();
             const controller = pending = new AbortController();
             void listWorkflowRuns({
-                projection: 'membership', limit: 1, filter: { automationId, occurrenceKey },
+                ...(triggerId === undefined ? { projection: 'membership' } : {}),
+                limit: 1, filter: { automationId, occurrenceKey,
+                    ...(triggerId === undefined ? {} : { triggerId, includeTriggerDispositions: true }) },
                 accountLifetime: lifetime, signal: controller.signal,
-            }).then(({ runs: [run] }) => {
+            }).then(({ runs: [run], triggerDispositions }) => {
                 if (controller.signal.aborted || !lifetime.isCurrent()) return;
                 located = run !== undefined;
-                setFound(run ? { lifetime, automationId, occurrenceKey, run } : null);
+                const refusal = run === undefined ? triggerDispositions?.find(entry => entry.runId === undefined) : undefined;
+                setFound(run || refusal ? { lifetime, automationId, occurrenceKey, run, refusal } : null);
             }, () => { if (!controller.signal.aborted) setFound(null); });
         };
         const release = subscribeVisibleWorkflowRunListInvalidation({
-            lifetime, occurrence: { automationId, readNotCurrent: () => !located }, isVisibleWindowLoaded: () => !located,
+            lifetime, triggerId, occurrence: { automationId, readNotCurrent: () => !located }, isVisibleWindowLoaded: () => !located,
             invalidate: read,
         });
         const retirement = lifetime.onRetire(() => pending?.abort());
         read();
         return () => { pending?.abort(); release(); retirement.dispose(); };
-    }, [lifetime, automationId, occurrenceKey]);
+    }, [lifetime, automationId, occurrenceKey, triggerId]);
     const matched = found && found.lifetime === lifetime && found.automationId === automationId && found.occurrenceKey === occurrenceKey
-        && lifetime?.isCurrent() ? found.run : undefined;
-    const live = useWorkflowRun(matched?.id, { scope: lifetime?.scope })?.summary;
-    const run = matched && live && live.revision >= matched.revision ? live : matched;
+        && lifetime?.isCurrent() ? found : undefined;
+    const savedRun = matched?.run;
+    const live = useWorkflowRun(savedRun?.id, { scope: lifetime?.scope })?.summary;
+    const run = savedRun && live && live.revision >= savedRun.revision ? live : savedRun;
     const crossings = React.useMemo((): MetricCheckCrossing[] => {
         if (!metric?.looksInto) return [];
         if (automationId !== undefined) return run ? [{ metric, runId: run.id, run }] : [];
         return localRunId === null ? [] : [{ metric, runId: localRunId }];
     }, [metric, automationId, run, localRunId]);
     const looks = useCrossingLooks(crossings, lifetime, opened);
-    return metric && looks.get(metric.key);
+    return { look: metric && looks.get(metric.key), refusal: matched?.refusal };
 }
 
 /** A notice period takes precedence over any current crossing in the history. */
 export function useNumberCheckInvestigation(
     metric: MetricCheckRow, readings: readonly MetricCheckReading[], crossing: number | null,
     lifetime: ServerAccountScopeLifetime, opened: boolean,
-): MetricCheckLook | undefined {
+) {
     const reading = React.useMemo(() => crossing === null ? metricCheckCrossing(readings)
         : findLast(readings, reading => readCrossingEnd(reading) === crossing), [readings, crossing]);
     const at = crossing ?? (reading ? readCrossingEnd(reading) : null);
-    return useOpenedMetricCheckLook(metric, at, reading?.runId ?? null, lifetime, opened);
+    return useOpenedMetricCheckInvestigation(metric, at, reading?.runId ?? null, lifetime, opened, true);
 }

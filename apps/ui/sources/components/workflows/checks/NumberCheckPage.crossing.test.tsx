@@ -1,6 +1,7 @@
 import { WORKFLOW_TRIGGER_LIST_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { AutomationIdV1Schema } from '@happier-dev/protocol/automations/automationIdV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckLocatorV1Schema } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
@@ -53,6 +54,7 @@ const INVESTIGATION_TRIGGER = AutomationTriggerIdSchema.parse('91397ae4-2e96-42f
 
 async function open(params: Record<string, string>, investigation?: Readonly<{
     list: (request: unknown) => Promise<readonly ReturnType<typeof createWorkflowRunSummaryFixture>[]>;
+    dispositions?: () => readonly AutomationTriggerDispositionEntryV1[];
     readRun?: (request: unknown) => Promise<Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>>;
 }>) {
     const home = createWorkflowAutomationHttpBoundary();
@@ -95,7 +97,12 @@ async function open(params: Record<string, string>, investigation?: Readonly<{
                 if (body && typeof body === 'object' && 'operation' in body && body.operation === 'list') {
                     if (investigation && 'request' in body && body.request && typeof body.request === 'object') {
                         if ('occurrenceKey' in body.request) {
-                            return { status: 200, body: { projection: 'membership', runs: await investigation.list(body.request) } };
+                            const runs = await investigation.list(body.request);
+                            const page = await createWorkflowRunListStorageFixture({
+                                runs, definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'confirm',
+                                    document: { text: 'Continue', references: [], attachments: [] } }] }),
+                            });
+                            return { status: 200, body: { ...page, triggerDispositions: investigation.dispositions?.() ?? [] } };
                         }
                         if ('runIds' in body.request && investigation.readRun) {
                             return { status: 200, body: await investigation.readRun(body.request) };
@@ -163,8 +170,8 @@ it('opens the report of the second drop when the first reply arrives late after 
         await check.refresh();
         await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
         expect(requests).toEqual([
-            expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), projection: 'membership', limit: 1 }),
-            expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), projection: 'membership', limit: 1 }),
+            expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), triggerId: INVESTIGATION_TRIGGER, includeTriggerDispositions: true, limit: 1 }),
+            expect.objectContaining({ automationId: INVESTIGATION, occurrenceKey: expect.any(String), triggerId: INVESTIGATION_TRIGGER, includeTriggerDispositions: true, limit: 1 }),
         ]);
         expect(requests[0]).not.toEqual(requests[1]);
         first.resolve();
@@ -242,6 +249,48 @@ it('follows the exact improvement Run live on the open check', async () => {
         expect(check.screen.getTextContent()).not.toContain('An Agent is trying to improve it');
         expect(exactRunReads).toEqual([expect.objectContaining({ runIds: [initial.id] })]);
         expect(lookups).toHaveLength(1);
+    } finally { await check.screen.unmount(); }
+}, 90_000);
+
+it('shows the refusal for the second crossing without replacing the first running investigation', async () => {
+    const run = createWorkflowRunSummaryFixture({
+        id: 'report-running', ownerAccountId: 'owner-account', state: 'running',
+        origin: { kind: 'automation', automationId: INVESTIGATION }, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
+    });
+    let second = false;
+    let refused = false;
+    const list = vi.fn(async () => second ? [] : [run]);
+    const check = await open({ crossing: String(A) }, {
+        list,
+        dispositions: () => refused && second ? [{ v: 1, id: 'second-crossing', automationId: INVESTIGATION, triggerId: INVESTIGATION_TRIGGER,
+            observedAt: B, disposition: 'source_unavailable', reasonCode: 'noEnabledAssignment', contentLocked: false }] : [],
+    });
+    try {
+        await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
+        second = true;
+        route.params = { ...route.params, crossing: String(B) };
+        await check.refresh();
+        await waitForHomeGovernance(() => expect(list).toHaveBeenCalledTimes(2));
+        expect(check.screen.findByTestId('number-check.crossing-refusal')).toBeNull();
+        refused = true;
+        const { buildAutomationTriggerDispositionChangeEntityIdV1 } = await import('@happier-dev/protocol/changes');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await React.act(async () => {
+            publishHomeAccountChange(captureActiveServerAccountScopeLifetime()!.scope.serverId,
+                [buildAutomationTriggerDispositionChangeEntityIdV1(INVESTIGATION_TRIGGER)], { changeKinds: ['automation'], source: 'socket' });
+        });
+        await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.crossing-refusal')).not.toBeNull());
+        const refusal = check.screen.findByTestId('number-check.crossing-refusal')!;
+        const { t } = await import('@/text');
+        expect(check.screen.getTextContent(refusal)).toContain(t('workflows.triggers.activity.history.noComputer'));
+        expect(check.screen.findByTestId('number-check.look')).toBeNull();
+        second = false;
+        route.params = { ...route.params, crossing: String(A) };
+        await check.refresh();
+        await waitForHomeGovernance(() => expect(check.screen.findByTestId('number-check.look')).not.toBeNull());
+        await check.screen.pressByTestIdAsync('number-check.look');
+        expect(String(router.spies.push.mock.lastCall?.[0])).toContain(run.id);
     } finally { await check.screen.unmount(); }
 }, 90_000);
 

@@ -496,7 +496,7 @@ function checkWorkflowRunListSelectionV1(
     context.addIssue({ code: 'custom', path: ['occurrenceKey'], message: 'An occurrence requires an exact Workflow' });
   }
   if (value.includeTriggerDispositions && (!value.triggerId || Object.keys(value).some(key =>
-    key !== 'triggerId' && key !== 'automationId' && key !== 'limit' && key !== 'includeTriggerDispositions' && key !== 'machineId'))) {
+    key !== 'triggerId' && key !== 'automationId' && key !== 'occurrenceKey' && key !== 'limit' && key !== 'includeTriggerDispositions' && key !== 'machineId'))) {
     context.addIssue({ code: 'custom', path: ['includeTriggerDispositions'], message: 'Dispositions require the first private page of an exact trigger' });
   }
   if (value.workSessionId !== undefined && value.originSessionId !== undefined) {

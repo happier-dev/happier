@@ -92,7 +92,7 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
 }
 
 /** One concise outcome per disposition, read down a fixed column (lab events-history). */
-function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
+export function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
             if (entry.reasonCode === 'concurrentRunLimitReached') return t('workflows.triggers.activity.history.runLimit', { retry: false });
