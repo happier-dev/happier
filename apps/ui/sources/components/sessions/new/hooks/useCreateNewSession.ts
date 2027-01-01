@@ -57,9 +57,10 @@ import { getAgentCore, isBundledAgentId, type AgentId } from '@/agents/catalog/c
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { buildLastUsedBackendTargetSettings } from '@/agents/backendCatalog/buildLastUsedBackendTargetSettings';
 import { buildSpawnEnvironmentVariablesFromUiState, buildSpawnSessionExtrasFromUiState, getAgentResumeExperimentsFromSettings, getNewSessionPreflightIssues } from '@/agents/catalog/catalog';
-import type {
-    AgentPluginSettingsReadiness,
-    AgentPluginSettingsSnapshot,
+import {
+    areAgentPluginSettingsPending,
+    type AgentPluginSettingsReadiness,
+    type AgentPluginSettingsSnapshot,
 } from '@/agents/registry/registryUiBehavior';
 import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modules/newSessionBehaviorAgent';
 import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new/modules/resolveStrictV2ProfileSecretReadiness';
@@ -1020,13 +1021,15 @@ export function useCreateNewSession(params: Readonly<{
     const openingSettingsCommit = React.useRef<((committed: boolean) => void) | null>(null);
     const settingsReceived = useStorage(state => state.accountSettingsSyncStatus.lastSyncedAt != null,
         { accountSettingsSyncStatus: ['lastSyncedAt'] });
-    // The Settings response can settle before React commits the composer that reads it.
+    // The Settings response can settle before React commits the composer that reads it, and the Agent's own settings
+    // can still be on their way then: the start waits for both.
+    const agentSettingsPending = areAgentPluginSettingsPending(params.pluginSettingsReadiness);
     React.useLayoutEffect(() => {
-        if (!settingsReceived || !openingSettingsCommit.current) return;
+        if (!settingsReceived || agentSettingsPending || !openingSettingsCommit.current) return;
         // The start that follows is a launch of its own: it opens on the draft these settings completed.
         latestParamsRef.current.setIsCreating(false);
         openingSettingsCommit.current(true);
-    }, [settingsReceived]);
+    }, [agentSettingsPending, settingsReceived]);
     React.useLayoutEffect(() => () => openingSettingsCommit.current?.(false), [
         params.draftId, params.draftScope?.serverId, params.draftScope?.accountId,
         params.targetServerId,
@@ -1085,10 +1088,15 @@ export function useCreateNewSession(params: Readonly<{
             current.setIsCreating(true);
             const committed = new Promise<boolean>(resolve => { openingSettingsCommit.current = resolve; });
             try {
-                const ready = await Promise.race([committed, openingSettings.then(
+                let ready = await Promise.race([committed, openingSettings.then(
                     () => storage.getState().accountSettingsSyncStatus.lastSyncedAt == null ? false : committed,
                     () => false,
                 )]);
+                // The loaded settings can choose another Agent, whose own settings are then read.
+                while (ready && areAgentPluginSettingsPending(latestParamsRef.current.pluginSettingsReadiness)) {
+                    latestParamsRef.current.setIsCreating(true);
+                    ready = await new Promise<boolean>(resolve => { openingSettingsCommit.current = resolve; });
+                }
                 current = latestParamsRef.current;
                 if (!mountedRef.current || current.draftId !== originalDraft.draftId
                     || !areServerAccountScopesEqual(current.draftScope ?? openingScope, originalDraft.draftScope ?? openingScope)

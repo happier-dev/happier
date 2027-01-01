@@ -59,6 +59,8 @@ const socketBoundary = vi.hoisted(() => ({
     providerProjection: null as import('@happier-dev/protocol/rpc').DaemonProviderModelProjectionResponseV1 | null,
     exactTeamProjection: null as ReturnType<typeof buildDeferredDaemonProjectionSections> | null,
     cliInventory: null as (() => Promise<void>) | null,
+    /** The Machine's Agents answer late and declare these settings. */
+    lateAgentSettings: null as Readonly<{ released: Promise<void>; settingsById: Record<string, unknown> }> | null,
     machineRpcCipher: null as import('@/sync/encryption/machineEncryption').MachineEncryption | null,
     nativeSignInStatus: 'signedIn' as 'signedIn' | 'signedOut',
     uninstalledAgentId: null as string | null,
@@ -240,8 +242,13 @@ vi.mock('socket.io-client', async () => {
                             return reply(exact.read(sectionRead.digest, sectionRead.offset, sectionRead.includeDigests));
                         }
                         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
+                        await socketBoundary.lateAgentSettings?.released;
                         return reply({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
-                            v: 2, generation: 1, installedPackagesById: {},
+                            v: 2, generation: 1,
+                            installedPackagesById: socketBoundary.lateAgentSettings ? { 'happier.agent.claude': {
+                                id: 'happier.agent.claude', enabled: true, displayName: 'Claude',
+                                source: { kind: 'builtin', locator: 'happier.agent.claude' },
+                            } } : {},
                             agentsById: Object.fromEntries(Object.entries(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES).map(([id, identity]) => [id, {
                                 id, identity, title: id,
                                 // The real daemon projects the Agent's binding requirements.
@@ -254,7 +261,7 @@ vi.mock('socket.io-client', async () => {
                                         ? { pluginId: identity.pluginId, localId: declaration.service } : declaration.service })),
                                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
                             }])),
-                            actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+                            actionsById: {}, familiesById: {}, resourcesById: {}, settingsById: socketBoundary.lateAgentSettings?.settingsById ?? {}, diagnostics: [],
                         }) });
                     }
                     if (payload.method.endsWith(`:${RPC_METHODS.CAPABILITIES_DETECT}`)) {
@@ -442,6 +449,7 @@ describe('multi-Home Session creation composition', () => {
         socketBoundary.providerProjection = null;
         socketBoundary.exactTeamProjection = null;
         socketBoundary.cliInventory = null;
+        socketBoundary.lateAgentSettings = null;
         socketBoundary.machineRpcCipher = null;
         modalBoundary.confirm.mockClear();
         socketBoundary.nativeSignInStatus = 'signedIn';
@@ -7532,7 +7540,7 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it.each([
-        'named', 'omitted', 'stale', 'failure', 'pending', 'explicit',
+        'named', 'omitted', 'stale', 'failure', 'pending', 'explicit', 'lateAgentSettings',
     ] as const)('keeps the opened Preset version when New Session starts from an Account provider pool after opening Settings (%s)', async (choice) => {
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const { NewSessionSimplePanel } = await import('@/components/sessions/new/components/NewSessionSimplePanel');
@@ -7584,10 +7592,23 @@ describe('multi-Home Session creation composition', () => {
         const releaseRetry = createDeferred<void>();
         let firstAttemptOpen = true;
         const settingsRequested = createDeferred<void>();
+        const releaseAgents = createDeferred<void>();
+        const releaseAgentSettings = createDeferred<void>();
+        const agentSettingsRequested = vi.fn();
+        if (choice === 'lateAgentSettings') {
+            const { getBundledAgentDeclaration } = await import('@/agents/registry/registryCore');
+            const { identity } = getBundledAgentDeclaration('claude')!;
+            socketBoundary.lateAgentSettings = { released: releaseAgents.promise, settingsById: { 'late-settings': {
+                id: 'late-settings', pluginId: identity.pluginId, version: 1, title: 'Late settings', scope: { kind: 'account' },
+                presentation: { sections: [], subagentSections: [] }, target: { kind: 'agent', agent: identity },
+                fields: [{ id: 'startMode', kind: 'settings.field', version: '1', valueSchema: { type: 'string' }, valueType: 'string',
+                    control: 'text', secretCustody: null, displayKey: 'Start mode', defaultValue: 'standard' }],
+            } } };
+        }
         const { AsyncLocalStorage } = await import('node:async_hooks');
         const sendAttempt = new AsyncLocalStorage<boolean>();
         let sendSettingsReads = 0;
-        onTestFinished(() => { releaseSettings.resolve(); releaseRetry.resolve(); });
+        onTestFinished(() => { releaseSettings.resolve(); releaseRetry.resolve(); releaseAgents.resolve(); releaseAgentSettings.resolve(); });
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
@@ -7605,7 +7626,8 @@ describe('multi-Home Session creation composition', () => {
                     await releaseRetry.promise;
                 }
                 return Response.json({ content: { t: 'plain', v: {
-                    useEnhancedSessionWizard: false, multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: pool.id,
+                    useEnhancedSessionWizard: false,
+                    ...(choice === 'lateAgentSettings' ? {} : { multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: pool.id }),
                     ...(choice === 'explicit' ? {
                         providerDefaultModelSelectionsByAgentTargetKeyV1: {
                             [targetKey]: { ...chosenModel, ref: { ...chosenModel.ref, modelId: 'gpt-5.2-codex' } },
@@ -7613,6 +7635,11 @@ describe('multi-Home Session creation composition', () => {
                         sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'default' },
                     } : {}),
                 } }, version: 3 });
+            }
+            if (pathname === '/v1/account/plugin-settings/happier.agent.claude' && choice === 'lateAgentSettings') {
+                agentSettingsRequested();
+                await releaseAgentSettings.promise;
+                return Response.json({ status: 'absent' });
             }
             if (pathname === '/v2/account/settings' && init?.method === 'POST' && choice === 'pending') {
                 return Response.json({ success: true, version: 4 });
@@ -7675,7 +7702,9 @@ describe('multi-Home Session creation composition', () => {
                 backendNewSessionOptionStateByTargetKey: { [targetKey]: {
                     connectedServicesBindingsByServiceId: { [serviceKey]: chosenAccount },
                 } },
-            } : { agentTarget: null, permissionMode: 'default' as const, permissionModeExplicit: false }),
+            } : { agentTarget: choice === 'lateAgentSettings'
+                ? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const : null,
+                permissionMode: 'default' as const, permissionModeExplicit: false }),
             updatedAt: 1, entryIntent: 'session',
         } });
         await saveForegroundDraft(scope, address);
@@ -7697,7 +7726,7 @@ describe('multi-Home Session creation composition', () => {
             if (choice === 'stale') expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(oldPool.id);
             const panel = () => screen.findByType(NewSessionSimplePanel).props;
             await vi.waitFor(() => {
-                expect(panel().canCreate).toBe(true);
+                expect(panel().canCreate, screen.getTextContent()).toBe(true);
                 expect(panel().agentPending).toBe(false);
             });
             await act(async () => {
@@ -7709,7 +7738,21 @@ describe('multi-Home Session creation composition', () => {
             const input = () => screen.findByType(AgentInput).props;
             expect(input().isSending).toBe(true);
             expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(true);
+            if (choice === 'lateAgentSettings') {
+                expect(agentSettingsRequested).not.toHaveBeenCalled();
+                releaseAgents.resolve();
+                await vi.waitFor(() => expect(agentSettingsRequested).toHaveBeenCalled());
+            }
             releaseSettings.resolve();
+            if (choice === 'lateAgentSettings') {
+                await vi.waitFor(() => expect(storage.getState().accountSettingsSyncStatus.lastSyncedAt).not.toBeNull());
+                await flushHookEffects({ cycles: 8, turns: 8 });
+                expect(modalBoundary.alert).not.toHaveBeenCalled();
+                expect(modalBoundary.confirm).not.toHaveBeenCalled();
+                expect(sessionSpawnCalls()).toHaveLength(0);
+                expect(input().isSending).toBe(true);
+                releaseAgentSettings.resolve();
+            }
             if (choice === 'failure') {
                 await vi.waitFor(() => expect(screen.findHostByTestId('new-session-start-failure-details')).toBeTruthy());
                 expect(composerText(screen.findByType(AgentInput))).toBe('Start a pooled review');
@@ -7733,6 +7776,9 @@ describe('multi-Home Session creation composition', () => {
                     permissionMode: 'read-only',
                     connectedServices: { v: 2, bindingsByServiceId: { [serviceKey]: chosenAccount } },
                 });
+            } else if (choice === 'lateAgentSettings') {
+                expect(sessionSpawnCalls()[0]?.input).toMatchObject({ profileId: preset.id,
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
             } else {
                 expect(receiver?.requests[0]?.remote.invocation?.sessionCreationDefaults).toMatchObject({
                     multiProviderPool: choice === 'pending' ? oldPool : pool,

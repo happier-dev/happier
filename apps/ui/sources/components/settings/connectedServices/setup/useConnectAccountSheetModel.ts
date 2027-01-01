@@ -36,6 +36,7 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
                 serviceKey: buildQualifiedPluginContributionKey(request.account.service),
                 accountId: request.account.accountId,
                 repair: resolveConnectedAccountRepair(request.failureCode),
+                ...(request.modeId ? { modeId: request.modeId } : {}),
                 ...resume,
             };
         }

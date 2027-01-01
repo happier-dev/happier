@@ -232,7 +232,7 @@ export const ConnectedServiceSetupPanel = React.memo(function ConnectedServiceSe
     const { features: homeFeatures } = useConnectedAccountHomeFeatures(accountScope?.serverId, props.target.kind === 'catalog');
     const selectionKey = JSON.stringify([accountScope ? serverAccountScopeKeySuffix(accountScope) : null, props.target]);
     const [method, setMethod] = React.useState<Readonly<{ key: string; id: string | null }>>({ key: selectionKey, id: null });
-    const selectedModeId = method.key === selectionKey ? method.id : null;
+    const selectedModeId = (method.key === selectionKey ? method.id : null) ?? (props.target.kind === 'reconnect' ? props.target.modeId ?? null : null);
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
         availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']; ownMachines?: boolean }> | null>(null);
     const machineRequired = machineDemand?.key === selectionKey ? machineDemand.required : false;

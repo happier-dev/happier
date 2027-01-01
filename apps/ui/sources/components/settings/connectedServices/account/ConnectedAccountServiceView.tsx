@@ -185,6 +185,10 @@ function isTerminalAttempt(response: ConnectedAccountAttemptResponse): boolean {
         || response.status === 'conflict';
 }
 
+function isFailedAttempt(response: ConnectedAccountAttemptResponse): boolean {
+    return isTerminalAttempt(response) && response.status !== 'connected' && response.status !== 'cancelled';
+}
+
 function readControlFailureCode(
     response: ConnectedAccountDaemonControlResponse,
     fallback: string,
@@ -542,6 +546,8 @@ const ConnectedAccountServiceController = React.memo(
     const [noPendingAttempt, setNoPendingAttempt] = React.useState(false);
     /** A sign-in restored from an earlier visit waits collapsed on the account page until the person continues it. */
     const [collapsedRestoredAttemptId, setCollapsedRestoredAttemptId] = React.useState<string | null>(null);
+    // The account page signs in only in the Connect sheet; while that is open, the sign-in is the sheet's.
+    const [signInSheetOpen, setSignInSheetOpen] = React.useState(false);
     const panelStartedRef = React.useRef(false);
     const [retryingDescription, setRetryingDescription] = React.useState(false);
     const [targetPickerOpen, setTargetPickerOpen] = React.useState(false);
@@ -646,8 +652,10 @@ const ConnectedAccountServiceController = React.memo(
         ? selectedMachineId : '';
     const browserMachineInventoryLoading = browserRequiresMachine && !machineId && !attempt && !configuration
         && !hasSupportedBrowserMachine && targetSelection.inventoryStatus === 'loading';
-    // An open key form can't go on without its Machine: the step asks for one, as it does before the form opens.
-    const formAwaitsMachine = attempt?.status === 'awaitingManual' && machineRequired && !machineId;
+    // An open key form, or one refused at its start, can't go on without its Machine: the step asks for one, as it does
+    // before the form opens.
+    const formAwaitsMachine = attempt !== null && machineRequired && !machineId
+        && (attempt.status === 'awaitingManual' || isFailedAttempt(attempt));
     const browserMachineUnavailableCode = !browserMachineInventoryLoading && !machineId && (!attempt || formAwaitsMachine) && !configuration
         && signInRunsOnMachine && accountAuthenticationModes?.status === 'available'
         ? waitingBrowserMachineSupport ?? (browserRequiresMachine ? accountAuthenticationModes.machineUnavailableCode : undefined) : undefined;
@@ -827,6 +835,8 @@ const ConnectedAccountServiceController = React.memo(
     const { present: presentAccountIdentity } = useConnectedAccountIdentityPrivacy();
     const focusedAccountId = route?.focus?.kind === 'account' ? route.focus.accountId
         : configurationRepair && panelIntent?.kind === 'reconnect' ? panelIntent.accountId : null;
+    // The Home runs this reconnect itself, so a service description that failed to load doesn't hold it back.
+    const beginsUndescribed = description === null && errorCode !== null && panelIntent?.kind === 'reconnect' && selectedModeIsPortable && pendingIntent === null;
     const pendingReconnectAccountId = panelIntent?.kind === 'reconnect' ? panelIntent.accountId : focusedAccountId;
     const focusedPool = route?.focus?.kind === 'group';
     const discoversPendingSignIn = !route?.focus || route.focus.kind === 'account';
@@ -947,7 +957,8 @@ const ConnectedAccountServiceController = React.memo(
             return;
         }
         setDescribedOperation({ description: result, signal: getLifecycleSignal() });
-        setErrorCode(null);
+        // A fresh description settles what could not be loaded; a refused sign-in keeps its words and its way on.
+        setError(previous => previous.phase === 'load' ? { code: null, phase: 'change' } : previous);
         return result;
     }, [
         exactRoute, accountDirectMode, machineId, machineRequired, accountServiceDescription.refresh,
@@ -1112,6 +1123,7 @@ const ConnectedAccountServiceController = React.memo(
             setSubmittedManualDraft(null);
             setAttempt(null);
             setConfiguration(null);
+            setErrorCode(null);
             completeSetup(response.account, response.includesApiKey ? { includesApiKey: response.includesApiKey } : undefined);
             // Closing the completed setup can cancel this follow-up read.
             const signal = getLifecycleSignal();
@@ -1148,9 +1160,9 @@ const ConnectedAccountServiceController = React.memo(
 
     React.useEffect(() => {
         // Pool pages open their own Connect sheet. Only service and account pages restore in place.
-        if (!discoversPendingSignIn || defersManualReconnect) return;
+        if (!discoversPendingSignIn || defersManualReconnect || signInSheetOpen) return;
         if (!resumeAttemptId && panelIntent?.kind === 'add' && !hasExplicitAuthenticationIntent && !preparesInitialClientConfiguration && !restoresInitialDeviceAttempt) return;
-        if ((!description && !restoresInitialDeviceAttempt) || !service || !serverId || machineRequired && !machineId || attempt || busy) return;
+        if ((!description && !beginsUndescribed && !restoresInitialDeviceAttempt) || !service || !serverId || machineRequired && !machineId || attempt || busy) return;
         const scopeKey = JSON.stringify([serverId, machineRequired ? machineId : null, service.pluginId, service.localId,
             pendingReconnectAccountId, resumeAttemptId]);
         if (discoveredScopeRef.current === scopeKey) return;
@@ -1239,7 +1251,7 @@ const ConnectedAccountServiceController = React.memo(
                 discoveredScopeRef.current = null;
             }
         };
-    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, busy, cancelDiscardedAttempt, defersManualReconnect, description, discoversPendingSignIn, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, pendingReconnectAccountId, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service]);
+    }, [acceptAttemptResponse, accountLifetime, activeModeId, assertCapturedAccountCurrent, attempt, beginsUndescribed, busy, cancelDiscardedAttempt, defersManualReconnect, description, discoversPendingSignIn, executeAction, expectedActiveServer, hasExplicitAuthenticationIntent, isControllerCurrent, getLifecycleSignal, machineId, machineRequired, panelIntent?.kind, pendingReconnectAccountId, preparesInitialClientConfiguration, restoresInitialDeviceAttempt, resumeAttemptId, serverId, service, signInSheetOpen]);
 
     const runAuthentication = React.useCallback(async (
         command: Parameters<typeof runConnectedAccountAuthenticationAction>[0]['command'],
@@ -1270,6 +1282,8 @@ const ConnectedAccountServiceController = React.memo(
             return isControllerCurrent() && draftEpoch === setupAttemptEpochRef.current ? response : null;
         } catch (error) {
             if (!isControllerCurrent()) return null;
+            // Nothing began, so the reconnect starts again once its failure is settled.
+            if (command.operation === 'beginReconnect') panelStartedRef.current = false;
             setErrorCode(readConnectedServiceSettingsErrorCode(error) ?? 'connected_account_daemon_unavailable',
                 command.operation === 'beginConnect' || command.operation === 'beginReconnect' ? 'load'
                     : command.operation === 'completeOAuth' ? 'oauthCompletion' : 'change',
@@ -1344,7 +1358,7 @@ const ConnectedAccountServiceController = React.memo(
             // A known rejection is finished. Retry starts the same intent again (a submitted
             // settings-and-key draft is queued and continues it); uncertain transport outcomes
             // still recover the exact existing attempt below.
-            if (pendingIntent && attempt && (isTerminalAttempt(attempt) || attempt.status === 'reconnectRequired')) {
+            if (!formAwaitsMachine && pendingIntent && attempt && (isTerminalAttempt(attempt) || attempt.status === 'reconnectRequired')) {
                 if ('attemptId' in attempt && attempt.attemptId) cancelDiscardedAttempt(attempt.attemptId);
                 const refreshed = await refreshDescription();
                 if (!refreshed) return;
@@ -1382,6 +1396,35 @@ const ConnectedAccountServiceController = React.memo(
         }
     }, [acceptAttemptResponse, accountLifetime, assertCapturedAccountCurrent, attempt, beginIntent, cancelDiscardedAttempt, errorPhase, executeAction, expectedActiveServer, formAwaitsMachine, isControllerCurrent, getLifecycleSignal,
         pendingIntent, refreshDescription, retryingDescription, serverId]);
+
+    const settleSignInSheet = useEventCallback(async (account: QualifiedConnectedAccountRef, result: Awaited<ReturnType<typeof presentConnectSheet>>) => {
+        if (!isAccountControllerCurrent()) return;
+        setSignInSheetOpen(false);
+        if (result.kind === 'connected' && 'account' in result && result.account.accountId === account.accountId && isControllerCurrent()) await refreshDescription();
+    });
+    /** Every sign-in, key replacement and resumed sign-in of an account opens in the one Connect sheet, in view at the press. */
+    const openSignInSheet = (account: QualifiedConnectedAccountRef, opening: Readonly<{ modeId?: string; resumeAttemptId?: string }>) => {
+        if (!('scope' in accountLifetime)) return;
+        // What the page found before belongs to the sheet now; the page reads again when the sheet closes.
+        flowGenerationRef.current += 1;
+        discoveredScopeRef.current = null;
+        setAttempt(null);
+        setPendingIntent(null);
+        setCollapsedRestoredAttemptId(null);
+        setErrorCode(null);
+        setSignInSheetOpen(true);
+        fireAndForget(presentConnectSheet({
+            scope: accountLifetime.scope,
+            service: account.service,
+            account,
+            intent: 'reconnect',
+            ...opening,
+            // Somebody else's Machine can't run this sign-in, so the sheet starts from its own choice.
+            ...(browserRequiresMachine && targetSelection.pickerRows.some(row => row.machine.isShared
+                && targetSelection.selectedTarget && machineAdministrationTargetsEqual(row.candidate.target, targetSelection.selectedTarget))
+                ? {} : { initialMachineTarget: targetSelection.selectedTarget }),
+        }).then(result => settleSignInSheet(account, result)), { tag: 'ConnectedAccountDetail.signIn' });
+    };
 
     const registryModes = accountDescriptionResponse && accountDescriptionResponse.status !== 'described'
         ? undefined : registryEntry?.authenticationModes;
@@ -1587,7 +1630,7 @@ const ConnectedAccountServiceController = React.memo(
     // A fresh method's Ready action owns beginning authentication, including after a method change.
     React.useEffect(() => {
         const panel = panelRef.current;
-        if (!panel || configurationRepair || defersManualReconnect || accountDirectMode || panelStartedRef.current || !service || !description || machineRequired && !machineId || attempt || busy || !noPendingAttempt) return;
+        if (!panel || configurationRepair || defersManualReconnect || accountDirectMode || panelStartedRef.current || !service || !beginsUndescribed && (!description || errorCode) || machineRequired && !machineId || attempt || busy || !noPendingAttempt) return;
         if (panel.intent.kind === 'reconnect') {
             panelStartedRef.current = true;
             void beginIntent({ kind: 'reconnect', account: { service, accountId: panel.intent.accountId } });
@@ -1596,7 +1639,7 @@ const ConnectedAccountServiceController = React.memo(
         if (!preparesInitialClientConfiguration || !selectedSetupMode) return;
         panelStartedRef.current = true;
         void beginIntent({ kind: 'connect', service, modeId: selectedSetupMode.id });
-    }, [accountDirectMode, attempt, beginIntent, busy, configurationRepair, defersManualReconnect, description, machineId, machineRequired, noPendingAttempt, preparesInitialClientConfiguration, selectedSetupMode, service]);
+    }, [accountDirectMode, attempt, beginIntent, beginsUndescribed, busy, configurationRepair, defersManualReconnect, description, errorCode, machineId, machineRequired, noPendingAttempt, preparesInitialClientConfiguration, selectedSetupMode, service]);
 
     const title = resolveProjectedLocalizedText(description?.descriptor.title, localizeServiceText)
         || (registryEntry
@@ -2416,8 +2459,14 @@ const ConnectedAccountServiceController = React.memo(
                     primary={{ testID: 'connected-account-add-machine', label: t('settings.addMachine'),
                         onPress: () => presentMachineAddSheet({ serverId, purpose: 'machine', onUseMachine: () => {} }) }} />
             </>
+        ) : attempt ? (
+            <>
+                {machineRequirement}
+                {/* The open sign-in is this flow's to end, also while it waits for a Machine. */}
+                <ConnectedServiceSetupFlowActions onCancel={panelCancel} />
+            </>
         ) : machineRequirement;
-        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirementStep : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration || formAwaitsMachine ? machineRequirement : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
+        const panelFlow = installation ?? (browserMachineUnavailableCode ? machineRequirementStep : choosingMethod ? activeMode?.kind === 'manual' ? renderFlow(true) : methodStart : (hasAccountDirectSetup || hasPortableAuthenticationModes) && machineRequired && !machineId && !attempt && !configuration || formAwaitsMachine ? machineRequirementStep : flowActive ? renderFlow(true) : awaitsMachineChoice ? machineRequirement : methodStart);
         return (
             <>
             <ConnectedAccountActionApprovalNotice execution={actionExecution} testID="connected-account-approval-pending" />
@@ -2482,7 +2531,7 @@ const ConnectedAccountServiceController = React.memo(
                                     glyph="sign-in"
                                     actions={[
                                         { testID: 'qualified-account-detail:sign-in-pending:continue', label: t('common.continue'),
-                                            emphasis: 'primary', onPress: () => setCollapsedRestoredAttemptId(null) },
+                                            emphasis: 'primary', onPress: () => { if (pendingIntent?.kind === 'reconnect') openSignInSheet(pendingIntent.account, { resumeAttemptId: attempt.attemptId }); } },
                                         { testID: 'qualified-account-detail:sign-in-pending:cancel', label: t('common.cancel'),
                                             onPress: () => { setCollapsedRestoredAttemptId(null); cancelSetupAttempt(); } },
                                     ]}
@@ -2541,28 +2590,8 @@ const ConnectedAccountServiceController = React.memo(
                     // A retired sign-in is not written again: its button only opens the ways that still work, whatever the machine can do.
                     onBeginReconnect={credentialWriteAllowed || keyReplacementAsksForMachine || (focusedSavedAccount && isConnectedAccountSignInRetired(focusedSavedAccount)) ? (account, intent) => {
                         if (busy) return;
-                        if ('scope' in accountLifetime && (keyReplacementAsksForMachine || intent === 'reconnect'
-                            && (isConnectedAccountSignInRetired(account)
-                                || resolveManualReconnectMethods(declaredAuthentication, account.authenticationModeId)))) {
-                            fireAndForget(presentConnectSheet({
-                                scope: accountLifetime.scope,
-                                service: account.ref.service,
-                                account: account.ref,
-                                intent: 'reconnect',
-                                // Somebody else's Machine can't run this sign-in, so the sheet starts from its own choice.
-                                ...(browserRequiresMachine && targetSelection.pickerRows.some(row => row.machine.isShared
-                                    && targetSelection.selectedTarget && machineAdministrationTargetsEqual(row.candidate.target, targetSelection.selectedTarget))
-                                    ? {} : { initialMachineTarget: targetSelection.selectedTarget }),
-                            }).then(result => {
-                                if (result.kind === 'connected' && result.account.accountId === account.ref.accountId && isControllerCurrent()) {
-                                    return refreshDescription();
-                                }
-                            }), { tag: 'ConnectedAccountDetail.reconnect' });
-                            return;
-                        }
-                        resetSetupCompletion();
-                        setErrorCode(null);
-                        void beginIntent({ kind: 'reconnect', account: account.ref });
+                        openSignInSheet(account.ref, intent === 'replaceCredential' && account.authenticationModeId
+                            ? { modeId: account.authenticationModeId } : {});
                     } : undefined}
                     canReconnectAccount={(account) => (
                         account.authenticationModeId !== null && accountModeIds?.includes(account.authenticationModeId) === true
