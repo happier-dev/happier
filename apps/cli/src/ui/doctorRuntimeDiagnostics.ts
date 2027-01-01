@@ -12,9 +12,9 @@ export type DoctorRuntimeDiagnostics = Readonly<{
   nodeCompatibilityVersion: string | null;
   isEmbeddedBundle: boolean;
   projectRoot: string;
+  /** The launcher of an npm or source installation. Other installations start the program another way. */
   wrapperPath: string | null;
   cliEntrypointPath: string | null;
-  wrapperExists: boolean | null;
   cliEntrypointExists: boolean | null;
 }>;
 
@@ -48,7 +48,6 @@ export function buildDoctorRuntimeDiagnostics(params?: Readonly<{
       projectRoot: resolvedProjectRoot,
       wrapperPath: null,
       cliEntrypointPath: null,
-      wrapperExists: null,
       cliEntrypointExists: null,
     };
   }
@@ -62,9 +61,8 @@ export function buildDoctorRuntimeDiagnostics(params?: Readonly<{
     nodeCompatibilityVersion: processVersion || (nodeVersion ? `v${nodeVersion}` : null),
     isEmbeddedBundle,
     projectRoot: resolvedProjectRoot,
-    wrapperPath,
+    wrapperPath: exists(wrapperPath) ? wrapperPath : null,
     cliEntrypointPath,
-    wrapperExists: exists(wrapperPath),
     cliEntrypointExists: cliEntrypointPath ? exists(cliEntrypointPath) : null,
   };
 }

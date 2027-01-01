@@ -127,11 +127,8 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
         // Actual executing runtime, not a guessed daemon-spawn tree.
         console.log(chalk.bold('🔧 CLI Runtime Diagnostics'));
         console.log(`Project Root: ${chalk.blue(runtimeDiagnostics.projectRoot)}`);
-        console.log(`Wrapper Script: ${chalk.blue(formatDoctorSpawnPathLabel(runtimeDiagnostics.wrapperPath))}`);
+        if (runtimeDiagnostics.wrapperPath) console.log(`Wrapper Script: ${chalk.blue(runtimeDiagnostics.wrapperPath)}`);
         console.log(`CLI Entrypoint: ${chalk.blue(formatDoctorSpawnPathLabel(runtimeDiagnostics.cliEntrypointPath))}`);
-        if (runtimeDiagnostics.wrapperExists !== null) {
-            console.log(`Wrapper Exists: ${runtimeDiagnostics.wrapperExists ? chalk.green('✓ Yes') : chalk.red('❌ No')}`);
-        }
         if (runtimeDiagnostics.cliEntrypointExists !== null) {
             console.log(`CLI Exists: ${runtimeDiagnostics.cliEntrypointExists ? chalk.green('✓ Yes') : chalk.red('❌ No')}`);
         }

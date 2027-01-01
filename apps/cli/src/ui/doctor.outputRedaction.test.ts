@@ -116,7 +116,6 @@ vi.mock('@/ui/doctorRuntimeDiagnostics', () => ({
     projectRoot: '/repo/apps/cli',
     wrapperPath: '/repo/apps/cli/bin/happier.mjs',
     cliEntrypointPath: '/repo/apps/cli/dist/index.mjs',
-    wrapperExists: true,
     cliEntrypointExists: true,
   }),
   formatDoctorRuntimeLabel: () => 'Node.js v24.0.0',

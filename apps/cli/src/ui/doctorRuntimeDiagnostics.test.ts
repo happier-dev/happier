@@ -26,7 +26,6 @@ describe('doctorRuntimeDiagnostics', () => {
       isEmbeddedBundle: true,
       wrapperPath: null,
       cliEntrypointPath: null,
-      wrapperExists: null,
       cliEntrypointExists: null,
     });
     expect(exists).not.toHaveBeenCalled();
@@ -54,11 +53,20 @@ describe('doctorRuntimeDiagnostics', () => {
       isEmbeddedBundle: false,
       wrapperPath: '/repo/apps/cli/bin/happier.mjs',
       cliEntrypointPath: '/repo/apps/cli/src/index.ts',
-      wrapperExists: true,
       cliEntrypointExists: false,
     });
     expect(formatDoctorRuntimeLabel(diagnostics)).toBe('Node.js v22.14.0');
     expect(formatDoctorSpawnPathLabel(diagnostics.cliEntrypointPath)).toBe('/repo/apps/cli/src/index.ts');
+  });
+
+  it('names no wrapper for an installation that starts without one', () => {
+    const diagnostics = buildDoctorRuntimeDiagnostics({
+      runtime: 'node', projectRoot: '/home/me/.happier/cli-alpha/current',
+      moduleUrl: 'file:///home/me/.happier/cli-alpha/current/package-dist/chunk-doctor.mjs',
+      exists: (path) => !path.endsWith('happier.mjs'),
+    });
+    expect(diagnostics.wrapperPath).toBeNull();
+    expect(diagnostics.cliEntrypointExists).toBe(true);
   });
 
   it('reports the executing packaged tree even when another tree exists', () => {
