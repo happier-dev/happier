@@ -1303,7 +1303,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         expect(bindings.get(starter.runId)?.foregroundState?.()).toBe('active_unsteerable');
 
         if (stop) {
-          expect(await manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true }))
+          expect(await manager.stop(starter.runId, manager.get(starter.runId) ?? undefined, { stoppedByPerson: true }))
             .toMatchObject({ ok: true });
           await blockRequested.promise;
         }
@@ -1415,7 +1415,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           if (away) {
             await expect(manager.reconcilePendingExecutionRunTarget(runId)).rejects.toMatchObject({ response: { status: 503 } });
           }
-          expect(await manager.stop(runId, manager.get(runId), { stoppedByPerson: true })).toMatchObject({ ok: true });
+          expect(await manager.stop(runId, manager.get(runId) ?? undefined, { stoppedByPerson: true })).toMatchObject({ ok: true });
           expect(manager.getPublic(runId)).toMatchObject({ status: 'cancelled' });
           if (away) {
             await vi.waitFor(() => expect(readsWhileAway).toBeGreaterThan(1));
@@ -1550,7 +1550,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         await expect(manager.reconcilePendingExecutionRunTarget(runId)).rejects.toMatchObject({ response: { status: 503 } });
         claimRequest.resolve();
         await vi.waitFor(() => expect(claims).toBe(2), { timeout: 8000 });
-        const stop = () => manager.stop(runId, manager.get(runId), { stoppedByPerson: true });
+        const stop = () => manager.stop(runId, manager.get(runId) ?? undefined, { stoppedByPerson: true });
         expect(await session.readPending()).toEqual([expect.objectContaining({ localId, deliveryState: 'delivering' })]);
         stopBeforeQueue = () => { stoppedBeforeQueue = stop(); };
         if (stopAt !== 'before result') claimReply.resolve();
