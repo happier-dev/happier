@@ -1286,6 +1286,7 @@ jobs:
               'self-host-schtasks-e2e': 'run_self_host_schtasks',
             }[id];
             if (preReleaseSelection && needs.ci_plan.outputs[preReleaseSelection] === 'false' && job.result === 'skipped') continue;
+            if (id === 'native-runtime-policy' && needs.ci_plan?.outputs.whole_tree === 'true' && job.result === 'skipped') continue;
             // These carry a whole-tree run; an affected selection stays in gate-unit and e2e-core.
             if (needs.ci_plan?.outputs.whole_tree !== 'true' && job.result === 'skipped'
               && ['server', 'cli', 'stack', 'shared-packages-unit', 'plugin-workspaces-unit', 'e2e-core-slow'].includes(id)) continue;
@@ -4908,7 +4909,10 @@ jobs:
   native-runtime-policy:
     name: Native fingerprint requires runtime bump
     needs: [gate-prepare, ci_plan]
-    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.run_mobile_native == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
+    # Not switched off: this protects people whose installed App would get an update it can't run. A whole-tree run has
+    # no base, and no 0.3 App is released yet to take one from. Hotfix planning compares with the released App's source
+    # (analyze-release-change.mjs); once a 0.3 App is released, whole-tree runs need that comparison too.
+    if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly && needs.ci_plan.outputs.whole_tree != 'true' && needs.ci_plan.outputs.run_mobile_native == 'true' && (github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

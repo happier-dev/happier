@@ -93,6 +93,10 @@ test('native runtime policy consumes the canonical mobile selection and the affe
     const needs = {ci_plan: {outputs: {run_mobile_native: String(selected(paths))}}};
     assert.equal(evaluate(condition, {select_jobs_explicitly: false}, needs, {event_name: 'push'}), true);
   }
+  const manual = whole_tree => evaluate(condition, {select_jobs_explicitly: false},
+    {ci_plan: {outputs: {run_mobile_native: 'true', whole_tree}}}, {event_name: 'workflow_dispatch'});
+  assert.equal(manual('false'), true);
+  assert.equal(manual('true'), false, 'a whole-tree run has no earlier source to compare with');
   assert.equal(selected(['apps/server/sources/server.ts']), false);
   assert.equal(jobs.ci_plan.outputs.base_sha, '${{ steps.baseline.outputs.base_sha }}');
   const compareFrom = jobs['native-runtime-policy'].steps.find(step => step.id === 'baseline').env.BASE_SHA.replace(/^\$\{\{\s*|\s*\}\}$/gu, '');
@@ -106,12 +110,14 @@ test('native runtime policy consumes the canonical mobile selection and the affe
   const script = gate.run.split("<<'NODE'\n")[1].replace(/\nNODE\s*$/u, '');
   const cwd = mkdtempSync(join(tmpdir(), 'native-policy-gate-'));
   try {
-    const run = (requested, result) => spawnSync(process.execPath, ['--input-type=module', '-e', script], {cwd, encoding: 'utf8', env: {...process.env,
-      NEEDS_JSON: JSON.stringify({ci_plan: {result: 'success', outputs: {run_mobile_native: requested}}, 'gate-prepare': {result: 'success', outputs: {packages: '["ui"]', metadata_only: 'false'}}, 'native-runtime-policy': {result}}),
+    const run = (requested, result, whole_tree = 'false') => spawnSync(process.execPath, ['--input-type=module', '-e', script], {cwd, encoding: 'utf8', env: {...process.env,
+      NEEDS_JSON: JSON.stringify({ci_plan: {result: 'success', outputs: {run_mobile_native: requested, whole_tree}}, 'gate-prepare': {result: 'success', outputs: {packages: '["ui"]', metadata_only: 'false'}}, 'native-runtime-policy': {result}}),
     }});
     assert.equal(run('true', 'success').status, 0);
     assert.notEqual(run('true', 'failure').status, 0);
     assert.notEqual(run('true', 'skipped').status, 0);
     assert.equal(run('false', 'skipped').status, 0);
+    assert.equal(run('true', 'skipped', 'true').status, 0);
+    assert.notEqual(run('true', 'failure', 'true').status, 0);
   } finally { rmSync(cwd, {recursive: true, force: true}); }
 });
