@@ -1537,8 +1537,11 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     });
   });
 
-  it('admits a direct session only through the exact qualified Agent routing identity when local ids collide', async () => {
+  it.each(['bound Home', 'other Home'] as const)('admits a direct session through its exact Agent identity with focus on %s', async focus => {
     enableCollidingQualifiedAgentProjection();
+    const matchingProjection = projectionResponse.getMockImplementation()!;
+    projectionResponse.mockImplementation((machineId, options) => options?.serverId === homeId
+      ? matchingProjection(machineId, options) : Promise.resolve({ supported: false, reason: 'not-supported' }));
     state.sessions['installed-codex-direct'] = {
       id: 'installed-codex-direct',
       serverId: homeId,
@@ -1562,6 +1565,10 @@ describe('ensureVoiceConversationSessionForVoiceHome', () => {
     });
 
     await loadConversationSession();
+    if (focus === 'other Home') {
+      const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+      await upsertAndActivateServer({ serverUrl: 'https://other-voice-home.example.test', name: 'Other Voice Home' });
+    }
     const hostLease = createBundledConversationRuntimeHostLease();
 
     try {

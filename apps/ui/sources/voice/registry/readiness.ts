@@ -204,6 +204,12 @@ export function projectVoiceProviderRequirements(
     && entry.declaration.credentials?.sources.some(source => source.kind === 'savedSecret'
       && source.operationProjections?.some(operation =>
         operation.kind === 'recipientCredential' && operation.phase === 'prepare'));
+  // A bundled client can use the mode's own connection when its official
+  // credential requirement is inactive. A dormant binding cannot choose placement.
+  const usesModeConnection = entry.source.kind === 'bundled' && entry.kind === 'voice.conversation-provider.v1'
+    && entry.declaration?.credentials?.requirement.kind === 'when_setting_equals'
+    && Boolean(modeId && declaredRequirements && !declaredRequirements.includes('credential'));
+  if (usesModeConnection) return declaredRequirements;
   const requiresMachine = credentialSourceKind === 'connectedAccount'
     || (entry.kind === 'voice.conversation-provider.v1' && entry.source.kind !== 'built_in' && !preparesWithOwnKey);
   if (!requiresMachine && declaredRequirements?.includes('execution_machine') && getBundledDirectSpeech(entry)) {

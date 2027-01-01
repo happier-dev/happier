@@ -1628,13 +1628,20 @@ describe('realtime_codex normal web composed gate', () => {
         browser.peer.channel.open();
         await starting;
 
+        const failureCause = {
+          phase: 'codex.realtime.watch',
+          errorClass: 'Error',
+          errorCode: null,
+          httpStatus: 429,
+          nativeErrorCode: 'rate_limit_exceeded',
+        };
         resolveWatch({
           ok: true,
           status: 'terminal',
           event: {
             kind: 'terminal',
             reason: 'error',
-            diagnostic: { code: diagnosticCode, severity: 'error' },
+            diagnostic: { code: diagnosticCode, severity: 'error', failureCause },
           },
         });
         await waitForTestEvent(runtime.adapter.subscribe!, () => expect(runtime.adapter.getSnapshot()).toMatchObject({
@@ -1644,6 +1651,7 @@ describe('realtime_codex normal web composed gate', () => {
           errorRecoveryAction: 'retry',
           errorPresentation: 'notice',
         }));
+        expect(runtime.adapter.getSnapshot().errorFailureCause).toEqual(failureCause);
         expect(rpcBoundary.sessionRpc.mock.calls.filter(
           ([input]) => String((input as Readonly<{ method?: unknown }>).method).endsWith('.start'),
         )).toHaveLength(1);

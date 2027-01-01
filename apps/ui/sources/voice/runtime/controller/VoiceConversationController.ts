@@ -207,7 +207,7 @@ export type VoiceConversationController = Readonly<{
   stop(): Promise<void>;
   stopActiveResponse(options?: { replyOnly?: boolean }): void;
   isResponseStopped(responseId: string): boolean;
-  fail(code: string): Promise<void>;
+  fail(code: string, facts?: Pick<VoiceRealtimeDeclineFacts, 'failureCause'>): Promise<void>;
   performTurnControl(
     action: VoiceTurnControlAction,
     payload?: VoiceRealtimeJsonValue,
@@ -1559,7 +1559,7 @@ export function createVoiceConversationController(
     }
   };
 
-  const fail = async (code: string): Promise<void> => {
+  const fail = async (code: string, { failureCause }: Pick<VoiceRealtimeDeclineFacts, 'failureCause'> = {}): Promise<void> => {
     const attempt = current;
     if (!attempt) return;
     attempt.abortController.abort();
@@ -1571,6 +1571,7 @@ export function createVoiceConversationController(
       controlSessionId: attempt.controlSessionId,
       attemptId: attempt.id,
       code,
+      ...(failureCause ? { failureCause } : {}),
     });
   };
 

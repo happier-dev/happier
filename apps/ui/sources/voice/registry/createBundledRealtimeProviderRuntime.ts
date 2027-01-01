@@ -1054,6 +1054,7 @@ export function createBundledRealtimeProviderRuntime(
                   if (signal.aborted || lifetime.signal.aborted) return;
                   fireAndForget(runtime?.fail(
                     event.diagnostic?.code ?? `agent_realtime_${event.reason}`,
+                    readSafeVoiceRuntimeFailureFacts(event.diagnostic?.details),
                   ), { tag: 'VoiceConversation.agentRealtimeFailure' });
                 });
               },

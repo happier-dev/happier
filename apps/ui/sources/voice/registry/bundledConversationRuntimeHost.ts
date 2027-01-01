@@ -473,6 +473,7 @@ async function readAgentRealtimeSessionCandidacy(
   if (!reading.candidate) return Object.freeze({ available: false as const, code: reading.code });
   const expectedTarget = await resolveQualifiedAgentBackendTargetForMachine({
     machineId: reading.basis.machineId,
+    serverId: sessionAddress.serverId,
     agent,
     signal,
   });

@@ -825,6 +825,44 @@ describe('createVoiceSessionLifecycleController', () => {
         expect(targetAdapter.start).toHaveBeenCalledTimes(1);
     });
 
+    it('preserves the previous Stop refusal across a provider switch and waits for a new Start', async () => {
+        const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+        const { setVoiceSessionSnapshot } = await import('./voiceSessionStore');
+        const { projectActionFailureCauseV1 } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+        const connected = { adapterId: 'local_direct', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true } as const;
+        const unavailable = { adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false } as const;
+        const refusal = Object.assign(new TypeError('Stop failed'), { status: 503 });
+        const failureCause = projectActionFailureCauseV1(refusal, 'voice.stop');
+        const finishing = createDeferred<void>();
+        const source = createAdapter({ id: 'local_direct', snapshot: connected, stop: async () => {
+            source.setSnapshot(unavailable);
+            await finishing.promise;
+        } });
+        const target = createAdapter({ id: 'local_conversation', snapshot: unavailable, start: async () => {
+            target.setSnapshot({ ...connected, adapterId: 'local_conversation' });
+        } });
+        const registry: VoiceAdapterRegistry = { list: () => [source.controller, target.controller],
+            get: id => id === source.controller.id ? source.controller : id === target.controller.id ? target.controller : null };
+        setVoiceSessionSnapshot(connected);
+        const controller = createVoiceSessionLifecycleController({ getRegistry: () => registry });
+        try {
+            controller.setConfiguredProviderId('local_conversation');
+            expect(source.stop).toHaveBeenCalledOnce();
+            finishing.reject(Object.assign(refusal, { failureCause }));
+            // The Stop promise runs through the adapter owner before publishing the replacement.
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(target.start).not.toHaveBeenCalled();
+            expect(controller.getSnapshot()).toMatchObject({
+                status: 'error', errorMessage: 'voice_previous_session_stop_failed', errorFailureCause: failureCause,
+            });
+            await controller.toggle(null);
+            expect(target.start).toHaveBeenCalledOnce();
+        } finally {
+            finishing.resolve();
+            await controller.dispose();
+        }
+    });
+
     it('keeps ownership disconnected while a provider switch is pending and ignores stale source reconnects', async () => {
         const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
         const { getVoiceSessionSnapshot, setVoiceSessionSnapshot } = await import('./voiceSessionStore');

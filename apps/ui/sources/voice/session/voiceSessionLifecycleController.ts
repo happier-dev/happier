@@ -675,10 +675,6 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 canStop: true,
             };
         }
-        if (
-            retirementFailure?.adapterId === configuredProviderId
-            && retirementFailure.adapterId !== suppressedTerminalFailureAdapterId
-        ) return retirementFailure;
         // A remounted controller has not admitted the preceding controller's
         // shared machine state. Its existing Stop still owns physical cleanup.
         if (retiringAttempt) return createDisconnectedSnapshot();
@@ -713,9 +709,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
 
         const owned = snapshots.find((snapshot) => matchesCurrentOwner(publishedSnapshot, snapshot)) ?? null;
-        if (owned) {
-            return owned;
-        }
+        if (owned?.canStop) return owned;
+        if (
+            retirementFailure?.adapterId === configuredProviderId
+            && retirementFailure.adapterId !== suppressedTerminalFailureAdapterId
+        ) return retirementFailure;
+        if (owned) return owned;
 
         if (configuredProviderId === null || configuredProviderId === 'off') {
             return createDisconnectedSnapshot();
@@ -753,6 +752,25 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             return createDisconnectedSnapshot(configured?.micMuted);
         }
         return configured;
+    };
+
+    const publishStopRefusal = (providerId: string, sessionId: string, error: unknown) => {
+        const failureCode = readSafeVoiceRuntimeFailureCode(error);
+        if (isAbortError(error) && failureCode === null) return;
+        const failure = createVoiceMachineError({ kind: 'service_temporarily_unavailable',
+            reason: 'voice_previous_session_stop_failed', cause: error });
+        retirementFailure = createUnavailableConfiguredProviderSnapshot(providerId, sessionId, failure);
+        recordVoiceRuntimeFailure(providerId, 'unstarted', 'service_temporarily_unavailable',
+            failureCode ?? 'voice_previous_session_stop_failed', undefined, undefined, failure.failureCause);
+    };
+
+    const settleSwitchStop = (adapter: VoiceAdapterController, sessionId: string, stopping: Promise<void>): void => {
+        void stopping.catch(error => {
+            const pending = pendingAdapterSwitch;
+            if (disposed || pending?.sourceAdapterId !== adapter.id || pending.sessionId !== sessionId || pending.startRequested) return;
+            pendingAdapterSwitch = null;
+            publishStopRefusal(configuredProviderId ?? adapter.id, sessionId, error);
+        }).finally(() => { publishSnapshot(); });
     };
 
     const reconcilePendingSwitch = () => {
@@ -794,9 +812,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                     restartForCurrentUiContextTools: true,
                     startedCurrentUiContextToolSetEnabled: null,
                 };
-                void stopAdapter(targetAdapter, pending.sessionId).finally(() => {
-                    publishSnapshot();
-                });
+                settleSwitchStop(targetAdapter, pending.sessionId, stopAdapter(targetAdapter, pending.sessionId));
                 return;
             }
 
@@ -887,7 +903,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         }
 
         if (
-            publishedSnapshot.status === 'disconnected'
+            retirementFailure !== null
+            || publishedSnapshot.status === 'disconnected'
             || !publishedSnapshot.adapterId
             || publishedSnapshot.adapterId === configuredProviderId
             || !publishedSnapshot.sessionId
@@ -921,9 +938,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             startedCurrentUiContextToolSetEnabled: null,
         };
 
-        void stopAdapter(sourceAdapter, publishedSnapshot.sessionId).finally(() => {
-            publishSnapshot();
-        });
+        settleSwitchStop(sourceAdapter, publishedSnapshot.sessionId, stopAdapter(sourceAdapter, publishedSnapshot.sessionId));
     };
 
     const publishSnapshot = () => {
@@ -1033,7 +1048,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         adapter: VoiceAdapterController,
         sessionId: string,
     ): void => {
-        void (async () => {
+        const stopping = (async () => {
             await stopAdapter(adapter, sessionId);
             const pending = pendingAdapterSwitch;
             if (
@@ -1048,9 +1063,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 // than leaving this newer disclosure transition stranded.
                 await stopAdapter(adapter, sessionId);
             }
-        })().finally(() => {
-            publishSnapshot();
-        });
+        })();
+        settleSwitchStop(adapter, sessionId, stopping);
     };
 
     const cancelPendingAdapterSwitch = (): StartingAdapter | null => {
@@ -1276,14 +1290,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 if (disposed || configuredProviderId !== request.providerId
                     || (pendingStart !== request && recoveryBinding !== request)) return;
                 if (pendingStart === request) cancelPendingStart();
-                const failureCode = readSafeVoiceRuntimeFailureCode(error);
-                // Cancelling a local cleanup wait is plain idle. A typed RPC
-                // refusal still means the preceding Stop was not acknowledged.
-                if (isAbortError(error) && failureCode === null) return;
-                const failure = createVoiceMachineError({ kind: 'service_temporarily_unavailable', reason: 'voice_previous_session_stop_failed', cause: error });
-                retirementFailure = createUnavailableConfiguredProviderSnapshot(request.providerId, request.sessionId, failure);
-                recordVoiceRuntimeFailure(request.providerId, 'unstarted', 'service_temporarily_unavailable',
-                    failureCode ?? 'voice_previous_session_stop_failed', undefined, undefined, failure.failureCause);
+                publishStopRefusal(request.providerId, request.sessionId, error);
             } finally {
                 if (pendingStart === request) pendingStart = null;
                 publishSnapshot();

@@ -418,6 +418,7 @@ function sameContributionIdentity(
 
 export async function resolveQualifiedAgentBackendTargetForMachine(input: Readonly<{
     machineId: string | null | undefined;
+    serverId?: string;
     agent: PluginContributionIdentityV1;
     signal?: AbortSignal;
     projectionInputs?: VoiceProjectionInputs;
@@ -426,7 +427,7 @@ export async function resolveQualifiedAgentBackendTargetForMachine(input: Readon
     if (machineId) {
         const projectionInputs = input.projectionInputs !== undefined ? input.projectionInputs : await loadDaemonMergedProjectionInputs({
             machineId,
-            serverId: getActiveServerSnapshot().serverId,
+            serverId: input.serverId ?? getActiveServerSnapshot().serverId,
             signal: input.signal,
             sections: ['agentsById', 'installedPackagesById'],
         });
