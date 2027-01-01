@@ -3106,6 +3106,29 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.nonSteerableNotice') !== null).toBe(shown);
     });
 
+    it.each([
+        { name: 'nothing runs', thinking: false, shown: false },
+        { name: 'a turn runs', thinking: true, shown: true },
+    ])('does not take a message that waits for its Home for a running turn: $name', async ({ thinking, shown }) => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = {
+            active: true, thinking, thinkingAt: Date.now(), presence: 'online', agentStateVersion: 1,
+            agentState: { controlledByUser: false, capabilities: {
+                inFlightSteer: true, inFlightSteerSupported: true, inFlightSteerAvailable: false,
+            } },
+        };
+        const waiting: PendingMessage = { ...queuedMessage('p1', Date.now()), source: 'local_outbound', deliveryStatus: 'queued',
+            sendState: 'unconfirmed', pendingOutboxOperation: 'enqueue' };
+
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [waiting], discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:p1')?.props.children)
+            .toBe(t('session.pendingMessages.deliveryStatus.waitingForHome'));
+        expect(screen.findByTestId('pendingMessages.nonSteerableNotice') !== null).toBe(shown);
+    });
+
     it('shows the terminal-draft variant of the notice when the CLI published user_terminal_draft', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = {
