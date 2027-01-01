@@ -173,6 +173,7 @@ import { Typography } from '@/constants/Typography';
 import type { SessionHumanPresenceViewer } from '@/sync/domains/session/humanPresence/sessionHumanPresenceStore';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDiscussionSessionLabelProjection, useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -741,8 +742,9 @@ type DiscussionSource = Readonly<{
     canSendToSession: boolean;
     activity: Pick<ReturnType<typeof useSessionAgentActivityRoster>, 'subagents' | 'readExecutionRunEntry'>;
 }>;
-function readOwnSession(source: SessionDisplayNameSource | null): string | null {
-    return source && isSessionAccessOwner(source.access, source.accessLevel) ? 'own' : null;
+function readOwnSessionMachineId(source: SessionDisplayNameSource | null): string | null {
+    return source && isSessionAccessOwner(source.access, source.accessLevel)
+        ? getSessionWorkContextParts(source, source.serverId).machineId : null;
 }
 function readArchivedSession(source: SessionDisplayNameSource | null): string | null {
     return source?.archivedAt == null ? null : 'archived';
@@ -1181,7 +1183,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const rosterArchived = useSessionDisplayNameProjections(rosterSessionAddresses, readArchivedSession);
     const archivedSessionIds = React.useMemo(() => new Set(rosterSessionAddresses.flatMap(({ sessionId }, index) =>
         rosterArchived[index] ? [sessionId] : [])), [rosterArchived, rosterSessionAddresses]);
-    const rosterOwn = useSessionDisplayNameProjections(rosterSessionAddresses, readOwnSession);
+    const rosterOwnMachineIds = useSessionDisplayNameProjections(rosterSessionAddresses, readOwnSessionMachineId);
     const rosterPresentations = React.useMemo(() => {
         const titles = new Map(rosterSessionAddresses.map(({ sessionId }, index) => [sessionId, rosterSessionTitles[index] ?? null]));
         const participants = roster?.participants ?? [];
@@ -1968,14 +1970,14 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // Rows still receive narrow props, so waking a cell need not rerender its Markdown.
     const plainItemReply = isPlainItemDiscussion(discussion);
     const ownSessionMachineId = React.useCallback((sessionId: string): string | null => {
-        const presentation = rosterPresentations.get(sessionId);
-        return presentation && 'sessionDisplay' in presentation && presentation.machineId
-            && rosterOwn[rosterSessionAddresses.findIndex(address => address.sessionId === sessionId)] ? presentation.machineId : null;
-    }, [rosterOwn, rosterPresentations, rosterSessionAddresses]);
+        const index = rosterSessionAddresses.findIndex(address => address.sessionId === sessionId);
+        const address = rosterSessionAddresses[index];
+        return address && isSessionVisible(address) ? rosterOwnMachineIds[index] ?? null : null;
+    }, [isSessionVisible, rosterOwnMachineIds, rosterSessionAddresses]);
     // This person's own Session, invited later, has no key to an encrypted Discussion where another person's computer keeps it without their sign-in.
     const waitingSessions = React.useMemo(() => discussion?.encryptionMode !== 'e2ee' ? [] : [...new Set(messages.flatMap(message =>
         message.participantDeliveryV1?.flatMap(delivery => delivery.disposition === 'pending' ? [delivery.participantSessionId] : []) ?? []))].flatMap(sessionId => {
-        if (roster?.participants.some(row => row.participant.kind === 'session' && 'hasKey' in row && row.participant.sessionId === sessionId)) return [];
+        if (!roster?.participants.some(row => row.participant.kind === 'session' && row.participant.sessionId === sessionId && !('hasKey' in row))) return [];
         const machineId = ownSessionMachineId(sessionId);
         return machineId ? [{ sessionId, machineId }] : [];
     }), [discussion?.encryptionMode, messages, ownSessionMachineId, roster]);

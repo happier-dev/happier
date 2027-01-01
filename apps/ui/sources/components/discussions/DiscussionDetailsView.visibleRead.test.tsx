@@ -307,8 +307,11 @@ describe('DiscussionDetailsView visible read', () => {
     });
 
     /** The Home after the person's own Session finished its answer on somebody else's computer while no App was open. */
-    function answerWaits({ answerPolicy = 'drafts_for_approval', computer = 'restricted' }: Readonly<{
-        answerPolicy?: 'drafts_for_approval' | 'when_addressed'; computer?: 'restricted' | 'full' | 'own';
+    function answerWaits({ answerPolicy = 'drafts_for_approval', computer = 'restricted', reviewer = 'session', ownSession = true }: Readonly<{
+        answerPolicy?: 'drafts_for_approval' | 'when_addressed';
+        computer?: 'restricted' | 'full' | 'own';
+        reviewer?: 'session' | 'model';
+        ownSession?: boolean;
     }> = {}) {
         const sessionId = 'guest-reviewer', acceptedTurnId = 'finished-turn', answerText = 'The migration misses an index.';
         const asked: DiscussionOpenedMessageV1 = { ...message(1, true), localId: 'asked', content: { v: 1, parts: [
@@ -318,8 +321,13 @@ describe('DiscussionDetailsView visible read', () => {
         const home = { state: 'waiting' as 'waiting' | 'posted' | 'declined' };
         const rows: DiscussionOpenedMessageV1[] = [asked];
         const { post } = installNetwork(() => rows);
+        const participant = reviewer === 'model' ? {
+            participant: { kind: 'model', participantSlotId: 'reviewer-slot' }, sessionId, invitedByAccountId: 'viewer',
+            launch: { executionTarget: { serverId: address.serverId, machineId: 'original-computer' }, directory: { kind: 'path', path: '/repo' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } },
+        } : { participant: { kind: 'session', sessionId } };
         network.client!.participants = async () => ({ kind: 'succeeded', value: DiscussionParticipantsListResponseV1Schema.parse({ discussionId: 'discussion-a',
-            ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ participant: { kind: 'session', sessionId }, answerPolicy, createdAt: 1 }] }) });
+            ownerAccountId: 'viewer', access: 'owner', grants: [], participants: [{ ...participant, answerPolicy, createdAt: 1 }] }) });
         const opened = () => ({ ...summary(rows.at(-1)!.seq), participantSessionIds: [sessionId] });
         network.client!.get = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: opened() } });
         network.client!.list = async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [opened()], nextCursor: null, incomplete: false } });
@@ -331,7 +339,8 @@ describe('DiscussionDetailsView visible read', () => {
             return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: posted, messageSeq: 2 } };
         });
         const session = createSessionFixture({ id: sessionId, serverId: address.serverId, encryptionMode: 'plain',
-            metadata: { path: '/repo', host: 'computer', machineId: 'computer' }, access: createSessionAccessFixture('owner') });
+            metadata: { path: '/repo', host: 'computer', machineId: 'computer' },
+            access: createSessionAccessFixture(ownSession ? 'owner' : 'edit'), ...(ownSession ? {} : { owner: 'alice' }) });
         const machine = createMachineFixture({ id: 'computer', ...(computer === 'own' ? {} : { isShared: true, accessClass: computer,
             access: { role: 'use' as const, custodian: { accountId: 'alice', displayName: '' }, resourceMode: 'plain' as const, accessState: 'ready' as const } }) });
         getStorage().setState(state => ({ sessions: { [session.id]: session },
@@ -364,8 +373,8 @@ describe('DiscussionDetailsView visible read', () => {
         return screen;
     }
 
-    it('shows the waiting answer of a Session on a Restricted computer as the usual draft, and posts it once for every device', async () => {
-        const waiting = answerWaits();
+    it.each(['session', 'model'] as const)('shows the waiting answer of a %s reviewer on a Restricted computer and posts it once across reloads', async reviewer => {
+        const waiting = answerWaits({ reviewer });
         const first = await openDiscussion();
         await vi.waitFor(() => expect(first.findHostByTestId(waitingCard)).not.toBeNull());
         expect(first.getTextContent()).toContain(waiting.answerText);
@@ -392,8 +401,8 @@ describe('DiscussionDetailsView visible read', () => {
         expect(waiting.post).toHaveBeenCalledTimes(1);
     });
 
-    it('declines the waiting answer without posting, also after a reload', async () => {
-        const waiting = answerWaits();
+    it('declines the waiting answer of a model reviewer without posting, also after a reload', async () => {
+        const waiting = answerWaits({ reviewer: 'model' });
         const screen = await openDiscussion();
         await vi.waitFor(() => expect(screen.findHostByTestId(waitingCard)).not.toBeNull());
         await screen.pressByTestIdAsync(`${waitingCard}-decline`);
@@ -425,6 +434,7 @@ describe('DiscussionDetailsView visible read', () => {
         { name: 'their own computer', computer: 'own' as const },
         { name: 'a computer with Full access', computer: 'full' as const },
         { name: 'a Restricted computer that answers directly', answerPolicy: 'when_addressed' as const },
+        { name: 'a Restricted computer with a model Session owned by another person', reviewer: 'model' as const, ownSession: false },
     ])('asks nothing more for a Session on $name', async ({ name: _name, ...setup }) => {
         const waiting = answerWaits(setup);
         const screen = await openDiscussion();
