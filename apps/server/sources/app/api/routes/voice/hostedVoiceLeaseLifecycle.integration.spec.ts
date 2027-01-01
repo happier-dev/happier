@@ -1,6 +1,6 @@
 import fastifyRateLimit from "@fastify/rate-limit";
 import { randomUUID } from "node:crypto";
-import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
+import { emptyHostedVoiceProviderUsage, voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { expect, it, vi } from "vitest";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { startVoiceBridgeInternalApi } from "@/app/api/voiceBridgeInternalApi";
@@ -10,7 +10,7 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 import { inTx } from "@/storage/inTx";
 import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { sweepHostedVoiceLeases } from "@/app/voice/hostedVoiceLeaseSweeper";
-import { refreshPriorDayVoiceCosts } from "@/app/economics/operatorCosts";
+import { measuredVoice, refreshPriorDayVoiceCosts } from "@/app/economics/operatorCosts";
 import { readOperatorEconomicsPeriod } from "@/app/economics/operatorEconomicsRead";
 import { voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
@@ -424,6 +424,61 @@ it("moves a person's running call to their other device, counted once, and never
         eventRouter.clearIo();
         vi.useRealTimers();
         await internalApp.close();
+        await app.close();
+        await harness.close();
+    }
+});
+
+it("keeps the cost of a swept call unknown until its socket supplies final usage", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-swept-cost-", env: {
+        VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
+    } });
+    const app = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(app);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const startedAt = Date.parse("2026-12-12T12:00:00Z");
+    vi.setSystemTime(startedAt);
+    try {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" } });
+        const { id: leaseId } = await db.voiceSessionLease.create({ data: {
+            accountId, providerId: hostedRealtimeBridgeProviderId, periodKey: "2026-12",
+            providerBindingNonce: "swept-cost", grantedBy: "free", reservedSeconds: 240,
+            expiresAt: new Date(startedAt + 240_000),
+        } });
+        const post = (action: string, payload: object) => app.inject({ method: "POST",
+            url: `/internal/voice/leases/${leaseId}/${action}`,
+            headers: { authorization: "Bearer fixture-internal-secret" }, payload,
+        });
+        const sessionId = "socket";
+        const providerUsage = emptyHostedVoiceProviderUsage;
+        expect((await post("claim", { sessionId })).statusCode).toBe(200);
+        vi.setSystemTime(startedAt + 15_000);
+        expect((await post("heartbeat", { sessionId, durationSeconds: 15, billableForMs: 225_000, providerUsage })).statusCode).toBe(200);
+        // The socket disappears with its final report still outstanding.
+        vi.setSystemTime(Date.now() + voiceHeartbeatGraceMs + voiceReconnectWindowMs);
+        await sweepHostedVoiceLeases();
+        const call = () => db.voiceConversation.findUniqueOrThrow({ where: { leaseId } });
+        const { createdAt } = await call();
+        const dayKey = createdAt.toISOString().slice(0, 10);
+        const costEnv = { HAPPIER_PLANS__CONFIG: "cloud", HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: {
+            inputPerMillionTokens: 2, cachedInputPerMillionTokens: 0.5, outputPerMillionTokens: 8,
+            sttPerMinute: 0.2, ttsPerMillionCharacters: 10 }, storageUsdPerGiBMonth: 0 }) };
+        const rollup = () => db.accountDailyCostRollup.findUniqueOrThrow({ where: { accountId_dayKey: { accountId, dayKey } } });
+        const close = (socket: string) => post("close", {
+            sessionId: socket, durationSeconds: 16, providerUsage, startedAtMs: startedAt, endedAtMs: startedAt + 16_000,
+        });
+        await refreshPriorDayVoiceCosts(costEnv, dayKey);
+        expect((await rollup()).measuredMask & measuredVoice).toBe(0);
+        expect((await close("other-socket")).statusCode).toBe(404);
+        expect((await rollup()).measuredMask & measuredVoice).toBe(0);
+        expect((await close(sessionId)).statusCode).toBe(200);
+        await refreshPriorDayVoiceCosts(costEnv, dayKey);
+        const final = await rollup();
+        expect(final.voiceCents).toBe(0);
+        expect(final.measuredMask & measuredVoice).toBe(measuredVoice);
+        expect(await call()).toMatchObject({ durationSeconds: 15, billedUnits: 15 });
+    } finally {
+        vi.useRealTimers();
         await app.close();
         await harness.close();
     }

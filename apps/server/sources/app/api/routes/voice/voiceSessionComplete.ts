@@ -4,7 +4,7 @@ import { log } from "@/utils/logging/log";
 import { db } from "@/storage/db";
 import { inHostedVoiceWrite } from "@/app/voice/inHostedVoiceWrite";
 import { isPrismaErrorCode } from "@/storage/prisma";
-import { endRunningHostedVoiceLease, mergeHostedVoiceProviderUsage, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
+import { endRunningHostedVoiceLease, readSettledHostedVoiceProviderUsage, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { splitHostedVoiceCharge } from "@/app/voice/hostedVoiceBillingSeconds";
 import { readVoicePackDebitSeconds, recordVoicePackDebitInTx } from "@/app/voice/voicePackLedger";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
@@ -337,8 +337,7 @@ export async function completeVoiceSession(input: Readonly<{
                         endedAt,
                         durationSeconds,
                         billedUnits: fundingSplit.monthlySeconds,
-                        providerUsage: currentLease.providerUsage === null
-                            ? undefined : mergeHostedVoiceProviderUsage(currentLease.providerUsage),
+                        providerUsage: readSettledHostedVoiceProviderUsage(currentLease.providerUsage),
                         grantedBy: currentLease.grantedBy,
                         grantPeriodKey: currentLease.periodKey,
                     },

@@ -6,7 +6,7 @@ import { afterTx, inTx } from "@/storage/inTx";
 import { reopenVoiceDayInTx } from "@/app/economics/operatorVoiceSettlementCoverage";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
 import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, hostedVoiceImageInputBindingRef,
-    mergeHostedVoiceProviderUsage, voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
+    hasProvisionalHostedVoiceProviderUsage, mergeHostedVoiceProviderUsage, voiceReconnectWindowMs, wakeHostedVoiceConversationAfterCommit } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Fastify } from "../../types";
@@ -87,7 +87,7 @@ export function registerVoiceBridgeLeaseRoutes(
                     providerConversationId: sessionId, claimedAt,
                     attestedDurationSeconds, endedAt: null, lastHeartbeatAt: now,
                     // The claim starts a new socket, with its own billable time.
-                    ...(lease.providerUsage === null ? {} : { providerUsage: accumulatedUsage }),
+                    ...(lease.providerUsage === null ? {} : { providerUsage: { ...accumulatedUsage, billableThroughMs: null } }),
                 },
             });
             if (claim.count === 0) return conflict;
@@ -125,7 +125,7 @@ export function registerVoiceBridgeLeaseRoutes(
                     lastHeartbeatAt: now,
                     providerUsage: {
                         ...mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
-                        ...(billableForMs === undefined ? {} : { billableThroughMs: now.getTime() + billableForMs }),
+                        billableThroughMs: billableForMs === undefined ? null : now.getTime() + billableForMs,
                     },
                 },
             });
@@ -152,7 +152,8 @@ export function registerVoiceBridgeLeaseRoutes(
                 // The Home ended this call first, from the last report. Its seconds stand; what it used since then is still a cost.
                 if (providerUsage) {
                     const merged = mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage);
-                    if (lease.providerUsage !== null && isDeepStrictEqual(mergeHostedVoiceProviderUsage(lease.providerUsage), merged)) return true;
+                    if (lease.providerUsage !== null && !hasProvisionalHostedVoiceProviderUsage(lease.providerUsage)
+                        && isDeepStrictEqual(mergeHostedVoiceProviderUsage(lease.providerUsage), merged)) return true;
                     const data = { providerUsage: merged };
                     await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId }, data });
                     const settled = await tx.voiceConversation.findFirst({ where: { leaseId, providerConversationId: sessionId },
@@ -169,7 +170,7 @@ export function registerVoiceBridgeLeaseRoutes(
                 where: admitted(leaseId, sessionId),
                 data: {
                     attestedDurationSeconds: Math.min(lease.reservedSeconds, Math.max(lease.attestedDurationSeconds ?? 0, durationSeconds)),
-                    providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
+                    ...(providerUsage === undefined ? {} : { providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) }),
                     endedAt,
                 },
             });

@@ -149,6 +149,18 @@ function readStoredProviderUsage(stored: unknown): HostedVoiceProviderUsage {
     return { ...usage, llmUsageIncomplete: true };
 }
 
+/** Only interim socket reports carry a billable deadline, including an unspecified one. */
+export function hasProvisionalHostedVoiceProviderUsage(stored: unknown): boolean {
+    return stored !== null && typeof stored === "object" && "billableThroughMs" in stored;
+}
+
+/** Keep observed spend as an estimate until the current socket supplies its final report. */
+export function readSettledHostedVoiceProviderUsage(stored: unknown): HostedVoiceProviderUsage | undefined {
+    if (stored === null) return undefined;
+    const usage = readStoredProviderUsage(stored);
+    return hasProvisionalHostedVoiceProviderUsage(stored) ? { ...usage, llmUsageIncomplete: true } : usage;
+}
+
 /** Cumulative reports can arrive out of order; a fenced socket can only add observed usage. */
 export function mergeHostedVoiceProviderUsage(stored: unknown, reported?: HostedVoiceProviderUsage): HostedVoiceProviderUsage {
     const storedUsage = readStoredProviderUsage(stored);
