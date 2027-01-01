@@ -5,6 +5,13 @@ import { DatabaseCaptureCostsReadInputV1Schema, DatabaseCaptureCostOperandV1Sche
 const source = { kind: 'worktree', serverId: 'home', machineId: 'machine', projectId: 'project', workspaceId: 'workspace' };
 
 describe('canonical capture transport', () => {
+    it('names the plugin that owns the capture Resource in every reference to it', () => {
+        for (const reference of [capture.PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, capture.CAPTURED_DATABASE_FINDING_EVENT_REF_V1,
+            capture.DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1]) {
+            expect(reference.pluginId).toBe(capture.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId);
+        }
+    });
+
     it('preserves nonempty cost windows and the canonical nullable token facts', () => {
         const input = { source, since: 0, until: 1 };
         expect(DatabaseCaptureCostsReadInputV1Schema.parse(input)).toEqual(input);

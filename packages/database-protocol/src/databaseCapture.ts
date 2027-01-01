@@ -1,5 +1,4 @@
 import {
-    DATABASE_CAPTURE_RESOURCE_REF_V1,
     DatabaseFindingSourceScopeV1ProtocolSchema,
     DatabaseFindingObservationV1ProtocolSchema,
     readProductionCaptureFindingGroupKeyV1,
@@ -16,17 +15,18 @@ export {
     readProductionCaptureFindingGroupKeyV1,
 } from '@happier-dev/plugin-sdk/database';
 
+// Written out, as in telemetryMetrics.ts: a bundled Home loads this file before the SDK's constants are ready.
 export const PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1 = {
-    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'production-finding-observed',
+    pluginId: 'happier.telemetry', localId: 'production-finding-observed',
 } as const;
 
 /** Process-local handoff to the installed Workbench Event publisher. */
 export const CAPTURED_DATABASE_FINDING_EVENT_REF_V1 = {
-    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'database-finding-captured',
+    pluginId: 'happier.telemetry', localId: 'database-finding-captured',
 } as const;
 export const CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1 = 'watch-captured-database-finding';
 export const DATABASE_FINDING_CHECKPOINT_ACTION_REF_V1 = {
-    pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: 'capture/finding/checkpoint',
+    pluginId: 'happier.telemetry', localId: 'capture/finding/checkpoint',
 } as const;
 const DatabaseFindingCheckpointSourceV1Schema = defineProtocolObject({
     environmentId: defineProtocolString({ minLength: 1 }),
