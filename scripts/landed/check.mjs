@@ -41,15 +41,14 @@ const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 // Each of these has a loop of its own: Server's five minutes don't wait for the App's half hour, and Protocol, which every
-// other package reads, doesn't wait for the round that all others share. The SDK builds half of the packages first, which
-// a slow worker did not manage in the time one package has there. The launcher gives the apps and the tests a large place.
+// other package reads, doesn't wait for the round that all others share. The launcher gives the apps and the tests a large place.
 // They go before the runs that wait: what they find late, others have built upon. On 31 December 2026 five builds were red
 // for it while the readings waited 33 to 44 minutes, and with one hour's lead they still waited 31 to 70 the day after.
 const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
-export const LARGE = [...APPS, 'packages/tests', 'packages/protocol', 'packages/sdk'];
+export const LARGE = [...APPS, 'packages/tests', 'packages/protocol'];
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 // Who builds needs these at one commit. So each reads that one first, and on its own newer ones until all have.
-const BUILT = ['apps/cli', 'packages/protocol', 'packages/sdk', undefined];
+const BUILT = ['apps/cli', 'packages/protocol', undefined];
 const MEASURED = '--queue-first=always --env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TEST_PLACES = 6; // loops of the ordinary tests: each takes its next files when its own are through, not when the slowest is
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
@@ -383,8 +382,7 @@ export async function types({ entry, sha, tell, large }) {
   const started = Date.now();
   if (large) {
     tell({ now: due });
-    // The launcher gives the apps a large place itself. The SDK first has packages built, two at a time.
-    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: large === 'packages/sdk' ? `--large ${MEASURED}` : MEASURED }));
+    return finish(large, started, await launch(sha, large, 'pnpm --silent run typecheck', { minutes: 0, options: MEASURED }));
   }
   const starts = [];
   const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,

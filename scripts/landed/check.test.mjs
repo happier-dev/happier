@@ -97,7 +97,7 @@ test('reads the small packages in one run, and one that ends early loses only wh
 
 // Its packages print what a compiler would.
 test('who builds is told the last commit at which the command line and all packages were clean', () => {
-  const entry = { sha: 'x', failures: {}, packages: Object.fromEntries(['apps/cli', 'apps/ui', 'packages/protocol', 'packages/sdk', 'packages/tests', 'packages/a'].map(folder => [folder, {}])) };
+  const entry = { sha: 'x', failures: {}, packages: Object.fromEntries(['apps/cli', 'apps/ui', 'packages/protocol', 'packages/tests', 'packages/a'].map(folder => [folder, {}])) };
   const read = (large, newest) => { // one turn of a loop: the commit it takes, and that it was read
     const sha = nextCommit(entry, large, newest, `v-${newest}`);
     for (const [folder, one] of Object.entries(entry.packages)) if (large ? folder === large : folder === 'packages/a') Object.assign(one, { sha, tried: sha, read: 1 });
@@ -105,18 +105,18 @@ test('who builds is told the last commit at which the command line and all packa
   };
   assert.equal(read('packages/protocol', 'one'), 'one');
   assert.equal(read('packages/protocol', 'two'), 'two', 'a quick one does not wait for the others');
-  assert.deepEqual(['apps/cli', 'packages/sdk', undefined].map(large => read(large, 'two')), ['one', 'one', 'one']);
+  assert.deepEqual(['apps/cli', undefined].map(large => read(large, 'two')), ['one', 'one']);
   assert.equal(read('apps/ui', 'three'), 'three', 'an app that nobody builds from here reads its newest');
   assert.match(lastChecked(entry), /^# last clean of refs\/p03\/generated-current,.*: none yet\n/u);
   entry.failures.ui = { folder: 'apps/ui', file: 'apps/ui/a.ts' };
   entry.failures.test = { folder: 'packages/a', file: 'packages/a/src/a.test.ts' };
-  for (const large of ['apps/cli', 'packages/sdk', undefined, 'apps/cli']) read(large, 'four');
+  for (const large of ['apps/cli', undefined, 'apps/cli']) read(large, 'four');
   assert.match(lastChecked(entry), /: one, made of v-one\n/u);
   assert.equal(read('packages/protocol', 'five'), 'four');
   entry.failures.a = { folder: 'packages/a', file: 'packages/a/src/a.ts' };
-  entry.packages['packages/sdk'].sha = 'one'; // its reading was interrupted
-  for (const large of ['packages/protocol', 'packages/sdk', undefined, 'apps/cli']) read(large, 'six');
-  assert.match(lastChecked(entry), /: one, made of v-one\. The newest that was read whole is not clean: four, made of v-four, errors in packages\/sdk not read, packages\/a 1\n/u);
+  entry.packages['packages/protocol'].sha = 'one'; // its reading was interrupted
+  for (const large of ['packages/protocol', undefined, 'apps/cli']) read(large, 'six');
+  assert.match(lastChecked(entry), /: one, made of v-one\. The newest that was read whole is not clean: four, made of v-four, errors in packages\/protocol not read, packages\/a 1\n/u);
 });
 
 test('names new type errors with the commit that made them, and never calls an unfinished check green', async t => {
@@ -363,10 +363,10 @@ test('reads each large package in a run of its own, before no other run, and all
   assert.deepEqual([...second.checked].sort(), ['apps/cli', 'apps/ui', 'packages/a']);
 });
 
-test('Server, App, CLI, Protocol and the SDK each have a turn of their own', async t => {
+test('Server, App, CLI and Protocol each have a turn of their own', async t => {
   const { repo, write, start, entry } = repository(t);
   const apps = ['apps/server', 'apps/ui', 'apps/cli'];
-  for (const folder of [...apps, 'packages/protocol', 'packages/sdk', 'packages/a']) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
+  for (const folder of [...apps, 'packages/protocol', 'packages/a']) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
   start();
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
@@ -376,9 +376,7 @@ test('Server, App, CLI, Protocol and the SDK each have a turn of their own', asy
     await check.types({ entry, sha, large, tell: ({ now }) => started.push(...now ?? []) });
     turns.push(started);
   }
-  assert.deepEqual(turns, [...apps.map(folder => [folder]), [], ['packages/protocol'], ['packages/sdk']]);
-  // Before its types it builds two packages at a time, and the two compilers need more than a small run may use.
-  assert.deepEqual(readFileSync(join(repo, 'asked'), 'utf8').split('\n').filter(line => line.includes('--large')).map(line => line.match(/--cwd=(\S+)/u)[1]), ['packages/sdk']);
+  assert.deepEqual(turns, [...apps.map(folder => [folder]), [], ['packages/protocol']]);
 });
 
 test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {

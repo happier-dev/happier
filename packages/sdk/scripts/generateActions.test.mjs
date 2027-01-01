@@ -98,7 +98,7 @@ test('consumer typecheck consumes prepared source without publishing unrelated g
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(
     packageJson.scripts['typecheck:local'],
-    'node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.tests.json && pnpm --silent run test:external-consumer',
+    'node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.tests.json',
   );
 });
 
