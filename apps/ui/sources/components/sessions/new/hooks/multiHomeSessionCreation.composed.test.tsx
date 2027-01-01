@@ -40,6 +40,20 @@ import { createMinisignTestSigner } from '../../../../../../../scripts/testing/r
 
 installTokenStorageWebPlatformMocks();
 
+const settingsKeyDigestBoundary = vi.hoisted(() => ({
+    pause: null as ((identity: string) => Promise<void> | undefined) | null,
+}));
+vi.mock('@/platform/digest', async importOriginal => {
+    const real = await importOriginal<typeof import('@/platform/digest')>();
+    return {
+        ...real,
+        async digest(algorithm: Parameters<typeof real.digest>[0], data: Uint8Array) {
+            await settingsKeyDigestBoundary.pause?.(new TextDecoder().decode(data));
+            return real.digest(algorithm, data);
+        },
+    };
+});
+
 // A Bot draft's face paints through Skia on native; the platform boundary is the web canvas view here, as in the
 // face picker suite, so the composed Bot draft keeps its real face owner.
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
@@ -572,6 +586,7 @@ describe('multi-Home Session creation composition', () => {
     async function arrangeFocusedHomeA(fixtureSuffix = '', options: Readonly<{
         applyConnectionManager?: boolean;
         recoverySecret?: string;
+        whileOpeningKeyHeld?: Promise<void>;
         beforeActivateHome?: (home: Awaited<ReturnType<typeof profiles.adoptHomeProfile>>) => Promise<void>;
     }> = {}) {
         const normalizedSuffix = fixtureSuffix ? `_${fixtureSuffix.replace(/-/g, '_')}` : '';
@@ -610,7 +625,9 @@ describe('multi-Home Session creation composition', () => {
             const { syncSwitchServer } = await import('@/sync/sync');
             const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
             await syncSwitchServer(null);
-            await restoreConnectionToActiveServer(credentials);
+            const restore = restoreConnectionToActiveServer(credentials);
+            if (options.whileOpeningKeyHeld) await Promise.race([restore, options.whileOpeningKeyHeld]);
+            await restore;
         } else {
             await sync!.switchServer({ token: homeAToken });
             // Hook-only creation journeys drive the applied-scope producer;
@@ -659,6 +676,7 @@ describe('multi-Home Session creation composition', () => {
         accountId?: string;
         targetServerId?: string;
         authoringOriginAtBirth?: boolean;
+        useOpeningSettingsScope?: boolean;
         useEncryptedMachineRow?: boolean;
         additionalMachine?: Readonly<{ id: string; host: string; overrides?: Partial<import('@/sync/domains/state/storageTypes').Machine> }>;
         routeMachineId?: string;
@@ -668,8 +686,10 @@ describe('multi-Home Session creation composition', () => {
         const { createHydratedPlainMachineFixture, createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storageStore');
         storage.getState().activateProfileScope({ serverId: params.activeServerId, accountId: params.accountId ?? 'account-a' });
-        await storage.getState().activateSettingsScope({ serverId: params.activeServerId, accountId: params.accountId ?? 'account-a' });
-        storage.getState().applySettings(storage.getState().settings, 1);
+        if (!params.useOpeningSettingsScope) {
+            await storage.getState().activateSettingsScope({ serverId: params.activeServerId, accountId: params.accountId ?? 'account-a' });
+            storage.getState().applySettings(storage.getState().settings, 1);
+        }
         if (params.targetServerId) {
             const machine = createMachineFixture({
                 id: params.routeMachineId ?? 'machine-b',
@@ -7708,12 +7728,14 @@ describe('multi-Home Session creation composition', () => {
     });
 
     it.each([
-        'named', 'omitted', 'stale', 'failure', 'pending', 'explicit', 'lateAgentSettings',
+        'named', 'omitted', 'stale', 'failure', 'pending', 'explicit', 'lateAgentSettings', 'keySetup', 'keySetupWithCache',
     ] as const)('keeps the opened Preset version when New Session starts from an Account provider pool after opening Settings (%s)', async (choice) => {
+        const holdsSettingsKey = choice === 'keySetup' || choice === 'keySetupWithCache';
         const { AgentInput } = await import('@/components/sessions/agentInput');
         const { NewSessionSimplePanel } = await import('@/components/sessions/new/components/NewSessionSimplePanel');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { savePendingAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { saveAccountSettings, savePendingAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
         const { NewSessionScreen } = await import('../NewSessionScreen');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ,
@@ -7735,7 +7757,9 @@ describe('multi-Home Session creation composition', () => {
                 { group: { service: { pluginId: 'happier.provider.openai', localId: 'openai' }, groupId: 'two' } },
             ],
         });
-        const oldPool = { ...pool, id: 'old-work' };
+        const oldPool = { ...pool, id: 'old-work', legs: [
+            { ...pool.legs[0]!, group: { ...pool.legs[0]!.group, groupId: 'old-account-group' } },
+        ] };
         const targetKey = 'agent:happier.agent.codex/codex';
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const serviceKey = 'happier.agent.codex/openai-codex';
@@ -7760,6 +7784,8 @@ describe('multi-Home Session creation composition', () => {
         const releaseRetry = createDeferred<void>();
         let firstAttemptOpen = true;
         const settingsRequested = createDeferred<void>();
+        const openingKeyHeld = createDeferred<void>();
+        const releaseOpeningKey = createDeferred<void>();
         const releaseAgents = createDeferred<void>();
         const releaseAgentSettings = createDeferred<void>();
         const agentSettingsRequested = vi.fn();
@@ -7776,7 +7802,14 @@ describe('multi-Home Session creation composition', () => {
         const { AsyncLocalStorage } = await import('node:async_hooks');
         const sendAttempt = new AsyncLocalStorage<boolean>();
         let sendSettingsReads = 0;
-        onTestFinished(() => { releaseSettings.resolve(); releaseRetry.resolve(); releaseAgents.resolve(); releaseAgentSettings.resolve(); });
+        onTestFinished(() => {
+            settingsKeyDigestBoundary.pause = null;
+            releaseOpeningKey.resolve();
+            releaseSettings.resolve();
+            releaseRetry.resolve();
+            releaseAgents.resolve();
+            releaseAgentSettings.resolve();
+        });
         const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
@@ -7841,19 +7874,36 @@ describe('multi-Home Session creation composition', () => {
         };
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(`versioned-pool-preset-${choice}`, {
             applyConnectionManager: true,
+            ...(holdsSettingsKey ? { whileOpeningKeyHeld: openingKeyHeld.promise.then(() => {
+                expect(storage.getState().settingsVersion).toBe(choice === 'keySetupWithCache' ? 2 : null);
+                releaseOpeningKey.resolve();
+            }) } : {}),
             beforeActivateHome: async (home) => {
-                if (choice !== 'pending') return;
-                savePendingAccountSettings({ serverId: profiles.resolveServerProfileScopeId(home), accountId: 'account-a' }, {
+                const scope = { serverId: profiles.resolveServerProfileScopeId(home), accountId: 'account-a' };
+                if (holdsSettingsKey) {
+                    const identity = [scope.serverId, scope.accountId].join('\u0000');
+                    settingsKeyDigestBoundary.pause = requested => {
+                        if (requested !== identity) return;
+                        openingKeyHeld.resolve();
+                        return releaseOpeningKey.promise;
+                    };
+                }
+                if (choice === 'keySetupWithCache') {
+                    saveAccountSettings(scope, settingsParse({
+                        useEnhancedSessionWizard: false, multiProviderPoolsV1: [oldPool], defaultMultiProviderPoolIdV1: oldPool.id,
+                    }), 2);
+                }
+                if (choice === 'pending') savePendingAccountSettings(scope, {
                     multiProviderPoolsV1: [pool, oldPool], defaultMultiProviderPoolIdV1: oldPool.id,
                 });
             },
         }));
         await arrangeProductionCreateBoundary({
-            activeServerId: homeAScopeId, targetServerId: homeAScopeId,
+            activeServerId: homeAScopeId, targetServerId: homeAScopeId, useOpeningSettingsScope: holdsSettingsKey,
             operationProtocolCapabilities: { sessionStartProvenance: { protocolVersions: [1, 2] } },
         });
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
-        storage.getState().applySettings({
+        if (!holdsSettingsKey) storage.getState().applySettings({
             ...storage.getState().settings, useEnhancedSessionWizard: false,
             ...(choice === 'stale' ? { multiProviderPoolsV1: [oldPool], defaultMultiProviderPoolIdV1: oldPool.id } : {}),
         }, 2);
@@ -7893,20 +7943,25 @@ describe('multi-Home Session creation composition', () => {
             const send = 'new-session-composer-send';
             await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
             await settingsRequested.promise;
-            expect(storage.getState().settingsVersion).toBe(2);
+            expect(storage.getState().settingsVersion).toBe(choice === 'keySetup' ? null : 2);
             expect(storage.getState().accountSettingsSyncStatus.lastSyncedAt).toBeNull();
-            if (choice === 'stale') expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(oldPool.id);
+            if (choice === 'stale' || choice === 'keySetupWithCache') expect(storage.getState().settings.defaultMultiProviderPoolIdV1).toBe(oldPool.id);
             const panel = () => screen.findByType(NewSessionSimplePanel).props;
             await vi.waitFor(() => {
                 expect(panel().canCreate, screen.getTextContent()).toBe(true);
                 expect(panel().agentPending).toBe(false);
             });
-            await act(async () => {
-                sendAttempt.run(true, () => panel().handleCreateSession());
-                if (choice === 'omitted') panel().handleCreateSession();
-            });
+            if (holdsSettingsKey) {
+                await sendAttempt.run(true, () => screen.pressByTestIdAsync(send));
+                await vi.waitFor(() => expect(screen.findByType(AgentInput).props.isSending).toBe(true));
+            } else {
+                await act(async () => {
+                    sendAttempt.run(true, () => panel().handleCreateSession());
+                    if (choice === 'omitted') panel().handleCreateSession();
+                });
+            }
             expect(sessionSpawnCalls()).toHaveLength(0);
-            // The press shows at once, for the whole wait, as the start itself does.
+            // The press shows as a start throughout the wait.
             const input = () => screen.findByType(AgentInput).props;
             expect(input().isSending).toBe(true);
             expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(true);
@@ -7941,6 +7996,7 @@ describe('multi-Home Session creation composition', () => {
             }
             await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
             expect(sendSettingsReads).toBe(0);
+            if (holdsSettingsKey) expect(storage.getState().settingsVersion).toBe(3);
             const receiver = sessionCreationHttpBoundaries.get(new URL(homeA.serverUrl).origin);
             if (choice === 'explicit') {
                 expect(sessionSpawnCalls()[0]?.input).toMatchObject({

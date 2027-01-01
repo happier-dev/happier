@@ -117,14 +117,15 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const homeRefusal = (retainColdRefusal || retainWarmRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
         && homeAdmission !== null
         && (Platform.OS === 'web' ? homeAdmission.verdict.kind === 'auth_failed' : 'retryable' in homeAdmission.verdict);
-    // The verified Home can present its own layout and acquire its visible inventories
-    // while core Settings are still loading. Addressed routes keep their normal handoff.
-    const mayRestoreVerifiedRoot = Platform.OS === 'web' && !dataReady && presentation !== null
+    // The verified Home and the new-session editor can render while core Settings load.
+    // They still need the exact current Account before mounting scoped content.
+    const mayRestoreVerifiedWorkspace = Platform.OS === 'web' && !dataReady && presentation !== null
         && presentation !== 'entry' && props.browserWindow == null && resolveDesktopWindowContext().role === 'primary'
-        && pathname === '/' && typeof window !== 'undefined'
-        && window.location.pathname === '/' && !window.location.hash
+        && typeof window !== 'undefined' && window.location.pathname === pathname
         && ready && accountScope !== null && accountLifetime !== null && accountLifetime.isCurrent()
         && areServerAccountScopesEqual(accountScope, accountLifetime.scope);
+    const mayRestoreVerifiedRoot = mayRestoreVerifiedWorkspace && pathname === '/' && !window.location.hash;
+    const mayRestoreNewSession = mayRestoreVerifiedWorkspace && pathname === '/new';
     // The admitted App can retain a supplied Home in the URL. Its bootstrap hint is not a destination.
     const mayRestoreShellHome = mayRestoreVerifiedRoot && presentation === 'shell'
         && (!window.location.search || readWebServerUrlOverrideFromLocation()?.cleanedRelativeUrl === '/');
@@ -149,7 +150,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         }));
     }, retainedRowsScope);
     const restoreRetainedHome = !dataReady && accountLifetime !== null && accountLifetime.isCurrent()
-        && (mayRestoreShellHome || hasRetainedRows
+        && (mayRestoreShellHome || hasRetainedRows || mayRestoreNewSession
             || earlyHomeLifetime.current === accountLifetime);
     React.useLayoutEffect(() => {
         earlyHomeLifetime.current = restoreRetainedHome ? accountLifetime : null;
