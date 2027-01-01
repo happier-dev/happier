@@ -2755,6 +2755,59 @@ it('renders the Index’s new public counts in the open listing after engagement
     });
 });
 
+it('keeps the open Workflow preview payload when Like refreshes the listing', async () => {
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const { StorePayloadPreview } = await import('./catalog/StorePayloadPreviewView');
+    const { t } = await import('@/text');
+    const { answer, serve, sourceId } = await setup('workflow-engagement-preview', 'workflow');
+    let liked = false;
+    const makePayload = (name: string, instructions: string) => freezeRegistryWorkflowV1({ version: '2', definition: {
+        version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'wait', id: 'draft', name: 'Draft the notes',
+                document: { text: 'Write the notes.', references: [], attachments: [] } },
+            { kind: 'wait', id: 'approve', name,
+                document: { text: instructions, references: [], attachments: [] } },
+        ],
+    } });
+    let payload = makePayload('Approve the notes', 'Ship these notes?');
+    serve(async path => {
+        if (path === '/v1/community-index/listings/hello/engagement') return Response.json({ liked, following: false });
+        if (path !== '/v1/community-index/listings/hello/like') return null;
+        liked = !liked;
+        return Response.json({ recorded: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { select: () => {
+        const { body } = engagementListing(sourceId);
+        const { assetPackMetadata: _assetPackMetadata, ...summary } = body.summary;
+        return { body: { ...body, summary: { ...summary, kind: 'workflow',
+            adoption: { ...summary.adoption, likes: liked ? 7 : 4 } }, payload } };
+    } });
+    const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'workflow',
+        sourceId, itemId: 'hello', version: '2' }} presentation="pane" onClose={() => {}} />);
+    try {
+        const previewPayload = () => screen.findByType(StorePayloadPreview).props.payload;
+        const expectLikes = async (count: number) => {
+            await waitForHomeGovernance(() => expect(screen.getTextContent())
+                .toContain(t('capabilities.store.community.listing.likes', { count, shown: String(count) })));
+        };
+        await expectLikes(4);
+        const initialPreview = previewPayload();
+        expect(initialPreview).toEqual(payload);
+
+        await screen.pressByTestIdAsync('store.listing.like');
+        await expectLikes(7);
+        expect(previewPayload()).toBe(initialPreview);
+
+        payload = makePayload('Approve the announcement', 'Send these notes to the team?');
+        await screen.pressByTestIdAsync('store.listing.like');
+        await expectLikes(4);
+        await waitForHomeGovernance(() => expect(previewPayload()).toEqual(payload));
+    } finally {
+        await screen.unmount();
+        await flushHookEffects();
+    }
+});
+
 it('holds Like and Follow pending on their own buttons while both Index replies are outstanding', async () => {
     const { answer, serve, sourceId } = await setup('asset-engagement-overlap', 'asset');
     let resolveLike!: (response: Response) => void;
