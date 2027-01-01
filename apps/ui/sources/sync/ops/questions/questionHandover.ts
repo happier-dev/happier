@@ -267,6 +267,34 @@ export async function giveQuestion(input: GivenQuestion & Readonly<{
     return tellQuestionHolder(input, message);
 }
 
+/** A question that somebody on this device gave to a person, and the thread the two share about it. */
+export type OwnGivenQuestion = Readonly<{ serverId: string; byAccountId: string; discussionId: string; localId: string; input: unknown }>;
+
+/** Read it before answering: an accepted answer ends the giving. Null when the question isn't with a person. */
+export function readOwnGivenQuestion(serverId: string, input: Readonly<{ sessionId: string; requestId: string; turnId?: string; requestCreatedAt?: number }>): OwnGivenQuestion | null {
+    const state = readRegisteredStorageState();
+    const request = state && selectHomeQualifiedSession(state, input.sessionId, serverId, state.sessionLocalStateScope?.serverId)?.agentState?.requests?.[input.requestId];
+    if (!request || (input.turnId !== undefined && request.turnId !== input.turnId)
+        || (input.requestCreatedAt !== undefined && request.createdAt !== input.requestCreatedAt)) return null;
+    const handover = request.currentHandler?.kind === 'person' ? readSessionQuestionHandoverV1(request.currentHandler) : null;
+    return handover?.discussionId
+        ? { serverId, byAccountId: handover.byAccountId, discussionId: handover.discussionId, localId: handover.localId, input: request.arguments } : null;
+}
+
+/**
+ * The giver answered the question themself: the same words go as a reply into the private thread of the two. Only the
+ * Account that gave the question writes there, and the answer already counts, so a reply that doesn't arrive changes nothing.
+ */
+export async function tellHolderOwnAnswer(given: OwnGivenQuestion, content: DiscussionTextMessageContentV1): Promise<void> {
+    const credential = await resolveServerCredentialAccountScope(given.serverId);
+    if (credential.kind !== 'bound' || credential.scope.accountId !== given.byAccountId) return;
+    const client = createDiscussionClient({ scope: credential.scope, availability: 'available' });
+    const read = await client.read(given.discussionId, { localId: given.localId });
+    const asked = read.kind === 'succeeded' ? read.value.messages.find(message => message.localId === given.localId) : undefined;
+    if (asked) await client.reply({ discussionId: given.discussionId, localId: `${given.localId}:own-answer`, content,
+        replyTarget: { kind: 'message', messageId: asked.id } });
+}
+
 /** Whether the holder's message exists. `null` when it can't be read now or the question wasn't given away. */
 export async function readQuestionHolderTold(scope: ServerAccountScope, handler: SessionQuestionHandlerV1, signal?: AbortSignal): Promise<boolean | null> {
     const handover = readSessionQuestionHandoverV1(handler);

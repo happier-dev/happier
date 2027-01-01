@@ -1,3 +1,4 @@
+import { writeGiverAnswer } from '@/sync/domains/discussions/discussionAskedRequests';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
@@ -592,6 +593,31 @@ describe('one Inbox row projection', () => {
         const read = at(unread.updates[0]!.discussion!.seq);
         expect(read.updates.filter(item => !item.read)).toEqual([]);
         expect(read.count).toBe(0);
+    });
+    it('leaves the giver’s own answer to the row of the question they gave away', () => {
+        const scope = { serverId: 'home-b', accountId: 'me' };
+        const summary = DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'alice', encryptionMode: 'plain',
+            anchor: null, access: 'edit', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Your pick',
+            latestMessage: { id: 'm3', localId: null, seq: 3, authorAccountId: 'alice', accountActor: null, producerV1: null, createdAt: 3 },
+            messageSeq: 3, lastReadSeq: 1, unreadCount: 2, unreadMentionCount: 1, recentAuthorAccountIds: [], archivedAt: null,
+            capabilities: { postMessages: true, rename: false, archive: false, restore: false, askAgent: true, sendToSession: true, manageAccess: false, leave: true } });
+        const opened = (fields: object, parts: readonly object[]) => {
+            const committed = DiscussionMessageV1Schema.parse({ discussionId: 'thread', authorAccountId: 'alice', accountActor: null, producerV1: null,
+                mentionedAccountIds: [], createdAt: 2, content: { t: 'plain', v: { v: 1, parts } }, ...fields });
+            return DiscussionOpenedMessageV1Schema.parse({ ...committed, content: committed.content.t === 'plain' ? committed.content.v : null,
+                messageRef: createDiscussionMessageRefV1({ serverId: 'home-b', discussionId: 'thread' }, committed) });
+        };
+        const asked = opened({ id: 'm2', localId: null, seq: 2, mentionedAccountIds: ['me'] }, [
+            { t: 'mention', participant: { kind: 'account', accountId: 'me' } }, { t: 'text', text: '\n' }, { t: 'text', text: 'Which colour?' }]);
+        const reply = (parts: readonly object[]) => opened({ id: 'm3', localId: null, seq: 3, replyTarget: { kind: 'message', messageId: 'm2' } }, parts);
+        const rows = (parts: readonly object[], read = false) => buildInboxItems({ ...emptyInput, discussions: { scope, entries: [{
+            discussion: read ? { ...summary, lastReadSeq: 2, unreadCount: 1, unreadMentionCount: 0 } : summary,
+            occurrences: [{ message: reply(parts), type: 'update' as const }, ...(read ? [] : [{ message: asked, type: 'mention' as const }])] }] } });
+        expect(rows(writeGiverAnswer('Answered', 'Blue').parts).map(item => item.focus)).toEqual([expect.objectContaining({ messageId: 'm2' })]);
+        // Also once the question was read: only the answer is still unread then.
+        expect(rows(writeGiverAnswer('Answered', 'Blue').parts, true)).toEqual([]);
+        // Anything else they write there is news as always.
+        expect(rows([{ t: 'text', text: 'Blue' }]).map(item => item.view).sort()).toEqual(['needs_you', 'updates']);
     });
     it('opens a mention in a Task’s comments on that Task, in the Tasks page with it selected', () => {
         const scope = { serverId: 'home-b', accountId: 'me' };

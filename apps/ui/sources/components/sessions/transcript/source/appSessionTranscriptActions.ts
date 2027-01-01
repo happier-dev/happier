@@ -6,7 +6,12 @@ import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/se
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
-import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState,
+import { readOwnGivenQuestion, tellHolderOwnAnswer } from '@/sync/ops/questions/questionHandover';
+import { writeGiverAnswer } from '@/sync/domains/discussions/discussionAskedRequests';
+import { describeGivenAnswer } from '@/components/questions/askSomebody/askedRequest';
+import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { describeRecordedAnswers, matchesPendingRequestOccurrence, normalizeAskUserQuestionInput, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState,
     type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
 import { readSessionPresentationCompletedRequests, readSessionPresentationRequestCompletion } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -81,6 +86,8 @@ export function createAppSessionTranscriptActions(
             if (readRetainedSessionAnswer(result.result)) return 'waiting';
         },
         answerUserAction: async (params) => {
+            const given = params.answers === undefined ? null : readOwnGivenQuestion(serverId ?? getActiveServerSnapshot().serverId, {
+                sessionId, requestId: params.id, turnId: params.turnId ?? undefined, requestCreatedAt: params.requestCreatedAt ?? undefined });
             const result = await execute('session.user_action.answer', { sessionId, requestId: params.id,
                 ...(params.turnId ? { turnId: params.turnId } : {}),
                 ...(params.requestCreatedAt === undefined ? {} : { requestCreatedAt: params.requestCreatedAt }),
@@ -95,6 +102,13 @@ export function createAppSessionTranscriptActions(
             if (retained) {
                 options?.onRetainedAnswer?.(retained.pendingAnswerLocalId);
                 return 'waiting';
+            }
+            const questions = given && normalizeAskUserQuestionInput(given.input)?.questions;
+            if (given && questions) {
+                const words = describeRecordedAnswers(questions, params);
+                fireAndForget(tellHolderOwnAnswer(given, writeGiverAnswer(t('tools.askUserQuestion.answered'), describeGivenAnswer(questions, questions.map(question =>
+                    question.isSecret ? t('tools.askUserQuestion.secretGiven') : words?.[question.answerKey] ?? '')))),
+                { tag: 'sessionTranscript.tellHolderOwnAnswer' });
             }
         },
         abort: async () => { requireActionSuccess(await execute('session.turn.cancel', { sessionId }, context)); },

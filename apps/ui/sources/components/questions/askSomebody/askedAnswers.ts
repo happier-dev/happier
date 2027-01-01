@@ -4,7 +4,7 @@ import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepo
 import type { GroupedQuestionResult } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { t } from '@/text';
 
-import { writeAskedAnswer, type AskedRequest } from './askedRequest';
+import { describeGivenAnswer, writeAskedAnswer, type AskedRequest } from './askedRequest';
 
 /** One question somebody asked this person: the request it belongs to, by its message, and its place in it. */
 export type AskedQuestionRef = Readonly<{ serverId: string; accountId: string; discussionId: string; messageId: string; index: number }>;
@@ -115,8 +115,7 @@ export async function sendGivenAnswer(input: Readonly<{
     if (result === 'replaced') return write({ ...going, phase: 'gone' });
     if (result === 'unconfirmed') return write({ ...going, phase: 'unsure' });
     if (result !== 'sent' && result !== 'waiting') return write({ ...going, phase: 'failed', failure: typeof result === 'object' ? result.failure : t('errors.failedToSendMessage') });
-    const said = request.questions.length === 1 ? words[0] ?? '' : request.questions.map(({ question }, index) => `${question}\n${words[index] || '–'}`).join('\n\n');
-    const content = writeAskedAnswer({ ...request, questions: request.questions.slice(0, 1) }, 0, { choice: null, text: said || '–' });
+    const content = writeAskedAnswer({ ...request, questions: request.questions.slice(0, 1) }, 0, { choice: null, text: describeGivenAnswer(request.questions, words) });
     write({ ...going, phase: 'sent', sent: { content, said: words.filter(Boolean).join(', '), question: request.questions[0]?.question ?? '', to, counts: result === 'waiting' ? 'waits' : 'now' } });
     // The answer has arrived; a reply that doesn't only leaves the request standing on another device.
     await input.repository.reply({ discussionId: ref.discussionId, localId: `${ref.messageId}:answer`, content,

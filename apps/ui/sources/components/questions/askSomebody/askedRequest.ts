@@ -7,6 +7,12 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 export { readAskedAnswer, writeAskedAnswer, writeGivenLink } from '@happier-dev/protocol/discussions/askedRequest';
 export type { AskedAnswer, AskedQuestion, AskedRequest, AskedSource } from '@happier-dev/protocol/discussions/askedRequest';
 
+/** What was answered to a question that was given away, in words for one reply: one answer alone, several each under its question. */
+export function describeGivenAnswer(questions: readonly Readonly<{ question: string }>[], words: readonly string[]): string {
+    const said = questions.length === 1 ? words[0] ?? '' : questions.map(({ question }, index) => `${question}\n${words[index] || '–'}`).join('\n\n');
+    return said || '–';
+}
+
 export function writeAskedRequest(request: AskedRequest, sourceLabel: string) {
     return buildAskedRequest(request, sourceLabel, source => {
         const { payload, token } = buildComposerSessionReferenceSelection({ id: source.sessionId, title: source.title });

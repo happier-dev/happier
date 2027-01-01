@@ -350,6 +350,55 @@ describe('giving a question away', () => {
         expect(thread.messages).toHaveLength(2);
     });
 
+    describe('answered by the giver in the App', () => {
+        const answerHere = async (colour = 'Blue') => {
+            const { sendQuestionAnswer } = await import('@/components/tools/renderers/workflow/sendQuestionAnswer');
+            const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+            return await sendQuestionAnswer({ answer: createAppSessionTranscriptActions('asker', connection.serverId).answerUserAction,
+                request: { id: 'q1', turnId: 'turn-1', createdAt: 200 }, payload: { answers: { colour: [colour] }, answerDetails: {} },
+                requestKey: 'answer', onAccepted: () => {} });
+        };
+        const settle = () => new Promise(resolve => { setTimeout(resolve, 300); });
+
+        it('says it once in the thread of the two, as a reply to the question, also when it is sent again', async () => {
+            const { thread } = openTalk();
+            expect(await giveQuestion(give(sam))).toMatchObject({ state: 'told' });
+            expect(await answerHere()).toBe('sent');
+            await vi.waitFor(() => expect(thread.messages).toHaveLength(3));
+            expect(thread.messages[2]).toMatchObject({ localId: 'give-1:own-answer', mentionedAccountIds: [],
+                replyTarget: { kind: 'message', messageId: thread.messages[1]!.id }, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Answered' }, { t: 'text', text: ':\n' }, { t: 'text', text: 'Blue' }] } } });
+            expect(await answerHere()).toBe('sent');
+            await settle();
+            expect(thread.messages).toHaveLength(3);
+        });
+
+        it('never writes a secret there', async () => {
+            const { thread } = openTalk();
+            expect(await giveQuestion(give(sam))).toMatchObject({ state: 'told' });
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            const session = getStorage().getState().sessions.asker!;
+            getStorage().getState().applySessions([{ ...session, agentStateVersion: session.agentStateVersion + 1, agentState: { ...session.agentState, requests: { q1: {
+                ...session.agentState!.requests!.q1!, arguments: { questions: [{ id: 'colour', question: 'Which password?', isSecret: true, options: [] }] } } } } }]);
+            expect(await answerHere('hunter2')).toBe('sent');
+            await vi.waitFor(() => expect(thread.messages).toHaveLength(3));
+            expect(JSON.stringify(thread.messages)).not.toContain('hunter2');
+        });
+
+        it.each([
+            { name: 'the question was taken back', holder: { kind: 'person' as const, retiredHandoverLocalId: 'give-1' }, accepted: true },
+            { name: 'somebody else gave it', holder: { ...sam, handover: { localId: 'give-1', discussionId: 'committed-thread', byAccountId: 'another-account' } }, accepted: true },
+            { name: 'another answer came first', holder: null, accepted: false },
+        ])('says nothing there when $name', async ({ holder, accepted }) => {
+            const { thread } = openTalk();
+            expect(await giveQuestion(give(sam))).toMatchObject({ state: 'told' });
+            if (holder) publishHolder(holder);
+            if (!accepted) asker = () => ({ ok: true, result: { ok: false, errorCode: 'permission_request_not_found', error: 'permission_request_not_found' } });
+            expect(await answerHere()).toBe(accepted ? 'sent' : 'replaced');
+            await settle();
+            expect(thread.messages).toHaveLength(2);
+        });
+    });
+
     it('tells nobody when the asker refuses', async () => {
         const { thread, askedBeforeInvite } = openTalk();
         asker = () => ({ ok: true, result: { ok: false, errorCode: 'permission_request_not_found', error: 'permission_request_not_found' } });
