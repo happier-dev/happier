@@ -1,16 +1,36 @@
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactDesignBuildDecisionWriteV1Schema, ArtifactDesignBuildListV1Schema, ArtifactDesignBuildNumberResultV1Schema,
     ArtifactDesignBuildStoredV1Schema, ArtifactDesignBuildSummariesV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
-import { ArtifactDesignBuildUploadV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { ArtifactDesignBuildAdmissionResultV1Schema, ArtifactDesignBuildAudienceWidenedV1Schema,
+    ArtifactDesignBuildUploadV1Schema, type ReviewedArtifactDesignBuildAudienceV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { buildSessionMediaCategoryDirectory, buildSessionMediaSessionDirectory } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1, type BinaryUploadSegmentV1 } from '@happier-dev/transfers';
+import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+
+import { presentDesignBuildReview } from '@/components/approvals/designBuildReview';
+import { runDesignPreviewAction } from '@/components/sharing/documents/runDesignPreviewAction';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
 import { hashBinaryContent } from '@/sync/encryption/binaryContent';
 import { createBinaryUploadBody } from '@/sync/runtime/files/binaryUploadBody';
-import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { settlePluginAccountExecution } from '@/sync/domains/plugins/availability/reader';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readSessionTargetOwnerMetadataFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
+import { resolveStoredImageReadScope } from '@/sync/domains/session/media/resolveStoredImageReadScope';
+import { createSessionFilePreviewSource } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 
+import { renderLocallyMountedDesign } from './mountedRenderReceiver';
+
+type AudienceApproval = ReturnType<typeof ReviewedArtifactDesignBuildAudienceV1Schema.parse>;
 type DesignBuilds = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
 type DesignAddress = Parameters<DesignBuilds['read']>[0];
 
@@ -19,11 +39,83 @@ const unavailable = () => new PluginError({ code: 'artifact_content_unavailable'
 async function readBuildResponse(response: Response): Promise<unknown> {
     const data: unknown = await response.json().catch(() => undefined);
     if (response.ok) return data;
+    const widened = ArtifactDesignBuildAudienceWidenedV1Schema.safeParse(data);
+    if (widened.success) throw new PluginError({ code: widened.data.error, details: widened.data });
     throw new PluginError({ code: data && typeof data === 'object' && 'error' in data
         && typeof data.error === 'string' ? data.error : 'artifact_content_unavailable' });
 }
 
 const designBuildsPath = (artifactId: string) => `/v1/artifacts/${encodeURIComponent(artifactId)}/design-builds`;
+
+type SaveIdentity = Readonly<{ sessionId: string; requestId: string }>;
+
+async function readAdmission(account: LazyActionAccountContext, artifactId: string, input: SaveIdentity, signal: AbortSignal) {
+    const response = await account.request(`${designBuildsPath(artifactId)}/admission`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
+    }, { includeAuth: true });
+    if (response.status === 409) {
+        const widened = ArtifactDesignBuildAudienceWidenedV1Schema.safeParse(await response.clone().json().catch(() => undefined));
+        if (widened.success) return widened.data;
+    }
+    return ArtifactDesignBuildAdmissionResultV1Schema.parse(await readBuildResponse(response));
+}
+
+export async function readDesignBuildSaveAdmission(
+    scope: AccountSettingsScope, artifactId: string, input: SaveIdentity, signal: AbortSignal,
+    options?: Readonly<{ waitForAccountReadiness?: true }>,
+) {
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try {
+        return await withActionAccountRequestSignal(account, signal, async requestSignal => {
+            const readSignal = requestSignal ?? signal;
+            if (options?.waitForAccountReadiness) {
+                const readiness = await settlePluginAccountExecution(readPluginAccountAvailability(scope), DESIGN_PLUGIN_ID, readSignal);
+                if (!readiness) throw unavailable();
+            }
+            readSignal.throwIfAborted();
+            return await readAdmission(account, artifactId, input, readSignal);
+        });
+    } finally { account.dispose(); }
+}
+
+type SourceImage = Parameters<NonNullable<DesignBuilds['save']>>[0]['images'][number];
+
+async function readBuildImage(
+    image: SourceImage, sessionId: string, scope: AccountSettingsScope, signal: AbortSignal,
+) {
+    const state = getStorage().getState();
+    const sessionScope = resolveWorkspaceTargetForSessionFromState(state, { ...scope, sessionId });
+    const machineId = sessionScope?.machineId ?? null;
+    const machine = machineId ? resolveServerScopedMachine(state, scope.serverId, machineId) : null;
+    const file = image.file;
+    const path = file.path.replace(/\\/g, '/');
+    const bucket = buildSessionMediaSessionDirectory(buildSessionMediaCategoryDirectory('artifacts'), sessionId);
+    if (file.sessionId !== sessionId || !path.startsWith(`${bucket}/`)
+        || path.split('/').some(part => !part || part === '.' || part === '..' || /[:\0]/.test(part))) {
+        throw new PluginError({ code: 'session_media_unavailable' });
+    }
+    const workspace = resolveStoredImageReadScope({
+        storage: file.storage, sessionScope,
+        daemon: { serverId: scope.serverId, machineId, happyHomeDir: machine?.metadata?.happyHomeDir ?? null },
+    });
+    if (!workspace) throw new PluginError({ code: 'session_media_unavailable' });
+    const preview = await createSessionFilePreviewSource({
+        scope: workspace, accountScope: scope, filePath: path, mimeType: file.mimeType,
+        expectedSizeBytes: image.sizeBytes, maxBytes: image.sizeBytes, signal, retainBytes: true,
+    });
+    if (!preview.ok) throw new PluginError({ code: preview.errorCode ?? 'session_media_unavailable' });
+    const source = preview.source;
+    try {
+        const bytes = source.bytes;
+        if (!bytes || bytes.length !== image.sizeBytes || hashBinaryContent(bytes) !== file.sha256.toLowerCase()) {
+            throw new PluginError({ code: 'session_media_unavailable' });
+        }
+        return { width: image.width, height: image.height, mime: file.mimeType, bytes };
+    } finally {
+        if (source.kind === 'object-url') source.revoke();
+        else await source.delete().catch(() => undefined);
+    }
+}
 
 export async function readPluginSurfaceDesignBuildSummaries(
     account: LazyActionAccountContext, artifactId: string, signal?: AbortSignal, projection?: 'newest',
@@ -37,6 +129,7 @@ export function createPluginSurfaceDesignBuildsService(
     scope: AccountSettingsScope,
     signal: AbortSignal,
     presentDesignPicturePress?: true,
+    admittedSaveSessionId?: string,
 ): DesignBuilds {
     const withAccount = async <T>(design: DesignAddress, run: (account: LazyActionAccountContext) => Promise<T>) => {
         if (!areServerProfileIdentifiersEquivalent(scope.serverId, design.serverId)) throw unavailable();
@@ -56,8 +149,11 @@ export function createPluginSurfaceDesignBuildsService(
         if (!parent?.openAssociatedContent) throw unavailable();
         return { artifact: parent.artifact, open: parent.openAssociatedContent };
     };
-    const savePicked: NonNullable<DesignBuilds['savePicked']> = ({ design, requestId, images, manifest }) => withAccount(design, async account => {
-        const parent = await account.readArtifactContent(design.artifactId, { includeAssociatedContentOpener: true });
+    const readUploadParent = (account: LazyActionAccountContext, artifactId: string) =>
+        account.readArtifactContent(artifactId, { includeAssociatedContentOpener: true });
+    type BuildUpload = Parameters<NonNullable<DesignBuilds['savePicked']>>[0] & { sessionId?: string; audienceApproval?: AudienceApproval };
+    const uploadBuild = async (account: LazyActionAccountContext, { design, requestId, sessionId, images, manifest, audienceApproval }: BuildUpload,
+        parent: Awaited<ReturnType<typeof readUploadParent>>) => {
         if (!parent?.sealAssociatedContent || !parent.sealAssociatedBinary) throw unavailable();
         const seal = parent.sealAssociatedBinary;
         const t = parent.storageMode === 'plain' ? 'plain' : 'encrypted';
@@ -82,7 +178,10 @@ export function createPluginSurfaceDesignBuildsService(
             blobs.push({ blobId, upload: { t, storedSizeBytes: bytes.length } });
         }
         const metadata = ArtifactDesignBuildUploadV1Schema.parse({
-            requestId, blobs, manifest: await parent.sealAssociatedContent(manifest({ kind: 'person', accountId: scope.accountId }, pictures)),
+            requestId, sessionId, blobs, audienceApproval,
+            manifest: await parent.sealAssociatedContent(manifest(sessionId
+                ? { kind: 'agent', accountId: scope.accountId, sessionId }
+                : { kind: 'person', accountId: scope.accountId }, pictures)),
         });
         const upload = await createBinaryUploadBody(iterateBinaryUploadFrameV1(metadata, segments), { signal });
         try {
@@ -91,9 +190,66 @@ export function createPluginSurfaceDesignBuildsService(
             }, { includeAuth: true });
             return ArtifactDesignBuildNumberResultV1Schema.parse(await readBuildResponse(response));
         } finally { await upload.dispose(); }
+    };
+    const save: NonNullable<DesignBuilds['save']> = ({
+        design, requestId, sessionId, images, manifest, renderReferences = [], sizeNames = [],
+    }) => withAccount(design, async account => {
+        if (sessionId !== admittedSaveSessionId) throw unavailable();
+        const admission = await readAdmission(account, design.artifactId, { requestId, sessionId }, signal);
+        if ('savedBuildNumber' in admission && admission.savedBuildNumber !== undefined) return { number: admission.savedBuildNumber };
+        const parent = await readUploadParent(account, design.artifactId);
+        let audienceApproval: AudienceApproval | undefined;
+        if ('error' in admission) {
+            const title = parent?.artifact.header?.title;
+            const review = presentDesignBuildReview({
+                designTitle: typeof title === 'string' ? title : null, buildNumber: admission.buildNumber,
+                pictureCount: images.length + renderReferences.length, sizeNames: [...sizeNames],
+                readers: admission.readers.map(({ display }) => display), readerCount: admission.readers.length,
+            });
+            const facts = review.fields.rows.flatMap(row => row.kind === 'value' && typeof row.value === 'string' && row.title
+                ? [{ label: row.title, value: row.value }] : []);
+            const message = review.fields.rows.flatMap(row => row.kind === 'value' && typeof row.value === 'string' && !row.title ? [row.value] : []).join('\n');
+            const approved = await Modal.confirm(review.title, message, {
+                facts, signal, confirmText: t('approvals.approve'), cancelText: t('common.cancel'),
+            });
+            if (!approved) throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, effectAttempted: false });
+            audienceApproval = {
+                requesterAccountId: scope.accountId, designArtifactId: design.artifactId, sessionId,
+                principals: admission.readers.map(({ principal }) => principal),
+            };
+        }
+        signal.throwIfAborted();
+        const originals: BuildUpload['images'][number][] = await Promise.all(images.map(image => readBuildImage(image, sessionId, scope, signal)));
+        for (const reference of renderReferences) {
+            try {
+                const input = reference.screenshotInput();
+                const { captureMountedDesignScreenshot } = await import('@happier-dev/plugins-design/render-actions');
+                const local = await captureMountedDesignScreenshot(input, {
+                    requesterAccountId: scope.accountId, signal, reverse: request => renderLocallyMountedDesign(request, signal),
+                });
+                const outcome = local === undefined
+                    ? await runDesignPreviewAction(scope, 'screenshot', input, () => !signal.aborted && account.accountLifetime.isCurrent(), signal)
+                    : { ok: true as const, result: local };
+                if (!outcome.ok) throw new PluginError({ code: outcome.code });
+                originals.splice(reference.index, 0, reference.openScreenshot(outcome.result));
+            } catch (error) {
+                signal.throwIfAborted();
+                const code = 'artifact_design_build_reference_unavailable';
+                throw new PluginError({ code, details: { reason: isPluginError(error) ? error.code : code }, effectAttempted: false });
+            }
+        }
+        return uploadBuild(account, { design, requestId, sessionId, images: originals, manifest, audienceApproval }, parent);
     });
     return {
-        ...(presentDesignPicturePress ? { savePicked } : {}),
+        ...(admittedSaveSessionId ? {
+            save,
+            renderMissingReferences: (repoMachineId?: string) =>
+                repoMachineId === undefined || readSessionTargetOwnerMetadataFromState(
+                    getStorage().getState(), { ...scope, sessionId: admittedSaveSessionId },
+                )?.machineId === repoMachineId,
+        } : {}),
+        ...(presentDesignPicturePress ? { savePicked: (input: BuildUpload) => withAccount(input.design, async account =>
+            uploadBuild(account, input, await readUploadParent(account, input.design.artifactId))) } : {}),
         newestNumber: design => withAccount(design, async account => {
             const { builds, newestBuildNumber } = await readPluginSurfaceDesignBuildSummaries(account, design.artifactId, signal, 'newest');
             return newestBuildNumber ?? builds[0]?.number;

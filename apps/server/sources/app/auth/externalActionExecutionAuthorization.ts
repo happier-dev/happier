@@ -28,7 +28,8 @@ import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON,
 import {
     ARTIFACT_DESIGN_BUILD_ADMISSION_PATH_V1, ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildUploadV1Schema,
     REVIEWED_ARTIFACT_DESIGN_BUILD_AUDIENCE_FIELD_V1,
-    createArtifactDesignBuildAudienceApprovalHttpProofV1, ReviewedArtifactDesignBuildAudienceV1Schema,
+    ArtifactDesignBuildAudienceApprovalV1Schema, createArtifactDesignBuildAudienceApprovalHttpProofV1,
+    ReviewedArtifactDesignBuildAudienceV1Schema,
     type ArtifactDesignBuildAudienceApprovalV1,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
@@ -7850,9 +7851,12 @@ export async function verifyExternalActionDomainExecutionRequest(
         const sessionId = proof.sessionRouteTarget.sessionId;
         if (proof.reviewedChild) {
             const upload = ArtifactDesignBuildUploadV1Schema.safeParse(proof.body);
+            const approval = ArtifactDesignBuildAudienceApprovalV1Schema.safeParse(
+                upload.success ? upload.data.audienceApproval : undefined,
+            );
             if (proof.path !== ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', encodeURIComponent(proof.routeInput.id))
-                || !upload.success || !upload.data.audienceApproval
-                || !await isApprovedDesignBuildAudience(verified, proof, upload.data.audienceApproval, proof.routeInput.id, sessionId)) {
+                || !approval.success
+                || !await isApprovedDesignBuildAudience(verified, proof, approval.data, proof.routeInput.id, sessionId)) {
                 return refuse('verification_purpose');
             }
         } else {

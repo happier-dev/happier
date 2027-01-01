@@ -3793,20 +3793,21 @@ function PluginSurfaceHostMount(props: Readonly<(
         return { description: notice.sentence, action };
     }, [describeUnreachableMachine, everyMachineOff, machineRecovery, missingMachine, openMachinePicker, openMachines, router, sourceCause]);
     const prepareMountedRenderScope = React.useCallback((): HostedMountedRenderScope | undefined => {
-        if (!machineId || !accountLifetime?.isCurrent()) return;
+        if (!accountLifetime?.isCurrent()) return;
         // The incumbent reverse RPC socket belongs to the applied Home. A
         // routed surface on another Home cannot advertise a receive method on it.
         const socketLifetime = captureActiveServerAccountScopeLifetime();
-        if (!socketLifetime || !areServerAccountScopesEqual(socketLifetime.scope, accountLifetime.scope)) return;
-        const isCurrent = () => accountLifetime.isCurrent() && socketLifetime.isCurrent() && controller.isCurrent();
+        const socket = machineId && socketLifetime && areServerAccountScopesEqual(socketLifetime.scope, accountLifetime.scope)
+            ? socketLifetime : undefined;
+        const isCurrent = () => accountLifetime.isCurrent() && controller.isCurrent();
         return {
-            machineId,
+            machineId: machineId ?? undefined,
             serverId: accountLifetime.scope.serverId,
             accountId: accountLifetime.scope.accountId,
             onRetire(cancel) {
                 const account = accountLifetime.onRetire(cancel);
-                const socket = socketLifetime === accountLifetime ? undefined : socketLifetime.onRetire(cancel);
-                return { dispose() { account.dispose(); socket?.dispose(); } };
+                const rpc = socket === accountLifetime ? undefined : socket?.onRetire(cancel);
+                return { dispose() { account.dispose(); rpc?.dispose(); } };
             },
             watchArtifactAccess(artifactId, listener) {
                 let disposed = false;
@@ -3822,10 +3823,11 @@ function PluginSurfaceHostMount(props: Readonly<(
                 };
             },
             register(method, handle) {
+                if (!machineId || !socket) return () => {};
                 let disposed = false;
                 let unregister: (() => void) | undefined;
                 void import('@/sync/api/session/apiSocket').then(({ apiSocket }) => {
-                    if (disposed || !isCurrent()) return;
+                    if (disposed || !isCurrent() || !socket.isCurrent()) return;
                     unregister = apiSocket.registerMachineScopedRpcHandler(
                         machineId, method, (raw, context) => handle(raw, context?.signal),
                         { settleInFlight: true },

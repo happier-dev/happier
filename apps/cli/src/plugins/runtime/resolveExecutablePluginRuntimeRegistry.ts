@@ -6372,6 +6372,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         invokedAtMs: lifetime.invokedAtMs,
                         scope,
                         session: Object.freeze({ id: scope.sessionId }),
+                        ...(accountCustodyWithheld ? { requesterAccountSignInUnavailable: true as const } : {}),
                         signal: seed.signal,
                         services,
                         ui: createPluginInvocationPresentation({

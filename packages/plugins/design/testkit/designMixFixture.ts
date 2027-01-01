@@ -385,13 +385,16 @@ export async function createDesignMixFixture({ team = false, teamAccess = 'edit'
                 input: { text: write.message, attachments: write.attachments },
             }));
         },
-        async resolveAttachment(attachment: NonNullable<ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input']['attachments']>[number]) {
+        async resolveAttachment(
+            attachment: NonNullable<ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input']['attachments']>[number],
+            requesterAccountSignInUnavailable?: true,
+        ) {
             const runtime = kit.registration('composerAttachments', attachment.attachmentLocalId);
             if (!runtime?.resolveForDispatch) throw new Error('The selected references do not reach agent dispatch');
             const request = { sessionId: targetSession.sessionId, localId: 'pending', attachments: [
                 { instanceId: 'selection', key: attachment.value.key, value: attachment.value.value as JsonValue },
             ] };
-            const context = { signal: new AbortController().signal } as PluginInvocationContext;
+            const context = { signal: new AbortController().signal, requesterAccountSignInUnavailable } as PluginInvocationContext;
             return ComposerAttachmentResolveResultV1Schema.parse(await runtime.resolveForDispatch(request, context));
         },
     };

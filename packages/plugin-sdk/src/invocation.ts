@@ -154,6 +154,8 @@ export interface PluginInvocationContext {
     readonly readAcceptedWorkflowTriggerEventValue?: (path: readonly (string | number)[]) => JsonValue | undefined;
     /** Authenticated host requester, independent of Action operands. */
     readonly requesterAccount?: Readonly<{ accountId: string; displayName?: string | null }>;
+    /** Composer dispatch knows that the admitted Session cannot use the requester’s Account sign-in. */
+    readonly requesterAccountSignInUnavailable?: true;
     /** Calling Session authenticated by the Action host, independent of invocation focus. */
     readonly requesterSessionId?: string;
     /** Private operands captured before review, or at dispatch for an already allowed Action. */

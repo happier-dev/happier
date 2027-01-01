@@ -17,6 +17,24 @@ export type MountedRenderReceiverBinding = Readonly<{
     render: (request: MountedRenderRequestV1, signal: AbortSignal) => Promise<MountedRenderResponseV1>;
 }>;
 
+type Receiver = Parameters<MountedRenderReceiverBinding['register']>[1];
+const localReceivers = new Map<string, Set<Receiver>>();
+
+function registerLocalReceiver(method: string, handler: Receiver): () => void {
+    const handlers = localReceivers.get(method) ?? new Set<Receiver>();
+    localReceivers.set(method, handlers);
+    handlers.add(handler);
+    return () => {
+        handlers.delete(handler);
+        if (!handlers.size) localReceivers.delete(method);
+    };
+}
+
+export async function renderLocallyMountedDesign(request: MountedRenderRequestV1, signal: AbortSignal): Promise<MountedRenderResponseV1> {
+    const handler = localReceivers.get(mountedRenderMethodV1(request))?.values().next().value;
+    return handler ? handler(request, signal) : { v: 1, status: 'unavailable', reason: 'mount_unavailable' };
+}
+
 const retired = { v: 1, status: 'unavailable', reason: 'stale_renderer' } as const;
 
 /** The renderer registers only after it has loaded this exact admitted snapshot. */
@@ -50,7 +68,7 @@ export function registerMountedRenderReceiver(binding: MountedRenderReceiverBind
 }
 
 export type HostedMountedRenderScope = Readonly<{
-    machineId: string;
+    machineId?: string;
     accountId: string;
     serverId: string;
     onRetire(cancel: () => void): Readonly<{ dispose(): void }>;
@@ -75,7 +93,14 @@ function watchArtifactReceivers(input: HostedMountedRenderScope, artifactId: str
             if (receivers.has(method)) continue;
             const lifetime = new AbortController();
             receivers.set(method, lifetime);
-            registerMountedRenderReceiver({ address, signal: lifetime.signal, register: input.register, render });
+            registerMountedRenderReceiver({
+                address, signal: lifetime.signal, render,
+                register(method, handler) {
+                    const local = registerLocalReceiver(method, handler);
+                    const remote = input.register(method, handler);
+                    return () => { local(); remote(); };
+                },
+            });
         }
     }
     const stop = input.watchArtifactAccess(artifactId, allowed => {

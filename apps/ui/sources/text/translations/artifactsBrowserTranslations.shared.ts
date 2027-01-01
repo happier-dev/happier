@@ -453,6 +453,14 @@ export type ArtifactsBrowserTranslations = Readonly<{
         built: (params: Readonly<{ n: number }>) => string;
         noPictureYet: string;
         notLookedAt: string;
+        builtWaiting: string;
+        notSavedYet: string;
+        agentCannotSave: string;
+        openDesign: string;
+        builtPictureGone: string;
+        designNotDrawn: string;
+        designElsewhere: string;
+        saveFailed: string;
         historyGoesToo: (params: Readonly<{ file: string }>) => string;
         compare: (params: Readonly<{ n: number }>) => string;
     }>;
@@ -921,6 +929,14 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             built: ({ n }) => `Built ${n}`,
             noPictureYet: 'No picture yet',
             notLookedAt: 'Not looked at',
+            builtWaiting: 'Built',
+            notSavedYet: 'Not saved yet',
+            agentCannotSave: 'The agent can’t save from this computer, so you save it here.',
+            openDesign: 'Open the design',
+            builtPictureGone: 'The built picture is no longer on its computer. Ask the agent to build it again.',
+            designNotDrawn: 'The design couldn’t be drawn. Open the design, then save again.',
+            designElsewhere: 'The design is kept on another computer, so it can’t be drawn beside this build.',
+            saveFailed: 'It couldn’t be saved. Check that the Session’s computer is online, then save again.',
             compare: ({ n }) => `Compare the design and Built ${n}`,
             historyGoesToo: ({ file }) => `The Built history of ${file} goes with it.`,
         },

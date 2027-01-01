@@ -46,6 +46,15 @@ it('opens the newest version from the bar and reads the two pictures of the show
     expect(page.picture.mock.calls.slice(2).map((call) => call.slice(0, 3))).toEqual([[3, 'phone', 'design'], [3, 'phone', 'built']]);
 });
 
+it('keeps the Not seen reason after a missing reference is drawn for a saved Built', async () => {
+    const reason = 'This Session runs without the requester’s Account sign-in';
+    const page = await open({ open: async () => ({
+        pairs: [{ ...pairs[0]!, missing: { design: reason } }], observations: [],
+    }) }, { initialBuilt: 3 });
+    expect(page.container.querySelector('[role=heading]')?.textContent).toBe('Not seen');
+    expect(page.text()).toContain(reason);
+});
+
 it('drops late pictures after switching pairs and shows only the final pair', async () => {
     const reference = (blobId: string) => ({ blobId, mime: 'image/png', sha256: 'a'.repeat(64), sizeBytes: 3 });
     const selections = pairs.map(item => ({ ...item, references: {

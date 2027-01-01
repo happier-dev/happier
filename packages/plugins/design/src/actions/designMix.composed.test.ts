@@ -10,7 +10,7 @@ import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessio
 import { DesignWorkV1Schema, editDesignWorkLayers, locateDesignGrade, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from '../ui/editor/designGrading.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
+import { DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE, RESTRICTED_DESIGN_BUILD_INSTRUCTION } from './designBuildInstruction.js';
 import { designMixActions, prepareMix } from './designMixActions.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
@@ -56,6 +56,13 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
         expect(text).toBe(DESIGN_BUILD_MESSAGE);
         const { attachments: [resolved] } = await f.resolveAttachment(attachments![0]!);
         if (resolved?.status !== 'ready') throw new Error('Missing Mix context');
+        expect(resolved.instruction).toBe(DESIGN_BUILD_INSTRUCTION);
+        const { attachments: [restricted] } = await f.resolveAttachment(attachments![0]!, true);
+        expect(restricted).toMatchObject({
+            status: 'ready',
+            context: resolved.context,
+            instruction: DESIGN_BUILD_INSTRUCTION + '\n\n' + RESTRICTED_DESIGN_BUILD_INSTRUCTION,
+        });
         expect(JSON.parse(resolved.context!)).toMatchObject({
             intentNotes: mixed.intentNotes,
             authoredInstructions: 'Use the destination palette\nVariant 1: Keep its typography',

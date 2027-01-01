@@ -73,6 +73,22 @@ it('captures one exact repo Work scene and preserves checkout and stale-frame re
     expect(effects.persist).toHaveBeenCalledTimes(1);
 });
 
+it('refuses inline output through the published Screenshot input before any render', async () => {
+    const effects = renderFixture();
+    await expect(runDesignRenderAction(ids.screenshot, { ...repoTarget, destination: 'inline' }, effects))
+        .rejects.toMatchObject({ code: 'invalid_input' });
+    expect(effects.openRepo).not.toHaveBeenCalled();
+    expect(effects.render).not.toHaveBeenCalled();
+});
+
+it('returns the exact screenshot in memory with no separate picture write', async () => {
+    const effects = renderFixture();
+    await expect(runDesignRenderAction(ids.screenshot, repoTarget, { ...effects, inlineScreenshot: true })).resolves.toMatchObject({
+        ...target, pngBase64: 'capture', placement: 'daemon', width: 1080, height: 1920,
+    });
+    expect(effects.persist).not.toHaveBeenCalled();
+});
+
 it('lints rendered repo geometry, unmeasured contrast, and a retained parameter binding without creating an image', async () => {
     const effects = renderFixture();
     const headlineId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')![0];

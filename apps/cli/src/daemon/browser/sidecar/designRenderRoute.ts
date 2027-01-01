@@ -102,6 +102,8 @@ export function createDaemonDesignRenderRoute(input: Readonly<{
         const { openRepoWorkOnDaemon, readWorkBreakpoints, runDesignRenderAction } = await import('@happier-dev/plugins-design/render-actions');
         return runDesignRenderAction(action, value, {
             requesterAccountId, signal,
+            ...(invocation.surface === 'ui' && invocation.authority === 'present_user' && !invocation.session
+                ? { inlineScreenshot: true } : {}),
             async reverse(request, clientId) {
                 // A mount renders in the owner's open App; for a contributor's turn the daemon renders instead.
                 if (readContributorClientActionRefusal(admitted)) return { v: 1, status: 'unavailable', reason: 'mount_unavailable' } as const;

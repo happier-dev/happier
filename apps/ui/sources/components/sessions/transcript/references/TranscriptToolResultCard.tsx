@@ -87,7 +87,7 @@ function TranscriptActionResultCard(props: React.ComponentProps<typeof Transcrip
             <DesignProposalActionResultReference tool={props.tool} contentDemand={contentDemand} />
         </React.Suspense>;
         case 'design-build': return <React.Suspense fallback={null}>
-            <DesignBuildActionResultReference tool={props.tool} contentDemand={contentDemand} />
+            <DesignBuildActionResultReference tool={props.tool} contentDemand={contentDemand} sessionId={props.sessionId} serverId={props.serverId} />
         </React.Suspense>;
         case 'design-panel': return <DesignPanelActionResultReference tool={props.tool} sessionId={props.sessionId} serverId={props.serverId} />;
         case 'automation-draft': return <AutomationDraftActionResultReference tool={props.tool} serverId={props.serverId} />;

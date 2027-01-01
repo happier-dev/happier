@@ -2,7 +2,7 @@ import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/actionFailure';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-export async function runDesignPreviewAction(scope: ServerAccountScope, action: 'read' | 'update' | 'previewList' | 'previewPublish' | 'previewFreeze' | 'builtList' | 'builtRead',
+export async function runDesignPreviewAction(scope: ServerAccountScope, action: 'read' | 'update' | 'previewList' | 'previewPublish' | 'previewFreeze' | 'builtList' | 'builtRead' | 'builtSave' | 'screenshot',
     input: PluginUiJsonValueV1, isCurrent: () => boolean, signal?: AbortSignal,
     options?: Readonly<{ waitForAccountReadiness?: true }>): Promise<PluginSurfaceActionDispatchOutcome> {
     const [design, dispatcher, credential, frontDoor] = await Promise.all([

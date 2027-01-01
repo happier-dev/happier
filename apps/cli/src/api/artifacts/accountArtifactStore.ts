@@ -269,8 +269,9 @@ export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
 export type DesignBuildAdmission = ReturnType<typeof ArtifactDesignBuildAdmissionResultV1Schema.parse> | (Pick<
   ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
 > & { designTitle: string | null });
-/** The command host opens retained builds and pictures. Picking a new picture belongs to the App. */
-export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked'>> {
+/** The command host opens retained builds and pictures. The App picks new pictures and recovers missing references. */
+export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>,
+  'savePicked' | 'renderMissingReferences'>> {
   admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
 }
 

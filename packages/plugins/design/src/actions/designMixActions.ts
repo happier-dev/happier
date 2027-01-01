@@ -21,7 +21,7 @@ import { conflict, defineDesignAccountAction, designActionJsonSchema, designArti
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { designLivePageRoundAttachment, designLivePageRoundInstruction, designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
 import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_EXPLORE_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
-import { designBuildFollowupInstruction, DESIGN_BUILD_INSTRUCTION } from './designBuildInstruction.js';
+import { designBuildFollowupInstruction, DESIGN_BUILD_INSTRUCTION, RESTRICTED_DESIGN_BUILD_INSTRUCTION } from './designBuildInstruction.js';
 import { sendSavedDesignBuildHandoff } from './sendSavedDesignBuildHandoff.js';
 import { prepareSavedDesignBuildHandoff, savedDesignBuildAttachmentSchema, savedDesignBuildRequestSchema } from './savedDesignBuildHandoff.js';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -120,9 +120,12 @@ export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
         jsonSchema: designActionJsonSchema(attachmentValue),
     },
     runtime: {
-        async resolveForDispatch({ attachments }) {
+        async resolveForDispatch({ attachments }, invocation) {
+            const buildInstruction = invocation.requesterAccountSignInUnavailable
+                ? `${DESIGN_BUILD_INSTRUCTION}\n\n${RESTRICTED_DESIGN_BUILD_INSTRUCTION}`
+                : DESIGN_BUILD_INSTRUCTION;
             return { attachments: attachments.map(({ instanceId, value }) => {
-                const { context, instruction } = designAttachmentForDispatch(value);
+                const { context, instruction } = designAttachmentForDispatch(value, buildInstruction);
                 return {
                     instanceId, status: 'ready' as const, context: JSON.stringify(context),
                     ...(instruction ? { instruction } : {}),
@@ -132,7 +135,7 @@ export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
     },
 });
 
-function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
+function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>, buildInstruction: string) {
     if ('intent' in value && value.intent === DESIGN_EXPLORE_INTENT) return {
         context: designExploreDispatchContext(value),
         instruction: `Draw new designs side by side with ${designActionName(ids.panelStart)} in this Session. `
@@ -145,11 +148,11 @@ function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
         const viewIds = savedBuild.intent === 'try_again' ? savedBuild.viewIds : undefined;
         return {
             context: value,
-            instruction: `${designBuildFollowupInstruction(viewIds)}\n\n${DESIGN_BUILD_INSTRUCTION}`,
+            instruction: `${designBuildFollowupInstruction(viewIds)}\n\n${buildInstruction}`,
         };
     }
     if ('destination' in value && value.intent === DESIGN_AUTOMATIC_BUILD_INTENT) return {
-        context: automaticBuildDispatchContext(value), instruction: DESIGN_BUILD_INSTRUCTION,
+        context: automaticBuildDispatchContext(value), instruction: buildInstruction,
     };
     return { context: value };
 }

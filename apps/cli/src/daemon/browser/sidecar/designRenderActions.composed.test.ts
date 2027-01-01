@@ -106,8 +106,9 @@ describe('Design render Actions', () => {
         const second = { frameId: target.frameId, frameRevision: target.frameRevision, viewportId: 'square', modeId: target.modeId };
         const render: Parameters<typeof runDesignRenderAction>[2]['render'] = async frames => {
             expect(frames).toHaveLength(1);
-            expect(frames[0]?.operation).toEqual({ kind: 'pdf', allPages: true });
-            const html = frames[0]?.html ?? '';
+            const frame = frames[0];
+            expect(frame?.operation).toEqual({ kind: 'pdf', allPages: true });
+            const html = frame && 'html' in frame ? frame.html : '';
             const phone = html.indexOf('size:390px 844px');
             const square = html.indexOf('size:256px 256px');
             expect(phone).toBeGreaterThan(-1);
@@ -282,7 +283,7 @@ it('executes a source-admitted Design render against the canonical mount when CL
         runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: directory, runtimeOptions: {
             pluginIds: [DESIGN_PLUGIN_ID], runtimeActionExecute: execute,
         } });
-        expect(runtime.registry.readPluginSourceCustody(DESIGN_PLUGIN_ID)).toMatchObject({ kind: 'development' });
+        expect(runtime.registry.readPluginSourceCustody?.(DESIGN_PLUGIN_ID)).toMatchObject({ kind: 'development' });
         const invoke = (serverId: string) => runtime!.registry.targetActionInvocations.invoke({
             pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.stylesRead,
             input: { ...input, ref: { ...input.ref, serverId }, clientId: 'selected-client' }, surface: 'cli',
@@ -314,6 +315,16 @@ it('executes a source-admitted Design render against the canonical mount when CL
         expect(unattended, JSON.stringify(unattended)).toMatchObject({ status: 'unavailable',
             code: 'plugin_action_current_intent_unavailable', actionHandlerInvocation: 'notStarted',
         });
+        expect(upload).toBeUndefined();
+        const preview = await runtime.registry.targetActionInvocations.invoke({
+            pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.screenshot, surface: 'ui',
+            invocationAuthority: 'present_user', input: { ...localTarget, clientId: 'selected-client' },
+            approvalContext: { surface: 'ui', authority: 'present_user', runtimeAccountId: owner },
+        });
+        expect(preview, JSON.stringify(preview)).toMatchObject({ status: 'executed', value: {
+            placement: 'mounted', pngBase64: png.toString('base64'), width: 390, height: 844,
+        } });
+        expect(preview).not.toHaveProperty('value.imageRef');
         expect(upload).toBeUndefined();
         const sessionCapture = await screenshot('ui');
         expect(sessionCapture, JSON.stringify(sessionCapture)).toMatchObject({ status: 'executed', value: {

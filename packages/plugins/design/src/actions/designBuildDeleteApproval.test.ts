@@ -37,9 +37,9 @@ it('keeps a confidential number out of a contributed confirmation title', () => 
     expect(resolvePluginLocalizedStringV2Text(confirmed.title)).toBe('Delete Built');
 });
 
-it('advertises Save Build for CLI and Session agents, and keeps reading and deleting Builds in the App', () => {
+it('advertises Save Build for the App, CLI and Session agents, and keeps reading and deleting Builds in the App', () => {
     const advertised = (id: string) => manifest.contributes.actions.find(action => action.id === id)?.surfaces;
-    expect(advertised(DESIGN_ACTION_IDS.builtSave)).toEqual(['cli', 'mcp', 'agent', 'plugin']);
+    expect(advertised(DESIGN_ACTION_IDS.builtSave)).toEqual(['ui', 'cli', 'mcp', 'agent', 'plugin']);
     for (const id of [DESIGN_ACTION_IDS.builtList, DESIGN_ACTION_IDS.builtRead, DESIGN_ACTION_IDS.builtDelete]) {
         expect(advertised(id)).toContain('ui');
     }

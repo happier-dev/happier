@@ -15,6 +15,8 @@ import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
     DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, hasDesignBuildPicturePair, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 
+const inlineScreenshot = z.object({ pngBase64: z.string(), width: z.int().positive(), height: z.int().positive() });
+
 const sourceInputSchema = z.strictObject({ sourceSessionId: z.string().min(1), sourceInputId: z.string().min(1) });
 export type DesignBuildChangeSource = z.output<typeof sourceInputSchema>;
 
@@ -136,7 +138,7 @@ async function savePickedBuild(input: PickedSave, context: PluginAccountActionCo
 }
 
 async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schema>, context: PluginAccountActionContext): Promise<z.output<typeof DesignBuildSaveResultV1Schema>> {
-    const { requestId, designArtifactRef, sessionId, views, failedLook, ...facts } = input;
+    const { requestId, designArtifactRef, sessionId, views, failedLook, selection, ...facts } = input;
     const viewIds = new Set(views.map(view => view.id));
     const observations = facts.observations ?? [];
     if (viewIds.size !== views.length
@@ -146,7 +148,10 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
         || new Set(observations.map(observation => observation.number)).size !== observations.length) {
         fail('artifact_design_build_input_invalid');
     }
-    if (!hasDesignBuildPicturePair(views)) {
+    const canRender = context.services.designBuilds?.renderMissingReferences;
+    const recoverReferences = canRender?.(selection.kind === 'repo' ? selection.ref.machineId : undefined) === true;
+    const needsRender = (view: typeof views[number]) => recoverReferences && !view.reference && !!view.built;
+    if (!hasDesignBuildPicturePair(views) && !views.some(needsRender)) {
         if (failedLook && failedLook.viewIds.every(id => viewIds.has(id))) {
             const number = await readNewestBuildNumber(buildHost(context), designArtifactRef);
             if (number !== undefined) {
@@ -157,19 +162,57 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
             }
             return { ...(number === undefined ? {} : { number }), failedLook };
         }
-        fail('artifact_design_build_input_invalid');
+        // A Built is a pair, and this App can't draw a design that another computer keeps.
+        fail(canRender && views.some(view => !!view.built)
+            ? 'artifact_design_build_reference_elsewhere' : 'artifact_design_build_input_invalid');
     }
+    const { frameRevisions, ...originalSelection } = selection;
+    const savedSelection = originalSelection.kind === 'mix'
+        ? { kind: 'mix' as const, work: originalSelection.work } : originalSelection;
+    const host = buildHost(context);
+    const save = host.save;
+    if (!save) return fail('artifact_content_unavailable');
     const picturesToSave = views.flatMap(view => [
         ...(view.reference ? [{ image: view.reference, referenceView: view }] : []),
         ...(view.built ? [{ image: view.built, referenceView: undefined }] : []),
     ]);
-    const save = buildHost(context).save;
-    if (!save) return fail('artifact_content_unavailable');
+    type RenderReference = NonNullable<Parameters<typeof save>[0]['renderReferences']>[number];
+    const renderReferences: RenderReference[] = [];
+    let index = 0;
+    for (const view of views) {
+        if (needsRender(view)) {
+            const { frameId, viewportId, modeId } = view;
+            renderReferences.push({
+                index,
+                screenshotInput(): JsonValue {
+                    const frameRevision = selection.kind === 'mix' ? selection.work.frames[frameId]?.frameRevision
+                        : Object.hasOwn(frameRevisions ?? {}, frameId) ? frameRevisions?.[frameId] : undefined;
+                    if (!frameRevision) return fail('stale_renderer');
+                    const target = { frameId, frameRevision, viewportId, modeId };
+                    if (selection.kind === 'repo') return { ...target, ref: selection.ref, repoSaveBasis: selection.revision };
+                    if (!selection.revision) return fail('stale_renderer');
+                    const { serverId, artifactId } = designArtifactRef;
+                    return { ...target, ref: { serverId, artifactId }, revision: selection.revision,
+                        ...(selection.kind === 'mix' ? { draftScene: selection.work } : {}) };
+                },
+                openScreenshot(result) {
+                    const parsed = inlineScreenshot.safeParse(result);
+                    if (!parsed.success) return fail('invalid_render_response');
+                    const { pngBase64, width, height } = parsed.data;
+                    return openPickedImage({ data: pngBase64, width, height, mime: 'image/png' }, 'invalid_render_response');
+                },
+            });
+            index++;
+        }
+        index += Number(!!view.reference) + Number(!!view.built);
+    }
     return save({
         design: designArtifactRef, requestId, sessionId, images: picturesToSave.map(({ image }) => image),
+        ...(renderReferences.length ? { renderReferences } : {}),
+        ...(canRender ? { sizeNames: [...new Set(views.flatMap(({ label }) => label === undefined ? [] : [label]))] } : {}),
         reusableReferences(value) {
             const prior = DesignBuildManifestV1Schema.safeParse(value);
-            if (!prior.success || !pluginJsonValuesEqual(prior.data.selection, facts.selection)) return [];
+            if (!prior.success || !pluginJsonValuesEqual(prior.data.selection, savedSelection)) return [];
             const priorById = new Map(prior.data.views.map(view => [view.id, view]));
             return picturesToSave.map(({ referenceView }) => {
                 if (!referenceView) return undefined;
@@ -181,10 +224,10 @@ async function saveDesignBuild(input: z.infer<typeof DesignBuildSaveInputV1Schem
         manifest(author, pictures) {
             let at = 0;
             return DesignBuildManifestV1Schema.parse({
-                v: 1, design: designArtifactRef, author, sessionId, ...facts,
+                v: 1, design: designArtifactRef, author, sessionId, selection: savedSelection, ...facts,
                 views: views.map(({ reference, built, capture, wholePage, seen, measuredViewport, ...view }) => ({
                     ...view,
-                    ...(reference ? { reference: pictures[at++] } : {}),
+                    ...(reference || needsRender({ ...view, built, reference }) ? { reference: pictures[at++] } : {}),
                     ...(built ? { built: {
                         ...pictures[at++],
                         ...(capture === undefined ? {} : { capture }),
@@ -336,8 +379,8 @@ export async function isOlderDesignBuild({ designArtifactRef, number }: z.output
 
 export const designBuildActions = {
     [ids.builtSave]: defineDesignAccountAction(ids.builtSave, 'Save Build', DesignBuildSaveInputV1Schema, true, saveDesignBuild,
-        { changesAccount: true, editsRefArtifact: 'designArtifactRef', scopes: ['global', 'session'],
-            surfaces: ['cli', 'mcp', 'agent', 'plugin'],
+        { changesAccount: true, editsRefArtifact: 'designArtifactRef', scopes: ['global', 'session'], invokingUi: true,
+            surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],
             sessionTarget: { field: 'sessionId', cardinality: 'one' }, hostAccess: [designSessionImageAccess.id] }),
     [ids.builtAddPicture]: {
         ...defineDesignAccountAction(ids.builtAddPicture, 'Add a picture', DesignBuildPickedSaveInputV1Schema, true, savePickedBuild,

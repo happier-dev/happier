@@ -52,7 +52,7 @@ const blobId = z.string().check(z.uuid());
 export const ArtifactDesignBuildUploadV1Schema = lazyZodSchema(() => z.strictObject({
     ...request,
     sessionId: z.optional(request.sessionId),
-    audienceApproval: z.optional(ArtifactDesignBuildAudienceApprovalV1Schema),
+    audienceApproval: z.optional(z.union([ArtifactDesignBuildAudienceApprovalV1Schema, ReviewedArtifactDesignBuildAudienceV1Schema])),
     manifest: StoredJsonContentEnvelopeSchema,
     blobs: z.array(z.strictObject({ blobId,
         upload: z.optional(z.strictObject({ t: BinaryBlobContentKindV1Schema,

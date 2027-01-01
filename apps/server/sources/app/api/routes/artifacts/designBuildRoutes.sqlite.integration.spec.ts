@@ -98,7 +98,8 @@ it('refuses widening before writes and returns typed states when the owner saves
         [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
     const payload = Buffer.concat(chunks);
     let actionAccountId = owner.id;
-    const { app, inject } = fixtureApp(() => actionAccountId);
+    let present = true;
+    const { app, inject } = fixtureApp(() => actionAccountId, () => present);
     const url = `/v1/artifacts/${artifactId}/design-builds`;
     const append = () => inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
 
@@ -156,8 +157,24 @@ it('refuses widening before writes and returns typed states when the owner saves
         expect(await db.artifactBlob.count({ where: { artifactId: guestArtifactId } })).toBe(0);
         actionAccountId = owner.id;
 
+        const confirmed = async (designArtifactId: string) => {
+            const chunks: Uint8Array[] = [];
+            for await (const chunk of iterateBinaryUploadFrameV1({
+                ...metadata, audienceApproval: {
+                    requesterAccountId: owner.id, designArtifactId, sessionId: session.id,
+                    principals: ArtifactDesignBuildAudienceWidenedV1Schema.parse(widened.json()).readers.map(reader => reader.principal),
+                },
+            }, [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
+            return inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.concat(chunks) });
+        };
+        present = false;
+        expect((await confirmed(artifactId)).json()).toEqual({ error: 'credential_scope_denied' });
+        present = true;
+        expect((await confirmed(guestArtifactId)).json()).toEqual({ error: 'credential_scope_denied' });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(0);
+        const created = await confirmed(artifactId);
         await db.artifactGrant.delete({ where: { id: grant.id } });
-        const created = await append();
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json()).toEqual({ number: 1 });
         const admission = (requestId: string, sessionId: string) => inject({

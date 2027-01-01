@@ -36,11 +36,20 @@ export type OpenedArtifactDesignBuild = Readonly<{
 
 /** The requesting Account's Artifact codec and Session media reader open and seal retained Build pictures. */
 export type ArtifactDesignBuildsService = Readonly<{
+    /** Whether the admitted Session save can draw references for this checkout. */
+    renderMissingReferences?(repoMachineId?: string): boolean;
     save?(input: Readonly<{
         design: ArtifactDesignBuildAddress;
         requestId: string;
         sessionId: string;
         images: readonly ArtifactDesignBuildImageSource[];
+        renderReferences?: readonly Readonly<{
+            /** Final picture slot, interleaved with the retained Session sources. */
+            index: number;
+            screenshotInput: () => JsonValue;
+            openScreenshot(result: unknown): ArtifactDesignBuildPickedImage;
+        }>[];
+        sizeNames?: readonly string[];
         reusableReferences?: (manifest: unknown) => readonly (ArtifactDesignBuildImage | undefined)[];
         manifest: (author: ArtifactSavedByV1, pictures: readonly ArtifactDesignBuildImage[]) => JsonValue;
     }>): Promise<Readonly<{ number: number }>>;

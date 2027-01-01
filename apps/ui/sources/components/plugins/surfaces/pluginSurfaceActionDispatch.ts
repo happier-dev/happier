@@ -17,7 +17,7 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 import { fingerprintPluginAccountActionConfirmation, pluginActionConfirmationDependsOnInput, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, resolveActionExecutionPlacementForInput, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
-import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
+import { DESIGN_BUILD_ADD_PICTURE_ACTION_REF_V1, DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { pluginActionIsInternalStep } from '@happier-dev/protocol/plugins/actions/internalStep';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -1897,6 +1897,8 @@ async function prepareContributedActionInvocation(
                 const errorCode = outcome.reason === 'plugin_ui_action_outcome_unknown'
                     ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE : outcome.reason;
                 return withActionAutomationNoticesV1({ ok: false, errorCode, error: errorCode,
+                    ...(outcome.details === undefined ? {} : { details: outcome.details }),
+                    ...(outcome.effectAttempted === undefined ? {} : { effectAttempted: outcome.effectAttempted }),
                     ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}) }, outcome.automationNotices);
             },
             signal: input.signal, isCurrent: input.isCurrent, caller: {
@@ -2308,6 +2310,11 @@ async function executeClientContributedAction(
                         || current.action.id === SOCIAL_ACTIONS.scheduledCancel || current.action.id === SOCIAL_ACTIONS.publish)
                     && (ownUiPress || ownMountedSocialPress) && !hostContext.approvedActionReplay
                     && socialRequester && accountLifetime && areServerAccountScopesEqual(socialRequester, accountLifetime.scope);
+                const admittedDesignBuildSaveSessionId = ownUiPress && requester && !hostContext.approvedActionReplay
+                    && accountLifetime && areServerAccountScopesEqual(requester, accountLifetime.scope)
+                    && identity.pluginId === DESIGN_BUILD_SAVE_ACTION_REF_V1.pluginId
+                    && identity.localId === DESIGN_BUILD_SAVE_ACTION_REF_V1.localId
+                    && targets?.length === 1 ? targets[0]?.sessionId : undefined;
                 const accountCapability = accountOrigin && accountLifetime ? createPluginSurfaceAccountActionServices({
                     surface: invocationSurface,
                     pluginId: current.action.pluginId, actionId: current.action.id, occurrenceId: current.registration.occurrenceId,
@@ -2316,6 +2323,7 @@ async function executeClientContributedAction(
                         ?? input.contributedAction?.sessionId,
                     ...(socialSchedulePress ? { socialSchedulePress: true } : {}),
                     ...(presentDesignPicturePress ? { presentDesignPicturePress: true } : {}),
+                    ...(admittedDesignBuildSaveSessionId ? { admittedDesignBuildSaveSessionId } : {}),
                     // Native review can carry review facts in this field. A deferred replay carries its Artifact ID.
                     ...(exactReview && personDecisionContext && !hostContext.approvedActionReplay?.artifactId
                         && (!requester || areServerAccountScopesEqual(requester, accountLifetime.scope))

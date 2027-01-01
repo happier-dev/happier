@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -28,6 +29,30 @@ function saveCall(result: unknown): ToolCall {
 }
 
 describe('Design Build transcript result', () => {
+    it.each(['qualified', 'action.invoke'])('recognizes the Restricted CLI refusal through %s', format => {
+        const input = {
+            designArtifactRef: { serverId: 'home', artifactId: 'design' },
+            requestId: 'f86876b8-2fa5-44bc-8cb3-c1d938d59f18', sessionId: 'requester-session',
+            selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+            views: [{ id: 'phone', frameId: 'checkout', viewportId: 'narrow', modeId: 'light',
+                missing: { reference: 'Restricted', built: 'Capture unavailable' } }],
+        };
+        const refusal = refuseAgentActionWithoutRequesterSignInV1();
+        const mcp = (result: unknown) => ({ isError: true, content: [{ type: 'text', text: JSON.stringify(result) }],
+            structuredContent: result });
+        const tool = saveCall(mcp(refusal));
+        const invoked = format === 'qualified' ? { ...tool.input as object, input } : {
+            actionId: 'action.invoke', input: { action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave }, input },
+        };
+        expect(readDesignBuildActionResultReference({ ...tool, input: invoked })).toEqual({
+            kind: 'waiting', designArtifactRef: input.designArtifactRef, input,
+        });
+        expect(readDesignBuildActionResultReference({ ...tool, input: invoked,
+            result: mcp({ ...refusal, effectAttempted: true }) })).toBeNull();
+        expect(readDesignBuildActionResultReference({ ...tool, input: invoked,
+            result: mcp({ ...refusal, failureCause: { nativeErrorReason: 'requester_sign_in_required' } }) })).toBeNull();
+    });
+
     it('recognizes a completed built/save from the recorded action envelope', () => {
         const tool = saveCall({ ok: true, result: { number: 7 } });
         expect(readDesignBuildActionResultReference(tool)).toEqual({

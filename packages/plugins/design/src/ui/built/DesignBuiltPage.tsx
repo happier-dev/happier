@@ -286,13 +286,15 @@ function BuiltVersion(props: PageProps & Readonly<{
     }) : undefined;
 
     const count = observations.length;
+    const unseen = !count && (pair?.missing?.design || pair?.missing?.built);
     // Nobody compared a picture that a person only added, so nothing is said about it.
     const heading = !opened || version.added && !count && !fine.length ? designBuiltName(number)
         : missed && count ? count === 1 ? say('plugins.design.built.1Repaired', 'One thing is repaired, not looked at yet') : say('plugins.design.built.manyRepaired', '{things} are repaired, not looked at yet', { things: things(count), count })
             : count && older ? count === 1 ? say('plugins.design.built.1Different', 'One thing was different') : say('plugins.design.built.manyDifferent', '{things} were different', { things: things(count), count })
                 : count && observations.every(({ state }) => state === 'repairing') ? count === 1 ? say('plugins.design.built.1Repairing', 'One thing is being repaired') : say('plugins.design.built.manyRepairing', '{things} are being repaired', { things: things(count), count })
                     : count ? count === 1 ? say('plugins.design.built.1Left', 'One thing is left') : say('plugins.design.built.manyLeft', '{things} are left', { things: things(count), count })
-                        : fine.length ? say('plugins.design.built.asYouWanted', 'As you wanted it') : say('plugins.design.built.looksLikeIt', 'Looks like the design');
+                        : unseen ? say('plugins.design.built.notSeen', 'Not seen')
+                            : fine.length ? say('plugins.design.built.asYouWanted', 'As you wanted it') : say('plugins.design.built.looksLikeIt', 'Looks like the design');
     const sizes = opened && opened.pairs.length > 1 && pair ? <Segmented name={say('plugins.design.built.size', 'Size')} value={pair.id}
         options={opened.pairs.map((item) => [item.id, item.label, phone ? undefined : item.screen.width < 700 ? 'phone' : 'desktop'] as const)}
         onPick={(id) => pickSize(opened.pairs.find((item) => item.id === id)!)} /> : null;
@@ -385,7 +387,7 @@ function BuiltVersion(props: PageProps & Readonly<{
 
     return <>
         <header className="dce-propbar">
-            <div className="x"><b role="heading" aria-level={2}>{heading}</b><span>{designBuiltName(number)} · {designBuiltBy(version)}</span></div>
+            <div className="x"><b role="heading" aria-level={2}>{heading}</b><span>{unseen || <>{designBuiltName(number)} · {designBuiltBy(version)}</>}</span></div>
             {phone ? null : <>{sizes}<Segmented name={say('plugins.design.ui.compare', 'Compare')} value={shown === 'slider' ? 'slider' : 'side'} options={VIEWS()} onPick={(next) => { showView(next); setDrawing(false); setDrawn(null); }} /></>}
         </header>
         {phone && pair ? <div className="dce-builtsizes">{sizes}<span className="sp" />

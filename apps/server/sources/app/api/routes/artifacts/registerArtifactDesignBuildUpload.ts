@@ -112,12 +112,19 @@ export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiv
                     // Authenticate the logical metadata before opening any picture segment.
                     await app.authenticate(request, reply);
                     if (reply.sent) throw new Error('Artifact upload authentication refused');
-                    const { sessionId } = value;
-                    if (value.audienceApproval && (sessionId === undefined || request.externalActionExecutionAuthorized !== true
-                        || !request.externalActionReviewedChildAdmission || request.authAuthority !== 'present_user')) {
-                        throw new AppendRefused({ ok: false, error: 'credential_scope_denied' });
-                    }
+                    const { sessionId, audienceApproval } = value;
                     const authentication = readSessionAccessAuthenticationFromRequest(request);
+                    if (audienceApproval) {
+                        const reviewedChild = 'artifactId' in audienceApproval;
+                        const authorized = reviewedChild
+                            ? request.externalActionExecutionAuthorized === true && request.externalActionReviewedChildAdmission
+                                && request.authAuthority === 'present_user'
+                            : authentication.verifiedPresentAccountCredential && !authentication.contentDisclosureSessionId
+                                && request.externalActionExecutionAuthorized !== true && !asksWithLimitedAccess(authentication)
+                                && audienceApproval.requesterAccountId === request.userId
+                                && audienceApproval.sessionId === sessionId && audienceApproval.designArtifactId === artifactId;
+                        if (!sessionId || !authorized) throw new AppendRefused({ ok: false, error: 'credential_scope_denied' });
+                    }
                     const source = { actorAccountId: request.userId, sessionId, authentication };
                     const presentPicture = sessionId === undefined && authentication.verifiedPresentAccountCredential
                         && !authentication.contentDisclosureSessionId
@@ -129,7 +136,7 @@ export function registerArtifactDesignBuildUpload(app: Fastify, receiver: Receiv
                         ? async () => 'direct_picture' as const
                         : admitBuildSource({ ...source, sessionId });
                     const uploads = value.blobs.flatMap(blob => blob.upload ? [blob.upload] : []);
-                    const { audienceApproval, ...metadata } = value;
+                    const { audienceApproval: _approval, ...metadata } = value;
                     const input = { ...source, artifactId, ...metadata, admitSourcesInTx,
                         approvedPrincipals: audienceApproval?.principals, pictureModes: uploads.map(upload => upload.t) };
                     const result = await inspectArtifactDesignBuildAppend(input);

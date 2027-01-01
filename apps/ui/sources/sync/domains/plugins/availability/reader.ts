@@ -1,5 +1,6 @@
 import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
+import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildActionIdsV1';
 import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
 import type {
     PackageAssetArchiveDescriptorV1,
@@ -3060,6 +3061,7 @@ function deriveAccountUiProjection(input: Readonly<{
         }
         let accountKvAdmission: ReturnType<typeof readCurrentAccountKvCapabilityAdmission> | undefined;
         const manifestBundledExecution = state.bundledUiByPluginId.get(manifest.id)?.[0]?.accountExecution;
+        const designBuildSaveKey = buildQualifiedPluginContributionKey(DESIGN_BUILD_SAVE_ACTION_REF_V1);
         for (const action of manifest.contributes.actions ?? []) {
             if (action.execution.target === 'daemon') continue;
             const execution = action.execution;
@@ -3096,6 +3098,8 @@ function deriveAccountUiProjection(input: Readonly<{
                         ...requiredAccess.map(request => ({ id: request.id, required: true,
                             status: (request.capability === 'connectedAccounts'
                                 || request.capability === 'network'
+                                // The App's Built continuation reads images for its admitted Session.
+                                || request.capability === 'sessions' && key === designBuildSaveKey
                                 || request.capability === 'storage.account' && currentAccountKvAdmission.kind === 'available')
                                 ? 'available' as const : 'unavailable' as const })),
                         ...optionalAccess.map(request => ({ id: request.id, required: true, status: 'unavailable' as const })),

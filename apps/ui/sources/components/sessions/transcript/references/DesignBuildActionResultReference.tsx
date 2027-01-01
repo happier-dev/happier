@@ -1,25 +1,33 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { isPluginError } from '@happier-dev/plugin-sdk';
+import { ARTIFACT_VIEW_ONLY_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { HappierPictureComparison, HappierPressable, type HappierPictureComparisonColors, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/presentation';
 import { designBuiltPairPicture, type DesignBuiltPairPicture } from '@happier-dev/plugins-design/build-pair';
-import { loadDesignBuildPairModel, type DesignBuildActionResultReference as Reference, type DesignBuildPairModel } from '@happier-dev/plugins-design/build-result';
+import { DesignBuildSaveResultV1Schema, loadDesignBuildPairModel, type DesignBuildActionResultReference as Reference, type DesignBuildPairModel } from '@happier-dev/plugins-design/build-result';
 import { z } from 'zod';
 
 import { ArtifactPicturePreview } from '@/components/artifacts/ArtifactCardPreview';
 import { createPluginSurfaceActionFailureError } from '@/components/plugins/surfaces/actionFailure';
+import { readDesignBuildSaveAdmission } from '@/components/plugins/surfaces/pluginSurfaceDesignBuildsService';
 import { runDesignPreviewAction } from '@/components/sharing/documents/runDesignPreviewAction';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useFilePreviewSource } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { decodeBase64 } from '@/encryption/base64';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useArtifact } from '@/sync/domains/state/storage';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import { readDesignBuildActionResultReference } from './transcriptToolResultCardModel';
+import { readDesignBuildActionResultReference, type WaitingDesignBuildSave } from './designBuildActionResultModel';
 import { useDesignStudioOpener } from './useDesignStudioOpener';
 
 type Ready = Extract<DesignBuildPairModel, { kind: 'ready' }>;
@@ -33,10 +41,122 @@ async function run(binding: ServerCredentialAccountScopeBinding, action: 'builtL
 }
 
 /** What was built, small beside its design, under the answer that saved it. A press opens the comparison. */
-export default React.memo(function DesignBuildActionResultReference({ tool, contentDemand }: Readonly<{ tool: ToolCall; contentDemand: boolean }>) {
+export default React.memo(function DesignBuildActionResultReference({ tool, contentDemand, sessionId, serverId }: Readonly<{
+    tool: ToolCall; contentDemand: boolean; sessionId?: string; serverId?: string;
+}>) {
     const reference = React.useMemo(() => readDesignBuildActionResultReference(tool), [tool]);
-    return reference ? <BuildPair reference={reference} contentDemand={contentDemand} /> : null;
+    if (!reference) return null;
+    if ('input' in reference) {
+        if (reference.input.sessionId !== sessionId || !serverId
+            || !areServerProfileIdentifiersEquivalent(reference.designArtifactRef.serverId, serverId)) return null;
+        return <WaitingBuild reference={reference} contentDemand={contentDemand} serverId={serverId} />;
+    }
+    return <BuildPair reference={reference} contentDemand={contentDemand} />;
 });
+
+function WaitingBuild({ reference, contentDemand, serverId }: Readonly<{
+    reference: WaitingDesignBuildSave; contentDemand: boolean; serverId: string;
+}>) {
+    const { input } = reference;
+    const owner = useSessionSelector(input.sessionId, serverId,
+        session => !!session && isSessionAccessOwner(session.access, session.accessLevel));
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    if (!owner) return null;
+    if (!binding) return <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />;
+    return <AdmittedWaitingBuild key={JSON.stringify([binding.scope.serverId, binding.scope.accountId, input.sessionId, input.designArtifactRef.artifactId, input.requestId])}
+        binding={binding} input={input} contentDemand={contentDemand} />;
+}
+
+function AdmittedWaitingBuild({ binding, input, contentDemand }: Readonly<{
+    binding: ServerCredentialAccountScopeBinding; input: WaitingDesignBuildSave['input']; contentDemand: boolean;
+}>) {
+    const [access, setAccess] = React.useState<{ number?: number } | { code: string }>();
+    const [failure, setFailure] = React.useState<string>();
+    const press = React.useRef<AbortController | null>(null);
+    const [saving, setSaving] = React.useState(false);
+    const design = input.designArtifactRef;
+    const { artifactId } = design;
+    const { sessionId, requestId } = input;
+    React.useEffect(() => {
+        if (!contentDemand || access) return;
+        const reading = new AbortController();
+        const current = () => !reading.signal.aborted && binding.isCurrent();
+        void readDesignBuildSaveAdmission(binding.scope, artifactId, { sessionId, requestId }, reading.signal,
+            { waitForAccountReadiness: true }).then(result => {
+            if (current()) setAccess({ number: 'savedBuildNumber' in result ? result.savedBuildNumber : undefined });
+        }, error => {
+            if (current()) setAccess({ code: isPluginError(error) ? error.code : 'artifact_content_unavailable' });
+        });
+        return () => reading.abort();
+    }, [access, artifactId, binding, contentDemand, requestId, sessionId]);
+    React.useEffect(() => () => press.current?.abort(), [binding]);
+
+    const save = async () => {
+        if (press.current || !binding.isCurrent()) return;
+        const attempt = new AbortController();
+        press.current = attempt;
+        setSaving(true);
+        setFailure(undefined);
+        const current = () => !attempt.signal.aborted && binding.isCurrent();
+        try {
+            const outcome = await runDesignPreviewAction(binding.scope, 'builtSave', input, current, attempt.signal);
+            if (!current()) return;
+            if (!outcome.ok && outcome.code === ARTIFACT_VIEW_ONLY_V1) {
+                setAccess({ code: outcome.code });
+                return;
+            }
+            if (!outcome.ok) {
+                if (outcome.code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) setFailure(outcome.code);
+                return;
+            }
+            const result = DesignBuildSaveResultV1Schema.safeParse(outcome.result);
+            if (result.success && result.data.number !== undefined) setAccess({ number: result.data.number });
+            else setFailure('artifact_content_unavailable');
+        } catch {
+            if (current()) setFailure('artifact_content_unavailable');
+        } finally {
+            press.current = null;
+            if (current()) setSaving(false);
+        }
+    };
+    if (access && 'code' in access) {
+        return <SurfaceStateCard kind="unavailable" size="line" title={access.code === ARTIFACT_VIEW_ONLY_V1
+            ? t('session.sharing.viewOnly') : t('common.unavailable')} />;
+    }
+    if (access?.number !== undefined) return <BuildPair reference={{ designArtifactRef: design, number: access.number }} contentDemand={contentDemand} />;
+    if (!input.views.some(view => view.built)) return <View style={styles.row}><View style={styles.card}><NotLookedAt design={design} /></View></View>;
+    return <WaitingPair design={design} ready={access !== undefined} saving={saving} failure={failure} onSave={() => void save()} />;
+}
+
+/** Built, but the agent's computer may not save it. The card keeps the saved card's place, and its owner saves with one press. */
+function WaitingPair({ design, ready, saving, failure, onSave }: Readonly<{
+    design: Design; ready: boolean; saving: boolean; failure?: string; onSave: () => void;
+}>) {
+    const { open, refusal } = useDesignStudioOpener(design, 'transcript.design-build.open');
+    // The agent named this design, so the person reads where it goes.
+    const title = useArtifact(design.artifactId)?.title;
+    const pair = <EmptyPair design={design} icon="image" label={t('artifacts.browser.designBuild.builtWaiting')}
+        says={ready ? t('artifacts.browser.designBuild.notSavedYet') : t('common.loading')} />;
+    const problem = failure === undefined ? undefined
+        : failure === 'file_not_found' ? t('artifacts.browser.designBuild.builtPictureGone')
+            : failure === 'artifact_design_build_reference_unavailable' ? t('artifacts.browser.designBuild.designNotDrawn')
+                : failure === 'artifact_design_build_reference_elsewhere' ? t('artifacts.browser.designBuild.designElsewhere')
+                : t('artifacts.browser.designBuild.saveFailed');
+    return <View style={styles.row}>
+        <View style={styles.card}>
+            {open ? <HappierPressable accessibilityRole="button" accessibilityLabel={t('artifacts.browser.designBuild.openDesign')}
+                style={({ hovered, pressed }) => [styles.opens, hovered || pressed ? styles.cardHovered : null]} onPress={() => open({})}>{pair}</HappierPressable> : pair}
+            {ready ? <View style={styles.save}>
+                <View style={styles.saveSays}>
+                    {title ? <Text variant="body" emphasis="semiBold" numberOfLines={1}>{title}</Text> : null}
+                    <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{problem ?? t('artifacts.browser.designBuild.agentCannotSave')}</Text>
+                </View>
+                <RoundButton size="small" title={t('common.save')} loading={saving} disabled={saving} onPress={onSave} testID="transcript-design-build-save" />
+            </View> : null}
+        </View>
+        {refusal ? <Text variant="meta" style={styles.refusal} accessibilityLiveRegion="polite">{refusal}</Text> : null}
+    </View>;
+}
 
 function BuildPair({ reference, contentDemand }: Readonly<{ reference: Reference; contentDemand: boolean }>) {
     const design = reference.designArtifactRef;
@@ -98,17 +218,22 @@ function Pair({ design, number, picture, binding, demand }: Readonly<{
         after={{ label: t('artifacts.browser.designBuild.built', { n: number }), size: sizes.built, picture: built }} />;
 }
 
-/** The agent built it and couldn't look: the design as it is, beside an empty place. */
+/** The agent built it and couldn't look. */
 function NotLookedAt({ design }: Readonly<{ design: Design }>) {
+    return <EmptyPair design={design} icon="eye" label={t('artifacts.browser.designBuild.noPictureYet')} says={t('artifacts.browser.designBuild.notLookedAt')} />;
+}
+
+/** The design as it is, beside an empty place. */
+function EmptyPair({ design, icon, label, says }: Readonly<{ design: Design; icon: IconName; label: string; says: string }>) {
     const { theme } = useUnistyles();
     const held = useArtifact(design.artifactId);
     const size = { width: 1, height: 1 / WAITING.shape };
     return <Small shape={WAITING.shape}
         before={{ label: t('artifacts.browser.designBuild.design'), size, picture: { draw: () => <ArtifactPicturePreview entry={design} held={held}
             fallback={<View style={styles.empty}><Icon name="pencil-simple" size={ICON_SIZE.md} color={theme.colors.text.tertiary} /></View>} /> } }}
-        after={{ label: t('artifacts.browser.designBuild.noPictureYet'), size, placeholder: <View style={styles.empty}>
-            <View style={styles.eye}><Icon name="eye" size={18} color={theme.colors.text.secondary} /></View>
-            <Text variant="body" emphasis="semiBold" style={styles.notLookedAt}>{t('artifacts.browser.designBuild.notLookedAt')}</Text>
+        after={{ label, size, placeholder: <View style={styles.empty}>
+            <View style={styles.eye}><Icon name={icon} size={18} color={theme.colors.text.secondary} /></View>
+            <Text variant="body" emphasis="semiBold" style={styles.notLookedAt}>{says}</Text>
         </View> }} />;
 }
 
@@ -153,4 +278,7 @@ const styles = StyleSheet.create(theme => ({
     eye: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.colors.surface.base },
     notLookedAt: { color: theme.colors.text.secondary },
     refusal: { color: theme.colors.text.secondary },
+    opens: { borderRadius: 9 },
+    save: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, paddingTop: theme.space.s8, paddingStart: 5 },
+    saveSays: { flex: 1, minWidth: 0 },
 }));

@@ -16,6 +16,8 @@ Read the effective automaticFixRounds for this Session once before starting repa
 
 Return the reference and build pictures you actually looked at and the area you saw, what was Not seen, any remaining visible differences and why they remain, and the saved build link. Use the Design Artifact and Build number from the save result for the link. Include the view ID when linking a particular pair. If you could not open a view, name it and say how the next person can reach it or add a picture. If saving needs an authorized device, say the save is waiting and keep the result and pictures in the Session.`;
 
+export const RESTRICTED_DESIGN_BUILD_INSTRUCTION = 'Only if Design screenshot was refused because this Session runs without the requester’s Account sign-in: capture the build anyway, and give missing.reference with that reason without claiming that you compared it. Send one complete built/save, even without a picture pair. Include the pinned selection, with selection.frameRevisions keyed by frame ID from the pinned frames and, for a mix, selection.revision from the pinned destination. If built/save is refused for the same reason, leave that call and its pictures in the Session, say the person can save it in the App, and start no repairs.';
+
 export function designBuildFollowupInstruction(viewIds?: readonly string[]): string {
     const look = viewIds?.length
         ? `Open the pairs for these view IDs and look at them again first: ${JSON.stringify(viewIds)}.`

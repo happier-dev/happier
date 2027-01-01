@@ -11,7 +11,7 @@ import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts
 import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designCheckHint } from './designActionIds.js';
+import { DESIGN_ACTION_IDS, designCheckHint } from './designActionIds.js';
 import type { OpenedDesignBreakpointBasis } from './designWorkBreakpoints.js';
 import { renderInput, type DesignPdfPage, type RenderActionId, type RepoRenderTarget } from './designRenderDeclarations.js';
 
@@ -55,6 +55,8 @@ type CaptureDestination = 'artifact' | undefined;
 export type DesignRenderEffects = Readonly<{
     requesterAccountId: string;
     signal: AbortSignal;
+    /** The App's preview reads the PNG directly. Explicit Artifact exports still persist. */
+    inlineScreenshot?: true;
     reverse(request: MountedRenderRequestV1, clientId?: string): Promise<MountedRenderResponseV1
         | Readonly<{ v: 1; status: 'transport_failure'; errorCode: string; error?: string; details?: JsonValue }>>;
     open(target: RenderTarget): Promise<OpenedDesignSnapshot | null>;
@@ -104,7 +106,7 @@ async function compileFrame(content: RenderContent, requested: DesignRenderTarge
 }
 
 async function renderResult(requested: DesignRenderTarget, placement: 'mounted' | 'daemon', engine: RenderResult['engine'],
-    viewport: Viewport, observation: RenderObservation, effects: DesignRenderEffects, destination: CaptureDestination,
+    viewport: Viewport, observation: RenderObservation, effects: Pick<DesignRenderEffects, 'signal'> & Partial<Pick<DesignRenderEffects, 'persist'>>, destination: CaptureDestination | 'inline',
     scale: DesignRasterScale | undefined, cleanupFailed?: true): Promise<JsonValue> {
     const identity = 'repoSaveBasis' in requested ? {
         ref: requested.ref, frameId: requested.frameId, frameRevision: requested.frameRevision,
@@ -118,18 +120,37 @@ async function renderResult(requested: DesignRenderTarget, placement: 'mounted' 
     const designCheck = designCheckHint(requested);
     if (observation.kind === 'pdf') return { ...result, designCheck, mime: 'application/pdf', pdfBase64: observation.pdfBase64 };
     if ('imageRef' in observation) {
-        if (destination === 'artifact') failure('design_screenshot_output_unavailable', 'The renderer did not return an image to save.');
+        if (destination !== undefined) failure('design_screenshot_output_unavailable', 'The renderer did not return an image to save.');
         return { ...result, designCheck, imageRef: observation.imageRef, width: observation.imageRef.width, height: observation.imageRef.height };
     }
     effects.signal.throwIfAborted();
+    if (destination === 'inline') return { ...result, designCheck, pngBase64: observation.pngBase64, ...viewport };
+    if (!effects.persist) failure('design_screenshot_output_unavailable', 'The renderer did not return an image to save.');
     return { ...result, designCheck, ...await effects.persist(observation.pngBase64, requested.ref, destination), ...viewport };
+}
+
+/** Use the same Screenshot operands and result when an exact renderer is already open in this App. */
+export async function captureMountedDesignScreenshot(input: JsonValue, effects: Pick<DesignRenderEffects, 'requesterAccountId' | 'signal'>
+    & { reverse(request: MountedRenderRequestV1): Promise<MountedRenderResponseV1> }) {
+    const parsed = renderInput[DESIGN_ACTION_IDS.screenshot].safeParse(input);
+    if (!parsed.success || parsed.data.source !== 'artifact' || parsed.data.destination !== undefined
+        || parsed.data.operation.kind !== 'screenshot') return undefined;
+    const { target, operation } = parsed.data;
+    const mounted = await effects.reverse({ v: 1, requesterAccountId: effects.requesterAccountId, target, operation });
+    effects.signal.throwIfAborted();
+    if (mounted.status === 'refused') failure(mounted.reason, 'The selected Design renderer refused the request.');
+    if (mounted.status !== 'rendered') return undefined;
+    if (mounted.observation.kind !== operation.kind) failure('invalid_render_response', 'The mounted Design renderer returned an invalid observation.');
+    return renderResult(target, 'mounted', mounted.engine, mounted.viewport, mounted.observation, effects, 'inline', undefined);
 }
 
 export async function runDesignRenderAction(localId: RenderActionId, input: JsonValue, effects: DesignRenderEffects): Promise<JsonValue> {
     const parsed = renderInput[localId].safeParse(input);
     if (!parsed.success) failure('invalid_input', 'Select an exact Design frame, viewport, and mode.');
     const { target: requested, operation } = parsed.data;
-    const destination = 'destination' in parsed.data ? parsed.data.destination : undefined;
+    const storageDestination = 'destination' in parsed.data ? parsed.data.destination : undefined;
+    const destination = operation.kind === 'screenshot' && effects.inlineScreenshot && storageDestination === undefined
+        ? 'inline' : storageDestination;
     const scale = 'scale' in parsed.data ? parsed.data.scale : undefined;
     const filledValues = 'filledValues' in parsed.data ? parsed.data.filledValues : undefined;
     const reportUnavailable = 'reportUnavailable' in parsed.data && parsed.data.reportUnavailable === true;

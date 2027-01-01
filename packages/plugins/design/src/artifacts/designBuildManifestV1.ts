@@ -49,12 +49,11 @@ export const DesignRepoBuildSelectionV1Schema = z.strictObject({
 });
 export type DesignRepoBuildSelectionV1 = z.output<typeof DesignRepoBuildSelectionV1Schema>;
 
+const revisionSelection = z.strictObject({ kind: z.literal('revision'), revision });
+const mixSelection = z.strictObject({ kind: z.literal('mix'), work: DesignWorkV1Schema });
+const pinnedFrames = { frameRevisions: z.record(designId, z.int().positive()).optional() };
 const buildFacts = {
-    selection: z.discriminatedUnion('kind', [
-        z.strictObject({ kind: z.literal('revision'), revision }),
-        z.strictObject({ kind: z.literal('mix'), work: DesignWorkV1Schema }),
-        DesignRepoBuildSelectionV1Schema,
-    ]),
+    selection: z.discriminatedUnion('kind', [revisionSelection, mixSelection, DesignRepoBuildSelectionV1Schema]),
     source: z.strictObject({ commit: z.string().optional(), workFolder: z.string().optional() }).optional(),
     title: z.string().optional(), note: z.string().optional(), pictureBy: z.literal('person').optional(),
     observations: z.array(DesignBuildObservationV1Schema).optional(),
@@ -77,6 +76,11 @@ export const DesignBuildSaveResultV1Schema = z.union([
 
 export const DesignBuildSaveInputV1Schema = z.strictObject({
     designArtifactRef: artifact, requestId: z.uuid(), sessionId: designId, ...buildFacts,
+    selection: z.discriminatedUnion('kind', [
+        revisionSelection.extend(pinnedFrames),
+        mixSelection.extend({ ...pinnedFrames, revision: revision.optional() }),
+        DesignRepoBuildSelectionV1Schema.extend(pinnedFrames),
+    ]),
     failedLook: failedLookFacts.optional(),
     views: z.array(z.strictObject({ ...viewFacts, reference: image.optional(), built: image.optional(), ...builtPictureFacts })),
 });
