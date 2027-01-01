@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { Platform, View, type ImageStyle, type StyleProp } from 'react-native';
+import { SvgAst } from 'react-native-svg';
 import { StoredImagePicture } from './StoredImagePicture';
 
-import { SafeNativeSvgXml, parseSafeNativeSvgXml } from './SafeNativeSvgXml';
+import { parseSafeNativeSvgXml } from './SafeNativeSvgXml';
 import { useSvgPreviewText } from './useSvgPreviewText';
 
 export type MediaPictureSize = Readonly<{ width: number; height: number }>;
@@ -93,11 +94,7 @@ function NativeSvgPicture(props: MediaPictureProps) {
       accessibilityLabel={props.accessibilityLabel}
       style={[props.size, props.style]}
     >
-      <SafeNativeSvgXml
-        xml={text.status === 'loaded' ? text.text : ''}
-        width={props.size.width}
-        height={props.size.height}
-      />
+      <SvgAst ast={ast} override={{ width: props.size.width, height: props.size.height }} />
     </View>
   );
 }

@@ -109,6 +109,8 @@ export type HomeAccountChangeEvent = Readonly<{
     sessionWorkTimeline?: Readonly<{ accountId: string; sessionId: string }>;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
+    /** Account carried by the connected socket; absent for endpoint-only readiness. */
+    socketAccountId?: string;
     /**
      * A `connected` wake or Artifact socket receipt whose publisher owns this Home's changes catch-up.
      * Absent (a secondary transport with no changes cursor): readers re-read.
@@ -248,6 +250,8 @@ type HomeAccountChangeDetails = Readonly<{
     workflowRunChanges?: ReadonlyMap<string, WorkflowRunChangeHintV1>;
     savedSecretResourcesRefreshStarted?: true;
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
+    /** Account carried by the connected socket; absent for endpoint-only readiness. */
+    socketAccountId?: string;
     changesCatchUp?: true;
     firstConnect?: true;
     feedPageConsumed?: true;
@@ -1174,6 +1178,7 @@ export function publishHomeAccountChangeForRouting(
             machineIds: Object.freeze([...sessionReadinessChanges.machineIds]),
         }),
         ...(details?.source ? { source: details.source } : {}),
+        ...(details?.source === 'connected' && details.socketAccountId ? { socketAccountId: details.socketAccountId } : {}),
         ...((details?.source === 'connected' || details?.source === 'socket') && details.changesCatchUp
             ? { changesCatchUp: true as const } : {}),
         ...(details?.source === 'connected' && details.changesCatchUp && details.firstConnect

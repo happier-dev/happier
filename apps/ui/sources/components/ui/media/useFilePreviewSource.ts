@@ -17,6 +17,10 @@ import { FILE_PREVIEW_MAX_BYTES, imagePreviewCache, resolveAttachmentPreviewCach
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { classifyTransferFailure, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { subscribeMachineRpcRecovery, subscribeSessionRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
+import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 
 /** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
@@ -82,8 +86,11 @@ function cleanupPreviewSource(source: SessionFilePreviewSource): () => void | Pr
     return source.kind === 'object-url' ? source.revoke : source.delete;
 }
 
-function previewState(value: ImagePreviewCacheValue): FilePreviewSourceState {
+function previewState(value: ImagePreviewCacheValue, maxBytes: number | null): FilePreviewSourceState {
     if (value.status === 'error') return { status: 'error', uri: null, error: value.error, errorCode: value.errorCode ?? null };
+    if (maxBytes !== null && typeof value.byteLength === 'number' && value.byteLength > maxBytes) {
+        return { status: 'error', uri: null, error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' };
+    }
     return { status: 'loaded', uri: value.uri, error: null,
         ...(typeof value.byteLength === 'number' ? { byteLength: value.byteLength } : {}),
         ...(value.mimeType ? { mimeType: value.mimeType } : {}),
@@ -114,10 +121,20 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     // names its own lifetime; without an Account (signed out, or not signed in yet) nothing is retained.
     const boundLifetime = source.kind === 'resource' || source.kind === 'attachment' ? source.lifetime : undefined;
     const accountLifetime = useActiveServerAccountScopeLifetime(enabled && !boundLifetime && kind !== 'uri');
-    const lifetime = boundLifetime ?? accountLifetime;
-    const attachmentLifetime = enabled && source.kind === 'attachment'
-        ? source.lifetime ?? (selectActiveServerAccountScopeForServer(accountLifetime?.scope ?? null, source.serverId ?? null) ? accountLifetime : null)
+    const attachmentHome = usePreferredServerIdForSession({
+        sessionId: attachment?.sessionId ?? '',
+        serverId: source.kind === 'attachment' ? source.serverId : null,
+    }, enabled && attachment !== null);
+    const activeAttachmentLifetime = attachment && selectActiveServerAccountScopeForServer(accountLifetime?.scope ?? null, attachmentHome)
+        ? accountLifetime : null;
+    const { binding: attachmentBinding, resolution: attachmentResolution } = useServerCredentialAccountScopeBinding(
+        enabled && attachment && !boundLifetime && !activeAttachmentLifetime ? attachmentHome : null,
+    );
+    const attachmentLifetime = source.kind === 'attachment'
+        ? source.lifetime ?? activeAttachmentLifetime ?? attachmentBinding
         : null;
+    const lifetime = attachment ? attachmentLifetime : boundLifetime ?? accountLifetime;
+    const waitingForAttachmentScope = attachmentHome !== null && attachmentLifetime === null;
     const filePath = source.kind === 'workspace' || source.kind === 'session' ? source.filePath
         : source.kind === 'attachment' ? source.fileName
         : source.kind === 'composerStage' ? source.handle.name
@@ -148,31 +165,39 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
     const sourceRef = React.useRef(source);
     sourceRef.current = source;
 
-    const canServeFromCache = enabled && directUri === null && lifetime?.isCurrent() !== false
+    const previewByteLimit = viewer.previewable ? normalizedMaxBytes : null;
+    const tooLarge = previewByteLimit !== null && sizeBytes !== null && sizeBytes > previewByteLimit;
+    const canServeFromCache = enabled && !tooLarge && directUri === null && lifetime?.isCurrent() !== false
         && cacheKey !== null && !((kind === 'workspace' || kind === 'session') && !scope);
     const peekedCacheValue = canServeFromCache
         ? imagePreviewCache.peek({ sessionId: cacheScopeId, signature: cacheKey, filePath })
         : null;
     const peekedPreviewState = React.useMemo(
-        () => (peekedCacheValue ? previewState(peekedCacheValue) : null),
-        [peekedCacheValue],
+        () => (peekedCacheValue ? previewState(peekedCacheValue, previewByteLimit) : null),
+        [peekedCacheValue, previewByteLimit],
     );
 
     React.useEffect(() => {
-        if (!enabled || kind === 'uri' || ((kind === 'workspace' || kind === 'session') && !scope)) {
+        if (!enabled || kind === 'uri' || waitingForAttachmentScope || ((kind === 'workspace' || kind === 'session') && !scope)) {
             setResource(null);
             return;
         }
         let active = true;
         let retired = lifetime?.isCurrent() === false;
         const controller = new AbortController();
-        const key = cacheKey ? { sessionId: cacheScopeId, signature: cacheKey, filePath } : null;
+        const key = cacheKey && !tooLarge ? { sessionId: cacheScopeId, signature: cacheKey, filePath } : null;
         let uncached: ImagePreviewCacheValue | null = null;
+        let stopRecovery: (() => void) | null = null;
+        const endRecovery = () => {
+            stopRecovery?.();
+            stopRecovery = null;
+        };
         const publish = (value: ImagePreviewCacheValue) => {
-            if (active && !retired && lifetime?.isCurrent() !== false) setResource({ identity, bytes, state: previewState(value) });
+            if (active && !retired && lifetime?.isCurrent() !== false) setResource({ identity, bytes, state: previewState(value, previewByteLimit) });
         };
         const retirement = lifetime?.onRetire(() => {
             retired = true;
+            endRecovery();
             controller.abort();
             imagePreviewCache.invalidateSession(cacheScopeId);
             if (active) { setResource(null); setProgress(null); bumpCacheSync(); }
@@ -182,33 +207,32 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             setResource(null);
             return () => { active = false; retirement?.dispose(); };
         }
-        if (cacheOnly) {
-            if (!key) { setResource(null); retirement?.dispose(); return; }
-            imagePreviewCache.retain(key);
-            let initialSync = true;
-            const stop = imagePreviewCache.observeValue(key, value => {
-                if (initialSync) {
-                    initialSync = false;
-                    // Render already served the peeked state (hit or miss) synchronously; skip redundant commit.
-                    if (value === peekedCacheValue) return;
-                }
-                if (value) publish(value);
-                else if (active) { setResource(null); bumpCacheSync(); }
-            });
-            return () => { active = false; retirement?.dispose(); stop(); imagePreviewCache.release(key); };
-        }
-        if (key) {
-            imagePreviewCache.retain(key);
-            const cachedHit = imagePreviewCache.get(key);
-            if (cachedHit) {
-                // Already rendered synchronously via peek; refresh LRU and hold retention without a second commit.
-                if (cachedHit !== peekedCacheValue) publish(cachedHit);
-                return () => {
-                    active = false;
-                    retirement?.dispose();
-                    imagePreviewCache.release(key);
-                };
+        let observedValue: ImagePreviewCacheValue | null = null;
+        let initialValue = true;
+        if (key) imagePreviewCache.retain(key);
+        const stopValue = key ? imagePreviewCache.observeValue(key, value => {
+            const previousValue = observedValue;
+            observedValue = value;
+            if (initialValue) {
+                initialValue = false;
+                // Render already served this exact value through peek.
+                if (value === peekedCacheValue) return;
             }
+            if (value) {
+                endRecovery();
+                publish(value);
+            } else if (active && previousValue) {
+                setResource(null);
+                bumpCacheSync();
+            }
+        }) : null;
+        if (cacheOnly || observedValue) {
+            return () => {
+                active = false;
+                retirement?.dispose();
+                stopValue?.();
+                if (key) imagePreviewCache.release(key);
+            };
         }
         const report = (value: ImagePreviewCacheProgress) => {
             if (!active) return;
@@ -262,29 +286,70 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     ...(result.errorCode ? { errorCode: result.errorCode } : {}) };
                 return { status: 'loaded', uri: result.source.uri, byteLength: result.source.byteLength, mimeType: result.source.mimeType, cleanup: cleanupPreviewSource(result.source) };
             } catch (error) {
+                const errorCode = readTransferFailureCode(error);
                 return { status: 'error', error: error instanceof Error ? error.message : t('files.fileReadFailed'),
-                    ...(error instanceof Error && 'code' in error && typeof error.code === 'string' ? { errorCode: error.code } : {}) };
+                    ...(errorCode ? { errorCode } : {}) };
             }
         };
         const stopObserving = key ? imagePreviewCache.observeProgress(key, report) : null;
-        const tooLarge = viewer.previewable && normalizedMaxBytes !== null && sizeBytes !== null && sizeBytes > normalizedMaxBytes;
-        const pending = tooLarge ? Promise.resolve<ImagePreviewCacheValue>({ status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' }) : key ? imagePreviewCache.load(key, load, lifetime ?? undefined) : load(controller.signal, report).then(value => {
-            uncached = value;
-            if (!active && value.status === 'loaded') void Promise.resolve(value.cleanup?.()).catch(() => undefined);
-            return value;
-        });
-        void pending.then(publish);
+        let reading = false;
+        let retryOnRecovery = false;
+        let recoveredWhileReading = false;
+        const read = () => {
+            reading = true;
+            recoveredWhileReading = false;
+            const pending = tooLarge
+                ? Promise.resolve<ImagePreviewCacheValue>({ status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' })
+                : key ? imagePreviewCache.load(key, load, lifetime ?? undefined) : load(controller.signal, report).then(value => {
+                    uncached = value;
+                    if (!active && value.status === 'loaded') void Promise.resolve(value.cleanup?.()).catch(() => undefined);
+                    return value;
+                });
+            void pending.then(value => {
+                if (!active || retired) return;
+                reading = false;
+                const reason = value.status === 'error' ? classifyTransferFailure(value) : null;
+                retryOnRecovery = reason === 'carrierUnavailable' || reason === 'carrierInterrupted' || reason === 'unreachable';
+                if (!retryOnRecovery) endRecovery();
+                if (retryOnRecovery && recoveredWhileReading) {
+                    read();
+                    return;
+                }
+                // Keyed successes arrive through the shared cache subscription.
+                if (!key || value.status === 'error') publish(value);
+            });
+        };
+        const recover = () => {
+            if (!active || retired) return;
+            if (reading) recoveredWhileReading = true;
+            else if (retryOnRecovery) read();
+        };
+        const attachmentSessionId = sourceRef.current.kind === 'attachment' ? sourceRef.current.handle.sessionId : null;
+        if (!tooLarge && attachmentSessionId && attachmentLifetime) {
+            stopRecovery = subscribeSessionRpcRecovery({ sessionId: attachmentSessionId, lifetime: attachmentLifetime }, recover);
+        } else if (!tooLarge && scope && accountLifetime
+            && selectActiveServerAccountScopeForServer(accountLifetime.scope, scope.serverId)) {
+            stopRecovery = subscribeMachineRpcRecovery({
+                serverId: scope.serverId, machineId: scope.machineId, expectedAccountId: accountLifetime.scope.accountId,
+            }, recover);
+        }
+        read();
         return () => {
             active = false;
             retirement?.dispose();
+            endRecovery();
             stopObserving?.();
+            stopValue?.();
             controller.abort();
             if (key) imagePreviewCache.release(key);
             else if (uncached?.status === 'loaded') void Promise.resolve(uncached.cleanup?.()).catch(() => undefined);
         };
-    }, [enabled, cacheOnly, identity, kind, cacheScopeId, cacheKey, filePath, mimeType, sizeBytes, normalizedMaxBytes, scope, bytes, viewer.previewable, lifetime, attachmentLifetime]);
+    }, [enabled, cacheOnly, identity, kind, cacheScopeId, cacheKey, filePath, mimeType, sizeBytes, normalizedMaxBytes, previewByteLimit, scope, bytes, tooLarge, lifetime, accountLifetime, attachmentLifetime, waitingForAttachmentScope, attachment?.sessionId]);
 
     if (!enabled) return { status: 'disabled', uri: null, error: null };
+    if (waitingForAttachmentScope && attachmentResolution.kind !== 'resolving') {
+        return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'resource_unavailable' };
+    }
     if (lifetime?.isCurrent() === false) return { status: 'error', uri: null, error: t('files.fileReadFailed'), errorCode: 'resource_unavailable' };
     if (directUri !== null) return { status: 'loaded', uri: directUri, error: null };
     if (resource?.identity === identity && resource.bytes === bytes) return resource.state;

@@ -160,8 +160,14 @@ function ImageWellPicture(
       />
     );
   }
-  if (uri === null)
-    return <ActivitySpinner size="small" color={theme.colors.text.secondary} />;
+  const loading = natural === null ? (
+    <ActivitySpinner
+      size="small"
+      color={theme.colors.text.secondary}
+      {...(props.testID ? { testID: `${props.testID}-loading` } : {})}
+    />
+  ) : null;
+  if (uri === null) return loading;
 
   const pictureSize =
     fit && fit.scale > 0 ? { width: fit.width, height: fit.height } : null;
@@ -177,6 +183,7 @@ function ImageWellPicture(
         { borderColor: theme.colors.border.default },
       ]}
     >
+      {loading}
       {backing.checkerboard && pictureSize ? (
         <HappierImageCheckerboard color={theme.colors.text.primary} />
       ) : null}

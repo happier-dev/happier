@@ -1,5 +1,6 @@
 import { type ChunkDownloadProgress, downloadInChunks } from '../plumbing/chunkTransferClient';
 import { type BulkTransferFileDestination } from '../plumbing/bulkTransferFileDestination';
+import { readTransferFailureCode } from '../plumbing/transferFailureCode';
 
 type BulkTransferFailureResponse = Readonly<{
     success: false;
@@ -57,9 +58,11 @@ export async function downloadBulkPayloadViaMachineRpcToDestination(
         init = await params.init(params.signal ?? null);
     } catch (error) {
         await cleanupFailedDestination(params.destination);
+        const errorCode = readTransferFailureCode(error);
         return {
             ok: false,
             error: error instanceof Error ? error.message : 'Download init failed',
+            ...(errorCode ? { errorCode } : {}),
         };
     }
 

@@ -822,8 +822,18 @@ class ApiSocket {
 
     /** Capture the bearer identity used by this concrete Account socket before an RPC begins. */
     getMachineRequestScope() {
+        return this.config?.socketRole?.clientType === 'session-scoped' ? null : this.getRpcAccountScope();
+    }
+
+    getSessionRequestScope(sessionId: string) {
+        const role = this.config?.socketRole;
+        return role?.clientType === 'session-scoped' && role.sessionId !== sessionId
+            ? null : this.getRpcAccountScope();
+    }
+
+    private getRpcAccountScope() {
         const config = this.config;
-        if (!config || config.isCurrent?.() === false || config.socketRole?.clientType === 'session-scoped') return null;
+        if (!config || config.isCurrent?.() === false) return null;
         try {
             return createServerAccountScope(
                 resolveServerProfileScopeIdForIdentifier(config.serverId ?? getActiveServerSnapshot().serverId),

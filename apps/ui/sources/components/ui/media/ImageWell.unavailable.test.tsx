@@ -17,6 +17,21 @@ vi.mock('expo-router', async () => {
 });
 
 describe('ImageWell without a picture', () => {
+    it('shows loading until the renderer finishes drawing the picture', async () => {
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ImageWell testID="well" kind="image" title="hero.png" alphaCapable={false} layout="inline"
+                source={{ enabled: true, source: { kind: 'uri', uri: 'file:///cache/hero.png' } }} />
+        </InjectedAuthProvider>);
+        try {
+            const picture = screen.findByType('DecodedImage');
+            expect(screen.findHostByTestId('well-loading')).toBeTruthy();
+
+            await act(async () => picture.props.onLoad({ source: { width: 40, height: 30 } }));
+            expect(screen.findHostByTestId('well-loading')).toBeFalsy();
+            expect(screen.findByType('DecodedImage').props.source.uri).toBe('file:///cache/hero.png');
+        } finally { await screen.unmount(); }
+    });
+
     it('draws new SVG text after the previous SVG failed to decode', async () => {
         const bytes = new Uint8Array();
         const render = (svgText: string) => <InjectedAuthProvider credentials={null}>

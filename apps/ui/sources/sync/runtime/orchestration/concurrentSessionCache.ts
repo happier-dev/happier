@@ -2002,7 +2002,10 @@ async function connectManagedServer(
                         // cursor. Connecting may have missed writes since a reader's
                         // initial snapshot (including before the first connect), so
                         // invalidate this Home's reconstructible Account projections.
-                        publishHomeAccountChange(entry.id, undefined, { source: 'connected' });
+                        publishHomeAccountChange(entry.id, undefined, {
+                            source: 'connected',
+                            ...(ingressAccountId ? { socketAccountId: ingressAccountId } : {}),
+                        });
                         queueRefresh(entry);
                     }),
                     transport.onDisconnected(() => {

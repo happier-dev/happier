@@ -769,6 +769,26 @@ describe('useFilePreviewSource', () => {
         expect(files.get(uri)?.exists).toBe(true);
     });
 
+    it('reuses a cached image when the current byte limit admits the downloaded size', async () => {
+        const hook = await renderHook(({ maxBytes }: { maxBytes: number }) => useFilePreviewSource({
+            enabled: true,
+            source: { kind: 'workspace', scope: fixture.scope, filePath: 'image.png' },
+            mimeType: 'image/png',
+            cacheKey: 'budget-test',
+            maxBytes,
+        }), { initialProps: { maxBytes: 16 } });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', byteLength: 3 }));
+        const uri = hook.getCurrent().uri;
+
+        await hook.rerender({ maxBytes: 32 });
+        expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri });
+        await hook.rerender({ maxBytes: 2 });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', errorCode: 'too_large' });
+        await hook.rerender({ maxBytes: 3 });
+        expect(hook.getCurrent()).toMatchObject({ status: 'loaded', uri });
+        await hook.unmount();
+    });
+
     it('never exposes a released URI when the same source is enabled again', async () => {
         const bytes = new Uint8Array([1, 2, 3]);
         const loaded: Array<{ uri: string; exists: boolean }> = [];
