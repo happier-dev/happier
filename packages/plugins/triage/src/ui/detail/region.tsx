@@ -1277,8 +1277,8 @@ export function TriageDetailReadFailure(props: Readonly<{
   });
   if (props.retained === true) {
     const named = machineNotice?.title ?? refusal?.title;
-    return <ErrorState testID="triage-detail-read-failure" kind="unavailable" layout={layout} title={named ?? age ?? description}
-      description={named !== undefined ? refusal?.description : age === null ? undefined : description}
+    return <ErrorState testID="triage-detail-read-failure" kind="unavailable" layout={layout} title={named ?? [age, description].filter(Boolean).join(' ')}
+      description={named === undefined ? undefined : refusal?.description}
       details={details} onRetry={canRetry ? props.retry : undefined} />;
   }
   const retry = canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined;
