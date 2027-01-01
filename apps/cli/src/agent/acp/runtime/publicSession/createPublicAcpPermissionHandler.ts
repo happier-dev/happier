@@ -50,6 +50,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
   resolveFollowsSessionPolicy?(toolCallId: string): boolean;
   /** Whether native approvals are delegated to the provider's current mode. */
   preservesProviderApproval?(): boolean;
+  hostPermissionIntent?: boolean;
   projectElicitationPlanReview?: ProjectElicitationPlanReview;
   enqueuePlanRevision?: AcpPermissionCallContext['admitPlanRevision'];
 }>): AcpPermissionHandler {
@@ -78,6 +79,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null;
           requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
           followsSessionPolicy?: true;
+          hostPermissionIntent?: true;
         }>;
       }>
     | Readonly<{ ok: false; rationale: string }> => {
@@ -127,6 +129,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           ...(turnId ? { turnId } : {}),
           ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
           ...(followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
+          ...(params.hostPermissionIntent && context?.nativeChoices ? { hostPermissionIntent: true as const } : {}),
           ...(asksExplicitly ? { requireExplicitApproval: 'provider' as const } : {}),
         })
       : undefined;

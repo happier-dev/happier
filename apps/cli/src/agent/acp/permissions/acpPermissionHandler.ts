@@ -78,6 +78,8 @@ export type AcpPermissionCallContext = Readonly<{
    * and keeps the ceiling it was admitted under.
    */
   followsSessionPolicy?: true;
+  /** The ACP conversation uses the host’s Permissions for its native tool choices. */
+  hostPermissionIntent?: true;
   /** Host-private current caller mode; the original admitted ceiling remains immutable. */
   callerPermissionMode?: string | null;
 }>;

@@ -67,6 +67,7 @@ export type HostSessionInteractionOptions = Readonly<{
         requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
         nativeSubagentInheritsPlan?: AcpPermissionCallContext['nativeSubagentInheritsPlan'];
         followsSessionPolicy?: AcpPermissionCallContext['followsSessionPolicy'];
+        hostPermissionIntent?: AcpPermissionCallContext['hostPermissionIntent'];
     }>;
 }>;
 

@@ -702,8 +702,7 @@ export async function openSession(
   }
   let stopTurn: (() => void | Promise<void>) | null = null;
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
-    // This Session has no Role that could forbid writing.
-    getWorkspaceWrites: () => undefined, getMcpToolContext: () => MCP_TOOLS, onAbortRequested: () => stopTurn?.() });
+    getWorkspaceWrites: () => engine.workspaceWrites, getMcpToolContext: () => MCP_TOOLS, onAbortRequested: () => stopTurn?.() });
   permissionHandler.setPermissionMode(permissionMode);
   const readState = () => session.getAgentStateSnapshot() ?? {};
   // Happier's own instructions have their own owner and tests; without them the vendor gets just the person's text.

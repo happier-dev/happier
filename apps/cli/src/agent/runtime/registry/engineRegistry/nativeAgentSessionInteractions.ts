@@ -271,6 +271,7 @@ async function presentBoundPermissionRequest(
                 ...(params.admitPlanRevision ? { admitPlanRevision: params.admitPlanRevision } : {}),
                 ...(permissionContext?.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(permissionContext?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
+                ...(permissionContext?.hostPermissionIntent ? { hostPermissionIntent: true as const } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),
                 ...(permissionContext?.actionRequestAttributionV1

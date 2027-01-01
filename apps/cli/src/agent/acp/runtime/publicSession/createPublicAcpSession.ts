@@ -2042,6 +2042,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const modeDescriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(dependencies.agentId));
   const approvalLevelModeIds = readApprovalLevelModeIds(modeDescriptor, permissionMapping);
+  const usesHostPermissionIntent = !isRunInteraction && !permissionMapping && resolvedLaunch.kind === 'stdio'
+    && resolvedLaunch.permissionIndependentLaunch === true && !options.definition?.permissionModeArgv
+    && !options.definition?.workspaceAskModeId && !planModeEntry && !modeDescriptor?.planModeId;
   const readAgentModeId = (configuration: AgentSessionConfigurationSnapshot | null): string | null => {
     if (isRunPermissionModeLocked(configuration)) return null;
     const modeId = resolveSessionAgentModeId(modeDescriptor, configuration?.mode.value, configuration?.permissionIntent.value);
@@ -2113,6 +2116,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     resolveTurnId: () => activeTurn?.turnId ?? null,
     resolveCausalPermissionAuthority: () => (activeTurn && readTurnPermissionContext(activeTurn).causalPermissionAuthority) ?? null,
     resolveFollowsSessionPolicy: followsSessionPolicy,
+    hostPermissionIntent: usesHostPermissionIntent,
     preservesProviderApproval: () => {
       if (!permissionSessionModeIds) return false;
       const buildMode = resolveDelegatedBuildMode(currentConfiguration?.permissionIntent.value ?? null);

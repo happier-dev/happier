@@ -377,6 +377,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
       if (mode === 'yolo' && !confinement && shell && context?.nativeChoices?.source === 'codex'
         && !session?.nativeSandboxOn && context.followsSessionPolicy && facts.effective.authority === 'admittedSessionInputV1'
         && !facts.effective.sourceAuthority) return native({ decision: 'approved' }, 'session_full_access');
+      if (context?.hostPermissionIntent) return native({ decision: 'approved' }, 'session_full_access');
       const listedRead = confinement === 'listed' && session?.acceptsListedToolApproval
         && context?.source === NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE && isDefaultReadOnlyToolName(toolName);
       return native({ decision: 'approved' }, listedRead ? 'tool_list' : undefined);
