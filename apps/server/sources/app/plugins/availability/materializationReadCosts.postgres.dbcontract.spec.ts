@@ -171,7 +171,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Availability ma
                 }
             }
             expect(accountBindings).toEqual([1, 1]);
-            expect(decodedSets).toEqual([39, 328]);
+            expect(decodedSets).toEqual([39, 1]);
         } finally {
             db.$transaction = transaction;
             await queryClient.$disconnect();

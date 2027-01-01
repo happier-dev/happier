@@ -836,35 +836,24 @@ describe("plugin Availability operations", () => {
             const writeCounts = { snapshots: snapshotParser.mock.calls.length, rows: rowParser.mock.calls.length };
             snapshotParser.mockClear();
             rowParser.mockClear();
-            let loadedRows = 0;
-            const snapshot = prismaStorage.withSqliteReadSnapshot;
-            const observed = vi.spyOn(prismaStorage, 'withSqliteReadSnapshot').mockImplementation((read, options) => snapshot(async tx => {
-                const materializations = new Proxy(tx.pluginMachineMaterialization, {
-                    get(model, key, receiver) {
-                        if (key !== 'findMany') return Reflect.get(model, key, receiver);
-                        return async (args: Parameters<typeof model.findMany>[0]) => {
-                            const rows = await model.findMany(args);
-                            loadedRows += rows.length;
-                            return rows;
-                        };
-                    },
-                });
-                return read(new Proxy(tx, {
-                    get(target, key, receiver) {
-                        return key === 'pluginMachineMaterialization' ? materializations : Reflect.get(target, key, receiver);
-                    },
-                }));
-            }, options));
+            let transferredSets: string[] = [];
+            const stopObserving = observeSqliteRequests({ after: ({ model, rawSql }, result) => {
+                if (model !== 'PluginMachineMaterialization' && !rawSql?.includes('"PluginMachineMaterialization"')) return;
+                const encoded = JSON.stringify(result);
+                for (const sentinel of [marker(0), marker(6)]) {
+                    transferredSets.push(...Array<string>(encoded.split(sentinel).length - 1).fill(sentinel));
+                }
+            } });
             try {
                 await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations: service }), async app => {
                     for (const payload of [{}, {}, { pluginIds: [PLUGIN_ID] }, { pluginIds: [PLUGIN_ID] }]) {
-                        loadedRows = 0;
+                        transferredSets = [];
                         const response = await app.inject({ method: 'POST', headers: { 'x-test-user-id': ACCOUNT_ID }, payload,
                             url: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'] });
                         expect(response.statusCode, response.body).toBe(200);
                         const named = 'pluginIds' in payload;
                         const expectedRows = machineIds.length * (named ? 1 : 2);
-                        expect(loadedRows).toBe(expectedRows);
+                        expect(transferredSets.sort()).toEqual(named ? [marker(0)] : [marker(0), marker(6)]);
                         expect(response.body.split(marker(0)).length - 1).toBe(1);
                         expect(response.body.split(marker(6)).length - 1).toBe(named ? 0 : 1);
                         const decoded = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.json());
@@ -874,6 +863,11 @@ describe("plugin Availability operations", () => {
                         expect(rows).toHaveLength(expectedRows);
                         const lists = rows.filter(row => row.pluginId === PLUGIN_ID).map(row => row.uiArtifacts);
                         expect(lists[0]).toEqual(artifactsForPlugin(0));
+                        expect(rows.every(row => row.observedAt === 1)).toBe(true);
+                        for (const snapshot of decoded.snapshots) {
+                            expect(snapshot.materializations.map(row => row.pluginId))
+                                .toEqual(named ? [PLUGIN_ID] : [...pluginIds].sort());
+                        }
                         expect(new Set(lists).size).toBe(1);
                         expect(rows.every(row => row.serverIdentityId === SERVER_IDENTITY_ID && row.declaredManifest === undefined)).toBe(true);
                         expect(response.body).not.toContain(declarationMarker);
@@ -886,7 +880,7 @@ describe("plugin Availability operations", () => {
                     expect(writeCounts).toEqual({ snapshots: machineIds.length, rows: machineIds.length * pluginIds.length });
                 });
             } finally {
-                observed.mockRestore();
+                stopObserving();
             }
         } finally {
             snapshotParser.mockRestore();
