@@ -92,10 +92,10 @@ test('bundle readiness serves last-green while source changes are still discover
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const owner = open(async () => ({ doesFileExist: () => true }));
-  await discovering;
   owner.watcher.emit('change', metroFileChangeEvent(fixture.root, {
     modified: [fixture.path('source/apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs')],
   }));
+  await discovering;
   const readiness = owner.ready();
   readiness.catch(() => {});
   try {
