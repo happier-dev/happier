@@ -7,12 +7,13 @@ import { formatWorkflowUsageLabel } from '@/components/workflows/presentation/wo
 import { describeWorkflowStepStop } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
+import { projectWorkflowInvocationRecovery } from '@/components/workflows/run/workflowRunDetailPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
 import { workflowProducerReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
-import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
+import { selectWorkflowInvocationCurrentOpened, selectWorkflowInvocationRecoveryAvailability, selectWorkflowRunWindowInvocations, workflowRunStoreKey, type WorkflowRunInvocations } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
 import { EXPERIMENT_VISITOR_WORDS, describeExperimentMeasurementChanged } from './experimentCopy';
@@ -32,6 +33,18 @@ export function projectOpenedExperimentRun(run: WorkflowRunSummaryV1, known: Wor
     }), stop);
 }
 
+/** Whether an interrupted Run goes on from one of its steps: what that step's own page offers, once its computer said so. */
+function goesOnFromStep(run: WorkflowRunSummaryV1, known: WorkflowRunInvocations | undefined): boolean {
+    if (run.state !== 'interrupted' || known === undefined) return false;
+    return selectWorkflowRunWindowInvocations(known, 'history').some((invocation) => {
+        const recoveryAvailability = selectWorkflowInvocationRecoveryAvailability(known, invocation.id);
+        const opened = selectWorkflowInvocationCurrentOpened(known, invocation.id);
+        if (recoveryAvailability === undefined || opened === undefined) return false;
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress: opened.progress, recoveryAvailability, machineHomeDirectory: null });
+        return recovery.canRetrySameConversation || recovery.canRetryFreshAgent || recovery.canRetry;
+    });
+}
+
 /** An experiment as its page and the list draw it, over the Run's retained rows; every row's result comes with the index, in one request. */
 export function useExperimentRunView(input: Readonly<{
     run: WorkflowRunSummaryV1;
@@ -44,13 +57,16 @@ export function useExperimentRunView(input: Readonly<{
     stop?: ExperimentVisitorStop;
     /** The Run's Workflow, whose steps carry the names a stopped one is told by. */
     definition?: WorkflowDefinitionV1 | null;
-}>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; withVisitors: boolean | undefined; failure: unknown }> {
+}>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; withVisitors: boolean | undefined; failure: unknown;
+    /** It waits in its steps for the person, who goes on with each of them there. */
+    resumesInSteps: boolean }> {
     const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition } = input;
     const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
     const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
     const known = useStorage((state) => state.workflowRunInvocationsByRunId[storeKey], { workflowRunInvocationsByRunId: [storeKey] });
     const experiment = React.useMemo(() => projectOpenedExperimentRun(run, known, stop), [known, run, stop]);
-    const paused = run.state === 'paused' || run.state === 'pause_requested' || (run.state === 'interrupted' && run.availability.resumeBoundary);
+    const resumesInSteps = React.useMemo(() => !run.availability.resumeBoundary && goesOnFromStep(run, known), [known, run]);
+    const paused = run.state === 'paused' || run.state === 'pause_requested' || (run.state === 'interrupted' && (run.availability.resumeBoundary || resumesInSteps));
     const tried = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
         title, maxTries, paused, ...(spending ? { spending } : {}),
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
@@ -71,5 +87,5 @@ export function useExperimentRunView(input: Readonly<{
     // A cached history index can exist before any opened steps establish how the Run decides.
     const hasMeasurementSteps = experiment !== null && (experiment.rule !== undefined || experiment.baseline !== undefined || experiment.attempts.length > 0);
     const withVisitors = visitors !== undefined ? true : hasMeasurementSteps ? false : undefined;
-    return { view, experiment, withVisitors, failure };
+    return { view, experiment, withVisitors, failure, resumesInSteps };
 }

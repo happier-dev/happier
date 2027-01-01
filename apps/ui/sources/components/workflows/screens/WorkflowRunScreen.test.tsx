@@ -2644,6 +2644,48 @@ describe('WorkflowRunScreen', () => {
         }
     });
 
+    it.each([
+        { width: 'desktop', goesOn: true }, { width: 'phone', goesOn: true }, { width: 'desktop', goesOn: false },
+    ] as const)('says that an experiment whose computer was stopped is paused only while its step can go on ($width, $goesOn)', async ({ width, goesOn }) => {
+        Object.assign(platformViewport, width === 'phone' ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_stopped_with_daemon', workflowCustodyState: 'settled',
+            origin: { kind: 'direct' }, availability: { cancel: true, pause: false, resumeBoundary: false } });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333', lifecycle: 'running' });
+        const step = createWorkflowInvocationIndexFixture({ id: '44444444-4444-4444-8444-444444444444', parentRecordId: root.id, sequence: '1', lifecycle: 'needs_attention' });
+        const detail = { index: step, parentRevision: run.revision, progress: WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: step.attempt, logicalInvocationRecordId: step.id,
+            invocationPath: { blockId: 'analyze', scope: [] }, reason: { code: 'workflow_step_stopped_with_daemon' },
+            // Only a step known to have stopped goes on; one that may still work has no Resume.
+            ...(goesOn ? { uncertainPriorEffects: { activity: 'stopped' } } : {}),
+            execution: { kind: 'session', sessionId: 'builder', localInputId: 'input-1' } }) };
+        detailActions.getInvocation.mockResolvedValue({ invocation: detail });
+        nativeRecoveryEvidence.set(step.id, { activity: goesOn ? 'not_active' : 'unknown', canReattach: false, canContinueConversation: goesOn });
+        keyInvocationReads([root, step], new Map([[step.id, detail.progress]]));
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN },
+            invocations: [root, step], invocationDetails: [detail] });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-page')).not.toBeNull());
+            await vi.waitFor(() => expect(nativeRecoveryReads).toContain(step.id));
+            await act(async () => {});
+            if (!goesOn) {
+                expect(screen.getTextContent()).toContain(t('experiments.endFailed'));
+                expect(screen.findByTestId('experiment-resume')).toBeNull();
+                return;
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-resume')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('experiments.paused'));
+            expect(screen.getTextContent()).not.toContain(t('experiments.endFailed'));
+            // Each step is confirmed on its own, so Resume opens them and starts nothing itself.
+            expect(readContentProps()).toBeFalsy();
+            await screen.pressByTestIdAsync('experiment-resume');
+            await vi.waitFor(() => expect(readContentProps()?.failurePresentation?.recovery.canRetrySameConversation).toBe(true));
+            expect(detailActions.retryInvocation).not.toHaveBeenCalled();
+            expect(screen.findByTestId('experiment-resume')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('writes to the Agent of the Session an ended experiment came from', async () => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();

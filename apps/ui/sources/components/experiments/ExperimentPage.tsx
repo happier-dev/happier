@@ -61,6 +61,8 @@ export function ExperimentPage(props: Readonly<{
     openChat?: ExperimentOpenChat | undefined;
     onPause?: () => void;
     onResume?: () => void;
+    /** It goes on from its steps: Resume opens them. */
+    resumeInSteps?: boolean;
     onStop?: () => void;
     onTryAgain?: () => void;
     /** After visitors decided: whether the old version can come back. */
@@ -136,9 +138,10 @@ export function ExperimentPage(props: Readonly<{
         ? <IconButton key={id} testID={`experiment-${id}`} iconName={icon} accessibilityLabel={t(`experiments.${id}`)} onPress={onPress} />
         : <RoundButton key={id} testID={`experiment-${id}`} size="small" display="secondary" title={t(`experiments.${id}`)} onPress={onPress}
             leading={<Icon name={icon} size={ICON_SIZE.xs} color={theme.colors.text.primary} />} />;
+    const resume = props.onResume ?? (props.resumeInSteps && pageView !== 'steps' ? () => setPageView('steps') : undefined);
     const controls = (
         <View style={styles.controls}>
-            {view.paused && props.onResume ? control('resume', 'play', props.onResume) : !view.paused && props.onPause ? control('pause', 'pause', props.onPause) : null}
+            {view.paused && resume ? control('resume', 'play', resume) : !view.paused && props.onPause ? control('pause', 'pause', props.onPause) : null}
             {props.onStop ? control('stop', 'stop', props.onStop) : null}
         </View>
     );

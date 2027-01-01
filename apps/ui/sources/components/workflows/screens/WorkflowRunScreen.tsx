@@ -1711,6 +1711,24 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         : failurePresentation?.invocationId ?? (summary?.state === 'succeeded'
             // A result the page already shows (its Review, or its Report) opens no step beside it (U8 R4 R1).
             ? resultReview?.isResult === true || resultOnPage ? null : visibleFinalOutputInvocationId ?? lastExecutionInvocation?.id ?? null : null));
+    // The page of an experiment says whether an interrupted one can go on, and only an exact read of the step it stopped at
+    // knows. Where no step opens beside the page, as on a phone, or its frame does, the step is read here.
+    const experimentStopped = interrupted && visibleDefinition?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN
+        ? visibleAttentionInvocations.find(({ id }) => !allInvocations.some(({ parentRecordId }) => parentRecordId === id))?.id ?? null : null;
+    const unreadExperimentStepId = experimentStopped === null || historyOnly || (detailsPaneAvailable && openingInvocationId === experimentStopped)
+        || recoveryAvailabilityByInvocationId.has(experimentStopped) ? null : experimentStopped;
+    React.useEffect(() => {
+        if (!activelyViewed || runId === null || accountLifetime === null || runMachineId === null || unreadExperimentStepId === null) return;
+        const controller = new AbortController();
+        const retirement = accountLifetime.onRetire(() => controller.abort());
+        void workflowRunDetailActions.getInvocation({ runId, invocationId: unreadExperimentStepId }, controller.signal,
+            { externalActionTarget: { kind: 'machine', machineId: runMachineId } }).then(({ invocation }) => {
+            if (controller.signal.aborted || !accountLifetime.isCurrent()) return;
+            getStorage().getState().upsertWorkflowRunInvocation({ scope: accountLifetime.scope, runId,
+                parentRevision: invocation.parentRevision, invocation: { ...invocation.index, opened: invocation } });
+        }, () => { /* Unread, the page keeps saying that it ended early; its steps say why they can't be asked. */ });
+        return () => { controller.abort(); retirement.dispose(); };
+    }, [accountLifetime, activelyViewed, runId, runMachineId, runMachineReachable, summary?.revision, unreadExperimentStepId, workflowRunDetailActions]);
     // The opening selection follows the Run (a hold, then its final output or last step) until the person
     // picks a row themselves; a deliberate choice, closing the pane included, is never moved.
     React.useEffect(() => {
@@ -3536,7 +3554,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 }}
                 onBack={() => safeRouterBack({ router, fallbackHref: '/workflows' })}
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
-                onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined}
+                onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined} canResumeSteps={canEdit}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
                 onTryAgain={canStop && summary.state === 'cancelled' && summary.availability.cancel ? () => { void submitControl('cancel'); } : undefined}
                 stop={experimentStop}

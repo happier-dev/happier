@@ -77,6 +77,8 @@ export function ExperimentRunPage(props: Readonly<{
     onOpenExperiments: (project: Readonly<{ workspaceRefId: string; directory: string }>) => void;
     onPause?: () => void;
     onResume?: () => void;
+    /** Whether this person may go on with an interrupted step. */
+    canResumeSteps?: boolean;
     onStop?: () => void;
     /** Asks the site of a stopped Run once more to bring its visitors back. */
     onTryAgain?: () => void;
@@ -88,8 +90,8 @@ export function ExperimentRunPage(props: Readonly<{
     /** The question after a round is open beside the steps, with its answers. */
     questionInSteps?: boolean;
 }>) {
-    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenExecutionRun, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
-    const { view: drawn, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });
+    const { run, accountLifetime, title, definition, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, canResumeSteps, onOpenSession, onOpenExecutionRun, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
+    const { view: drawn, experiment, failure, resumesInSteps } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop, definition });
     const goingBack = useExperimentGoBack({ runId: run.id, visitors: experiment?.visitors, ended: drawn !== null && drawn.end !== null, accountLifetime, canChange: canAnswer });
     const read = withServedVersion(drawn, goingBack.servesOriginal);
     const movedFrom = readExperimentRunMovedFrom(inputs);
@@ -233,7 +235,7 @@ export function ExperimentRunPage(props: Readonly<{
     const openKeptReview = view.visitors ? undefined : bestId !== null && keptComparison !== undefined ? () => onOpenReviewHref(keptComparison, bestId)
         : !reviewProject && sessionId !== undefined ? () => hand('review', bestId) : undefined;
     return (
-        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={(lead, asks) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead, asks)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+        <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} resumeInSteps={canResumeSteps === true && resumesInSteps} steps={(lead, asks) => <NavigationTitleChromeProvider showsTitle>{stepsUnderTitle(lead, asks)}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
             reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             openChat={run.availability.inspectExecution ? (builder) => builder.kind === 'session' ? () => onOpenSession(builder.sessionId) : onOpenExecutionRun && (() => onOpenExecutionRun(builder.runId)) : undefined}
