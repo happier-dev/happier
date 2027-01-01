@@ -4758,8 +4758,8 @@ const artifactsBrowserTranslations = { de: {
         },
         locked: {
             title: 'Wartet auf Zugriff',
-            body: "Das hier ist verschlüsselt, und dein Konto hat den Schlüssel noch nicht. Es kann nur entsperrt werden, wenn jemand, der es verwaltet und noch öffnen kann, Happier verwendet.",
-            hint: "Es kann nur entsperrt werden, wenn jemand, der es verwaltet und noch öffnen kann, Happier verwendet.",
+            body: "Das hier ist verschlüsselt, und dein Konto hat den Schlüssel noch nicht. Es kann nur entsperrt werden, wenn jemand, der es verwaltet und noch öffnen kann, Happier verwendet. Kann das niemand mehr, bleibt es gesperrt.",
+            hint: "Es kann nur entsperrt werden, wenn jemand, der es verwaltet und noch öffnen kann, Happier verwendet. Kann das niemand mehr, bleibt es gesperrt.",
             plainTitle: 'Dein Konto kann das nicht öffnen',
             plainBody: "Das hier ist verschlüsselt, und dein Konto nutzt Home-verwalteten Speicher. Um es zu öffnen, aktiviere die Ende-zu-Ende-Verschlüsselung unter Einstellungen → Konto → Anmeldung & Sicherheit. Danach öffnet es sich, sobald jemand, der es verwaltet, Happier das nächste Mal verwendet.",
             plainHint: 'Es ist verschlüsselt, und dein Konto nutzt Home-verwalteten Speicher.',

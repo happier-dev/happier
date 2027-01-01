@@ -5078,7 +5078,7 @@ export const ja: TranslationStructure = {
     lostAccessConfirmBody:
       "新しいアカウントを作成し、サインインプロバイダーをリンクします。共有したものも含め、以前の暗号化された項目は新しいアカウントに移行されません。その項目に引き続きアクセスできる人は、鍵を持っていれば開けます。",
     lostAccessConfirmButton: "リセットして続行",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `読み取れなくなるチームの暗号化済みアイテム：${count} 件。`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `他のチーム管理者が鍵を持っていないため、ロックされたままになるチーム所有の項目：${count} 件。あなたがチームと共有した項目も、まだ鍵を持っていない人にはロックされたままになります。Happier はこれらの鍵を復元できません。項目を残すには、キャンセルして、復旧キーを使うか、サインインしたままの端末からサインインしてください。`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "復旧キー",
     pasteFromClipboard: "クリップボードから貼り付け",

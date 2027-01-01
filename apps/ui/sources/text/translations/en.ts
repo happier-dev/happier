@@ -3968,7 +3968,7 @@ const enConnect = {
   lostAccessConfirmBody:
     "This creates a new account and links your sign-in provider to it. Your old encrypted items, including items you shared, won’t move to the new account. People who still have access to those items can open them if they have their keys.",
   lostAccessConfirmButton: 'Reset and continue',
-  lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Encrypted Team items that will become unreadable: ${count}.`,
+  lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Items your Teams own that will stay locked, because no other Team admin has their key: ${count}. Items you shared with a Team also stay locked for everyone who doesn’t have their key yet. Happier can’t recover these keys. To keep the items, cancel and sign in with your recovery key or from a device that’s still signed in.`,
   secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
   secretKeyInputLabel: 'Recovery key',
   pasteFromClipboard: "Paste from clipboard",

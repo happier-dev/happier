@@ -4726,7 +4726,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     lostAccessConfirmBody:
       "Esto crea una cuenta nueva y la vincula a tu proveedor de inicio de sesión. Tus elementos cifrados anteriores, incluidos los que compartiste, no pasarán a la cuenta nueva. Quienes aún tengan acceso a esos elementos podrán abrirlos si tienen sus claves.",
     lostAccessConfirmButton: "Restablecer y continuar",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementos cifrados del equipo que dejarán de poder leerse: ${count}.`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementos de tus equipos que quedarán bloqueados porque ningún otro administrador del equipo tiene su clave: ${count}. Los elementos que compartiste con un equipo también quedarán bloqueados para quienes aún no tengan su clave. Happier no puede recuperar estas claves. Para conservar los elementos, cancela e inicia sesión con tu clave de recuperación o desde un dispositivo que aún tenga la sesión iniciada.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Clave de recuperación",
     pasteFromClipboard: "Pegar del portapapeles",

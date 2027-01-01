@@ -4549,7 +4549,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     lostAccessConfirmBody:
       "Cela crée un nouveau compte et y associe ton fournisseur de connexion. Tes anciens éléments chiffrés, y compris ceux que tu as partagés, ne seront pas transférés au nouveau compte. Les personnes qui y ont toujours accès peuvent les ouvrir si elles ont leurs clés.",
     lostAccessConfirmButton: "Réinitialiser et continuer",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Éléments chiffrés de l’équipe qui deviendront illisibles : ${count}.`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Éléments appartenant à tes équipes qui resteront verrouillés, car aucun autre admin d’équipe n’a leur clé : ${count}. Les éléments que tu as partagés avec une équipe resteront aussi verrouillés pour toutes les personnes qui n’ont pas encore leur clé. Happier ne peut pas récupérer ces clés. Pour garder ces éléments, annule et connecte-toi avec ta clé de récupération ou depuis un appareil encore connecté.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Clé de récupération",
     pasteFromClipboard: "Coller depuis le presse-papiers",

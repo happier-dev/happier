@@ -4521,7 +4521,7 @@ export const zhHans: TranslationStructure = {
     lostAccessConfirmBody:
       "这将创建一个新账户，并将登录服务提供商与之关联。旧账户中加密的项目（包括你分享过的项目）不会转移到新账户。仍有权访问这些项目的人如果持有密钥，仍可打开它们。",
     lostAccessConfirmButton: "重置并继续",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `将无法读取的团队加密项目：${count} 项。`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `因没有其他团队管理员持有密钥而将保持锁定的团队项目：${count} 项。你与团队分享的项目，对尚未持有密钥的人也会保持锁定。Happier 无法恢复这些密钥。要保留这些项目，请取消，然后使用恢复密钥或通过仍处于登录状态的设备登录。`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "恢复密钥",
     pasteFromClipboard: "从剪贴板粘贴",

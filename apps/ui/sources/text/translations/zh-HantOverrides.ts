@@ -4888,7 +4888,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         usePairingLinkTitle: '使用配對連結',
         lostAccessBody: "如果你為此帳號設定過密碼，請先嘗試用密碼登入。如果你已沒有任何裝置與此帳號連結，並且遺失了復原金鑰，你可以透過身分提供者重設帳號。這會建立一個新的 Happier 帳號。舊的加密歷史記錄無法復原。",
         lostAccessConfirmBody: "這會建立新帳戶，並將登入服務提供者與之連結。舊帳戶中已加密的項目（包含你分享過的項目）不會移到新帳戶。仍有權存取這些項目的人如果持有金鑰，仍可開啟它們。",
-        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `將無法讀取的團隊加密項目：${count} 項。`,
+        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `因沒有其他團隊管理員持有金鑰而將保持鎖定的團隊項目：${count} 項。你與團隊分享的項目，對尚未持有金鑰的人也會保持鎖定。Happier 無法復原這些金鑰。若要保留這些項目，請取消，然後使用復原金鑰或透過仍保持登入的裝置登入。`,
         lostAccessNoResetBody: "此 Home 不提供帳號重設。你仍可以透過已登入此帳號的裝置、復原金鑰或你設定過的密碼重新登入。",
         scanComputerQrUnavailableTitle: '無法掃描電腦端 QR 碼',
         scanComputerQrUnavailableBody: '此Home已停用此登入方式。請使用下方其他選項來還原帳號。',

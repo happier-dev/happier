@@ -4544,7 +4544,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         lostAccessConfirmBody:
             "Això crea un compte nou i hi vincula el teu proveïdor d’inici de sessió. Els elements xifrats del compte anterior, inclosos els que vas compartir, no passaran al compte nou. Les persones que encara hi tenen accés els poden obrir si en tenen les claus.",
         lostAccessConfirmButton: 'Restablir i continuar',
-        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elements xifrats de l’equip que deixaran de ser llegibles: ${count}.`,
+        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elements dels teus equips que quedaran bloquejats perquè cap altre administrador de l’equip en té la clau: ${count}. Els elements que vas compartir amb un equip també quedaran bloquejats per a qui encara no en tingui la clau. Happier no pot recuperar aquestes claus. Per conservar els elements, cancel·la i inicia la sessió amb la clau de recuperació o des d’un dispositiu que encara tingui la sessió iniciada.`,
         secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
         secretKeyInputLabel: 'Clau de recuperació',
         pasteFromClipboard: "Enganxa del porta-retalls",

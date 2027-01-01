@@ -567,8 +567,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         },
         locked: {
             title: 'Waiting for access',
-            body: "This is encrypted, and your account doesn’t have its key yet. It can only unlock when someone who manages it and can still open it uses Happier.",
-            hint: "It can only unlock when someone who manages it and can still open it uses Happier.",
+            body: "This is encrypted, and your account doesn’t have its key yet. It can only unlock when someone who manages it and can still open it uses Happier. If nobody can, it stays locked.",
+            hint: "It can only unlock when someone who manages it and can still open it uses Happier. If nobody can, it stays locked.",
             plainTitle: 'Your account can’t open this',
             plainBody: "This is encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security. Then it opens the next time someone who manages it uses Happier.",
             plainHint: 'It’s encrypted, and your account uses Home-managed storage.',

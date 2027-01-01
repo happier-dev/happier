@@ -4918,7 +4918,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     lostAccessConfirmBody:
       "Verrà creato un nuovo account e collegato al tuo provider di accesso. I tuoi elementi cifrati precedenti, anche quelli che hai condiviso, non passeranno al nuovo account. Chi ha ancora accesso a quegli elementi può aprirli se ha le relative chiavi.",
     lostAccessConfirmButton: "Reimposta e continua",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementi crittografati del team che diventeranno illeggibili: ${count}.`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementi dei tuoi team che resteranno bloccati perché nessun altro admin del team ha la loro chiave: ${count}. Anche gli elementi che hai condiviso con un team resteranno bloccati per chi non ha ancora la loro chiave. Happier non può recuperare queste chiavi. Per conservare gli elementi, annulla e accedi con la tua chiave di recupero o da un dispositivo ancora connesso.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Chiave di recupero",
     pasteFromClipboard: "Incolla dagli appunti",

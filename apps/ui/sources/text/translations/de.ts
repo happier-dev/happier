@@ -4379,7 +4379,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         lostAccessConfirmBody:
             "Dadurch wird ein neues Konto erstellt und mit deinem Anmeldeanbieter verknüpft. Deine bisherigen verschlüsselten Elemente, auch die von dir geteilten, werden nicht in das neue Konto übernommen. Personen, die weiterhin darauf zugreifen dürfen, können sie öffnen, wenn sie die Schlüssel dafür haben.",
         lostAccessConfirmButton: 'Zurücksetzen und fortfahren',
-        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Verschlüsselte Team-Elemente, die unlesbar werden: ${count}.`,
+        lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elemente deiner Teams, die gesperrt bleiben, weil kein anderer Team-Admin ihren Schlüssel hat: ${count}. Auch Elemente, die du mit einem Team geteilt hast, bleiben für alle gesperrt, die ihren Schlüssel noch nicht haben. Happier kann diese Schlüssel nicht wiederherstellen. Um die Elemente zu behalten, brich ab und melde dich mit deinem Wiederherstellungsschlüssel oder über ein noch angemeldetes Gerät an.`,
         secretKeyPlaceholder: 'XXXXX-XXXXX-XXXXX...',
         secretKeyInputLabel: 'Wiederherstellungsschlüssel',
         pasteFromClipboard: "Aus der Zwischenablage einfügen",

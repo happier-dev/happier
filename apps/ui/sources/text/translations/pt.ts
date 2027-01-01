@@ -4759,7 +4759,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     lostAccessConfirmBody:
       "Isto cria uma nova conta e associa-a ao teu fornecedor de início de sessão. Os teus itens cifrados anteriores, incluindo os que partilhaste, não passam para a nova conta. Quem ainda tiver acesso a esses itens pode abri-los se tiver as respetivas chaves.",
     lostAccessConfirmButton: "Redefinir e continuar",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Itens criptografados da equipe que ficarão ilegíveis: ${count}.`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Itens das tuas equipas que vão ficar bloqueados porque nenhum outro administrador da equipa tem a chave deles: ${count}. Os itens que partilhaste com uma equipa também ficam bloqueados para quem ainda não tem a chave deles. O Happier não consegue recuperar estas chaves. Para manteres os itens, cancela e inicia sessão com a tua chave de recuperação ou a partir de um dispositivo que ainda tenha a sessão iniciada.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Chave de recuperação",
     pasteFromClipboard: "Colar da área de transferência",

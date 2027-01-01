@@ -4754,8 +4754,8 @@ const artifactsBrowserTranslations = { it: {
         },
         locked: {
             title: 'In attesa di accesso',
-            body: "Questo elemento è cifrato e il tuo account non ha ancora la chiave. Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier.",
-            hint: "Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier.",
+            body: "Questo elemento è cifrato e il tuo account non ha ancora la chiave. Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier. Se nessuno può farlo, resta bloccato.",
+            hint: "Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier. Se nessuno può farlo, resta bloccato.",
             plainTitle: 'Il tuo account non può aprire questo elemento',
             plainBody: "Questo elemento è cifrato e il tuo account usa l’archiviazione gestita dall’Home. Per aprirlo, attiva la crittografia end-to-end in Impostazioni → Account → Accesso e sicurezza. Poi si apre la prossima volta che una persona che lo gestisce usa Happier.",
             plainHint: 'È cifrato e il tuo account usa l’archiviazione gestita dall’Home.',

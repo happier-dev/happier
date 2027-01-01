@@ -4564,7 +4564,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     lostAccessConfirmBody:
       "Zostanie utworzone nowe konto i powiązane z twoim dostawcą logowania. Twoje dotychczasowe zaszyfrowane elementy, także udostępnione, nie zostaną przeniesione na nowe konto. Osoby, które nadal mają do nich dostęp, mogą je otworzyć, jeśli mają ich klucze.",
     lostAccessConfirmButton: "Zresetuj i kontynuuj",
-    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Zaszyfrowane elementy zespołu, których nie będzie można odczytać: ${count}.`,
+    lostAccessTeamItemsWarning: ({ count }: { count: number }) => `Elementy twoich zespołów, które pozostaną zablokowane, bo żaden inny administrator zespołu nie ma ich klucza: ${count}. Elementy udostępnione przez ciebie zespołowi też pozostaną zablokowane dla osób, które nie mają jeszcze ich klucza. Happier nie może odzyskać tych kluczy. Aby zachować te elementy, anuluj i zaloguj się kluczem odzyskiwania albo z urządzenia, które jest nadal zalogowane.`,
     secretKeyPlaceholder: "XXXXX-XXXXX-XXXXX...",
     secretKeyInputLabel: "Klucz odzyskiwania",
     pasteFromClipboard: "Wklej ze schowka",

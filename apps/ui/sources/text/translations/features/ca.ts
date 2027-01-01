@@ -4746,8 +4746,8 @@ const artifactsBrowserTranslations = { ca: {
         },
         locked: {
             title: 'Esperant l’accés',
-            body: "Això està xifrat i el teu compte encara no en té la clau. Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier.",
-            hint: "Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier.",
+            body: "Això està xifrat i el teu compte encara no en té la clau. Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier. Si ningú no pot, continuarà bloquejat.",
+            hint: "Només es pot desbloquejar quan algú que el gestiona i encara el pot obrir fa servir Happier. Si ningú no pot, continuarà bloquejat.",
             plainTitle: 'El teu compte no pot obrir això',
             plainBody: "Això està xifrat i el teu compte fa servir emmagatzematge gestionat pel Home. Per obrir-ho, activa el xifratge d’extrem a extrem a Configuració → Compte → Inici de sessió i seguretat. Després s’obrirà la propera vegada que algú que el gestiona faci servir Happier.",
             plainHint: 'Està xifrat i el teu compte fa servir emmagatzematge gestionat pel Home.',

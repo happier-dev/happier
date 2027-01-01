@@ -4740,8 +4740,8 @@ const artifactsBrowserTranslations = { pt: {
         },
         locked: {
             title: 'À espera de acesso',
-            body: "Isto está cifrado e a tua conta ainda não tem a chave. Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier.",
-            hint: "Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier.",
+            body: "Isto está cifrado e a tua conta ainda não tem a chave. Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier. Se ninguém conseguir, continua bloqueado.",
+            hint: "Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier. Se ninguém conseguir, continua bloqueado.",
             plainTitle: 'A tua conta não consegue abrir isto',
             plainBody: "Isto está cifrado e a tua conta usa armazenamento gerenciado pelo Home. Para o abrir, ativa a criptografia de ponta a ponta em Configurações → Conta → Início de sessão e segurança. Depois, abre-se da próxima vez que alguém que o gere usar o Happier.",
             plainHint: 'Está cifrado e a tua conta usa armazenamento gerenciado pelo Home.',
