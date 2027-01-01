@@ -65,9 +65,7 @@ export default defineConfig({
     ? [
         ['list'],
         ['html', { open: 'never', outputFolder: htmlReportDir }],
-        ...(process.env.GITHUB_STEP_SUMMARY
-          ? [[fileURLToPath(new URL('./scripts/playwrightCiFlakeSummary.mjs', import.meta.url))]]
-          : []),
+        [fileURLToPath(new URL('./scripts/playwrightCiFlakeSummary.mjs', import.meta.url))],
       ]
     : [['list'], ['html', { outputFolder: htmlReportDir }]],
   outputDir,

@@ -1,5 +1,6 @@
 // @ts-check
 import { appendFile } from 'node:fs/promises';
+import { relative } from 'node:path';
 
 /** @param {string} title */
 function escapeTitle(title) {
@@ -16,6 +17,16 @@ export default class PlaywrightCiFlakeSummary {
     this.suite = suite;
   }
 
+  /** @type {NonNullable<import('@playwright/test/reporter').Reporter['onTestEnd']>} */
+  onTestEnd(test, result) {
+    if (result.status === test.expectedStatus || (result.status !== 'failed' && result.status !== 'timedOut')) return;
+
+    const { file, line, column } = test.location;
+    const location = relative(process.cwd(), file);
+    const errors = result.errors.map(error => error.stack ?? error.message ?? error.value).join('\n');
+    console.error(`${location}:${line}:${column} › ${test.title} (${result.status}, attempt ${result.retry + 1})\n${errors}`);
+  }
+
   async onEnd() {
     const summaryPath = process.env.GITHUB_STEP_SUMMARY;
     if (!summaryPath || !this.suite) return;
@@ -30,6 +41,6 @@ export default class PlaywrightCiFlakeSummary {
   }
 
   printsToStdio() {
-    return false;
+    return true;
   }
 }
