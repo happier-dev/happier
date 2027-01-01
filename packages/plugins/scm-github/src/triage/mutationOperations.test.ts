@@ -5659,6 +5659,10 @@ function commentEditTransport(input: Readonly<{ read: unknown; write?: StubHttpR
     respond: (request: RecordedGithubRequest): StubHttpResponse | undefined => {
       if (request.method !== 'POST' || new URL(request.url).pathname !== GRAPHQL_PATH) return undefined;
       const document = String((readRecordedJsonBody(request) as Readonly<{ query?: unknown }>).query ?? '');
+      // GitHub refuses a required variable that is left out, also when the document gives it a default.
+      const sent = (readRecordedJsonBody(request) as Readonly<{ variables: Readonly<Record<string, unknown>> }>).variables;
+      const missing = [...document.matchAll(/\$(\w+): \w+!/gu)].map((match) => match[1]!).find((name) => sent[name] === undefined);
+      if (missing) return json({ errors: [{ message: `Variable $${missing} was provided invalid value` }] });
       if (!document.trimStart().startsWith('mutation')) return json(input.read);
       if (input.write !== undefined) return input.write;
       const field = /\{\s*(update[A-Za-z]+)\(/u.exec(document)?.[1] ?? 'unknown';

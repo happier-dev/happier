@@ -88,7 +88,7 @@ const KINDS: Readonly<
   },
 });
 
-const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!, $includeBody: Boolean! = false) {
+const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!, $includeBody: Boolean!) {
   node(id: $id) {
     __typename
     ... on IssueComment { id body @include(if: $includeBody) viewerDidAuthor viewerCanDelete issue { number } pullRequest { number } repository { databaseId name owner { login } } }
@@ -111,10 +111,10 @@ type CommentAddress<Kind extends GithubCommentEditTargetKindV1 = GithubCommentEd
   target: Readonly<{ kind: Kind; id: string }>;
 }>;
 
-async function readCommentOnEntry(input: CommentAddress, dependencies: GithubGetDependenciesV1, includeBody?: true) {
+async function readCommentOnEntry(input: CommentAddress, dependencies: GithubGetDependenciesV1, includeBody = false) {
   const kind = KINDS[input.target.kind];
   const read = await sendGithubGraphqlRequest(
-    { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id, ...(includeBody && { includeBody }) } },
+    { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id, includeBody } },
     dependencies,
   );
   if (!read.ok) return read.failure.code === 'github_not_found'
