@@ -53,7 +53,7 @@ describe('session provider-input admission RPC composition', () => {
     } finally { owner.abort(); await held; await creating; }
   });
 
-  it.each(['release the attempt', 'keep the same attempt'] as const)('settles the foreground turn despite a stale admission read (%s)', async mode => {
+  it.each(['release the attempt', 'keep the same attempt', 'account choice'] as const)('settles the foreground turn with a concurrent admission read (%s)', async mode => {
     const rpc = new RpcHandlerManager({ scopePrefix: 'session', encryptionMode: 'plain', logger: () => {} });
     rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async () => ({ admitted: true }));
     const queue = new MessageQueue2<string>(() => 'mode');
@@ -70,10 +70,10 @@ describe('session provider-input admission RPC composition', () => {
     const paused = vi.spyOn(rpc, 'pauseRequestAdmission');
     const admission = createSessionRunnerRestartAdmission(() => rpc, {
       observeForegroundInputBoundary: consumer.observeForegroundInputBoundary,
-      readHoldCurrent: () => {
+      readHoldCurrent: vi.fn(async () => true).mockImplementationOnce(() => {
         readStarted.resolve();
         return currentness.promise;
-      },
+      }),
     });
     const taken = rpc.runSessionPendingInput(owner.signal, async () => {
       materializing.resolve();
@@ -89,27 +89,34 @@ describe('session provider-input admission RPC composition', () => {
         expectedPid: process.pid,
         signal: owner.signal,
         boundarySignal: owner.signal,
-        ...(mode === 'keep the same attempt' ? { acknowledgeForegroundWait: observedBusy.resolve } : {}),
+        ...(mode !== 'release the attempt' ? { acknowledgeForegroundWait: observedBusy.resolve } : {}),
+        accountChoice: mode === 'account choice',
         callRpc: admission,
       });
       void preparing.catch(() => undefined);
-      await vi.waitFor(() => expect(paused).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(paused).toHaveBeenCalledWith(
+        expect.arrayContaining([SESSION_RPC_METHODS.EXECUTION_RUN_START]), expect.anything(),
+      ));
       starting = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {}, { signal: owner.signal });
       await readStarted.promise;
       finishMaterialization.resolve();
       await taken;
       const decision = mode === 'release the attempt' ? await preparing.catch((error: unknown) => error) : null;
-      if (mode === 'keep the same attempt') await observedBusy.promise;
+      if (mode !== 'release the attempt') await observedBusy.promise;
       else expect(decision).toBeInstanceOf(SessionRunnerRestartAdmissionBusyError);
-      currentness.resolve(false); // A result from before admission reopened.
+      // A stale read after reopening Run admission cannot retire the observation.
+      currentness.resolve(false);
       await expect(starting).resolves.toEqual({ admitted: true });
-      consumer.releaseInputBatch();
       if (decision instanceof SessionRunnerRestartAdmissionBusyError) {
+        consumer.releaseInputBatch();
         await expect(decision.waitForBoundary).resolves.toBe(true);
       } else {
+        consumer.releaseInputBatch();
+        await expect(cancelHeldCreation(rpc)).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE });
         const release = await preparing;
         expect(release?.signal.aborted).toBe(false);
         await release?.();
+        await expect(rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, {})).resolves.toEqual({ admitted: true });
       }
     } finally {
       paused.mockRestore();

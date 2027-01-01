@@ -409,7 +409,11 @@ export function createConnectedServiceSwitchDeferralQueue(
             }
             return await joinPending(pending, input.signal, true);
         }
-        if (pending && isDeepStrictEqual(pending.target, target)) {
+        // A person's runner hold takes over a queued automatic move even for
+        // the same target, so the acknowledgement carries manual input custody.
+        const replacesQueuedAutomatic = pending?.source === 'automatic' && !pending.executing
+            && input.source === 'manual' && input.runnerHold !== undefined;
+        if (pending && isDeepStrictEqual(pending.target, target) && !replacesQueuedAutomatic) {
             return await joinPending(pending, input.signal, true);
         }
         if (pending && !('kind' in pending.target) && !('kind' in target)

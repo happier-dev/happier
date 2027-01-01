@@ -6759,6 +6759,7 @@ export async function startDaemonSessionControlRuntime(
     signal: AbortSignal,
     boundarySignal?: AbortSignal,
     acknowledgeForegroundWait?: () => void,
+    accountChoice?: boolean,
   ) => {
     try {
       return await withSessionProcessContext(sessionId, async (accountContext) =>
@@ -6769,7 +6770,7 @@ export async function startDaemonSessionControlRuntime(
           await assertSessionProcessCurrent(sessionId, accountContext);
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
           if (!tracked || (tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid) return null;
-          return await prepareSessionRunnerRestartAdmission({ expectedPid, signal, boundarySignal, acknowledgeForegroundWait,
+          return await prepareSessionRunnerRestartAdmission({ expectedPid, signal, boundarySignal, acknowledgeForegroundWait, accountChoice,
             onHold: attempt => trackSessionRunnerRestartAdmission(tracked, attempt), callRpc: async (request, requestSignal) =>
             await withSessionAccountHome(accountContext, async () => {
               const input = { token: credentials.token, sessionId,
@@ -6860,6 +6861,7 @@ export async function startDaemonSessionControlRuntime(
       target: ConnectedServiceSwitchTarget;
       signal?: AbortSignal;
       acknowledgeTurnBoundary?: () => void;
+      accountChoice?: boolean;
       selectedProjectionBoundary?: () => void;
       onSignaled?: () => void;
       heldRunnerAdmission?: SessionRunnerRestartAdmissionRelease;
@@ -6891,7 +6893,7 @@ export async function startDaemonSessionControlRuntime(
         heldRunnerAdmission: input.heldRunnerAdmission,
         prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerSignal(input.sessionId, input.tracked.sessionRunnerPid ?? input.tracked.pid,
           AbortSignal.any([signal, shutdownCancellationDomains.daemonWorkSignal]),
-          undefined, () => { acknowledgeForegroundWait(); input.acknowledgeTurnBoundary?.(); }),
+          undefined, () => { acknowledgeForegroundWait(); input.acknowledgeTurnBoundary?.(); }, input.accountChoice),
         sessionId: input.sessionId,
         tracked: input.tracked,
         // Keep transition custody through the existing exact-predecessor
@@ -15423,6 +15425,7 @@ export async function startDaemonSessionControlRuntime(
     sessionId: string, tracked: TrackedSession, attemptSignal: AbortSignal,
     acknowledgeForegroundWait: () => void,
     apply: (signal: AbortSignal, admission: SessionRunnerRestartAdmissionRelease) => Promise<unknown>,
+    accountChoice?: true,
   ): Promise<unknown> => {
     const signal = AbortSignal.any([attemptSignal, shutdownCancellationDomains.daemonWorkSignal]);
     const refusal = () => ({ ok: false, errorCode: signal.aborted ? 'switch_cancelled' : 'restart_failed' });
@@ -15433,7 +15436,7 @@ export async function startDaemonSessionControlRuntime(
     return await withConnectedServiceRunnerHold(
       { signal, acknowledge: acknowledgeForegroundWait, apply },
       (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
-        expectedPid, signal, acknowledgeForegroundWait,
+        expectedPid, signal, acknowledgeForegroundWait, accountChoice,
         onHold: attempt => trackSessionRunnerRestartAdmission(tracked, attempt),
         callRpc: (request, requestSignal) => callLocalSessionRunnerRestartAdmission({
           sessionId, expectedHostPid: expectedPid, request, signal: requestSignal,
@@ -15600,7 +15603,7 @@ export async function startDaemonSessionControlRuntime(
               }
             }).catch(() => logger.warn('[DAEMON RUN] Could not publish the scoped Session account switch failure', { sessionId: input.sessionId, errorCode }));
           },
-          run: ({ signal, acknowledge, apply }) => withScopedRunnerHeldAfterTurn(input.sessionId, tracked, signal, acknowledge, apply),
+          run: ({ signal, acknowledge, apply }) => withScopedRunnerHeldAfterTurn(input.sessionId, tracked, signal, acknowledge, apply, true),
         },
         runSwitch: signal => keepScopedRunnerAccountChoice(input.sessionId, tracked, unchanged, signal, persistChoice),
       }));
@@ -18739,6 +18742,7 @@ export async function startDaemonSessionControlRuntime(
       }>, requesterRpc?: RpcHandlerContext): Promise<SessionConnectedServiceAuthSwitchReceipt> => {
         const scoped = savedChoice || requesterRpc ? undefined : await switchScopedSessionConnectedAccount(input);
         if (scoped) return scoped;
+        const accountChoice = !savedChoice;
         return await withSessionAccountContext(input.sessionId, async (accountContext) => {
           const requesterAccountId = accountContext?.bootstrap.attribution.accountId;
           if (requesterRpc && !requesterAccountId) return { ok: false, errorCode: 'session_not_found' };
@@ -18822,7 +18826,7 @@ export async function startDaemonSessionControlRuntime(
                 signal,
                 prepareRunnerHold: (attemptSignal, acknowledge, tracked) =>
                   prepareSessionRunnerSignal(input.sessionId, tracked.sessionRunnerPid ?? tracked.pid,
-                    AbortSignal.any([attemptSignal, shutdownCancellationDomains.daemonWorkSignal]), undefined, acknowledge),
+                    AbortSignal.any([attemptSignal, shutdownCancellationDomains.daemonWorkSignal]), undefined, acknowledge, accountChoice),
                 onRunnerHoldReleaseFailure: () =>
                   logger.warn('[DAEMON RUN] Could not release the runner hold', { sessionId: input.sessionId }),
               },
@@ -18974,6 +18978,7 @@ export async function startDaemonSessionControlRuntime(
                   policy: 'defer_until_turn_boundary',
                   signal: switchSignal ?? signal,
                   acknowledgeTurnBoundary,
+                  accountChoice,
                   heldRunnerAdmission,
                   target: normalizeSwitchTarget({
                     serviceId: primaryServiceId,

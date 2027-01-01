@@ -9167,7 +9167,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled',
                         };
                         if (action === 'restart_prepare') return { status: 'ready' };
-                        if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                        if (action === 'restart_hold' || action === 'restart_hold_at_boundary' || action === 'restart_hold_for_account_choice') {
                             const signal = request.signal;
                             if (signal && !signal.aborted) {
                                 await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -22240,7 +22240,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     await terminalReceipt.promise;
                     return { status: 'ready' };
                 }
-                if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                if (action === 'restart_hold' || action === 'restart_hold_at_boundary' || action === 'restart_hold_for_account_choice') {
                     if (pinnedReattach && !holdUnavailable) replacing = predecessor.consumer;
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     if (manualAtBoundary) manualHoldReleased.resolve('runner hold released');
@@ -24997,7 +24997,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled',
                 };
                 if (action === 'restart_prepare') return { status: 'ready' };
-                if (action === 'restart_hold' || action === 'restart_hold_at_boundary') {
+                if (action === 'restart_hold' || action === 'restart_hold_at_boundary' || action === 'restart_hold_for_account_choice') {
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     return { status: 'released' };
                 }

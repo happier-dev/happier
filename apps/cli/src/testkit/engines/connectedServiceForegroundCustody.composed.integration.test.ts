@@ -8,7 +8,7 @@ import {
     requestSessionProviderInputAdmission,
 } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/session/input/_types';
-import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
+import { createConnectedServiceSwitchDeferralQueue, withConnectedServiceRunnerHold } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/requestPlannedRunnerRestart';
 import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -19,7 +19,196 @@ import { createDeferred } from '@/testkit/async/deferred';
 import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
 
 import { withClaudeEngine } from './claude';
+import { withCodexEngine } from './codex';
 import { openSession } from './host';
+
+it.each([
+    { agent: 'Codex', serviceId: 'happier.agent.codex/openai-codex', withEngine: withCodexEngine, pendingMove: true },
+    { agent: 'Claude', serviceId: 'happier.agent.claude/claude-subscription', withEngine: withClaudeEngine, pendingMove: false },
+] as const)('holds $agent input during the answer after a manual switch receipt', async ({ agent, serviceId, withEngine, pendingMove }) => {
+    await withEngine(async engine => {
+        const home = await createProtectedFirstInputHomeHarness();
+        const lifetime = new AbortController();
+        const paused = createDeferred();
+        const settled = Promise.withResolvers<unknown>();
+        const receipt = { ok: true, action: 'restart_requested' };
+        const target = { serviceId, profileId: 'own', groupId: 'pool', generation: 1 };
+        const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+        const waitingChoice = 'Waiting before the account choice';
+        const laterChoice = 'Sent after the account choice';
+        const delivered = () => engine.vendor.prompts.map(prompt => prompt.text);
+        try {
+            const fixture = await home.createSession('active answer', { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+            const { sessionId } = fixture;
+            const pid = process.pid;
+            const trackingKey = legacyPidSessionTrackingKey(pid);
+            const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+                processCommandHash: 'first-runner', processStartTimeMs: 1 };
+            let drainOld: SessionProviderInputConsumer<unknown, unknown>['drainPending'] | undefined;
+            const first = await openSession({ ...engine,
+                onRunnerRestartAdmission: (_handler, drain) => { drainOld = drain; },
+                onPausedRunnerInput: paused.resolve,
+            }, null, undefined, undefined, fixture);
+            let closing: Promise<void> | undefined;
+            let draining: ReturnType<NonNullable<typeof drainOld>> | undefined;
+            try {
+                await vi.waitFor(() => expect(delivered()).toEqual(['active answer']), { timeout: 5_000 });
+                const waiting = agent === 'Claude' ? await fixture.enqueueOwnerInput(waitingChoice, undefined, undefined,
+                    { v: 1, kind: 'steer_if_active' }) : undefined;
+                const automatic = pendingMove ? (() => {
+                    queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+                    return queue.requestSwitch({
+                        sessionId, source: 'automatic', policy: 'defer_until_turn_boundary',
+                        target, requestIdentity: 'automatic-move', signal: lifetime.signal,
+                        runSwitch: async () => { throw new Error('Automatic movement ran instead of applying the manual choice'); },
+                    }).catch((error: unknown) => error);
+                })() : undefined;
+                const actual = queue.requestSwitch({
+                    sessionId, source: 'manual', policy: 'defer_until_turn_boundary', target, requestIdentity: 'manual-choice',
+                    signal: lifetime.signal,
+                    runnerHold: {
+                        receipt, credentialRevision: 'own', keepOnShutdown: async () => receipt, onSettledAfterAcknowledgement: async result => { settled.resolve(result); },
+                        run: hold => withConnectedServiceRunnerHold(hold, (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
+                            expectedPid: pid, signal: AbortSignal.any([signal, lifetime.signal]), acknowledgeForegroundWait, accountChoice: true,
+                            callRpc: (request, signal) => fixture.client.rpcHandlerManager.invokeLocal(
+                                SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal },
+                            ),
+                        })),
+                    },
+                    runSwitch: (signal, _acknowledge, heldRunnerAdmission) => requestPlannedRunnerRestart({
+                        sessionId, tracked, heldRunnerAdmission,
+                        deferral: { kind: 'connected_service_switch', source: 'manual', policy: 'defer_until_turn_boundary',
+                            target, turnDeferralQueue: queue, signal },
+                        restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+                        isProcessSafeToSignal: async () => true,
+                        requestSignal: async request => {
+                            if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+                            fixture.client.prepareForClose();
+                            closing = first.dispose();
+                            return { status: 'requested' };
+                        },
+                    }),
+                });
+                let actualReceipt: unknown;
+                void actual.then(value => { actualReceipt = value; }, () => {});
+                await vi.waitFor(() => expect(actualReceipt).toEqual(receipt), { timeout: 5_000 });
+                if (automatic) await expect(automatic).resolves.toMatchObject({ code: 'switch_cancelled' });
+                const later = await fixture.enqueueOwnerInput(laterChoice, undefined, undefined,
+                    agent === 'Codex' ? { v: 1, kind: 'steer_now' } : undefined);
+                if (!drainOld) throw new Error('Missing old runner input consumer');
+                draining = drainOld({ abortSignal: lifetime.signal });
+                expect(await Promise.race([
+                    paused.promise.then(() => 'held'),
+                    draining.then(result => result.stoppedReason),
+                ])).toBe('held');
+                expect((await fixture.readPending()).filter(row => row.localId === later || row.localId === waiting))
+                    .toEqual((waiting ? [waiting, later] : [later]).map(localId =>
+                        expect.objectContaining({ localId, status: 'queued', deliveryState: null })));
+                expect(engine.vendor.steers).toEqual([]);
+                expect(engine.vendor.stops).toBe(0);
+                await engine.vendor.say('The original answer');
+                await engine.vendor.finishTurn();
+                await expect(settled.promise).resolves.toMatchObject({ signaled: true });
+                await closing;
+                expect(delivered()).toEqual(['active answer']);
+                await fixture.restartPublisher({ retireBeforeDispatch: true });
+                const successor = await openSession(engine, null, first.readMetadata() ?? undefined, undefined, fixture);
+                try {
+                    const order = waiting ? [waitingChoice, laterChoice] : [laterChoice];
+                    for (const [index, text] of order.entries()) {
+                        await vi.waitFor(() => expect(delivered()).toEqual(['active answer', ...order.slice(0, index + 1)]), { timeout: 5_000 });
+                        await engine.vendor.say('Answer ' + text);
+                        await engine.vendor.finishTurn();
+                    }
+                    await vi.waitFor(async () => expect(await fixture.readPending()).toEqual([]), { timeout: 5_000 });
+                } finally {
+                    fixture.client.prepareForClose();
+                    await successor.dispose();
+                }
+            } finally {
+                lifetime.abort();
+                fixture.client.prepareForClose();
+                await (closing ?? first.dispose());
+                await draining;
+                await fixture.close();
+            }
+        } finally { await home.close(); }
+    });
+}, 30_000);
+
+
+it.each([
+    { restart: 'automatic turn-end pool move', reason: 'soft_threshold' },
+    { restart: 'a service update restart', reason: 'credential_renewed' },
+] as const)('allows Codex steering during $restart, then protects the next answer', ({ reason }) =>
+    withCodexEngine(async engine => {
+        const home = await createProtectedFirstInputHomeHarness();
+        const lifetime = new AbortController();
+        const acknowledged = createDeferred();
+        const signaled = createDeferred();
+        const retire = createDeferred();
+        try {
+            const fixture = await home.createSession('active answer', { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+            const { sessionId } = fixture;
+            const pid = process.pid;
+            const trackingKey = legacyPidSessionTrackingKey(pid);
+            const tracked: TrackedSession = { trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+                processCommandHash: 'first-runner', processStartTimeMs: 1 };
+            const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+            const first = await openSession({ ...engine, onRunnerRestartAdmission: () => {} }, null, undefined, undefined, fixture);
+            const prompts = () => engine.vendor.prompts.map(prompt => prompt.text);
+            let replacement: ReturnType<typeof requestPlannedRunnerRestart> | undefined;
+            try {
+                await vi.waitFor(() => expect(prompts()).toEqual(['active answer']), { timeout: 5_000 });
+                replacement = requestPlannedRunnerRestart({
+                    sessionId, tracked, reason,
+                    deferral: { kind: 'connected_service_switch', source: 'automatic', policy: 'defer_until_turn_boundary',
+                        target: { serviceId: 'happier.agent.codex/openai-codex', profileId: 'pool-next', groupId: 'pool', generation: 1 },
+                        turnDeferralQueue: queue, signal: lifetime.signal },
+                    restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[trackingKey, tracked]]),
+                    isProcessSafeToSignal: async () => true,
+                    prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
+                        expectedPid: pid, signal,
+                        acknowledgeForegroundWait: () => { acknowledgeForegroundWait(); acknowledged.resolve(); },
+                        callRpc: (request, signal) => fixture.client.rpcHandlerManager.invokeLocal(
+                            SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal },
+                        ),
+                    }),
+                    requestSignal: async request => {
+                        if (!await request.shouldSignal()) return { status: 'skipped_stale_owner' };
+                        signaled.resolve();
+                        await retire.promise;
+                        return { status: 'requested' };
+                    },
+                }, true);
+                await Promise.race([acknowledged.promise, replacement.then(outcome => {
+                    throw new Error('Restart settled before acknowledging the active answer: ' + JSON.stringify(outcome));
+                })]);
+
+                const steer = 'Clarify the running answer';
+                await fixture.enqueueOwnerInput(steer, undefined, undefined, { v: 1, kind: 'steer_now' });
+                await vi.waitFor(() => expect(engine.vendor.steers).toEqual([expect.stringContaining(steer)]), { timeout: 5_000 });
+                const next = await fixture.enqueueOwnerInput('Next answer', undefined, undefined, { v: 1, kind: 'enqueue' });
+                await engine.vendor.say('The original answer');
+                await engine.vendor.finishTurn();
+                await signaled.promise;
+                expect(prompts()).toEqual(['active answer']);
+                expect((await fixture.readPending()).find(row => row.localId === next))
+                    .toMatchObject({ status: 'queued', deliveryState: null });
+                fixture.client.prepareForClose();
+                await first.dispose();
+                retire.resolve();
+                await expect(replacement).resolves.toMatchObject({ signaled: true });
+            } finally {
+                lifetime.abort();
+                retire.resolve();
+                fixture.client.prepareForClose();
+                await first.dispose();
+                await replacement?.catch(() => undefined);
+                await fixture.close();
+            }
+        } finally { await home.close(); }
+    }), 30_000);
 
 it.each([
     'right after the queue take', 'preparing the native write', 'during the native handover', 'after provider acceptance',
@@ -85,11 +274,15 @@ it.each([
                 let receiving: ReturnType<typeof createSessionRunnerRestartAdmission> | undefined;
                 let drainPending: SessionProviderInputConsumer<unknown, unknown>['drainPending'] | undefined;
                 const parked = createDeferred();
+                const pausedDuringTurn = createDeferred();
                 let waitingForGate = false;
                 const first = await openSession({
                     ...engine,
                     onRunnerRestartAdmission: (handler, drain) => { receiving = handler; drainPending = drain; },
-                    onPausedRunnerInput: () => { if (waitingForGate) parked.resolve(); },
+                    onPausedRunnerInput: () => {
+                        if (waitingForGate) parked.resolve();
+                        else pausedDuringTurn.resolve();
+                    },
                     ...(accountChangeNeeded ? { beforeInputMetadataRefresh: async () => {
                         if (engine.vendor.prompts.map(prompt => prompt.text).join(',') !== '1,2') return;
                         await pause('3');
@@ -132,8 +325,7 @@ it.each([
                 let enforcementSettled = false;
                 let firstAttempt: string | undefined;
                 const later: string[] = [];
-                const steer = 'Keep the active turn going';
-                const prompts = () => engine.vendor.prompts.map(prompt => prompt.text).filter(text => text !== steer);
+                const prompts = () => engine.vendor.prompts.map(prompt => prompt.text);
                 const answer = async (message: string) => {
                     await vi.waitFor(() => expect(prompts().at(-1)).toBe(message), { timeout: 5_000 });
                     await engine.vendor.say('Answer ' + message);
@@ -141,7 +333,7 @@ it.each([
                 };
                 try {
                     await answer('1');
-                    const second = await fixture.enqueueOwnerInput('2');
+                    await fixture.enqueueOwnerInput('2');
                     await vi.waitFor(() => expect(prompts()).toEqual(['1', '2']), { timeout: 5_000 });
                     if (!lateNextTurn) third = await fixture.enqueueOwnerInput('3');
                     for (const text of waiting.slice(1)) later.push(await fixture.enqueueOwnerInput(text));
@@ -173,7 +365,7 @@ it.each([
                         restartRequestedSessions: new Set(), trackedSessionsByKey: new Map([[trackingKey, tracked]]),
                         isProcessSafeToSignal: async () => true,
                         prepareSignal: (signal, acknowledgeForegroundWait) => prepareSessionRunnerRestartAdmission({
-                            expectedPid: pid, signal, boundarySignal: lifetime.signal, acknowledgeForegroundWait,
+                            expectedPid: pid, signal, boundarySignal: lifetime.signal, acknowledgeForegroundWait, accountChoice: manualChoice,
                             onHold: attempt => { tracked.plannedRestartAdmission = attempt; },
                             callRpc: async (request, callSignal) => {
                                 firstAttempt ??= request.requestId;
@@ -232,16 +424,12 @@ it.each([
                     }
                     if (waitingChange) {
                         if (lateNextTurn) {
-                            await new Promise(resolve => setTimeout(resolve, 1_000));
                             third = await fixture.enqueueOwnerInput('3');
-                            await drain({ abortSignal: lifetime.signal, togetherWithLocalId: second });
+                            await pausedDuringTurn.promise;
                             expect((await fixture.readPending()).find(row => row.localId === third),
                                 'the next turn must stay at Home while the old account is answering').toMatchObject({
                                 status: 'queued', deliveryState: null,
                             });
-                            await fixture.enqueueOwnerInput(steer, undefined, undefined, { v: 1, kind: 'steer_now' });
-                            await vi.waitFor(() => expect(engine.vendor.steers).toEqual([steer]));
-                            await engine.vendor.reachToolBoundary();
                         }
                         if (streaming) {
                             arrivals = (async () => {
@@ -257,7 +445,6 @@ it.each([
                         await answer('2');
                         if (lateNextTurn) {
                             await vi.waitFor(() => expect(terminalReceiptSeen).toBe(true), { timeout: 5_000 });
-                            await drain({ abortSignal: lifetime.signal });
                             expect((await fixture.readPending()).find(row => row.localId === third),
                                 'the next turn must stay at Home while the terminal receipt is returning').toMatchObject({
                                 status: 'queued', deliveryState: null,

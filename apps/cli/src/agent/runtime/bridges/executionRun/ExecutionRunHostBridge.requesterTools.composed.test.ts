@@ -32,7 +32,7 @@ import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-de
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readRunSessionStartContext } from '@/daemon/agentRuntime/readRunSessionStartContext';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -58,6 +58,7 @@ import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/di
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
+import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -991,6 +992,79 @@ it.each(['question', 'permission'] as const)('publishes the lead Turn while a he
     },
   });
 }, 60_000);
+
+it.each(['starts and waits for a Run', 'sends input to a working Run'] as const)(
+  'the lead %s after restart acknowledgement and before finishing its answer', async scenario => {
+    await withAdmittedSessionRun({
+      parentRuntime: true, nativeParentTurn: true, resume: true, steer: true, tools: accountTools,
+      parentPermissionMode: 'yolo', parentActive: true,
+      async run(fixture) {
+        const { rpc, session } = fixture;
+        const helper = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementationOnce(helper.open);
+        const pending = new AbortController();
+        const acknowledged = Promise.withResolvers<void>();
+        const waitForHelper = () => vi.waitFor(() => expect(helper.inputs).toHaveLength(1), { timeout: 5_000 });
+        await fixture.submitLeadPrompt('Wait for the helper before finishing.');
+        const working = scenario === 'sends input to a working Run'
+          ? await fixture.start({ runClass: 'long_lived', retentionPolicy: 'resumable', ioMode: 'streaming' }) : undefined;
+        if (working) await waitForHelper();
+
+        const prepared = prepareSessionRunnerRestartAdmission({
+          expectedPid: process.pid, signal: pending.signal,
+          acknowledgeForegroundWait: acknowledged.resolve, accountChoice: true,
+          onHold: attempt => { fixture.trackedSessions[0]!.plannedRestartAdmission = attempt; },
+          callRpc: (request, signal) => rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal }),
+        });
+        let runOperation: Promise<unknown> | undefined;
+        try {
+          await Promise.race([acknowledged.promise, prepared.then(() => {
+            throw new Error('Restart became ready before the lead finished');
+          })]);
+          if (working) {
+            const localId = 'input-during-foreground-restart';
+            const url = `${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${working.runId}/pending`;
+            const receipt = await fetch(url, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ v: 1, localId, targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+                requestedAction: { v: 1, kind: 'steer_now' },
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Inspect the second file.' },
+                  meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+            });
+            expect(receipt.status, await receipt.text()).toBe(200);
+            await vi.waitFor(() => {
+              expect(helper.inputs).toHaveLength(2);
+              expect(helper.inputs[1].input.text).toContain('Inspect the second file.');
+              expect(helper.inputs[1].delivery).toMatchObject({ kind: 'steer', turnId: helper.inputs[0].delivery.turnId });
+            }, { timeout: 5_000 });
+            helper.complete();
+          } else {
+            const started = fixture.startAttachedFromLead('default');
+            runOperation = started;
+            void started.catch(() => undefined);
+            await waitForHelper();
+            const { runId } = await started;
+            const waited = rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+              toolName: 'action_execute', toolCallId: 'wait-for-helper-during-foreground-restart',
+              args: { actionId: EXECUTION_RUN_WAIT_ACTION_ID_V1, input: { sessionId: session.sessionId, runId, timeoutSeconds: 10 } },
+            });
+            runOperation = waited;
+            helper.complete();
+            expect(await waited).toMatchObject({ ok: true, result: { ok: true, result: { run: { runId, status: 'succeeded' } } } });
+          }
+          fixture.completeLeadTurn();
+          const release = await prepared;
+          expect(release?.signal.aborted).toBe(false);
+          await release?.();
+        } finally {
+          pending.abort();
+          await Promise.allSettled([prepared, runOperation]);
+        }
+      },
+    });
+  }, 60_000,
+);
 
 it('ends the answer Turn after its failed helper wakes the lead', async () => {
   const mutations: SessionTurnMutationV1[] = [];

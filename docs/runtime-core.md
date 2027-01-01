@@ -948,6 +948,16 @@ lifetime; a cancelled or disconnected creation settles as `noRunCreated`
 without entering its handler or releasing an independently live hold. The daemon
 retains the attempt's existing request signal on its tracked runner, without
 persistence, polling or an expiry timer.
+When a person chooses a Connected Account and the switch acknowledges a
+restart, Session messages not yet handed to the Agent stay at Home for the
+replacement. Automatic pool moves, service updates, model-binding refreshes
+and sign-in recovery still admit steering into the current answer. Their
+foreground-only queue claim keeps the next answer for the replacement when
+Home settles the turn before the runner receives the terminal receipt. Both
+paths let the current answer start Runs and give them input. The boundary
+notification closes admission before the next queue pass. The replacement
+takes waiting messages in order, or the current runner resumes taking them if
+the switch fails. Stop can still cancel the current answer.
 A signalled runner keeps the hold through retirement; normal
 completion of the Connected Service deferral callback does not release it. The daemon
 refuses to signal if that live request is lost during its final checks. The exact
