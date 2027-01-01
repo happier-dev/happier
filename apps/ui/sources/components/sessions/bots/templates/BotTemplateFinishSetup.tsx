@@ -110,7 +110,7 @@ function useInstallPausedStarters(session: Session, instance: BotTemplateInstanc
     const pending = instance.starterSetup?.completed !== true ? instance.starterSetup?.firstInputLocalId : undefined;
     const digest = instance.starterSetup?.initialTriggersDigest;
     const releaseChanged = React.useMemo(() => Boolean(pending && starters
-        && computeBotTemplateStarterSetupDigestV1(projectBotTemplateInitialTriggersV1(starters)) !== digest),
+        && computeBotTemplateStarterSetupDigestV1(projectBotTemplateInitialTriggersV1([...starters])) !== digest),
     [pending, starters, digest]);
     const [witness, setWitness] = React.useState<{ accountLifetime: ServerAccountScopeLifetime; localId: string } | null>(null);
     const taken = witness?.accountLifetime === accountLifetime && witness?.localId === pending;
