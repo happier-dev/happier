@@ -1338,7 +1338,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "Vous êtes notifié ; l’agent n’est pas réveillé.",
   "plugins.channels.prWatch.mode.off": "Désactivé",
   "plugins.channels.prWatch.mode.offDescription": "Les PR restent liées ; rien n’est suivi.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Archiver aussi la session",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Archiver la session quand sa PR est fusionnée",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Seulement quand elle est inactive et que rien ne vous attend. L’archivage peut être annulé.",
   "plugins.channels.prWatch.settings.defaultMode": "Mode par défaut",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Ce que l’agent peut faire quand une PR suivie change. Chaque session peut le modifier. Analyser, Corriger et Correction auto peuvent reprendre une session archivée.",

@@ -1338,7 +1338,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "あなたに通知し、エージェントは起こしません。",
   "plugins.channels.prWatch.mode.off": "オフ",
   "plugins.channels.prWatch.mode.offDescription": "PR はリンクされたままで、何も監視しません。",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "セッションもアーカイブ",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "PR がマージされたらセッションをアーカイブ",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "アイドルで、あなたを待つものがないときだけ。アーカイブは元に戻せます。",
   "plugins.channels.prWatch.settings.defaultMode": "既定のモード",
   "plugins.channels.prWatch.settings.defaultModeDescription": "監視中の PR が変わったときにエージェントができること。セッションごとに変更できます。分析・対応・自動修正はアーカイブ済みのセッションを再開できます。",

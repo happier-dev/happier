@@ -1338,7 +1338,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.prWatch.mode.notifyDescription": "Reps un avís; l’agent no es desperta.",
   "plugins.channels.prWatch.mode.off": "Desactivat",
   "plugins.channels.prWatch.mode.offDescription": "Les PR continuen vinculades; no es vigila res.",
-  "plugins.channels.prWatch.settings.archiveAfterMerge": "Arxiva també la sessió",
+  "plugins.channels.prWatch.settings.archiveAfterMerge": "Arxiva la sessió quan es fusioni la seva PR",
   "plugins.channels.prWatch.settings.archiveAfterMergeDescription": "Només quan estigui inactiva i res t’esperi. L’arxivament es pot desfer.",
   "plugins.channels.prWatch.settings.defaultMode": "Mode per defecte",
   "plugins.channels.prWatch.settings.defaultModeDescription": "Què pot fer l’agent quan canvia una PR vigilada. Cada sessió el pot canviar. Analitza, Resol i Correcció automàtica poden reprendre una sessió arxivada.",
