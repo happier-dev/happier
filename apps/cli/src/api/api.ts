@@ -1973,6 +1973,9 @@ export class ApiClient {
       if (recovered.encryptionMode !== 'plain') throw new MachineContentKeyUnavailableError(opts.machineId);
       incumbentRow = await this.readPublishedMachineRow(opts.machineId);
     }
+    // The Account was encrypted after this computer signed in without a key. Only pairing again brings it one.
+    if (incumbentRow && accountMode !== 'plain' && !this.credential.encryption
+      && !isPlainMachineDataKeyMarker(incumbentRow.dataEncryptionKey)) throw new MachineSignInRePairRequiredError();
     const incumbent = incumbentRow ? await ApiClient.decodePublishedMachineForAuthority(
       opts.machineId, incumbentRow, accountMode, registrationCredentials, undefined, undefined, history,
     ) : null;
