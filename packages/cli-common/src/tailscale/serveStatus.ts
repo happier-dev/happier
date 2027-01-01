@@ -32,17 +32,30 @@ function normalizeHttpsUrl(raw: string): string | null {
   return stripTrailingSlash(parsed.toString());
 }
 
-function tryParseProxyTargetFromLine(line: string): URL | null {
-  const trimmed = String(line ?? '').trim();
-  const match = trimmed.match(/\bproxy\s+(\S+)/i);
-  const raw = match?.[1] ? String(match[1]).trim() : '';
-  if (!raw) return null;
+const webStatusHeader = /^(https?:\/\/\S+)/iu;
 
+function parseProxyTarget(value: string): URL | null {
+  const raw = value.trim();
+  // Tailscale accepts a bare port or a local host:port beside full URLs.
+  const target = /^\d+$/u.test(raw)
+    ? `http://127.0.0.1:${raw}`
+    : /^(?:localhost|127\.0\.0\.1|\[::1\]):\d+(?:[/?#]|$)/iu.test(raw)
+      ? `http://${raw}`
+      : raw;
   try {
-    return new URL(raw);
+    return new URL(target);
   } catch {
     return null;
   }
+}
+
+function readStatusHandler(line: string): Readonly<{ path: string; proxyTarget: URL | null }> | null {
+  const match = /^\|?--\s+(\S+)\s+(proxy|path|text)\s+(\S+)/iu.exec(line);
+  if (!match) return null;
+  return {
+    path: normalizeServePath(match[1]),
+    proxyTarget: match[2].toLowerCase() === 'proxy' ? parseProxyTarget(match[3]) : null,
+  };
 }
 
 export type TailscaleServeRootSlot =
@@ -55,18 +68,10 @@ function readAddressExposure(line: string): 'serve' | 'funnel' {
   return /\(Funnel on\)/iu.test(line) ? 'funnel' : 'serve';
 }
 
-function isRootServeLine(line: string): boolean {
-  return /^\|?--\s+\/\s+(?:proxy|path|text)\s+/iu.test(String(line ?? '').trim());
-}
-
 /** Whether both name the same local service; the spellings of this computer itself count as one. */
 export function proxyTargetMatchesInternalServerUrl(target: URL, internalServerUrl: string): boolean {
-  let wanted: URL;
-  try {
-    wanted = new URL(internalServerUrl);
-  } catch {
-    return false;
-  }
+  const wanted = parseProxyTarget(internalServerUrl);
+  if (!wanted) return false;
   if (target.toString().replace(/\/+$/u, '') === wanted.toString().replace(/\/+$/u, '')) return true;
   const loopbackSpellings = new Set(['127.0.0.1', 'localhost', '0.0.0.0', '[::1]', '::1']);
   return Boolean(
@@ -109,9 +114,9 @@ export function classifyTailscaleServeRootSlot(
       continue;
     }
 
-    const maybeHttps = line.match(/^(https:\/\/\S+)/iu)?.[1];
-    if (maybeHttps) {
-      currentHttpsUrl = normalizeHttpsUrl(maybeHttps);
+    const header = webStatusHeader.exec(line)?.[1];
+    if (header) {
+      currentHttpsUrl = normalizeHttpsUrl(header);
       exposure = readAddressExposure(line);
       // A new foreground Serve session owns the whole listener. An existing
       // mount at a sibling path occupies it, including a public Funnel.
@@ -120,9 +125,11 @@ export function classifyTailscaleServeRootSlot(
       }
       continue;
     }
-    if (!isRootServeLine(line) || !currentHttpsUrl || !httpsUrlMatchesPort(currentHttpsUrl, options.httpsPort)) continue;
+    if (!currentHttpsUrl || !httpsUrlMatchesPort(currentHttpsUrl, options.httpsPort)) continue;
+    const handler = readStatusHandler(line);
+    if (handler?.path !== '/') continue;
 
-    const target = tryParseProxyTargetFromLine(line);
+    const target = handler.proxyTarget;
     if (target && proxyTargetMatchesInternalServerUrl(target, internalServerUrl)) {
       return { kind: 'exact', exposure, httpsUrl: currentHttpsUrl };
     }
@@ -169,20 +176,12 @@ export function readTailscaleFunnelConflict(
 
 /** Foreground Serve prints the mount on the URL line, ahead of its proxy row. */
 export function readTailscaleForegroundServeRootUrl(urlLine: string, proxyLine: string, origin: string, httpsPort: number): string | null {
-  if (!/^\|--\s+proxy\s+/u.test(proxyLine.trim())) return null;
+  const rawTarget = /^\|--\s+proxy\s+(\S+)/u.exec(proxyLine.trim())?.[1];
+  if (!rawTarget) return null;
   const url = normalizeHttpsUrl(urlLine);
   if (!url || new URL(url).pathname !== '/' || !httpsUrlMatchesPort(url, httpsPort)) return null;
-  const target = tryParseProxyTargetFromLine(proxyLine);
+  const target = parseProxyTarget(rawTarget);
   return target && proxyTargetMatchesInternalServerUrl(target, origin) ? url : null;
-}
-
-function tryParseServePathFromLine(line: string): string | null {
-  const trimmed = String(line ?? '').trim();
-  const match = trimmed.match(/^\|--\s+(\S+)\s+proxy\s+\S+/i);
-  if (!match?.[1]) {
-    return null;
-  }
-  return normalizeServePath(match[1]);
 }
 
 function normalizeHttpsPort(value: number | undefined): string {
@@ -201,15 +200,12 @@ function httpsUrlMatchesPort(baseUrl: string, httpsPort: number | undefined): bo
 }
 
 export function extractTailscaleServeHttpsUrl(serveStatusText: string): string | null {
-  const line = String(serveStatusText ?? '')
-    .split(/\r?\n/)
-    .map((value) => value.trim())
-    .find((value) => value.toLowerCase().includes('https://'));
-  if (!line) return null;
-
-  const match = line.match(/https:\/\/\S+/i);
-  if (!match) return null;
-  return normalizeHttpsUrl(match[0]);
+  for (const rawLine of String(serveStatusText ?? '').split(/\r?\n/u)) {
+    const header = webStatusHeader.exec(rawLine.trim())?.[1];
+    const address = header && normalizeHttpsUrl(header);
+    if (address) return address;
+  }
+  return null;
 }
 
 export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<{
@@ -223,16 +219,6 @@ export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<
     return null;
   }
 
-  let wantedPort = '';
-  try {
-    wantedPort = new URL(rawInternalServerUrl).port;
-  } catch {
-    wantedPort = '';
-  }
-  if (!wantedPort) {
-    return null;
-  }
-
   const wantedServePath = normalizeServePath(params.servePath);
   let currentBase: string | null = null;
   const lines = String(params.serveStatusText ?? '').split(/\r?\n/);
@@ -242,9 +228,9 @@ export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<
       continue;
     }
 
-    const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
-    if (maybeHttps) {
-      currentBase = normalizeHttpsUrl(maybeHttps);
+    const header = webStatusHeader.exec(line)?.[1];
+    if (header) {
+      currentBase = normalizeHttpsUrl(header);
       continue;
     }
 
@@ -252,13 +238,8 @@ export function tailscaleServeHttpsUrlForOwnedConfigFromStatus(params: Readonly<
       continue;
     }
 
-    const proxyTarget = tryParseProxyTargetFromLine(line);
-    if (!proxyTarget || !proxyTargetMatchesInternalServerUrl(proxyTarget, rawInternalServerUrl)) {
-      continue;
-    }
-
-    const servedPath = tryParseServePathFromLine(line);
-    if (servedPath !== wantedServePath) {
+    const handler = readStatusHandler(line);
+    if (handler?.path !== wantedServePath || !handler.proxyTarget || !proxyTargetMatchesInternalServerUrl(handler.proxyTarget, rawInternalServerUrl)) {
       continue;
     }
 
@@ -291,19 +272,23 @@ export function readTailscaleServeAddress(
   let mounted: Readonly<{ httpsUrl: string; exposure: 'serve' | 'funnel' }> | null = null;
   for (const rawLine of String(serveStatusText ?? '').split(/\r?\n/)) {
     const line = rawLine.trim();
-    const maybeHttps = line.match(/^(https:\/\/\S+)/i)?.[1];
-    if (maybeHttps) {
-      currentBase = normalizeHttpsUrl(maybeHttps);
+    const header = webStatusHeader.exec(line)?.[1];
+    if (header) {
+      currentBase = normalizeHttpsUrl(header);
       exposure = readAddressExposure(line);
       continue;
     }
-    const target = tryParseProxyTargetFromLine(line);
-    if (!currentBase || !target) continue;
-    if (raw ? !proxyTargetMatchesInternalServerUrl(target, raw) : !httpsUrlMatchesPort(currentBase, undefined)) continue;
-    if (isRootServeLine(line)) return { httpsUrl: currentBase, exposure };
+    if (!currentBase) continue;
+    const handler = readStatusHandler(line);
+    if (!handler?.proxyTarget) continue;
+    if (raw ? !proxyTargetMatchesInternalServerUrl(handler.proxyTarget, raw) : !httpsUrlMatchesPort(currentBase, undefined)) continue;
+    if (handler.path === '/') return { httpsUrl: currentBase, exposure };
     if (!raw) continue;
-    const mount = tryParseServePathFromLine(line);
-    if (mount && !mounted) mounted = { httpsUrl: new URL(mount, currentBase).href, exposure };
+    if (!mounted) {
+      const address = new URL(currentBase);
+      address.pathname = handler.path;
+      mounted = { httpsUrl: address.href, exposure };
+    }
   }
   return mounted;
 }

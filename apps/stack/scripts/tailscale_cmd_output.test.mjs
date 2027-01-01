@@ -183,7 +183,7 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
     );
     chmodSync(tailscaleBin, 0o755);
 
-    const res = await runNode([join(packageRoot, 'scripts', 'tailscale.mjs'), 'url'], {
+    const options = {
       cwd: repoRoot,
       env: buildStackFixtureEnv({
         homeDir: join(tmp, 'home'),
@@ -193,12 +193,18 @@ test('tailscale url returns the relay-comparable ts.net URL when multiple serve 
           HAPPIER_TAILSCALE_BIN: tailscaleBin,
           HAPPIER_STACK_SERVER_PORT: String(relayPort),
           HAPPIER_STACK_SANDBOX_ALLOW_GLOBAL: '1',
+          HAPPIER_STACK_TOOLING_PACKAGES: 'live',
         },
       }),
-    });
+    };
+    const cmd = [join(packageRoot, 'scripts', 'tailscale.mjs'), 'url'];
+    const res = await runNode(cmd, options);
 
     assert.equal(res.code, 0, `expected exit 0, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
     assert.equal(stripAnsi(res.stdout).trim(), relayUrl);
+    const overridden = await runNode([...cmd, '--upstream=8080'], options);
+    assert.equal(overridden.code, 0, overridden.stderr);
+    assert.equal(stripAnsi(overridden.stdout).trim(), otherUrl);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -246,7 +252,7 @@ test('tailscale url fails closed when serve status points at a different local p
     });
 
     assert.notEqual(res.code, 0, `expected non-zero exit, got ${res.code}\nstdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
-    assert.match(stripAnsi(res.stderr), /no https:\/\/ URL found/i);
+    assert.equal(res.stdout, '');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

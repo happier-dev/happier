@@ -51,7 +51,8 @@ export async function tailscaleServeStatus({ env = process.env, signal, json = f
 
 export async function tailscaleServeHttpsUrlForInternalServerUrl(internalServerUrl) {
   try {
-    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(await tailscaleServeStatus(), internalServerUrl);
+    const { upstream } = getServeConfig(internalServerUrl);
+    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(await tailscaleServeStatus(), upstream);
   } catch (error) {
     if (error instanceof TailscaleCommandError && error.failure) throw error;
     return null;
@@ -67,7 +68,7 @@ export async function tailscaleServeHttpsUrl({ internalServerUrl, httpsPort } = 
         serveStatusText: await tailscaleServeStatus(), internalServerUrl: upstream, servePath, httpsPort,
       });
     }
-    return tailscaleServeHttpsUrlForInternalServerUrlFromStatus(await tailscaleServeStatus(), comparable);
+    return await tailscaleServeHttpsUrlForInternalServerUrl(comparable);
   } catch (error) {
     if (error instanceof TailscaleCommandError && error.failure) throw error;
     return null;

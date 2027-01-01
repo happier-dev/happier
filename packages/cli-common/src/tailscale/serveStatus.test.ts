@@ -67,6 +67,30 @@ describe('classifyTailscaleServeRootSlot', () => {
     expect.soft(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream)).toBe(httpsUrl);
   });
 
+  it('does not attach a plain HTTP root mapping to the preceding HTTPS address', () => {
+    const status = [
+      'https://machine.tailnet.ts.net (tailnet only)',
+      '|-- /other proxy http://localhost:9000',
+      '',
+      'http://machine (tailnet only)',
+      'http://machine.tailnet.ts.net (tailnet only)',
+      `|-- / proxy ${upstream}`,
+    ].join('\n');
+
+    expect.soft(classifyTailscaleServeRootSlot(status, upstream)).toEqual({ kind: 'free' });
+    expect.soft(tailscaleServeHttpsUrlForOwnedConfigFromStatus({ serveStatusText: status, internalServerUrl: upstream })).toBeNull();
+    expect.soft(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream)).toBeNull();
+  });
+
+  it('treats a static root containing the word proxy as occupied by another handler', () => {
+    const upstream = 'http://a:8';
+    const httpsUrl = 'https://machine.tailnet.ts.net';
+    const status = [`${httpsUrl} (tailnet only)`, `|-- / text "proxy ${upstream} ?"`].join('\n');
+
+    expect.soft(classifyTailscaleServeRootSlot(status, upstream)).toEqual({ kind: 'conflict', exposure: 'serve', httpsUrl });
+    expect.soft(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream)).toBeNull();
+  });
+
   it('preserves an unrelated Serve root mapping', () => {
     expect(classifyTailscaleServeRootSlot([
       'https://machine.tailnet.ts.net',
@@ -156,6 +180,16 @@ describe('tailscaleServeHttpsUrlForInternalServerUrlFromStatus', () => {
     expect(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream))
       .toBe(matches ? 'https://machine.tailnet.ts.net' : null);
   });
+
+  it.each(['3005', 'localhost:3005'])('matches the Tailscale shorthand %s', (upstream) => {
+    const httpsUrl = 'https://machine.tailnet.ts.net';
+    const status = [httpsUrl, '|-- /home proxy http://127.0.0.1:3005'].join('\n');
+
+    expect.soft(tailscaleServeHttpsUrlForInternalServerUrlFromStatus(status, upstream)).toBe(`${httpsUrl}/home`);
+    expect.soft(tailscaleServeHttpsUrlForOwnedConfigFromStatus({
+      serveStatusText: status, internalServerUrl: upstream, servePath: '/home',
+    })).toBe(httpsUrl);
+  });
 });
 
 describe('tailscaleServeHttpsUrlForOwnedConfigFromStatus', () => {
@@ -220,10 +254,14 @@ describe('tailscaleServeHttpsUrlForOwnedConfigFromStatus', () => {
 describe('extractTailscaleServeHttpsUrl', () => {
   it('returns the first normalized https URL from serve status', () => {
     const status = [
-      'something',
+      '# Funnel on:',
+      '#     - https://funnel.tailnet.ts.net:8443',
+      '',
       'https://my-machine.tailnet.ts.net/',
       '|-- / proxy http://127.0.0.1:53545',
       '',
+      'https://funnel.tailnet.ts.net:8443 (Funnel on)',
+      '|-- / proxy http://127.0.0.1:8080',
     ].join('\n');
 
     expect(extractTailscaleServeHttpsUrl(status)).toBe('https://my-machine.tailnet.ts.net');

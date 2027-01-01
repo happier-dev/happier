@@ -180,7 +180,7 @@ async function main() {
     case 'url': {
       const url = await tailscaleServeHttpsUrl(serveOptions);
       if (!url) {
-        throw new Error('[tailscale] no https:// URL found in `tailscale serve status` output');
+        throw new Error('[tailscale] no HTTPS mapping for this stack in `tailscale serve status` output');
       }
       printResult({ json, data: { url }, text: url });
       return;

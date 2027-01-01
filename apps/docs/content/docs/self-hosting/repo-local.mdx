@@ -195,6 +195,8 @@ pnpm run tailscale:enable
 pnpm run tailscale:url
 ```
 
+`pnpm run tailscale:url` reports the HTTPS address that proxies this stack's upstream. If it finds no matching mapping, check the current Serve configuration with `pnpm run tailscale status`.
+
 Other Tailscale commands:
 
 ```bash
