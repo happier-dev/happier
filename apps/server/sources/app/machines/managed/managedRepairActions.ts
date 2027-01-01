@@ -10,7 +10,7 @@ import { refreshManagedRepairHomeMonitorInTx } from '@/app/workers/homeMonitorPl
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
 import { isHomeProvidedMachine } from './managedMachineProjection';
-import { BROKER_REPAIR_CUSTODY, readPersonalBrokerRepairEnrolmentInTx, managedRepairHasPrivateBroker, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh,
+import { BROKER_REPAIR_CUSTODY, isManagedRepairTrustFailure, readPersonalBrokerRepairEnrolmentInTx, managedRepairHasPrivateBroker, readManagedRepairCredentialsForMachines, runAdmittedManagedRepairSsh,
     type RepairOwner } from './managedRepairCustody';
 
 const ids = MACHINE_REPAIR_ACTION_IDS_V1;
@@ -77,11 +77,13 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
     if (!admitted.ok) return admitted;
     const { source, repair, broker } = admitted.value;
     if (broker) {
-        return succeed({ state: broker.target ? 'ready' as const : 'off' as const, broker });
+        const trustFailure = repair?.trustFailure;
+        return succeed({ state: broker.target && isManagedRepairTrustFailure(trustFailure) ? trustFailure
+            : broker.target ? 'ready' as const : 'off' as const, broker });
     }
     if (actionId === ids.get) {
         if (!repair) return succeed({ state: 'off' as const });
-        if (repair.trustFailure === 'host_key_changed' || repair.trustFailure === 'authentication_failed') {
+        if (isManagedRepairTrustFailure(repair.trustFailure)) {
             return succeed({ state: repair.trustFailure });
         }
         if (!repair.hostKey) return succeed({ state: 'pending' as const });
@@ -92,7 +94,7 @@ export async function executeManagedRepairAction(actionId: MachineRepairActionId
             ...(receipt.repair.restartOutcome === 'service_failed' ? { serviceFailureConfirmed: true as const } : {}) });
     }
     if (!repair) return refuse('repair_off');
-    if (repair.trustFailure === 'host_key_changed' || repair.trustFailure === 'authentication_failed') {
+    if (isManagedRepairTrustFailure(repair.trustFailure)) {
         return refuse(repair.trustFailure);
     }
     if (!repair.hostKey) return refuse('repair_unavailable');

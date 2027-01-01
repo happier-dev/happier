@@ -65,6 +65,7 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import {
     MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { managedComputerNoticeAccountPrefix } from '@/app/activity/managedComputerNoticeEpisodes';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/repairActionIdsV1';
 import { openPrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -228,6 +229,7 @@ it.each([
         const api = createAuthenticatedTestApp({ authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
         closing.push(() => api.close());
         registerHomeBrokerRoutes(api);
+        registerManagedRepairActions(api);
         registerTeamComputeRoutes(api);
         registerAccountErasureRoute(api);
         let brokerOrigin = await broker.app.listen({ host: '127.0.0.1', port: 0 });
@@ -338,6 +340,37 @@ it.each([
         expect(freshRestart.json(), freshRestart.body).toMatchObject({ ok: true, result: { outcome: 'service_active' } });
         expect(await db.machineRepairCredential.findUnique({ where: { machineId: fresh.machineId } }))
             .toMatchObject({ sealedKey: BROKER_REPAIR_CUSTODY, repairPublicKey: freshPublicKey });
+
+        const readRepair = () => send(homeDomainActionPathForMethod(MACHINE_REPAIR_ACTION_IDS_V1.get, 'POST'),
+            { machineId: fresh.machineId }, renter.bearer);
+        const openEpisodes = () => db.simpleCache.count({
+            where: { key: { startsWith: managedComputerNoticeAccountPrefix(renter.accountId) } },
+        });
+        expect((await readRepair()).json()).toMatchObject({ state: 'ready' });
+        sshRemote.mockResolvedValueOnce({ status: 40, stdout: 'BOOTED_AT=12345678\n', stderr: '' });
+        const stopped = await send(HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1, await press(fresh, freshPublicKey), renter.bearer);
+        expect(stopped.json(), stopped.body).toMatchObject({ ok: true, result: { outcome: 'service_failed', bootedAt: 12345678 } });
+        expect((await readRepair()).json()).toMatchObject({ state: 'ready' });
+        for (const [outcome, stderr] of [
+            ['authentication_failed', 'Permission denied (publickey).\n'],
+            ['host_key_changed', 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n'],
+        ] as const) {
+            sshRemote.mockImplementationOnce(async ({ target }) => ({
+                status: 255, stdout: '', stderr: outcome === 'authentication_failed' ? `${target}: ${stderr}` : stderr,
+            }));
+            const refused = await send(HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1, await press(fresh, freshPublicKey), renter.bearer);
+            expect(refused.json(), refused.body).toMatchObject({ ok: true, result: { outcome } });
+            const read = await readRepair();
+            expect(read.statusCode, read.body).toBe(200);
+            expect(read.json()).toMatchObject({ state: outcome, broker: { target: { publicKey: freshPublicKey } } });
+            expect(await openEpisodes()).toBe(outcome === 'host_key_changed' ? 1 : 0);
+
+            sshRemote.mockResolvedValueOnce({ status: 0, stdout: 'BOOTED_AT=12345678\n', stderr: '' });
+            const recovered = await send(HOME_BROKER_MACHINE_REPAIR_RESTART_PATH_V1, await press(fresh, freshPublicKey), renter.bearer);
+            expect(recovered.json(), recovered.body).toMatchObject({ ok: true, result: { outcome: 'service_active' } });
+            expect((await readRepair()).json()).toMatchObject({ state: 'ready' });
+            expect(await openEpisodes()).toBe(0);
+        }
 
         const old = await createEnrolment(renter);
         const oldKey = createManagedBootstrapSshKeyPair({ randomBytes });

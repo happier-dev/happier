@@ -206,6 +206,25 @@ export async function readManagedRepairCredentialsForMachines(machineIds: readon
 export type AdmittedManagedRepairCredential =
     Awaited<ReturnType<typeof readManagedRepairCredentialsForMachines>>[number];
 
+export function isManagedRepairTrustFailure(outcome: string | null | undefined): outcome is 'host_key_changed' | 'authentication_failed' {
+    return outcome === 'host_key_changed' || outcome === 'authentication_failed';
+}
+
+async function recordManagedRepairTrustFailureInTx(
+    tx: Tx,
+    credential: Pick<SetupBinding, 'accountId' | 'machineId' | 'installationId' | 'setupId'> & { hostKey: string },
+    trustFailure: 'host_key_changed' | 'authentication_failed',
+): Promise<void> {
+    const { accountId, machineId, setupId, installationId, hostKey } = credential;
+    const changed = await tx.machineRepairCredential.updateMany({
+        where: { machineId, setupId, installationId, hostKey, trustFailure: null },
+        data: { trustFailure },
+    });
+    if (changed.count === 0) return;
+    if (trustFailure === 'host_key_changed') await settleMachineRepairTrustEpisodeInTx(tx, accountId, machineId, 'open');
+    await markAccountChanged(tx, { accountId, kind: 'machine', entityId: machineId });
+}
+
 export async function runAdmittedManagedRepairSsh(input: Readonly<{
     credential: AdmittedManagedRepairCredential; command: ManagedRepairCommand; signal: AbortSignal;
 }>): Promise<ManagedRepairSshResult> {
@@ -214,24 +233,12 @@ export async function runAdmittedManagedRepairSsh(input: Readonly<{
     if (!privateKey) return { outcome: 'custody_unavailable' };
     const result = await runManagedRepairSsh({ ...credential, privateKey, command, signal });
     const trustFailure = result.outcome;
-    if (trustFailure === 'host_key_changed' || trustFailure === 'authentication_failed') {
+    if (isManagedRepairTrustFailure(trustFailure)) {
         try {
             await inTx(async tx => {
                 await acquireAccountChangePublicationLocksInTx(tx, [credential.accountId], { intent: 'exclusive' });
                 await lockMachinePublicationInTx(tx, credential.machineId);
-                const changed = await tx.machineRepairCredential.updateMany({
-                    where: {
-                        machineId: credential.machineId, setupId: credential.setupId,
-                        installationId: credential.installationId, hostKey: credential.hostKey, trustFailure: null,
-                    },
-                    data: { trustFailure },
-                });
-                if (changed.count === 1) {
-                    if (trustFailure === 'host_key_changed') {
-                        await settleMachineRepairTrustEpisodeInTx(tx, credential.accountId, credential.machineId, 'open');
-                    }
-                    await markAccountChanged(tx, { accountId: credential.accountId, kind: 'machine', entityId: credential.machineId });
-                }
+                await recordManagedRepairTrustFailureInTx(tx, credential, trustFailure);
             }, { isolationLevel: 'Serializable', transactionClass: 'artifact-create' });
         } catch {
             return { ...result, cleanupWarning: true };
@@ -262,7 +269,10 @@ export async function projectPersonalBrokerRepairRestart(
 ) {
     if (response.status !== 200) return response;
     const answer = BrokerMachineRepairRestartSuccessV1Schema.safeParse(response.body);
-    if (!answer.success || !['service_active', 'service_failed', 'service_inactive'].includes(answer.data.result.outcome)) return response;
+    if (!answer.success) return response;
+    const { outcome } = answer.data.result;
+    if (!isManagedRepairTrustFailure(outcome) && outcome !== 'service_active' && outcome !== 'service_failed'
+        && outcome !== 'service_inactive') return response;
     try {
         await inTx(async tx => {
             await acquireAccountChangePublicationLocksInTx(tx, [press.accountId], { intent: 'exclusive' });
@@ -271,12 +281,17 @@ export async function projectPersonalBrokerRepairRestart(
             const prior = await tx.machineRepairCredential.findUnique({
                 where: { machineId: press.machineId },
                 select: { homeId: true, setupId: true, installationId: true, address: true, port: true,
-                    hostKey: true, repairPublicKey: true, sealedKey: true },
+                    hostKey: true, repairPublicKey: true, sealedKey: true, trustFailure: true },
             });
             if (prior && prior.homeId !== press.homeId) return;
             const { address, port, hostKey, publicKey } = press.target;
-            if (prior?.sealedKey === BROKER_REPAIR_CUSTODY && prior.installationId === press.installationId
-                && prior.address === address && prior.port === port && prior.hostKey === hostKey && prior.repairPublicKey === publicKey) return;
+            const matchesBrokerTarget = prior?.sealedKey === BROKER_REPAIR_CUSTODY && prior.installationId === press.installationId
+                && prior.address === address && prior.port === port && prior.hostKey === hostKey && prior.repairPublicKey === publicKey;
+            if (isManagedRepairTrustFailure(outcome)) {
+                if (matchesBrokerTarget) await recordManagedRepairTrustFailureInTx(tx, { ...press, setupId: prior.setupId, hostKey }, outcome);
+                return;
+            }
+            if (matchesBrokerTarget && prior.trustFailure === null) return;
             const material = { homeId: press.homeId, installationId: press.installationId,
                 setupId: press.operationId, address, port, hostKey, repairPublicKey: publicKey, sealedKey: BROKER_REPAIR_CUSTODY };
             await tx.machineRepairCredential.upsert({
@@ -284,7 +299,7 @@ export async function projectPersonalBrokerRepairRestart(
                 create: { machineId: press.machineId, ...material },
                 update: { ...material, trustFailure: null },
             });
-            if (prior) {
+            if (prior && !matchesBrokerTarget) {
                 await eraseManagedRepairReturnInTx(tx, {
                     accountId: press.accountId, machineId: press.machineId, installationId: prior.installationId,
                 });

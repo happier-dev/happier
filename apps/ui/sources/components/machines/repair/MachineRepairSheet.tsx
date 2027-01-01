@@ -24,7 +24,7 @@ import { useMachineField } from '@/sync/store/hooks';
 import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 import { t } from '@/text';
 
-import { MACHINE_ADMINISTRATOR_ACCESS_OFF, machineRepairRefusalLine } from './machineRepairPresentation';
+import { MACHINE_ADMINISTRATOR_ACCESS_OFF, machineRepairRefusalLine, machineRepairResult } from './machineRepairPresentation';
 import { useMachineRepairSetup, type MachineRepairSetupPhase } from './useMachineRepairSetup';
 
 export type MachineRepairSheetMode = 'install' | 'remove';
@@ -122,6 +122,10 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     const port = readPort(props.port);
     const names = { home: homeName, machine: machineName };
     const refusal = running || phase.refusal === null ? null : machineRepairRefusalLine(phase.refusal, names);
+    const effect = brokerCommand?.effect;
+    const result = effect ? machineRepairResult({ press: { kind: 'settled', command: 'restart', effect }, online: false, canReboot: false }, names) : null;
+    // Happier runs again: the steps are done, and only what was found remains.
+    const finished = effect?.outcome === 'service_active';
     const title = sheetTitle(props, phase);
     const subtitle = leftover ? t('alwaysOnLookAfter.repair.leftoverBody', names)
         : props.broker && mode === 'install' ? undefined
@@ -142,17 +146,17 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     const submitRef = React.useRef(submit);
     submitRef.current = submit;
     React.useEffect(() => {
-        setChrome?.({ ...SHEET_CHROME, title, subtitle, footer: leftover ? (
+        setChrome?.({ ...SHEET_CHROME, title, subtitle, footer: leftover || finished ? (
             <ModalCardFooterActions>
                 <RoundButton testID={`${TEST_ID}.done`} title={t('common.done')} onPress={onClose} />
             </ModalCardFooterActions>
         ) : (
-            <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${TEST_ID}.cancel`, ...(running ? { title: t('common.close') } : {}) }}>
+            <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${TEST_ID}.cancel`, ...(running || effect ? { title: t('common.close') } : {}) }}>
                 {asking ? null : <RoundButton testID={`${TEST_ID}.submit`} title={primary} disabled={!canSubmit || pending} loading={pending}
                     onPress={() => submitRef.current()} />}
             </ModalCardFooterActions>
         ) });
-    }, [asking, canSubmit, leftover, onClose, pending, primary, running, setChrome, subtitle, title]);
+    }, [asking, canSubmit, effect, finished, leftover, onClose, pending, primary, running, setChrome, subtitle, title]);
     return (
         <CorePluginUiPresentationScope>
             <View style={[styles.body, { paddingHorizontal: gutter }]}>
@@ -163,7 +167,7 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
                         <CodeBlockView code={REMOVE_COMMAND} language="bash" wrap showHeaderRow={false} showCopyButton scrollTestID={`${TEST_ID}.command`} />
                     </View>
                 ) : null}
-                {mode === 'install' ? (
+                {mode === 'install' && !finished ? (
                     <>
                         <HappierFieldRow testID={`${TEST_ID}.target`}>
                             <HappierField label={t('alwaysOnLookAfter.repair.address')} theme={fieldTheme}>
@@ -182,7 +186,7 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
                             {`${t('alwaysOnLookAfter.repair.addressHint', names)} ${t('alwaysOnLookAfter.repair.approvalNote', names)}`}</Text>}
                     </>
                 ) : null}
-                {brokerCommand ? (
+                {brokerCommand && !finished ? (
                     <View style={styles.command}>
                         <Text variant="body">{t('alwaysOnLookAfter.repair.brokerInstall', names)}</Text>
                         <CodeBlockView code={brokerCommand.command} language="bash" wrap showHeaderRow={false} showCopyButton
@@ -207,6 +211,12 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
                 {operation && question ? (
                     <View style={styles.question}>
                         <ActionOperationSudoQuestion key={question.id} operation={operation} presentation="rows" machineName={machineName} />
+                    </View>
+                ) : null}
+                {result ? (
+                    <View style={styles.command} accessibilityLiveRegion="polite">
+                        <Text variant="body" style={finished ? undefined : styles.error}>{result.line}</Text>
+                        {result.after ? <Text variant="meta" style={styles.quiet}>{result.after}</Text> : null}
                     </View>
                 ) : null}
                 {refusal && !leftover ? (

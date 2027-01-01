@@ -5,7 +5,7 @@ import { openActionOperationDetail } from '@/components/inbox/actionOperations/o
 import { MachineResponseRow } from '@/components/machines/page/MachineResponseRow';
 import { MachineRepairRowView } from '@/components/machines/repair/MachineRepairRow';
 import { MachineRepairSheetView, type MachineRepairSheetMode } from '@/components/machines/repair/MachineRepairSheet';
-import type { MachineRepairPress, MachineRepairRead, MachineRepairState } from '@/components/machines/repair/useMachineRepair';
+import type { MachineRepairEffect, MachineRepairPress, MachineRepairRead, MachineRepairState } from '@/components/machines/repair/useMachineRepair';
 import type { MachineRepairSetupPhase } from '@/components/machines/repair/useMachineRepairSetup';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -21,8 +21,9 @@ const inTenMinutes = () => Date.now() + 10 * 60_000;
 
 type RowState = Readonly<{ read: MachineRepairRead; press?: MachineRepairPress; online?: boolean; settingUp?: boolean }>;
 const state = (value: MachineRepairState): MachineRepairRead => ({ kind: 'state', state: value });
-const settled = (command: 'restart' | 'reboot', outcome: Extract<MachineRepairPress, { kind: 'settled' }>['effect']['outcome']): MachineRepairPress =>
-    ({ command, kind: 'settled', effect: { outcome } });
+const settled = (command: 'restart' | 'reboot', outcome: MachineRepairEffect['outcome'], cleanupWarning?: true): MachineRepairPress =>
+    ({ command, kind: 'settled', effect: { outcome, ...(cleanupWarning ? { cleanupWarning } : {}) } });
+const KEY_SERVICE = { installationId: 'specimen' };
 
 const ROWS: Readonly<Record<string, () => RowState>> = {
     off: () => ({ read: state({ state: 'off' }) }),
@@ -43,6 +44,15 @@ const ROWS: Readonly<Record<string, () => RowState>> = {
     'identity changed': () => ({ read: state({ state: 'host_key_changed' }) }),
     'key refused, server offline': () => ({ read: state({ state: 'authentication_failed' }), online: false }),
     'private key service': () => ({ read: { kind: 'refused', code: 'broker_unavailable' } }),
+    'key service, off, server offline': () => ({ read: state({ state: 'off', broker: KEY_SERVICE }), online: false }),
+    'key service, ready': () => ({ read: state({ state: 'ready', broker: KEY_SERVICE }) }),
+    'key service, service fails': () => ({ read: state({ state: 'ready', broker: KEY_SERVICE }), online: false, press: settled('restart', 'service_failed') }),
+    'key service, service fails, not cleaned up': () => ({ read: state({ state: 'ready', broker: KEY_SERVICE }), online: false,
+        press: settled('restart', 'service_failed', true) }),
+    'key service, service runs, not cleaned up': () => ({ read: state({ state: 'ready', broker: KEY_SERVICE }), online: false,
+        press: settled('restart', 'service_active', true) }),
+    'key service, identity changed, server offline': () => ({ read: state({ state: 'host_key_changed', broker: KEY_SERVICE }), online: false }),
+    'key service, key refused, server offline': () => ({ read: state({ state: 'authentication_failed', broker: KEY_SERVICE }), online: false }),
     'Home unreachable': () => ({ read: { kind: 'refused', code: 'network_error' } }),
 };
 
@@ -71,6 +81,10 @@ const form = (refusal: string | null) => (): MachineRepairSetupPhase => ({ kind:
 const running = (operation: () => QualifiedActionOperation | null) => (): MachineRepairSetupPhase =>
     ({ kind: 'running', approvalPending: false, operation: operation() });
 const SPECIMEN_KEY = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB${'q7Zk2mXw'.repeat(5)}Ys`;
+/** What the first Restart through the key service found, in the step that pressed it. */
+const keyServiceFound = (effect: MachineRepairEffect): SheetState => ({ mode: 'install', keyService: true, online: false,
+    phase: () => ({ kind: 'broker-command', publicKey: SPECIMEN_KEY, command: repairAccessCommand(`install '${SPECIMEN_KEY}'`),
+        refusal: null, pending: false, effect }) });
 const SHEETS: Readonly<Record<string, SheetState>> = {
     setup: { mode: 'install', phase: form(null) },
     again: { mode: 'install', phase: form(null), replacesAccess: true },
@@ -80,6 +94,11 @@ const SHEETS: Readonly<Record<string, SheetState>> = {
     'key-service': { mode: 'install', phase: form(null), keyService: true },
     'key-service-command': { mode: 'install', keyService: true, phase: () => ({ kind: 'broker-command', publicKey: SPECIMEN_KEY,
         command: repairAccessCommand(`install '${SPECIMEN_KEY}'`), refusal: null, pending: false }) },
+    'key-service-down': keyServiceFound({ outcome: 'service_failed' }),
+    'key-service-down-warning': keyServiceFound({ outcome: 'service_failed', cleanupWarning: true }),
+    'key-service-runs-warning': keyServiceFound({ outcome: 'service_active', cleanupWarning: true }),
+    'key-service-identity': keyServiceFound({ outcome: 'host_key_changed' }),
+    'key-service-refused': keyServiceFound({ outcome: 'authentication_failed' }),
     'admin-off': { mode: 'install', phase: form('mode_none') },
     'turn-off': { mode: 'remove', phase: form(null) },
     'turn-off-offline': { mode: 'remove', phase: form(null), online: false },
