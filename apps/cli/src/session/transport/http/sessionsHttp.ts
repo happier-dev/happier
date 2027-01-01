@@ -205,7 +205,7 @@ export async function fetchSessionTurnsProjection(params: Readonly<{
   if (response.status === 404) return null;
   if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
   if (response.status < 200 || response.status >= 300) {
-    throwUnexpectedStatusError(resourcePath, response.status);
+    throwUnexpectedStatusError(resourcePath, response.status, response.data);
   }
   const parsed = answerReader(SessionTurnsProjectionV1Schema).safeParse(response.data);
   return parsed.success && parsed.data.sessionId === params.sessionId ? parsed.data : null;
@@ -655,7 +655,7 @@ export async function lookupSessionsByTags(params: Readonly<{
     throwAuthenticationStatusError(response.status, response.data);
   }
   if (response.status !== 200) {
-    throwUnexpectedStatusError(path, response.status);
+    throwUnexpectedStatusError(path, response.status, response.data);
   }
   const parsed = parseAnswerOrThrow(
     SessionLookupByTagsResponseV2Schema,

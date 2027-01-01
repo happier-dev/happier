@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, isHomeReconnectInterruption } from '@/api/client/retryHomeOperation';
 import { randomUUID } from 'node:crypto';
 import { createActionExecuteFailureError, readActionFailureCauseV1, createActionRefusalDetailsV1, isActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -500,9 +501,11 @@ export function createCliWorkflowFamily(
       && authorization.binding.accountId !== readAccountIdFromToken(credentials.token)) {
       throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
     }
+    const currentnessHome = requesterHttp?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl;
+    const home = currentnessHome === workflowRunServerHttpBaseUrl ? params.workflowHomeReadConnection : undefined;
     return admitHeldWorkflowRunEncryptionV1(await resolveValidatedAutomationAccountEncryptionV1({
       signal: signal ?? context.signal ?? new AbortController().signal,
-      resolveAccountEncryptionCurrentness: currentnessSignal => {
+      resolveAccountEncryptionCurrentness: currentnessSignal => exchangeAfterHomeReconnect(home, currentnessSignal, () => {
         if (requester) return Promise.resolve(requester.accountEncryptionCurrentness);
         // Session birth keeps its existing signed requester transport. It has
         // no finite Account context and cannot borrow Machine custody instead.
@@ -515,12 +518,12 @@ export function createCliWorkflowFamily(
           // projection may supply content material, never the receiver Account.
           return fetchAccountEncryptionCurrentness({ token: requesterHttp ? authorization.token : credentials.token,
             ...(requesterHttp ? {} : { credentials }),
-            serverBaseUrl: requesterHttp?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl, authorizationHeaders, signal: currentnessSignal });
+            serverBaseUrl: currentnessHome, authorizationHeaders, signal: currentnessSignal });
         }
         const scope = { token: credentials.token, serverBaseUrl: workflowRunServerHttpBaseUrl,
           ...(currentnessSignal ? { signal: currentnessSignal } : {}) };
         return readAccountEncryptionCurrentnessForRead({ ...scope, credentials });
-      },
+      }),
       resolveAccountEncryptionMaterial: async () => pressed ? null : requesterHttp && !host.sealsWithOwnSignIn
         ? readRequesterAccountEncryptionMaterialSnapshot(authorization)
         : createAutomationAccountEncryptionMaterialSnapshotV1(credentials),
@@ -536,7 +539,7 @@ export function createCliWorkflowFamily(
           nativeAccountId: readAccountIdFromToken(workflowCredentials.token) ?? undefined,
           storage: workflowRunStorage,
           resolveEncryption: createCredentialedWorkflowRunEncryptionResolver({ credentials: workflowCredentials,
-            serverHttpBaseUrl: workflowRunServerHttpBaseUrl }),
+            serverHttpBaseUrl: workflowRunServerHttpBaseUrl, homeReadConnection: params.workflowHomeReadConnection }),
         });
       }
       return workflowApprovedOperationReader(request);
@@ -546,7 +549,7 @@ export function createCliWorkflowFamily(
     nativeAccountId: readAccountIdFromToken(params.credentials.token) ?? undefined,
     storage: workflowRunStorage,
     resolveEncryption: createCredentialedWorkflowRunEncryptionResolver({ credentials: params.credentials,
-      serverHttpBaseUrl: workflowRunServerHttpBaseUrl }),
+      serverHttpBaseUrl: workflowRunServerHttpBaseUrl, homeReadConnection: params.workflowHomeReadConnection }),
   }) : null;
   const resolveWorkflowActionContext = resolveWorkflowMaterializer
     ? createWorkflowActionContextResolver(resolveWorkflowMaterializer) : null;
@@ -562,9 +565,10 @@ export function createCliWorkflowFamily(
     approvalRunCredentials?: ApprovalRunCredentials,
   ) => {
     const resolved = await resolveWorkflowEncryption(caller.context, signal, caller.actionId, approvalRunCredentials);
-    const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
-    if (resolved.kind === 'unavailable' && 'cause' in resolved
-      && classifyServerEndpointError(resolved.cause).retryable) throw resolved.cause;
+    if (resolved.kind === 'unavailable' && 'cause' in resolved) {
+      const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+      if (isHomeReconnectInterruption(resolved.cause) || classifyServerEndpointError(resolved.cause).retryable) throw resolved.cause;
+    }
     if (resolved.kind !== 'available') {
       // The mode owner returns no cause when this read was cancelled or Home's
       // currentness reading is unusable (for example E2EE without a content key).
@@ -587,9 +591,11 @@ export function createCliWorkflowFamily(
     return { ...resolved, readPredecessorHistory: async () => {
       const { readCliAccountPredecessorHistory } = await import('@/api/client/accountKvJsonTransport');
       const historySignal = signal ?? caller.context.signal;
-      return readCliAccountPredecessorHistory({ credentials, serverBaseUrl: requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl,
+      const historyHome = requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl;
+      return exchangeAfterHomeReconnect(historyHome === workflowRunServerHttpBaseUrl ? params.workflowHomeReadConnection : undefined,
+        historySignal, () => readCliAccountPredecessorHistory({ credentials, serverBaseUrl: historyHome,
         ...(requester ? { admittedCurrentness: requester.accountEncryptionCurrentness } : {}),
-        ...(historySignal ? { signal: historySignal } : {}) });
+        ...(historySignal ? { signal: historySignal } : {}) }));
     } };
   };
 

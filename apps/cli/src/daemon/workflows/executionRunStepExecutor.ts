@@ -28,7 +28,7 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
 import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
-import { retryHomeOperation } from '@/api/client/retryHomeOperation';
+import { isHomeReconnectInterruption, retryHomeOperation } from '@/api/client/retryHomeOperation';
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
@@ -215,9 +215,7 @@ async function actionContextFor(
 
 function isDetachedWorkflowObservationHomeUnavailable(error: unknown): boolean {
   if (error instanceof SavedHttpHomeUnavailableError) {
-    const { readiness } = error;
-    return readiness.status === 'retry_later'
-      || (readiness.status === 'server_unreachable' && readiness.failure?.retryable !== false);
+    return isHomeReconnectInterruption(error);
   }
   return shouldRepeatHomeExchange(error);
 }

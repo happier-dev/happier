@@ -1,4 +1,6 @@
 import { BROWSER_AUTOMATION_SECRET_FILL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readConnectedWorkSuggestionActionId } from './sessionWorkSuggestion';
 import { dispatchInstalledWorkflowSessionStart } from '@/api/installedWorkflowActionAuthorization';
 import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
@@ -243,17 +245,18 @@ export async function cancelDispatchedWorkflowOriginSessionInput(params: Readonl
 
 export { resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
 
-async function resolveAvailableEncryption(credentials: StoredCredentials, signal?: AbortSignal) {
+async function resolveAvailableEncryption(credentials: StoredCredentials, signal?: AbortSignal, home?: HomeReadConnection) {
   const { heldWorkflowRun } = credentials;
   const restricted = heldWorkflowRun && readRestrictedMachineCredentialScope(credentials.token);
   // This sign-in may ask Home only about its own Run.
   const resolved = restricted ? { kind: 'retry' as const, witness: WorkflowRunRecipientCensusResponseV1Schema.parse(
-    await createWorkflowRunStorageClient({ token: credentials.token, machineId: restricted.machineId })
+    await createWorkflowRunStorageClient({ token: credentials.token, machineId: restricted.machineId, homeReadConnection: home })
       .execute({ operation: 'run-key.census', runId: heldWorkflowRun.runId }, signal ? { signal } : {})).ownerAccountCurrentness,
   } : await resolveAutomationWorkerAccountEncryption({
     token: credentials.token,
     credentials,
     ...(signal ? { signal } : {}),
+    readCurrentness: request => exchangeAfterHomeReconnect(home, request.signal, () => readAccountEncryptionCurrentnessForRead(request)),
   });
   const admitted = admitHeldWorkflowRunEncryptionV1(resolved, credentials.heldWorkflowRun);
   if (admitted.kind !== 'available') throw new Error('workflow_account_encryption_unavailable');
@@ -530,7 +533,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           });
         };
       const resolveRunEncryption = async (signal?: AbortSignal) => {
-        if (!pressed) return await resolveAvailableEncryption(params.credentials, signal);
+        if (!pressed) return await resolveAvailableEncryption(params.credentials, signal, input.homeReadConnection);
         const witness = pressed.accountCurrentness;
         if (witness.mode === 'plain' && witness.contentKeyFingerprint === null) {
           return { kind: 'available' as const, witness: { ...witness, mode: 'plain' as const, contentKeyFingerprint: null } };
@@ -624,7 +627,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         }),
         discover: async ({ machineId, runId, creationKey, signal }) => await findCommittedWorkflowStartupSession({
           credentials: params.credentials, serverId, serverIdentityId: remoteStartupHost.serverIdentityId,
-          machineId, runId, creationKey, ...(signal ? { signal } : {}),
+          machineId, runId, creationKey, homeReadConnection: input.homeReadConnection, ...(signal ? { signal } : {}),
         }),
       });
       const resolveMaterializer = createCredentialedWorkflowMaterializationHostV1({
@@ -664,7 +667,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           ? { ...await resolveRestrictedMaterializer(target), agentStartPolicySnapshot: claim.restrictedLaunchFacts }
           : await resolveMaterializer({ ...target, roleSelection: originSessionId || placementOrigin ? async () => {
             const origin = placementOrigin ?? await resolveWorkflowSessionConversation({
-              credentials: params.credentials, sessionId: originSessionId!,
+              credentials: params.credentials, sessionId: originSessionId!, homeReadConnection: input.homeReadConnection,
               ...(claim.signal ? { signal: claim.signal } : {}),
             });
             if (!origin) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
@@ -709,13 +712,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       }>) => {
         return await resolveWorkflowSessionConversation({
           credentials: params.credentials,
-          sessionId, machineId,
+          sessionId, machineId, homeReadConnection: input.homeReadConnection,
           ...(signal ? { signal } : {}),
           ...(onUnavailable ? { onUnavailable } : {}),
         });
       };
       const openTarget = input.openManagedProjectWorkspace;
-      const startHost = { machineId: input.machineId, installation: input.installationIdentity,
+      const startHost = { machineId: input.machineId, installation: input.installationIdentity, homeReadConnection: input.homeReadConnection,
         credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
       const notices = runNotices(savedSecretOperationContext);
       const notifyCommittedTransition = createWorkflowRunCommittedNotificationHandler({

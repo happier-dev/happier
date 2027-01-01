@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -130,6 +131,7 @@ export async function findCommittedWorkflowStartupSession(params: Readonly<{
   runId: string;
   creationKey: string;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<string | null> {
   const { credentials, serverId, runId, creationKey, machineId, signal } = params;
   const { heldWorkflowRun } = credentials;
@@ -143,7 +145,7 @@ export async function findCommittedWorkflowStartupSession(params: Readonly<{
     }
     let unavailable: WorkflowConversationUnavailableDetailsV1 | undefined;
     const authorized = await resolveWorkflowAuthorizedSession({ credentials,
-      sessionId, machineId, creationKey, ...(signal ? { signal } : {}), onUnavailable: details => { unavailable = details; } });
+      sessionId, machineId, creationKey, homeReadConnection: params.homeReadConnection, ...(signal ? { signal } : {}), onUnavailable: details => { unavailable = details; } });
     if (authorized) return sessionId;
     if (unavailable?.observed?.kind === 'unavailable' && unavailable.observed.ids?.includes('session_not_found')) return null;
     throw new Error('workflow_startup_discovery_unavailable');
@@ -154,12 +156,13 @@ export async function findCommittedWorkflowStartupSession(params: Readonly<{
     return await admitEnrolledStepSessionCalls({ credentials, sessionId: kept.sessionId, creationKey }) ? kept.sessionId : null;
   }
   const tag = deriveWorkflowSessionCreationTag(params.serverIdentityId ?? serverId, runId, creationKey);
-  const found = await lookupSessionsByTags({ token: credentials.token, tags: [tag], ...(signal ? { signal } : {}) });
+  const found = await exchangeAfterHomeReconnect(params.homeReadConnection, signal, () =>
+    lookupSessionsByTags({ token: credentials.token, tags: [tag], ...(signal ? { signal } : {}) }));
   if (found.state !== 'available' || found.sessions.length > 1) throw new Error('workflow_startup_discovery_unavailable');
   const session = found.sessions[0];
   if (!session) return null;
   const authorized = await resolveWorkflowAuthorizedSession({ credentials,
-    sessionId: session.id, machineId, sessionCreationTag: tag, creationKey, ...(signal ? { signal } : {}) });
+    sessionId: session.id, machineId, sessionCreationTag: tag, creationKey, homeReadConnection: params.homeReadConnection, ...(signal ? { signal } : {}) });
   if (!authorized) throw new Error('workflow_startup_discovery_unavailable');
   return session.id;
 }
@@ -212,6 +215,7 @@ export async function resolveWorkflowSessionConversation(params: Readonly<{
   sessionId: string;
   machineId?: string;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
   resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
   onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
 }>): Promise<WorkflowSessionConversation | null> {

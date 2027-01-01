@@ -145,6 +145,38 @@ describe('production workflow session context', () => {
     vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { v: 1, totals: { eventCount: 1, tokens, cost } } });
   });
 
+  it('keeps the Session context when Home goes away before the turns read', async () => {
+    type State = ReturnType<import('@/api/client/retryHomeOperation').HomeReadConnection['read']>;
+    let state: State = { phase: 'online', lastConnectedAt: 1 };
+    const listeners = new Set<(next: State) => void>();
+    const homeReadConnection = {
+      read: () => state,
+      subscribe(listener: (next: State) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (new URL(String(url)).pathname.endsWith('/turns') && state.phase === 'online' && state.lastConnectedAt === 1) {
+        state = { phase: 'offline' };
+        setImmediate(() => {
+          state = { phase: 'online', lastConnectedAt: 2 };
+          listeners.forEach(listener => listener(state));
+        });
+        throw Object.assign(new Error('Home stopped'), { code: 'ECONNRESET' });
+      }
+      return await get(url, config);
+    });
+    const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId,
+      homeReadConnection, signal: new AbortController().signal });
+    await expect(reader.resolveSessionContext(1)).resolves.toMatchObject({
+      turns: [{ initiator: 'workflow', text: 'old\n\nnew' }],
+    });
+    expect(state).toMatchObject({ phase: 'online', lastConnectedAt: 2 });
+  });
+
   it('reads real owner metadata and transcript with persisted initiators and scoped accounted usage', async () => {
     const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
     const value = await reader.resolveSessionContext(1);

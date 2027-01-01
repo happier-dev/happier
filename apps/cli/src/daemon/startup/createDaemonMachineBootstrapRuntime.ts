@@ -1,3 +1,4 @@
+import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import type { ApiClient } from '@/api/api';
 import type { DaemonState } from '@/api/types';
@@ -922,6 +923,7 @@ export function createDaemonMachineBootstrapRuntime(
           (method, request, options) => machine.invokeLocalMachineAction(method, request, { ...options, rpcContext });
         return {
           serverId: automationHomeId, machineId: runtimeMachineId, rpcContext,
+          shutdownSignal: params.admissionDrain?.shutdownSignal,
           readMachineMetadataSnapshot: () => machine.getMachineMetadataSnapshot(),
           ...(installation ? { sessionCreationInstallation: installation } : {}),
           machineActionDirectTargetTransport: { machineId: runtimeMachineId, invoke },
@@ -930,7 +932,8 @@ export function createDaemonMachineBootstrapRuntime(
             // The Action owner already normalized this private request. Enter the
             // daemon spawn owner directly with its admitted requester custody.
             spawn: (request, options) => params.spawnSession({ ...request, ...options,
-              spawnActionContext: options?.localActionContext, projectSetupOperation: operation }),
+              spawnActionContext: options?.localActionContext, projectSetupOperation: operation,
+              workflowHomeReadConnection: input.homeReadConnection }),
             resolveSpawnSessionByNonce: async (spawnNonce, options) => normalizeSpawnSessionNonceResolution(
               await invoke(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE_BY_NONCE,
                 { spawnNonce }, options?.signal ? { signal: options.signal } : undefined)),
@@ -1165,6 +1168,7 @@ export function createDaemonMachineBootstrapRuntime(
               happyHomeDir,
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
             signal: lifetimeSignal,
+            homeReadConnection: automationApiMachine.homeReadConnection,
             transport: { machineId: runtimeMachineId,
               prepareRequesterCredentials: automationApiMachine.prepareRequesterCredentials,
               machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),
@@ -1188,7 +1192,10 @@ export function createDaemonMachineBootstrapRuntime(
             }
           };
           return withWorkflowClaimRequester(claim.runId, async () => {
-            const savedSecretOperationContext = await requesterTransport.resolveSavedSecretOperationContext();
+            claim.signal?.throwIfAborted();
+            const opening = requesterTransport.resolveSavedSecretOperationContext();
+            // Cancel ends the opening. The admitted requester still owns cleanup after Cancel.
+            const savedSecretOperationContext = await (claim.signal ? waitForObservation(opening, claim.signal) : opening);
             if (!savedSecretOperationContext) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
             // The Run captures its admitted role independently of future trigger
             // edits, using the existing direct-Run custody and retirement owner.
@@ -1284,6 +1291,7 @@ export function createDaemonMachineBootstrapRuntime(
               happyHomeDir: configuration.happyHomeDir,
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
             signal: lifetimeSignal,
+            homeReadConnection: automationApiMachine.homeReadConnection,
             transport: { machineId: runtimeMachineId,
               prepareRequesterCredentials: automationApiMachine.prepareRequesterCredentials,
               machineServiceAction: request => automationApiMachine.executeMachineServiceAction(request),

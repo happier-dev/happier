@@ -12,6 +12,8 @@ import { WorkflowSessionContextGoalV1Schema, WorkflowSessionContextV1Schema } fr
 import type { WorkflowSessionContextV1 } from '@happier-dev/protocol/workflows';
 import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import type { StoredCredentials } from '@/persistence';
+import { createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getSessionTranscriptWithContext } from '@/session/services/getSessionTranscript';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -36,6 +38,7 @@ type ContextReaderParams = Readonly<{
   /** Origin from the immutable accepted snapshot, never the step conversation. */
   originSessionId: string | undefined;
   runSessions?: RunSessions;
+  homeReadConnection?: HomeReadConnection;
   signal?: AbortSignal;
   resolveAuthorizationHeaders?: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>;
@@ -50,11 +53,14 @@ async function readUsage(params: ContextReaderParams, sessionId: string, startMs
   const headers = params.resolveAuthorizationHeaders?.({ method: 'POST', path, body })
     ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.credentials.token}` });
   if (!headers) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
-  const response = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, body, {
-    headers: { ...headers, 'Content-Type': 'application/json' },
-    ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
+  const response = await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, async () => {
+    const reply = await axios.post(`${resolveServerHttpBaseUrl()}${path}`, body, {
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
+    });
+    if (reply.status !== 200) throw createHttpStatusError(reply.status, 'Session usage unavailable', undefined, readServerRefusalCode(reply.data));
+    return reply;
   });
-  if (response.status !== 200) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
   const query = UsageAnalyticsQueryResponseAnswerSchema.parse(response.data);
   const tokensUsed = resolveUsageMeasuredTokens(query.totals.tokens).total;
   return query.totals.eventCount === 0 || tokensUsed === null ? { kind: 'unavailable' }
@@ -76,15 +82,16 @@ const StrippedWorkflowSessionContextGoalCapabilitiesSchema = lazyZodSchema(() =>
 /** Authorized canonical Session/usage readers, refreshed for each preparation or condition evaluation. */
 export function createProductionWorkflowSessionContextReader(params: ContextReaderParams): Required<Pick<WorkflowValueResolutionRuntime,
   'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver'>> {
+  const readHome = <T>(read: () => Promise<T>) => exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, read);
   const read = async (recentTurns: number, includeUsage: boolean, explicitSessionId?: string): Promise<WorkflowSessionContextV1> => {
     try {
       params.signal?.throwIfAborted();
       const sessionId = explicitSessionId ?? params.originSessionId;
       if (!sessionId) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      const target = await resolveSessionTransportContext({ reason: 'session-content', usage: 'read', exact: true, credentials: params.credentials, idOrPrefix: sessionId,
+      const target = await readHome(() => resolveSessionTransportContext({ reason: 'session-content', usage: 'read', exact: true, credentials: params.credentials, idOrPrefix: sessionId,
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      });
+      }));
       if (!target.ok || target.sessionId !== sessionId) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
       const metadata = tryDecryptSessionOwnerMetadataView({ credentials: params.credentials,
         rawSession: target.rawSession, accountEncryptionMode: target.accountEncryptionCurrentness.mode });
@@ -115,11 +122,11 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
           return { kind: 'unavailable' as const };
         }) : Promise.resolve({ kind: 'unavailable' as const }),
         recentTurns > 0
-          ? fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
+          ? readHome(() => fetchSessionTurnsProjection({ token: params.credentials.token, sessionId: target.sessionId,
               recentCommittedTurns: recentTurns,
               ...(params.signal ? { signal: params.signal } : {}),
               ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-            })
+            }))
           : Promise.resolve(null),
       ]);
       const turns: WorkflowSessionContextV1['turns'] = [];
@@ -179,12 +186,12 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
         let scannedBefore: number | null = null;
         let covered = selected.length === 0;
         while (!covered) {
-          const page = await getSessionTranscriptWithContext({ credentials: params.credentials,
+          const page = await readHome(() => getSessionTranscriptWithContext({ credentials: params.credentials,
             limit: SESSION_TRANSCRIPT_GET_MAX_LIMIT, direction: 'before', cursor,
             roles: ['user', 'assistant'], maxCharsPerMessage: null,
             ...(params.signal ? { signal: params.signal } : {}),
             ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-          }, { ...target, ownerMetadata: metadata });
+          }, { ...target, ownerMetadata: metadata }));
           if (!page.ok) throw new WorkflowInputResolutionError('workflow_session_context_unavailable');
           for (const item of page.items) {
             if (item.role !== 'user' && item.role !== 'assistant') continue;

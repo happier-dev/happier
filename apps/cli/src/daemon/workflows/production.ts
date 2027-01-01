@@ -5192,7 +5192,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const { materializedLeaves } = accepted;
     const { sessionStartup: startSession } = params.execution;
     const isAcceptedStep = (creationKey: string) => durableStore.resolveAdmittedStep(accepted, creationKey);
-    const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep }));
+    const sessionStartup: typeof startSession = startSession && (request => startSession({ ...request, isAcceptedStep, homeReadConnection: params.homeReadConnection }));
     // An encrypted Run seals its Team. For a pressed Run Home supplies only that admitted Team's Session policy.
     const visibleTeamId = readWorkflowSessionStartVisibleTeamId(encryption.runCrypto.mode, accepted, initial.keyCensus);
     let pressedTeamPolicy: TeamSessionCreationPolicyV1 | null | undefined;
@@ -5821,6 +5821,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         credentials: params.execution.credentials,
         machineId: params.machineId,
         originSessionId: accepted.origin?.originSessionId,
+        homeReadConnection: params.homeReadConnection,
         runSessions: { runId: claim.runId, serverId: params.execution.serverId,
           readSteps: () => durableStore.listByLifecycle({ runId: claim.runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 }) },
         ...(claim.signal ? { signal: claim.signal } : {}),

@@ -41,6 +41,8 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { WorkflowRuntimeInterruption } from './coordinator';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
 import { createProductionFreshWorkflowSessionConversation } from './sessionStepExecutor';
 import { createAdmittedFreshWorkflowSessionConversation, runAdmittedObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
@@ -105,12 +107,14 @@ afterEach(() => {
 });
 
 function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCredentials,
-  prepareAtMachine: (options: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>) => Promise<ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>> = async options => options) {
+  prepareAtMachine: (options: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>) => Promise<ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>> = async options => options,
+  sessionIdFor = (_options: ReturnType<typeof SpawnDaemonSessionRequestSchema.parse>) => 'session-created-1',
+  encryption?: NonNullable<ReturnType<typeof FeaturesResponseSchema.parse>['capabilities']>['encryption']) {
   const metadataBySessionId = new Map<string, ReturnType<typeof buildCommittedLaunchMetadata>>();
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
   const readyFeatures = FeaturesResponseSchema.parse({
     features: {},
-    capabilities: { serverIdentity: { serverIdentityId: 'server-identity-1' } },
+    capabilities: { serverIdentity: { serverIdentityId: 'server-identity-1' }, ...(encryption ? { encryption } : {}) },
   });
   vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url);
@@ -225,7 +229,7 @@ function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCre
     }
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
       const parsed = await prepareAtMachine(SpawnDaemonSessionRequestSchema.parse(request));
-      const sessionId = 'session-created-1';
+      const sessionId = sessionIdFor(parsed);
       metadataBySessionId.set(sessionId, buildCommittedLaunchMetadata({
         options: parsed,
         directory: process.cwd(),
@@ -244,6 +248,58 @@ function installFreshStartupSuccessBoundaries(credentials: persistence.StoredCre
 }
 
 describe('Workflow Session startup on the installed Account', () => {
+  it('continues a Workflow try with the same Session after Home commits the birth and drops the reply', async () => {
+    const { ApiClient } = await import('@/api/api');
+    const { deriveWorkflowSessionCreationTag } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
+    const credentials = { token: makeToken('workflow-lost-birth-reply'), encryption: null };
+    const api = await ApiClient.create(credentials);
+    const serverId = 'server-1';
+    const machineId = 'machine-1';
+    const runId = 'lost-birth-reply-run';
+    const creationKey = 'workflow:lost-birth-reply:build';
+    const sessionId = 'session-accepted-before-reset';
+    const tag = deriveWorkflowSessionCreationTag(serverId, runId, creationKey);
+    const requests: unknown[] = [];
+    const births = new Map<string, string>();
+    installFreshStartupSuccessBoundaries(credentials, async request => {
+      expect(request.sessionCreationTag).toBe(tag);
+      const session = await api.getOrCreateSession({
+        tag: request.sessionCreationTag!,
+        metadata: buildCommittedLaunchMetadata({ options: request, directory: process.cwd(), accountSettings: {} }),
+        state: null,
+      });
+      expect(session?.id).toBe(sessionId);
+      return request;
+    }, () => sessionId, { storagePolicy: 'plaintext_only', allowAccountOptOut: false, defaultAccountMode: 'plain' });
+    const otherPosts = vi.mocked(axios.post).getMockImplementation()!;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      if (new URL(String(url)).pathname !== '/v1/sessions') return otherPosts(url, body, config);
+      expect(body).toMatchObject({ tag });
+      requests.push(body);
+      if (!births.has(body.tag)) {
+        births.set(body.tag, sessionId);
+        throw Object.assign(new Error('Connection reset after Session commit'), { isAxiosError: true, code: 'ECONNRESET' });
+      }
+      return { status: 200, data: { created: false, organizationPlacement: { folderId: null, tagIds: [] }, session: {
+        id: births.get(body.tag), seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+        encryptionMode: 'plain', metadata: body.sharedMetadata?.ciphertext ?? body.metadata,
+        ownerMetadata: body.ownerMetadata, metadataLayoutVersion: 1, metadataVersion: 1,
+        agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+      } } };
+    });
+
+    const create = createAdmittedFreshWorkflowSessionConversation({ credentials, serverId, machineId,
+      machineAdmissionTransport: vi.fn(), workDepth: 0, originRunId: runId });
+    const result = await create({ creationKey,
+      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      workspace: { machineId, directory: process.cwd(), checkoutRootPath: process.cwd() },
+    });
+    expect(result.sessionId).toBe(sessionId);
+    expect([...births]).toEqual([[tag, sessionId]]);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+  });
+
   it('admits a Workflow’s explicit Team model through the ordinary Session start', async () => {
     const credentials = { token: makeToken('own-workflow-account'), encryption: null };
     const machineId = 'machine-1';
@@ -332,6 +388,136 @@ describe('Workflow Session startup on the installed Account', () => {
 });
 
 describe('workflowSessionStartup observation and pre-spawn concurrency contracts', () => {
+  it.each(['reset', 'restart marker', 'plain 500', 'named 503', 'withdrawn access', 'stop', 'service shutdown'] as const)(
+    'handles signed authorization before the three builders are born (%s)', async scenario => {
+    const accountId = 'three-builders-restarting-home';
+    const credentials = { token: makeToken(accountId), encryption: null };
+    const machineId = 'machine-1';
+    const serverId = 'server-1';
+    const creationKeys = ['workflow:builders:one', 'workflow:builders:two', 'workflow:builders:three'];
+    const births: unknown[] = [];
+    installFreshStartupSuccessBoundaries(credentials, async request => {
+      births.push(request.sessionCreationTag);
+      return request;
+    }, () => `builder-session-${births.length}`);
+    type State = ReturnType<import('@/api/client/retryHomeOperation').HomeReadConnection['read']>;
+    let state: State = { phase: 'offline' };
+    const listeners = new Set<(next: State) => void>();
+    const homeReadConnection = {
+      read: () => state,
+      subscribe(listener: (next: State) => void) {
+        listeners.add(listener);
+        listener(state);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const installationId = 'installation-1';
+    const { installationKeyPairFixture } = await import('../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit');
+    const installationKeys = installationKeyPairFixture(new Uint8Array(32));
+    const { API_TOKEN_FULL_GRANT_V1, ExternalActionExecutionAuthorizationV1Schema } = await import('@happier-dev/protocol');
+    const { bindExternalActionExecutionAuthorizationVerifyHttpPathV1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { default: credentialAxios } = await import('@/api/client/credentialAxios');
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-workflow-root', binding: {
+      serverIdentityId: serverId, accountId, principalId: accountId, credentialId: 'token-1', grant: API_TOKEN_FULL_GRANT_V1,
+      custodianAccountId: accountId, machineId, installationId, actionId: 'workflow.run.start', requestId: 'run-request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, admittedMachineRole: 'manage',
+    } });
+    const stop = new AbortController();
+    const drain = createDaemonAdmissionDrain();
+    const reconnect = () => {
+      state = { phase: 'online', lastConnectedAt: 2 };
+      listeners.forEach(listener => listener(state));
+    };
+    let failedAdmissionReads = 0;
+    let admissionReadsAfterReconnect = 0;
+    const regularPost = vi.mocked(axios.post).getMockImplementation()!;
+    vi.spyOn(credentialAxios, 'post').mockImplementation(async (url, body, config) => {
+      if (new URL(String(url)).pathname === bindExternalActionExecutionAuthorizationVerifyHttpPathV1('workflow.run.start')) {
+        if (state.phase === 'offline') {
+          if (++failedAdmissionReads === creationKeys.length) {
+            if (scenario === 'stop') setImmediate(() => stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON));
+            else if (scenario === 'service shutdown') setImmediate(() => {
+              drain.beginShutdown();
+              setImmediate(reconnect);
+            });
+            else if (scenario !== 'plain 500' && scenario !== 'named 503') setImmediate(reconnect);
+          }
+          if (scenario === 'plain 500') return { status: 500, data: {} };
+          if (scenario === 'named 503') return { status: 503, data: { error: 'transaction_unavailable' } };
+          if (scenario === 'restart marker') return { status: 503, data: { error: 'transaction_unavailable' },
+            headers: { 'x-happier-retry-reason': 'server_restarting' } };
+          throw Object.assign(new Error('Home stopped'), { code: 'ECONNRESET' });
+        }
+        admissionReadsAfterReconnect++;
+        if (scenario === 'withdrawn access') return { status: 403, data: { error: 'credential_scope_denied' } };
+        return { status: 200, data: { ok: true } };
+      }
+      return await regularPost(url, body, config);
+    });
+    const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => accountId,
+      supportsCoreCancellation: () => true });
+    const { deriveWorkflowSessionCreationTag } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
+    const creationTags = creationKeys.map(key => deriveWorkflowSessionCreationTag(serverId, 'builders-run', key));
+    const hostShutdown = scenario === 'service shutdown' ? { shutdownSignal: drain.shutdownSignal } : {};
+    const results = await Promise.allSettled(creationKeys.map((creationKey, index) => runAdmittedObservedWorkflowSessionStartup({
+      creationKey, homeReadConnection,
+      request: {
+        credentials, serverId, machineId, directory: process.cwd(), spawnNonce: creationKey,
+        signal: stop.signal,
+        sessionCreationTag: creationTags[index],
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        machineAdmissionTransport: vi.fn(),
+      },
+    }, {
+      ...hostShutdown, machineId, serverId, observeExecution: operations.observeExecution, rpcContext: {},
+      sessionCreationInstallation: { installationId, privateKey: installationKeys.secretKey },
+      transport: () => ({
+        spawn: (request, options) => machineRpc.callExactMachineRpc({
+          credentials, machineId, method: RPC_METHODS.SPAWN_HAPPY_SESSION, request, ...options,
+        }),
+        resolveSpawnSessionByNonce: async () => { throw new Error('No nonce fallback expected'); },
+      }),
+      observeOperation: (target, options) => operations.handlers.getV2({
+        operationId: target.operationId,
+        ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
+        ...(options.includeSetupReview ? { includeSetupReview: true } : {}),
+      }, options.signal ? { signal: options.signal } : undefined),
+      cancelOperation: target => operations.runner.cancel({ machineId, accountId }, target.operationId),
+      cleanupOnFailure: async () => {},
+    }, authorization)));
+    expect(failedAdmissionReads).toBe(creationKeys.length);
+    if (scenario === 'reset' || scenario === 'restart marker') {
+      const starts = results.map(result => {
+        if (result.status === 'rejected') throw result.reason;
+        return result.value;
+      });
+      expect(admissionReadsAfterReconnect).toBe(creationKeys.length);
+      expect(births).toHaveLength(creationKeys.length);
+      expect(births).toEqual(expect.arrayContaining(creationTags));
+      expect(new Set(starts.map(result => result.sessionId)).size).toBe(creationKeys.length);
+      for (const result of starts) expect(result.started).toMatchObject({ disposition: 'created' });
+    } else {
+      expect(births).toEqual([]);
+      expect(admissionReadsAfterReconnect).toBe(scenario === 'withdrawn access' ? creationKeys.length : 0);
+      for (const result of results) {
+        expect(result.status).toBe('rejected');
+        if (result.status !== 'rejected') continue;
+        if (scenario === 'service shutdown') {
+          expect(result.reason).toBeInstanceOf(WorkflowRuntimeInterruption);
+        }
+        if (scenario === 'plain 500' || scenario === 'named 503') {
+          expect(result.reason).toMatchObject({ code: 'project_requester_home_unavailable' });
+        }
+      }
+      if (scenario === 'stop') {
+        expect(state.phase).toBe('offline');
+        expect(listeners.size).toBe(0);
+      }
+    }
+  });
+
+
   it.each(['stop', 'disconnect'] as const)('settles an admitted startup when the Workflow claim ends by %s', async reason => {
     const accountId = 'starting-reviewer-account';
     const credentials = { token: makeToken(accountId), encryption: null };

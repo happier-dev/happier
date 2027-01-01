@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 import { AxiosError, AxiosHeaders } from 'axios';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import { parseAccountEncryptionCurrentnessResponse } from '@/api/client/accountEncryptionCurrentness';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { exchangeAfterHomeReconnect, readAfterHomeReconnect, retryHomeOperation, type HomeReadConnection } from './retryHomeOperation';
 
@@ -85,7 +88,24 @@ describe.each([
   { name: 'startup read', exchange: readAfterHomeReconnect },
   { name: 'exact exchange', exchange: exchangeAfterHomeReconnect },
 ])('$name during HTTP interruption', ({ exchange }) => {
+  function currentnessError(data: unknown, status: number): unknown {
+    try {
+      parseAccountEncryptionCurrentnessResponse({ status, data });
+    } catch (error) {
+      return error;
+    }
+    throw new Error('Expected the Home response to fail currentness');
+  }
+
   it.each([
+    { name: 'saved Home reported that it was restarting', error: new SavedHttpHomeUnavailableError({
+      status: 'retry_later', reason: 'server_restarting',
+    }) },
+    { name: 'named Home restart', error: createHttpStatusError(503, 'Home unavailable', undefined, 'server_restarting') },
+    { name: 'Account currentness during a proxy restart', error: currentnessError('Home restarting', 503) },
+    { name: 'retryable requester Home failure', error: new PluginError({
+      code: 'project_requester_home_unavailable', message: 'Requester Home unavailable', retryable: true,
+    }) },
     { name: 'connection reset', error: Object.assign(new Error('HTTP connection reset'), { code: 'ECONNRESET' }) },
     { name: 'timeout', error: Object.assign(new Error('HTTP request timed out'), { code: 'ETIMEDOUT' }) },
     ...[502, 503, 504].map(status => ({ name: `proxy HTTP ${status}`, error: createHttpStatusError(status, 'Home unavailable') })),
@@ -107,6 +127,11 @@ describe.each([
   });
 
   it.each([
+    { name: 'named Account currentness refusal', error: currentnessError({ error: 'transaction_unavailable' }, 503) },
+    { name: 'invalid Account currentness', error: currentnessError({}, 200) },
+    { name: 'unrelated retryable error', error: new PluginError({
+      code: 'item_unavailable', message: 'Item unavailable', retryable: true,
+    }) },
     { name: 'plain HTTP 500', error: createHttpStatusError(500, 'Internal error') },
     { name: 'HTTP 503 with a carried refusal', error: createHttpStatusError(503, 'Home refused', 'transaction_unavailable') },
     { name: 'HTTP 503 with a JSON refusal', error: new AxiosError('Home refused', 'ERR_BAD_RESPONSE', undefined, undefined, {
@@ -169,5 +194,68 @@ describe('post-claim Home recovery', () => {
     await expect(retryHomeOperation({ deadlineMs: Date.now() + 60_000,
       pollIntervalMs: 1000, signal: controller.signal }, request)).rejects.toMatchObject({ name: 'AbortError' });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('saved plain-http Home identity through an ordinary proxy', () => {
+  it.each([502, 503, 504])('waits after its identity request receives %s', async status => {
+    const { createServer } = await import('node:http');
+    const { createLoopbackHomeIdentityProbe } = await import('@/api/connection/createLoopbackReadinessProbe');
+    const { connection, change } = homeConnection();
+    let away = true;
+    const server = createServer((_request, response) => {
+      response.writeHead(away ? status : 200, { 'content-type': away ? 'text/html' : 'application/json' });
+      response.end(away ? '<h1>Bad gateway</h1>' : JSON.stringify({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } },
+      }));
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing test Home address');
+      const probe = createLoopbackHomeIdentityProbe({
+        serverUrl: `http://127.0.0.1:${address.port}`, savedServerIdentityIds: ['srv_home'],
+      });
+      change({ phase: 'offline' });
+      const result = exchangeAfterHomeReconnect(connection, new AbortController().signal, async () => {
+        const readiness = await probe();
+        if (readiness.status === 'ready') return readiness;
+        expect(readiness).toMatchObject({ status: 'retry_later' });
+        expect(readiness).not.toHaveProperty('reason');
+        away = false;
+        setImmediate(() => change({ phase: 'online', lastConnectedAt: 2 }));
+        throw new SavedHttpHomeUnavailableError(readiness);
+      });
+      await expect(result).resolves.toEqual({ status: 'ready' });
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it('surfaces a non-retryable Home identity refusal', async () => {
+    const { createServer } = await import('node:http');
+    const { createLoopbackHomeIdentityProbe } = await import('@/api/connection/createLoopbackReadinessProbe');
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_other_home' } },
+      }));
+    });
+    try {
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing test Home address');
+      const probe = createLoopbackHomeIdentityProbe({
+        serverUrl: `http://127.0.0.1:${address.port}`, expectedServerIdentityId: 'srv_home',
+      });
+      const refused = new SavedHttpHomeUnavailableError(await probe());
+      expect(refused.readiness).toMatchObject({ status: 'auth_failed', reasonCode: 'home_identity_mismatch' });
+      const { connection } = homeConnection();
+      const request = vi.fn(async () => { throw refused; });
+      await expect(exchangeAfterHomeReconnect(connection, new AbortController().signal, request)).rejects.toBe(refused);
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 });

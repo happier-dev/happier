@@ -22,7 +22,7 @@ import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteA
 import { readAccountEncryptionModeOnce } from './accountEncryptionMode';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
-import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
 
@@ -37,8 +37,8 @@ export type CliAccountKvJsonTransportParams = Readonly<{
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>;
 export class AccountKvJsonTransportError extends Error {
-  constructor(readonly code: string, message: string, readonly status?: number) {
-    super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
+  constructor(readonly code: string, message: string, readonly status?: number, cause?: Error) {
+    super(message, { cause: cause ?? createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
   }
 }
 function accountKvHttpFailure(response: Readonly<{ status: number; data: unknown }>, message: string): Error {
@@ -158,7 +158,11 @@ export async function resolveCliAccountContentStorageWithPredecessorHome(params:
     })),
   });
   params.signal?.throwIfAborted();
-  if (observed.kind !== 'resolved') throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account mode is unavailable');
+  if (observed.kind !== 'resolved') {
+    const message = 'Account mode is unavailable';
+    throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', message, undefined,
+      observed.kind === 'http_error' ? createHttpStatusError(observed.status, message, undefined, observed.refusalCode ?? null) : undefined);
+  }
   const { mode } = observed;
   const admittedWritePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
   if (mode === 'plain' || !credentials?.encryption) return { mode, material: null, admittedWritePolicy, readPredecessorHistory: undefined };

@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { isAxiosError } from 'axios';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -430,14 +431,16 @@ export function createCredentialedWorkflowRunEncryptionResolver(params: Readonly
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   heldWorkflowRun?: HeldWorkflowRunV1;
+  homeReadConnection?: HomeReadConnection;
 }>): WorkflowActionAdmissionReaderParams['resolveEncryption'] {
   return async context => {
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const signal = context.signal ?? new AbortController().signal;
     const resolved = await resolveValidatedAutomationAccountEncryptionV1({ signal,
       resolveAccountEncryptionCurrentness: async currentnessSignal => requester?.accountEncryptionCurrentness
-        ?? readAccountEncryptionCurrentnessForRead({ token: params.credentials.token, credentials: params.credentials,
-          serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal }),
+        ?? exchangeAfterHomeReconnect(params.homeReadConnection, currentnessSignal, () =>
+          readAccountEncryptionCurrentnessForRead({ token: params.credentials.token, credentials: params.credentials,
+            serverBaseUrl: params.serverHttpBaseUrl, signal: currentnessSignal })),
       resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials),
     });
     const admitted = admitHeldWorkflowRunEncryptionV1(resolved, params.credentials.heldWorkflowRun ?? params.heldWorkflowRun);

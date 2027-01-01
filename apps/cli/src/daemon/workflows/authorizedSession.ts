@@ -1,6 +1,7 @@
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import { isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
@@ -14,6 +15,7 @@ export type WorkflowAuthorizedSession = Readonly<{
 
 export async function resolveWorkflowAuthorizedSession(params: Readonly<{
   credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
   sessionCreationTag?: SessionCreationTagV1;
   /** What `sessionCreationTag` was derived from. */
   creationKey?: string;
@@ -36,14 +38,14 @@ export async function resolveWorkflowAuthorizedSession(params: Readonly<{
     }
   }
   const enrolled = enrolledStep?.ok ? enrolledStep : undefined;
-  const target = enrolled ? enrolled.target : await resolveSessionTransportContext({ reason: 'session-control',
+  const target = enrolled ? enrolled.target : await exchangeAfterHomeReconnect(params.homeReadConnection, params.signal, () => resolveSessionTransportContext({ reason: 'session-control',
     usage: heldRun ? 'read' : 'owner-read',
     credentials: params.credentials, idOrPrefix: params.sessionId,
     ...(heldRun && params.creationKey !== undefined ? { exact: true } : {}),
     ...(!heldRun && params.observedSession ? { session: params.observedSession } : {}),
     ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
-  });
+  }));
   if (!target.ok || target.sessionId !== params.sessionId || target.rawSession.id !== params.sessionId) {
     params.onUnavailable?.({ code: 'workflow_conversation_unavailable',
       reason: target.ok ? 'session_identity_mismatch' : target.code === 'encryption_material_unavailable' ? 'account_scope_unavailable' : 'session_unavailable',

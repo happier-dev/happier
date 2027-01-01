@@ -93,6 +93,8 @@ import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@ha
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 export { mintExternalActionExecutionAuthorization, type ExternalActionAuthorizationHttpResult } from './externalActionAuthorizationHttp';
 export const UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE = 'Not available on someone else’s computer yet. Nothing was sent.';
+import { AxiosHeaders } from 'axios';
+import { readRetryLaterReason } from '@happier-dev/connection-supervisor';
 import axios from '@/api/client/credentialAxios';
 import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema, type MachineAgentIsolationPreviewInputV1, type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -252,7 +254,8 @@ import { isExternalActionRequestAbort, refuseExternalActionPhase, traceExternalA
 import { projectExternalActionHandoffAdmissionV1, projectExternalActionRunNowIdempotencyKeyV1, projectExternalSessionCloudActionScopeV1, readExternalActionHandoffControllerV1, readExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { recordRequesterCurrentnessRefusal, rethrowRequesterHomeReadFailure,
   type RequesterCurrentnessRefusalBranch } from "@/daemon/sessionEncryption/requesterCurrentness";
-import { createAuthenticationHttpStatusError, createHttpStatusError } from '@/api/client/httpStatusError';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { createAuthenticationHttpStatusError, createHttpStatusError, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, requiresOriginalAccountInvocationMachineProofV1, isWorkspaceSyncRelationshipWriteActionId, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -5979,6 +5982,7 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
   /** Approval replay can report Home's verified Session source refusal as stale. */
   onSessionSourceNotCurrent?: (failure: SignedHomeAuthorizationHttpError) => void;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
 }>): Promise<boolean> {
   const scope = externalActionAuthorizationVerifications.getStore();
   const verificationKey = scope && !scope.closed
@@ -6012,23 +6016,32 @@ export async function verifyExternalActionExecutionAuthorizationCurrent(input: R
     ...(input.authorization.binding.admittedMachineRole ? { admittedMachineRole: input.authorization.binding.admittedMachineRole } : {}),
     ...(input.managedFiniteWakeTarget ? { managedFiniteWakeTarget: input.managedFiniteWakeTarget } : {}),
     ...(input.retainedDiscussionSource ? { retainedDiscussionSource: input.retainedDiscussionSource } : {}) };
-  const headers = createExternalActionAuthorizedRequestHeaders({
-    authorization: input.authorization,
-    effectActionId: input.effectActionId,
-    target: input.target,
-    installationId: input.installationId,
-    method: 'POST',
-    path,
-    body,
-    privateKey: input.privateKey,
-  });
   try {
-    const response = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, body, {
-      headers: { ...headers, 'Content-Type': 'application/json',
-        ...(input.approvedAskReplay ? { [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' } : {}) },
-      timeout: input.signal ? 0 : 15_000,
-      ...(input.signal ? { signal: input.signal } : {}),
-      validateStatus: () => true,
+    const response = await exchangeAfterHomeReconnect(input.homeReadConnection, input.signal, async () => {
+      const headers = createExternalActionAuthorizedRequestHeaders({
+        authorization: input.authorization,
+        effectActionId: input.effectActionId,
+        target: input.target,
+        installationId: input.installationId,
+        method: 'POST',
+        path,
+        body,
+        privateKey: input.privateKey,
+      });
+      const reply = await axios.post<unknown>(`${input.serverHttpBaseUrl}${path}`, body, {
+        headers: { ...headers, 'Content-Type': 'application/json',
+          ...(input.approvedAskReplay ? { [APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]: '1' } : {}) },
+        timeout: input.signal ? 0 : 15_000,
+        ...(input.signal ? { signal: input.signal } : {}),
+        validateStatus: () => true,
+      });
+      if (input.homeReadConnection && reply.status >= 500) {
+        const responseHeaders = reply.headers instanceof AxiosHeaders ? reply.headers
+          : { get: (name: string) => reply.headers?.[name.toLowerCase()] ?? reply.headers?.[name] };
+        throw createHttpStatusError(reply.status, 'External Action authorization is unavailable', undefined,
+          readServerRefusalCode(reply.data), readRetryLaterReason(responseHeaders));
+      }
+      return reply;
     });
     traceExternalActionInnerStage('requester.root_verification.http', { httpStatus: response.status });
     if (response.status === 401 || response.status === 403) {

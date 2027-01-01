@@ -5481,6 +5481,7 @@ export async function startDaemonSessionControlRuntime(
                 agentIsolation: params.agentIsolation,
                 readMachineMetadataSnapshot: () => spawnParams.getApiMachineForSessions()?.getMachineMetadataSnapshot() ?? { status: 'unavailable' },
                 signal: shutdownCancellationDomains.daemonWorkSignal,
+                shutdownSignal: params.admissionDrain?.shutdownSignal,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 readSpawnFailureLimits: params.readSpawnFailureLimits,
                 checkRegistryUpdates: params.checkRegistryUpdates,

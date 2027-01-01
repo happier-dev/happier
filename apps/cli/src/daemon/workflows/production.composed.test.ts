@@ -2057,6 +2057,7 @@ it.each([
   { mode: 'plain', outage: 'measurement' },
   { mode: 'plain', outage: 'completed-http-reset' },
   { mode: 'plain', outage: 'failed-measurement' },
+  { mode: 'plain', outage: 'failed-measurement-named-restart' },
 ] as const)('runs the reviewed experiment recipe on the Home crossing ($mode, $outage)', async ({ mode, outage }) => {
   const { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
   const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
@@ -2121,6 +2122,8 @@ it.each([
   };
   const httpReset = Promise.withResolvers<void>();
   let completedFactAttempts = 0;
+  const failedMeasurement = outage === 'failed-measurement' || outage === 'failed-measurement-named-restart';
+  const { createHttpStatusError } = await import('@/api/client/httpStatusError');
   let failedMeasurementId: string | undefined;
   const failedMeasurementSaved = Promise.withResolvers<string>();
   const storage: typeof stored = { ...stored, async execute(operation, options) {
@@ -2133,7 +2136,7 @@ it.each([
       }
     }
     if (connection.phase === 'offline') {
-      if (outage === 'failed-measurement' && operation.operation === 'invocations.fact' && operation.lifecycle === 'failed'
+      if (failedMeasurement && operation.operation === 'invocations.fact' && operation.lifecycle === 'failed'
         && typeof operation.invocationId === 'string') {
         failedMeasurementId = operation.invocationId;
       }
@@ -2144,6 +2147,9 @@ it.each([
           connection = { ...connection, phase: 'online', lastConnectedAt: 2 };
           connectionListeners.forEach(listener => listener(connection));
         });
+      }
+      if (outage === 'failed-measurement-named-restart') {
+        throw createHttpStatusError(503, 'Home restarting', undefined, 'server_restarting');
       }
       throw Object.assign(new Error('Home stopped'), { code: 'ECONNREFUSED' });
     }
@@ -2205,7 +2211,7 @@ it.each([
       expect(command).toBe(fixtureCommand);
       const isCandidate = commands.length > 0;
       const value = isCandidate ? 3 : 9;
-      const failsDuringRestart = outage === 'failed-measurement' && commands.length === 1;
+      const failsDuringRestart = failedMeasurement && commands.length === 1;
       const env = { ...process.env, FIXTURE_COMMIT: (isCandidate ? 'b' : 'a').repeat(40), FIXTURE_VALUE: String(value) };
       commands.push(value);
       if (failsDuringRestart) {
@@ -2273,7 +2279,7 @@ it.each([
   };
   const controller = new AbortController();
   const coordination = coordinate({ ...claim, signal: controller.signal, storageSignal: controller.signal });
-  if (outage === 'failed-measurement') {
+  if (failedMeasurement) {
     try {
       const id = await Promise.race([failedMeasurementSaved.promise, coordination.then(result => {
         throw new Error(`The Run ended without publishing the failed command: ${JSON.stringify(result)}`);

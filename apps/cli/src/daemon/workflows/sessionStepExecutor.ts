@@ -241,6 +241,7 @@ export type WorkflowRemoteSessionStartup = (request: Readonly<{
 /** Installed original Session startup custody, never an alternate creator. */
 export type WorkflowSessionStartup = (input: Readonly<{
   creationKey: string;
+  homeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   request: CreateSpawnedSessionParams;
   retainedOperation?: ActionCompletionOperation;
   retainedOperationSnapshot?: unknown;

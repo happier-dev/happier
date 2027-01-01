@@ -62,6 +62,6 @@ describe('spawn requester admission currentness', () => {
     expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       errorMessage: 'Requester Home is temporarily unavailable. Retry when it is available.',
       errorDetail: { code: 'project_requester_home_unavailable',
-        failureCause: { httpStatus: 429, actionCause: { httpStatus: 429, errorCode: 'rate_limit' } } } });
+        failureCause: { retryable: true, httpStatus: 429, actionCause: { httpStatus: 429, errorCode: 'rate_limit' } } } });
   });
 });

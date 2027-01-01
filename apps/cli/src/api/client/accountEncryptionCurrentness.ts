@@ -18,7 +18,7 @@ import { readStoredCredentials, type AccountE2eeCustodyHolder } from '@/persiste
 import { ConfiguredHomeGatewayRefusal } from '@/server/homeClientCertificateFiles';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { resolveConnectedServicesServerApiTimeoutMs } from './connectedServicesServerApiTimeout';
-import { createHttpStatusError, readHomeGatewayPageError } from './httpStatusError';
+import { createHttpStatusError, readHomeGatewayPageError, readServerRefusalCode } from './httpStatusError';
 import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { carryServerRetryAfter, classifyServerEndpointError } from './classifyServerEndpointError';
@@ -469,7 +469,7 @@ export function parseAccountEncryptionCurrentnessResponse(response: Readonly<{ s
       parsedError?.success ? parsedError.data.recipientEnvelopeReadiness : undefined,
       // `validateStatus` suppresses Axios' own rejection, so carry the status
       // on the canonical minimal Axios-like error the status policies read.
-      { cause: readHomeGatewayPageError(response.status, response.data) ?? createHttpStatusError(response.status, message),
+      { cause: readHomeGatewayPageError(response.status, response.data) ?? createHttpStatusError(response.status, message, undefined, readServerRefusalCode(response.data)),
         ...(isPresentUserApprovalRefusal(response.status, response.data) ? { presentUserApprovalRequired: true as const } : {}),
         ...(refusal?.success ? { refusal: { effectAttempted: false, ...projectExternalActionHttpFailureV1(refusal.data) } } : {}) },
     );

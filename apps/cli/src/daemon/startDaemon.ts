@@ -5470,6 +5470,7 @@ export async function startDaemon(
                         serverIdentityId: resolveBoundHomeServerIdentityId() ?? '', serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
                         machineId: input.machineId, installation, isCurrent: input.enrolledRunAdmission?.verifyMachineAdmissionCurrent ?? current,
                         isAcceptedStep: request.isAcceptedStep ?? (() => false),
+                        homeReadConnection: request.homeReadConnection,
                         ...(request.request.signal ? { signal: request.request.signal } : {}) }) : null;
                     const prepared = request.retainedOperation || held ? null : await prepareWorkflowSessionRequester({
                       credentials: request.request.credentials, attribution: stamp,
@@ -5477,16 +5478,20 @@ export async function startDaemon(
                       boundary: { serverId: stamp.serverId, serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
                         happyHomeDir: configuration.happyHomeDir, getObservedServerIdentityId: resolveBoundHomeServerIdentityId },
                       verifyMachineAdmissionCurrent: current,
+                      homeReadConnection: request.homeReadConnection,
                       ...(request.request.signal ? { signal: request.request.signal } : {}),
                     });
                     if (!request.retainedOperation && !prepared && !held) throw Object.assign(new Error('Workflow requester Session authority unavailable'), {
                       code: 'project_requester_credentials_unavailable',
                     });
-                    const handler = createMachineSessionSpawnRpcHandler({ handlers: { spawnSession, stopSession },
-                      serverId: stamp.serverId, awaitAgentSessionOpen });
+                    const handler = createMachineSessionSpawnRpcHandler({ handlers: {
+                      spawnSession: options => spawnSession({ ...options, workflowHomeReadConnection: request.homeReadConnection }),
+                      stopSession,
+                    }, serverId: stamp.serverId, awaitAgentSessionOpen });
                     let startedAsOwn = false;
                     return await runObservedWorkflowSessionStartup(held ? { ...request, actionAdmission: held.admission } : request, { serverId: stamp.serverId, machineId: input.machineId,
                       machineActionDirectTargetTransport: input.machineActionDirectTargetTransport,
+                      shutdownSignal: admissionDrain.shutdownSignal,
                       readMachineMetadataSnapshot: () => client.getMachineMetadataSnapshot(),
                       managedMachineAction: managedMachinePolicyAdapter,
                       ...(installation ? { sessionCreationInstallation: installation } : {}),
@@ -5502,6 +5507,7 @@ export async function startDaemon(
                       transport: operation => ({
                         spawn: async (spawnRequest, options) => {
                           if (held && await current()) return await spawnSession({ ...spawnRequest, ...options,
+                            workflowHomeReadConnection: request.homeReadConnection,
                             spawnActionContext: { ...options?.localActionContext, ...operation },
                             projectSetupOperation: { ...operation, actionCaller: options?.localActionContext?.actionCaller } });
                           if (!prepared || !await current()) throw new Error('project_requester_credentials_unavailable');

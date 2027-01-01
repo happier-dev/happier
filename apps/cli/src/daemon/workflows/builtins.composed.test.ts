@@ -61,6 +61,7 @@ import { toCorpusStoredValue } from '../../../../../packages/plugins/triage/src/
 import { createTestkitCorpusCollections } from '../../../../../packages/plugins/triage/src/corpus/testkit/corpusCollections.test-support';
 import { registeredTriageActionHandler } from '../../../../../packages/plugins/triage/src/sessions/testkit/entrySessionTestkit.test-support';
 import axios from 'axios';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
 import { createSocketRpcAbortError } from '@happier-dev/sync-client';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -166,7 +167,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { bindApiSessionSocketMock, createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot, respondToExactMachineSessionSpawnRpc } from '@/testkit/backends/apiSessionSocketHarness';
 import { SESSION_GOAL_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutor, createCliActionHost } from '@/session/actions/createCliActionExecutor';
-import { readWorkflowRunStorageAfterReconnect } from './workflowRunStorageClient';
+import { readWorkflowRunStorageAfterReconnect, WORKFLOW_RUN_STORAGE_HTTP_PATH } from './workflowRunStorageClient';
 import type { HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -465,6 +466,7 @@ type Fixtures = {
   approvalsUpdate?: ActionExecutorDeps['approvalsUpdate'];
   observeApproval?: WorkflowActionExecutor['observeApproval'];
   workflowAction?: ActionExecutorDeps['workflowAction'];
+  readWorkflowAction?: NonNullable<ActionExecutorDeps['workflowAction']>;
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
   internalTaskAction?: ActionExecutorDeps['internalTaskAction'];
@@ -1074,6 +1076,7 @@ function harness(fixtures: Fixtures = {}) {
     },
     workflowAction: Object.assign(async (args: Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0]): ReturnType<NonNullable<ActionExecutorDeps['workflowAction']>> => {
       if (args.actionId === 'workflow.run.get') fixtures.onWorkflowRunRead?.(args.context.actionRequestId);
+      if (args.actionId === 'workflow.run.invocations.list' && fixtures.readWorkflowAction) return fixtures.readWorkflowAction(args);
       if (args.actionId === 'workflow.run.start' || args.actionId === 'workflow.run.get' || args.actionId === 'workflow.run.cancel'
         || args.actionId === 'workflow.run.invocations.get' || args.actionId === 'workflow.run.invocations.publish_draft'
         || args.actionId === 'workflow.run.invocations.list') {
@@ -1359,7 +1362,7 @@ function harness(fixtures: Fixtures = {}) {
     readReviewTransportCounts: reviewRecords.readTransportCounts,
     readReview: (reviewId: string) => reviewRecords.read(reviewId),
     editReviewBody: reviewRecords.editBody,
-    readRunUsage, runRetained, retainSnapshot, openRetainedSnapshot, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
+    readRunUsage, runRetained, retainSnapshot, openRetainedSnapshot, executeHomeStorage, executeAction: executor.execute.bind(executor), readGoal: () => goalControl('get'),
     saveGoal: async (request: SessionGoalSetRequestV1) => {
       const result = await goalControl('set', request);
       if (SessionGoalGetResponseV1Schema.safeParse(result).data?.workState) goalInitialized = true;
@@ -3826,6 +3829,143 @@ describe('built-ins through accepted materialization and native leaf adapters', 
   // Plays up to three whole experiments with real Git worktrees: 32 to 53 seconds on a busy computer.
     // Three whole rounds with restarts: 50 s on a free computer, up to 100 s on a busy one.
   }, 240_000);
+
+  it('preserves Account-mode rate limiting while reading a Workflow Run', async () => {
+    const credentials = createRequesterHopFixture({ installed: { accountId: 'installed' },
+      requester: { accountId: 'rate-limited-workflow-reader', storedSession: true },
+      foreign: { accountId: 'foreign' }, sessionId: 'origin' }).requester.credentials;
+    const cli = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain',
+      ctx: null, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://rate-limited-home.test',
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true }, automations: { enabled: true } } }) }),
+    });
+    const rateLimit = Object.assign(new Error('Too many requests'), { response: { status: 429, headers: { 'retry-after': '5' } } });
+    const httpGet = vi.spyOn(axios, 'get').mockRejectedValue(rateLimit);
+    const runId = '00000000-0000-4000-8000-000000000ec0';
+    const h = harness({ accountId: 'rate-limited-workflow-reader' });
+    h.retainSnapshot(runId, await accepted({ version: 1, defaults: {}, inputs: [],
+      blocks: [{ kind: 'action', id: 'check', actionId: 'machines.command.run',
+        input: { command: { kind: 'literal', value: './latency-suite' } } }] }));
+    const httpPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(url).toBe('https://rate-limited-home.test' + WORKFLOW_RUN_STORAGE_HTTP_PATH);
+      return { status: 200, data: await h.executeHomeStorage(typeof body === 'string' ? JSON.parse(body) : body) };
+    });
+    onTestFinished(() => { httpGet.mockRestore(); httpPost.mockRestore(); });
+    const { classifyServerEndpointError } = await import('@/api/client/classifyServerEndpointError');
+    const outcome = await cli.workflowAction!({ actionId: 'workflow.run.get',
+      input: { runId, includeUsage: false },
+      context: { surface: 'cli', authority: 'present_user' },
+    });
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'storage_unavailable', failureCause: { httpStatus: 429 } });
+    if ('failureCause' in outcome) {
+      expect(classifyServerEndpointError(outcome.failureCause)).toMatchObject({ kind: 'rate_limited', statusCode: 429, retryable: true });
+    }
+  });
+
+  it('keeps four experiment invocation reads open through the same Account-mode outage', async () => {
+    const accountId = 'experiment-starter';
+    const credentials = createRequesterHopFixture({ installed: { accountId: 'installed' },
+      requester: { accountId, storedSession: true }, foreign: { accountId: 'foreign' }, sessionId: 'origin' }).requester.credentials;
+    const readers = ['peer-lessons', 'settle-candidate', 'independent-check', 'confirm'];
+    const failCurrentnessRequests = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const readersAtHome = new Set<string>();
+    let homeAway = true;
+    let measurements = 0;
+    type Connection = ReturnType<HomeReadConnection['read']>;
+    let connection: Connection = { phase: 'online', failure: null, lastConnectedAt: 1 };
+    const listeners = new Set<(state: Connection) => void>();
+    const publishConnection = (state: Connection) => {
+      connection = state;
+      listeners.forEach(listener => listener(state));
+    };
+    const homeReadConnection: HomeReadConnection = {
+      read: () => connection,
+      subscribe(listener) {
+        listeners.add(listener);
+        listener(connection);
+        if (connection.phase === 'offline') {
+          setImmediate(() => {
+            homeAway = false;
+            publishConnection({ phase: 'online', failure: null, lastConnectedAt: 2 });
+          });
+        }
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const cli = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'cli-global', mode: 'plain',
+      ctx: null, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://walk7.test',
+      workflowHomeReadConnection: homeReadConnection,
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { workflows: { enabled: true }, automations: { enabled: true } } }) }),
+    });
+    const fixtures = new Map<string, ReturnType<typeof harness>>();
+    const httpGet = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe('https://walk7.test/v1/account/encryption/currentness');
+      if (homeAway) {
+        await failCurrentnessRequests.promise;
+        // The actual Account transport wraps a request that gives up while the Home is away.
+        throw Object.assign(new Error('Account-mode HTTP request timed out'), { code: 'ECONNABORTED' });
+      }
+      return { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null,
+        contentKeyFingerprint: null, updatedAt: 1 } };
+    });
+    const httpPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      expect(url).toBe('https://walk7.test' + WORKFLOW_RUN_STORAGE_HTTP_PATH);
+      const operation = typeof body === 'string' ? JSON.parse(body) : body;
+      const h = fixtures.get(operation.runId);
+      if (!h) throw new Error('Unrecognized Run: ' + operation.runId);
+      return { status: 200, data: await h.executeHomeStorage(operation) };
+    });
+    onTestFinished(() => { controller.abort(); httpGet.mockRestore(); httpPost.mockRestore(); });
+    const phases = [
+      { phase: 'peer_lessons' },
+      { phase: 'settle_candidate', plan: { revision: 'a'.repeat(40), conditions: [] } },
+      { phase: 'collect_compared_check', index: 0 },
+      { phase: 'confirm', selection: { conditions: [], repeats: 1, command: './latency-suite', reset: '',
+        samples: [], explicitlyChosen: false, measurementSource: 'agreed',
+        incumbent: { readings: [], round: 0, verdict: { revision: 'experiment', status: 'not_known', conditions: [] } },
+        baseline: [] } },
+    ] satisfies WorkflowJsonValue[];
+    const runs = await Promise.all(readers.map(async (id, index) => {
+      const runId = '00000000-0000-4000-8000-000000000ec' + index;
+      const snapshot = await accepted({
+        version: 1, defaults: {}, inputs: [],
+        blocks: [
+          ...(index === 0 ? [{ kind: 'action' as const, id: 'baseline', actionId: 'machines.command.run',
+            input: { command: { kind: 'literal' as const, value: './latency-suite' } } }] : []),
+          { kind: 'action', id, actionId: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
+            input: Object.fromEntries(Object.entries(phases[index]!).map(([key, value]) => [key, { kind: 'literal', value }])) },
+        ],
+      });
+      const h = harness({ accountId, bypassCommandApprovals: true, homeReadConnection,
+        readWorkflowAction: async args => {
+          expect(args.actionId).toBe('workflow.run.invocations.list');
+          if (!readersAtHome.has(id) && readersAtHome.add(id).size === readers.length) {
+            publishConnection({ phase: 'offline', failure: null });
+            failCurrentnessRequests.resolve();
+          }
+          return await cli.workflowAction!(args);
+        },
+        machineCommandRun: async () => {
+          measurements++;
+          return { exitCode: 0, stdout: '100 ms', stderr: '' };
+        },
+      });
+      fixtures.set(runId, h);
+      h.retainSnapshot(runId, snapshot);
+      return { h, id, run: h.runRetained(runId, controller) };
+    }));
+    const settled = await Promise.all(runs.map(async ({ h, id, run }) => ({
+      id, result: await run, row: h.store.list().find(row => row.blockId === id),
+    })));
+    expect([...readersAtHome].sort()).toEqual([...readers].sort());
+    expect(httpGet).toHaveBeenCalled();
+    expect(settled.map(({ id, result, row }) => [id, result.state, row?.lifecycle])).toEqual(
+      readers.map(id => [id, 'succeeded', 'completed']));
+    expect(runs[0]!.h.store.list().find(row => row.blockId === 'baseline')).toMatchObject({ lifecycle: 'completed' });
+    expect(measurements).toBe(1);
+  });
 
   it.each(['finish', 'restart', 'stop', 'step stop', 'home-reconnect', 'peer-refusal'] as const)('builds three different Big steps ideas in one round: %s', async scenario => {
     const peerOutage = scenario === 'home-reconnect';

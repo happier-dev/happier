@@ -14,7 +14,8 @@ import type { MachineActionDirectTargetTransport } from '../../session/actions/c
 import type { RequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionContext';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
-import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
+import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { requiresWorkflowMachineActionAdmission } from '../../session/actions/cliActionDeps/machineTransport';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyInputV1Schema, readMachineSetupNativeTarget } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -52,6 +53,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
   }>;
   isCurrent(): Promise<boolean>;
   signal?: AbortSignal;
+  homeReadConnection?: HomeReadConnection;
   transport: MachineActionDirectTargetTransport;
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
 }>): Readonly<{
@@ -65,7 +67,8 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
   dispose(): Promise<void>;
 }> {
   const { machineAdmission } = input;
-  let disposed = false;
+  const lifetime = new AbortController();
+  const signal = input.signal ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal;
   let requester: ReturnType<typeof prepareRequesterSessionBootstrap> | undefined;
   let admittedBootstrap: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> | undefined;
   let admitting: Promise<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>> | undefined;
@@ -73,15 +76,9 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
     admittedBootstrap = undefined;
     admitting = undefined;
   };
-  if (input.signal) {
-    if (input.signal.aborted) {
-      invalidate();
-    } else {
-      input.signal.addEventListener('abort', invalidate, { once: true });
-    }
-  }
+  signal.addEventListener('abort', invalidate, { once: true });
   const loadRequester = (expected: RequesterWorkAttributionV1) => {
-    requester ??= readRequesterHomeWithinActionLifetime(async () => {
+    const prepareRequester = async () => {
       const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
       // Null denotes an admitted assignment without a recorded role. The
       // settings bootstrap may not inherit a role from earlier custody.
@@ -89,16 +86,20 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
         ownRequestEvidence: { kind: 'admitted' },
         credentials: input.credentials, attribution: expected, boundary: input.boundary,
         machineAdmission: machineAdmission ?? null,
-        verifyMachineAdmissionCurrent: input.isCurrent,
-        ...(input.signal ? { signal: input.signal } : {}),
+        verifyMachineAdmissionCurrent: input.isCurrent, homeReadConnection: input.homeReadConnection,
+        signal,
       });
-    }, input.signal);
+    };
+    requester ??= prepareRequester().catch(error => {
+      requester = undefined;
+      throw error;
+    });
     return requester;
   };
   const prepare = async (local: Pick<RpcLocalActionContext, 'executionRunWorkflowRunId' | 'requesterWorkAttributionV1'>) => {
     const expected = input.requesterWorkAttributionV1;
     const stamp = local.requesterWorkAttributionV1;
-    if (disposed || input.signal?.aborted
+    if (signal.aborted
       || !expected || local.executionRunWorkflowRunId !== input.runId
       || stamp?.accountId !== expected.accountId || stamp.serverId !== input.boundary.serverId
       || stamp.machineId !== input.transport.machineId || stamp.installationId !== expected.installationId
@@ -107,26 +108,28 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
       return null;
     }
     // A signal-bound claim checks admission once at initialization and stops
-    // immediately on its AbortSignal (cancel/revoke) without per-call re-checks
+    // immediately when its storage or recovery lifetime ends, without per-call re-checks
     // or TTL caching.
     if (input.signal) {
       if (admittedBootstrap) return admittedBootstrap;
       admitting ??= (async () => {
         if (!await input.isCurrent()) return null;
+        signal.throwIfAborted();
         const prepared = await loadRequester(expected);
-        if (!prepared || disposed || input.signal?.aborted || !await prepared.admitted.isCurrent()) return null;
+        if (!prepared || signal.aborted || !await exchangeAfterHomeReconnect(input.homeReadConnection, signal,
+          () => prepared.admitted.isCurrent(signal))) return null;
         return prepared;
       })().finally(() => {
         admitting = undefined;
       });
-      const prepared = await admitting;
-      if (!prepared || disposed || input.signal.aborted) return null;
+      const prepared = await waitForObservation(admitting, signal);
+      if (!prepared || signal.aborted) return null;
       admittedBootstrap = prepared;
       return prepared;
     }
     if (!await input.isCurrent()) return null;
     const prepared = await loadRequester(expected);
-    return prepared && await prepared.admitted.isCurrent() ? prepared : null;
+    return prepared && !signal.aborted && await prepared.admitted.isCurrent(signal) ? prepared : null;
   };
   return {
     ...(input.runActionOperation ? { runActionOperation: async (request: Parameters<NonNullable<ActionExecutorDeps['runActionOperation']>>[0]) => {
@@ -266,9 +269,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
       },
     },
     dispose: async () => {
-      disposed = true;
-      invalidate();
-      input.signal?.removeEventListener('abort', invalidate);
+      lifetime.abort();
       await (await requester)?.cleanupOnFailure();
     },
   };

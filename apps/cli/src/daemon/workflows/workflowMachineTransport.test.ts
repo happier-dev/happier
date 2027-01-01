@@ -845,7 +845,7 @@ describe('Workflow Run native Machine admission', () => {
     }
   });
 
-  it('reuses claim-scoped admission and materializer across leaves without repeated isCurrent() and invalidates immediately on AbortSignal', async () => {
+  it.each(['reuse', 'rate limit'] as const)('opens claim-scoped requester admission (%s)', async scenario => {
     const accountId = 'workflow-requester-claim';
     const machineId = 'workflow-machine-claim';
     const installationId = 'workflow-installation-claim';
@@ -874,11 +874,21 @@ describe('Workflow Run native Machine admission', () => {
         capabilities: { serverIdentity: { serverIdentityId: homeId } },
       })), { status: 200 }),
     );
+    let rateLimited = scenario === 'rate limit';
+    const rateLimit = Object.assign(new Error('Too many requests'), { response: { status: 429 } });
+    const homeReadConnection = {
+      read: () => ({ phase: 'online' as const, lastConnectedAt: 1, failure: null }),
+      subscribe(listener: (state: { phase: 'online'; lastConnectedAt: number }) => void) {
+        listener(this.read());
+        return () => {};
+      },
+    };
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path === '/v1/account/encryption/currentness') {
+        if (rateLimited) { rateLimited = false; throw rateLimit; }
         return {
           status: 200,
           data: AccountEncryptionCurrentnessResponseSchema.parse({
@@ -913,6 +923,7 @@ describe('Workflow Run native Machine admission', () => {
       credentials,
       requesterWorkAttributionV1,
       signal: claimController.signal,
+      homeReadConnection,
       isCurrent: async () => {
         isCurrentCalls++;
         return !claimController.signal.aborted;
@@ -947,6 +958,14 @@ describe('Workflow Run native Machine admission', () => {
       await workflowTransport.dispose();
     });
 
+    if (scenario === 'rate limit') {
+      await expect(workflowTransport.resolveSavedSecretOperationContext()).rejects.toMatchObject({
+        code: 'project_requester_home_unavailable', retryable: true,
+        data: { failureCause: { httpStatus: 429 } },
+      });
+      await expect(workflowTransport.resolveSavedSecretOperationContext()).resolves.not.toBeNull();
+      return;
+    }
     // Claim initialization checks currentness once.
     const secretContext = await workflowTransport.resolveSavedSecretOperationContext();
     expect(secretContext).not.toBeNull();

@@ -1,3 +1,4 @@
+import { exchangeAfterHomeReconnect, type HomeReadConnection } from '@/api/client/retryHomeOperation';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -251,6 +252,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   isCurrent: () => Promise<boolean>;
   /** Whether the definition this computer opened for the Run has the step with this name. */
   isAcceptedStep: (creationKey: string) => ReturnType<NonNullable<Parameters<WorkflowSessionStartup>[0]['isAcceptedStep']>> | boolean;
+  homeReadConnection?: HomeReadConnection;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; admission: StepAdmission }>> {
   const { credentials, runId, creationKey, machineId, installation, serverIdentityId, serverHttpBaseUrl, signal } = input;
@@ -301,7 +303,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     throw error;
   });
   const guestRecipient = enrolled ? undefined : await confirmRecipient(requireAccountSealCurrentnessProofV1(
-    await fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) })));
+    await exchangeAfterHomeReconnect(input.homeReadConnection, signal, () =>
+      fetchAccountEncryptionCurrentness({ credentials, token, serverBaseUrl: serverHttpBaseUrl, ...(signal ? { signal } : {}) }))));
   const runDataKey = decodeBase64(heldWorkflowRun.birth.runDataKey);
   try {
     const target = { kind: 'machine' as const, machineId };

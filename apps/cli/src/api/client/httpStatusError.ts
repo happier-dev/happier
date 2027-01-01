@@ -1,3 +1,4 @@
+import type { ReadinessRetryLaterReason } from '@happier-dev/connection-supervisor';
 import { readHttpStatus } from '@happier-dev/plugin-sdk/http';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
@@ -9,7 +10,8 @@ export const NOT_AUTHENTICATED_MESSAGE = `Not authenticated. Run "${readCliToolN
 export class HttpStatusError extends Error {
   readonly response: Readonly<{ status: number; data?: Readonly<{ error?: string }> }>;
 
-  constructor(status: number, message: string, refusalCode?: string | null) {
+  constructor(status: number, message: string, refusalCode?: string | null,
+    readonly retryLaterReason?: ReadinessRetryLaterReason) {
     super(message);
     this.name = 'HttpStatusError';
     // Keep a minimal Axios-like shape so existing status-based policies can treat it consistently,
@@ -37,8 +39,9 @@ export function readAuthenticationStatus(error: unknown): 401 | 403 | null {
   return isAuthenticationStatus(status) ? status : null;
 }
 
-export function createHttpStatusError(status: number, message: string, code?: string, refusalCode?: string | null): HttpStatusError & { code?: string } {
-  const error = new HttpStatusError(status, message, refusalCode) as HttpStatusError & { code?: string };
+export function createHttpStatusError(status: number, message: string, code?: string, refusalCode?: string | null,
+  retryLaterReason?: ReadinessRetryLaterReason): HttpStatusError & { code?: string } {
+  const error = new HttpStatusError(status, message, refusalCode, retryLaterReason) as HttpStatusError & { code?: string };
   if (typeof code === 'string' && code.length > 0) {
     error.code = code;
   }

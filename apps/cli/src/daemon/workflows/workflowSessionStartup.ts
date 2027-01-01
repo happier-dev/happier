@@ -359,6 +359,7 @@ function createAccountSettingsUnavailableError(
 async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
+  homeConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   stepAccountSettingsScope?: WorkflowStepAccountSettingsScope;
   signal?: AbortSignal;
 }>): Promise<Awaited<ReturnType<typeof bootstrapAccountSettingsContext>>> {
@@ -381,6 +382,7 @@ async function resolveScopedWorkflowAccountSettingsSnapshot(params: Readonly<{
         allowCacheFallback: false,
         honorAccountSettingsModeEnv: false,
         publication: 'invocation',
+        homeConnection: params.homeConnection,
         ...(params.signal ? { signal: params.signal } : {}),
       });
     } catch (error) {
@@ -697,6 +699,7 @@ function buildWorkflowStartupHarness(params: Readonly<{
 export async function prepareWorkflowSessionRequester(
   input: Omit<Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0], 'homeServerIdentityId' | 'boundary' | 'ownRequestEvidence'> & Readonly<{
     savedSecretOperationContext?: Pick<SavedSecretOperationContextV1, 'machineAdmission'>;
+    homeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
     boundary: Parameters<typeof import('@/daemon/sessionEncryption/requesterSessionCredentials').prepareRequesterSessionBootstrap>[0]['boundary'] & Readonly<{
       getObservedServerIdentityId(): string | null | Promise<string | null>;
     }>;
@@ -722,6 +725,7 @@ export type WorkflowSessionStartupHost = Readonly<{
   serverId: string;
   machineId: string;
   observeExecution: HostActionOperationRuntime['observeExecution'];
+  shutdownSignal?: AbortSignal;
   runActionOperation?: ActionExecutorDeps['runActionOperation'];
   rpcContext: ActionOperationRpcContext;
   machineActionDirectTargetTransport?: MachineActionDirectTargetTransport;
@@ -783,6 +787,7 @@ export async function runObservedWorkflowSessionStartup(
     return operation;
   };
   const rejectFromOriginalOperation = async (error: unknown): Promise<never> => {
+    if (observation.signal.reason instanceof WorkflowRuntimeInterruption) observation.signal.throwIfAborted();
     if (!address || signal?.aborted) throw error;
     const operation = await read(false, false);
     if (operation.state !== 'failed') throw error;
@@ -910,9 +915,12 @@ export async function runObservedWorkflowSessionStartup(
               observedFeaturesSnapshot = snapshot;
               return snapshot;
             };
+            const preparationSignal = host.shutdownSignal
+              ? AbortSignal.any([operation.signal, host.shutdownSignal]) : operation.signal;
             const { resolveTokenStartContext } = await import('@/session/actions/tokenStartContext');
             const started = await resolveTokenStartContext(input.actionAdmission.context, { machineId: host.machineId, credentials: input.request.credentials,
-              installation: host.sessionCreationInstallation, serverHttpBaseUrl, workflowStep: true, signal: operation.signal });
+              installation: host.sessionCreationInstallation, serverHttpBaseUrl, workflowStep: true, signal: preparationSignal,
+              homeReadConnection: input.homeReadConnection });
             if (!started.ok) {
               try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
               return started;
@@ -1029,8 +1037,9 @@ export async function runObservedWorkflowSessionStartup(
               ? await resolveScopedWorkflowAccountSettingsSnapshot({
                   credentials: input.request.credentials,
                   serverHttpBaseUrl,
+                  homeConnection: input.homeReadConnection,
                   ...(input.stepAccountSettingsScope ? { stepAccountSettingsScope: input.stepAccountSettingsScope } : {}),
-                  signal: operation.signal,
+                  signal: preparationSignal,
                 })
               : undefined;
             const savedSecretOperationContext = requesterSettings ?? (scopedSettingsSnapshot
@@ -1083,7 +1092,10 @@ export async function runObservedWorkflowSessionStartup(
             }
             return { ok: true, result: created.data };
           } catch (error) {
+            const shuttingDown = host.shutdownSignal?.aborted && error === host.shutdownSignal.reason;
+            if (shuttingDown) observation.abort(new WorkflowRuntimeInterruption());
             try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
+            if (shuttingDown) observation.signal.throwIfAborted();
             if (operation.signal.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
             if (error instanceof WorkflowSessionCompositionError && error.code === 'account_settings_unavailable') {
               return { ok: false, errorCode: 'account_settings_unavailable', error: 'account_settings_unavailable' };
@@ -1148,6 +1160,7 @@ export async function runObservedWorkflowSessionStartup(
     if (!address) {
       try { await host.cleanupOnFailure(); } catch { /* Preserve the original startup refusal. */ }
     }
+    if (observation.signal.reason instanceof WorkflowRuntimeInterruption) observation.signal.throwIfAborted();
     if (signal?.aborted && classifyWorkflowAbort(signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
     throw error;
   } finally {

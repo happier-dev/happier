@@ -36,6 +36,8 @@ export function readWorkflowRunStorageAfterReconnect<T>(home: HomeReadConnection
     case 'get':
     case 'invocations.get':
     case 'invocations.list':
+    case 'invocations.current':
+    case 'run-key.census':
       return exchangeAfterHomeReconnect(home, signal, send);
     default:
       return send();

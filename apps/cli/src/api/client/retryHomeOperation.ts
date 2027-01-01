@@ -1,11 +1,13 @@
-import { DEFAULT_MANAGED_CONNECTION_POLICY, type ManagedConnectionState } from '@happier-dev/connection-supervisor';
+import { AxiosHeaders } from 'axios';
+import { DEFAULT_MANAGED_CONNECTION_POLICY, readRetryLaterReason, type ManagedConnectionState } from '@happier-dev/connection-supervisor';
 
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { classifyServerEndpointError, type ServerEndpointErrorClassification } from '@/api/client/classifyServerEndpointError';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { isHomeGatewayPageStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
+import { HttpStatusError, isHomeGatewayPageStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 
@@ -76,6 +78,31 @@ export function exchangeAfterHomeReconnect<T>(home: HomeReadConnection | undefin
   return runAfterHomeReconnect(home, signal, operation, false);
 }
 
+export function isHomeReconnectInterruption(error: unknown): boolean {
+  if (error instanceof SavedHttpHomeUnavailableError) {
+    const readiness = error.readiness;
+    return readiness.status === 'retry_later'
+      || (readiness.status === 'server_unreachable' && readiness.failure?.retryable !== false);
+  }
+  if (error instanceof Error && 'code' in error) {
+    if (error.code === 'account_encryption_currentness_unavailable' || error.code === 'account_storage_currentness_unavailable' || error.code === 'server_unreachable') {
+      return error.cause !== undefined && error.cause !== error && isHomeReconnectInterruption(error.cause);
+    }
+    if (isPluginError(error) && error.code === 'project_requester_home_unavailable') return error.retryable === true;
+  }
+  const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false, allowRetryableHint: false });
+  if (kind === 'network' || kind === 'timeout') return true;
+  if (statusCode === undefined || !isHomeGatewayPageStatus(statusCode)) return false;
+  if (statusCode !== 503) return true;
+  const refusal = readHomeRefusalCode(error) ?? readAxiosResponseErrorCode(error);
+  if (refusal === null || refusal === 'server_restarting') return true;
+  if (error instanceof HttpStatusError) return error.retryLaterReason === 'server_restarting';
+  return !!error && typeof error === 'object' && 'response' in error
+    && !!error.response && typeof error.response === 'object' && 'headers' in error.response
+    && error.response.headers instanceof AxiosHeaders
+    && readRetryLaterReason(error.response.headers) === 'server_restarting';
+}
+
 async function runAfterHomeReconnect<T>(home: HomeReadConnection | null | undefined, signal: AbortSignal | undefined,
   operation: () => Promise<T>, startupRead: boolean): Promise<T> {
   if (home === undefined || !signal) return await operation();
@@ -86,14 +113,7 @@ async function runAfterHomeReconnect<T>(home: HomeReadConnection | null | undefi
       return await operation();
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof SavedHttpHomeUnavailableError) {
-        if (error.readiness.status !== 'server_unreachable' || error.readiness.failure?.retryable === false) throw error;
-      } else {
-        const { kind, statusCode } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
-        const gatewayUnavailable = statusCode !== undefined && isHomeGatewayPageStatus(statusCode)
-          && (statusCode !== 503 || (readHomeRefusalCode(error) === null && readAxiosResponseErrorCode(error) === null));
-        if (kind !== 'network' && kind !== 'timeout' && !gatewayUnavailable) throw error;
-      }
+      if (!isHomeReconnectInterruption(error)) throw error;
       const interrupted = () => startupRead ? new SessionStartupHomeReadInterruptedError(error) : error;
       if (!home || !observed) throw interrupted();
       const reconnect = Promise.withResolvers<void>();

@@ -148,6 +148,8 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   projectSetupOperation?: import('@/workspaces/projectSetup/projectSetupExecution').ProjectSetupOperationContext;
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
+  /** The running Workflow's Home for repeatable pre-launch reads. Never serialized. */
+  workflowHomeReadConnection?: import('@/api/client/retryHomeOperation').HomeReadConnection;
   /** Invocation-only verified credential/policy owner; excluded from durable spawn state. */
   requesterSessionBootstrap?: AdmittedRequesterSessionBootstrap;
   /** Existing invocation runtime passed by recovery; adopted by the ordinary tracked Session only. */

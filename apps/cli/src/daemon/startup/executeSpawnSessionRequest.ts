@@ -237,6 +237,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { readTrackedRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
+import { exchangeAfterHomeReconnect } from '@/api/client/retryHomeOperation';
 import { projectRequesterHomeReadFailure, readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
@@ -276,6 +277,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     agentIsolation?: import('../agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     readMachineMetadataSnapshot?: PrepareExecuteSpawnSessionRequestInput['readMachineMetadataSnapshot'];
     signal?: AbortSignal;
+    shutdownSignal?: AbortSignal;
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     /** Present when multi-Session hosting is enabled: headless Sessions join this session host. */
     sessionHost?: import('../sessionHost/daemonSessionHost').DaemonSessionHost;
@@ -425,6 +427,9 @@ export async function executeSpawnSessionRequest(
     recordPreparationPhase('entered');
     let options = params.options;
     const preparationSignal = options.projectSetupOperation?.signal;
+    const shutdownSignal = options.workflowHomeReadConnection && !options.existingSessionId ? params.shutdownSignal : undefined;
+    const requesterPreparationSignal = shutdownSignal && preparationSignal
+        ? AbortSignal.any([shutdownSignal, preparationSignal]) : shutdownSignal ?? preparationSignal;
     // The caller-demand signal releases speculative warmth only. A retained
     // Start can continue after each of its clients has disconnected.
     const launchSignal = params.signal && preparationSignal
@@ -467,18 +472,22 @@ export async function executeSpawnSessionRequest(
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
     const suppliedProviderSecrets = new Map<string, string>();
     const startToolKeys = new Map<string, string>();
+    const readRequesterHome = <T>(read: () => Promise<T>) => options.workflowHomeReadConnection
+        ? exchangeAfterHomeReconnect(options.workflowHomeReadConnection, requesterPreparationSignal, read)
+        : readRequesterHomeWithinActionLifetime(read, preparationSignal);
     if (options.requesterSessionBootstrap) {
         let requesterCurrent: boolean;
         try {
             requesterCurrent = !!requesterRuntime
                 && requesterRuntime.bootstrap === options.requesterSessionBootstrap
-                && await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal);
+                && await readRequesterHome(() => requesterRuntime.isCurrent(requesterPreparationSignal));
         } catch (error) {
             const failure = projectRequesterHomeReadFailure(error);
             if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable') {
                 const refusal = projectSpawnValidationFailure('project_requester_home_unavailable', failure.message);
                 const failureCause = readSessionRuntimeFailureCause(failure, 'client_start');
-                return failureCause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause } } : refusal;
+                return failureCause ? { ...refusal, errorDetail: { ...refusal.errorDetail,
+                    failureCause: { ...failureCause, retryable: failure.retryable } } } : refusal;
             }
             throw error;
         }
@@ -601,10 +610,10 @@ export async function executeSpawnSessionRequest(
         if (requesterRuntime) {
             // Retry only Account preparation under the original accepted
             // startup's cancellation lifetime. Native launch is never replayed.
-            const settingsCurrent = await readRequesterHomeWithinActionLifetime(
+            const settingsCurrent = await readRequesterHome(
                 () => readRequesterAgentStartPolicyV1({ runtime: requesterRuntime,
-                    minSettingsVersion: options.accountSettingsVersionHint, signal: preparationSignal }), preparationSignal);
-            preparationSignal?.throwIfAborted();
+                    minSettingsVersion: options.accountSettingsVersionHint, signal: requesterPreparationSignal }));
+            requesterPreparationSignal?.throwIfAborted();
             if (!settingsCurrent) return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
         } else if (!scopedSession) await refreshAccountSettingsForSpawn(params);
         recordPreparationPhase('account_settings');
@@ -654,8 +663,8 @@ export async function executeSpawnSessionRequest(
         const readProfileValues = async (profileId: string): Promise<SpawnSessionResult | undefined> => {
             try {
                 // The Profile owner opens current values under the launch requester.
-                if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
-                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, preparationSignal), preparationSignal)) {
+                if (requesterRuntime && !await readRequesterHome(
+                    () => requesterRuntime.refreshAccountSettings(options.accountSettingsVersionHint, requesterPreparationSignal))) {
                     return projectDaemonSpawnUnavailable('requester_account_settings_unavailable', 'Requester Account settings unavailable');
                 }
                 profilesSnapshot = requesterRuntime ? await requesterRuntime.readAccountLaunchProfiles()

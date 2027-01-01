@@ -75,6 +75,7 @@ export function createAdmittedFreshWorkflowSessionConversation(
 export function runAdmittedObservedWorkflowSessionStartup(
   input: Parameters<typeof runObservedWorkflowSessionStartup>[0],
   host: Parameters<typeof runObservedWorkflowSessionStartup>[1],
+  externalActionExecutionAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1,
 ): ReturnType<typeof runObservedWorkflowSessionStartup> {
   const agentTarget = input.request.agentTarget ?? { kind: 'agent' as const,
     identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -88,6 +89,7 @@ export function runAdmittedObservedWorkflowSessionStartup(
         directory: { kind: 'path', path: directory },
       })),
       context: { surface: 'agent', authority: 'account_automation', approvalProfileId: null,
+        externalActionExecutionAuthorization,
         callerPermissionMode: 'yolo',
         sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         agentStartContext: { caller: { kind: 'originless', runId: 'workflow-test', runDepth: 0 },
