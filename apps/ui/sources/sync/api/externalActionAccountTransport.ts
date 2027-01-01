@@ -4232,6 +4232,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     copiesSession?: CopiedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
+    serviceDatabaseFinding?: Parameters<typeof sealExternalActionRequestV2>[0]['serviceDatabaseFinding'];
     /** The requester disclosure the person confirmed for this foreign Workflow start; sent on the mint, never recomputed. */
     workflowRequesterDisclosure?: NonNullable<ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation']>['requesterDisclosure'];
     /** The Workflow files the person has just agreed to for this start, by path. */

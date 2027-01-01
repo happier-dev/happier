@@ -12,8 +12,8 @@ import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountSto
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { listAutomationDefinitionDetails, listAutomationDefinitions } from './apiAutomations';
 
-export function serviceDatabaseFindingSourceIds(target: DatabaseWorktreeTargetV1) {
-    const sourceScope = { serverId: target.workspace.serverId, machineId: target.workspace.machineId };
+export function serviceDatabaseFindingSourceIds(target: DatabaseWorktreeTargetV1, machineId: string) {
+    const sourceScope = { serverId: target.workspace.serverId, machineId };
     const subject = projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, target);
     return { subject,
         exact: databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope }),
@@ -37,8 +37,9 @@ export async function readServiceDatabaseFindingStart(
     const triggers = new Map<string, ServiceDatabaseFindingStartV1['triggers'][number]>();
     try {
         for (const target of targets) {
-            if (typeof target.workspace.machineId !== 'string') continue;
-            const { subject, exact, wildcard } = serviceDatabaseFindingSourceIds(target);
+            const { machineId } = target.workspace;
+            if (typeof machineId !== 'string') continue;
+            const { subject, exact, wildcard } = serviceDatabaseFindingSourceIds(target, machineId);
             let cursor: string | null = null;
             do {
                 account.assertCurrent();

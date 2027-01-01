@@ -43,7 +43,7 @@ export async function refreshServiceDatabaseFinding(
             if (!running) return !warnOnFailure;
             const updates = await Promise.all(running.map(async ({ managedServiceId, members }) => {
                 const hits = members.flatMap(member => {
-                    const { exact, wildcard } = serviceDatabaseFindingSourceIds(member);
+                    const { exact, wildcard } = serviceDatabaseFindingSourceIds(member, machineId);
                     return [selected.get(exact), selected.get(wildcard)].filter(hit => hit !== undefined);
                 });
                 if (!hits.length) return true;

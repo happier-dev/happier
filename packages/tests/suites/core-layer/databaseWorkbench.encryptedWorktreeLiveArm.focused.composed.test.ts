@@ -62,7 +62,6 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
   const findingAdmissions: (number | null)[] = [];
   const fixture = await startDatabaseWorkbenchInsightsFixture({
     testDir,
-    accountEncryptionMode: 'e2ee',
     daemonAuthentication: 'existing-terminal',
     serverEnv: {
       HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1',
@@ -423,7 +422,7 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
           const traces = DatabaseCaptureTracesListResultV1Schema.parse(await capture(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1,
             { source: worktreeSource, page: { limit: 20 } }, account));
           if (!traces.ok) return false;
-          localTraceId = traces.items.find(row => row.endpointRoute === '/orders' && !previousTraces.includes(row.traceId))?.traceId ?? '';
+          localTraceId = traces.items.find(row => row.endpointRoute === '/orders' && row.traceId && !previousTraces.includes(row.traceId))?.traceId ?? '';
           return localTraceId.length > 0;
         }, { timeoutMs, context: 'Workbench lists the locally retained Worktree request' });
         expect(await capture(DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1,
@@ -502,6 +501,7 @@ it('delivers the next finding to the first Workflow saved by the encrypted start
             const serviceDatabaseFinding = await readServiceDatabaseFindingStart(account, [guestTarget]);
             expect(serviceDatabaseFinding?.triggers).toHaveLength(1);
             const machineId = project.machineId;
+            if (!machineId) throw new Error('The Service runs on a named computer');
             const result = await executeOriginalAccountMachineAction({
               account, actionId: LOCAL_SERVICE_DATABASE_FINDING_REPLACE_ACTION_ID_V1, requestId: randomUUID(),
               machineId, input: { machineId, managedServiceId }, foreignTargetOnly: true, serviceDatabaseFinding,
