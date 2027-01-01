@@ -2562,6 +2562,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedCredentialMachineAgent,
         sessionCredential,
         connectedServicesRecoveryAction,
+        startAccount,
         nativeSourceLabel: connectedServicesNativeSourceLabel,
         requesterSignInPurposes,
         readProviderIdentity,
@@ -6413,12 +6414,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
             agent: poolMaySupplyLaunchRoute ? null : agentLabel,
             model: poolMaySupplyLaunchRoute ? null : findModelOptionForEffectiveModelId(modelOptions, modelMode)?.label ?? modelMode,
             permission: getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            account: poolMaySupplyLaunchRoute || hostBoundMachineId !== null ? null : startAccount,
             // Plain Code: the sources it submits, so the Session says the same afterwards.
             provenance: start?.ok ? { ...start.provenance, ...sessionStartComposerSources } : null,
         };
     }, [agentLabel, authoredBackendTarget, authoredDirectoryIntent, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup,
-        modelMode, modelOptions, modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, poolMaySupplyLaunchRoute,
-        preset, projectFilesPlacement.localSessionPlacement, routingByKey, selectedBackendTargetKey, selectedMachineId, selectedUiAgentType, sessionStartComposerSources, startRole, targetServerId, toStartRouting]);
+        hostBoundMachineId, modelMode, modelOptions, modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, poolMaySupplyLaunchRoute,
+        preset, projectFilesPlacement.localSessionPlacement, routingByKey, selectedBackendTargetKey, selectedMachineId, selectedUiAgentType, sessionStartComposerSources, startAccount, startRole, targetServerId, toStartRouting]);
 
     const startAsFolder = React.useMemo(() => directoryKind === 'path' && selectedPath.trim()
         ? { path: selectedPath, homeDir: displayedMachineHomeDir ?? undefined, machineId: selectedMachineId } : null,

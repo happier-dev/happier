@@ -75,10 +75,14 @@ import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip';
 import { resolveSelectedProviderRoute } from '@/providers/session/resolveSelectedProviderRoute';
 import { providerDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
+import { readStartTeamKey } from '@/components/sessions/new/resolveSessionStartPreview';
+import { readSessionStartAccount, type SessionStartAccount } from '@/components/sessions/new/startAs/sessionStartAccount';
 import type { SourceSessionAccountsRead } from '@/components/sessions/new/sourceContext/useSourceSessionAccounts';
 
 export type NewSessionConnectedServicesResult = Readonly<{
   routePresentation: ReturnType<typeof resolveSessionRoutePresentation>;
+  /** What the model of this start runs through and who chose it, for the details of the start. */
+  startAccount: SessionStartAccount | null;
   /** The account or pool the selected Agent's own models would run through; null for its own sign-in. */
   nativeSourceLabel: string | null;
   requesterSignInPurposes: readonly string[];
@@ -639,6 +643,19 @@ export function useNewSessionConnectedServices(params: Readonly<{
   }), [params.modelSelection, params.providerSources, params.providerSourcesPending, params.modelRouteTeamSources, nativeRoute,
     routeBinding, routeName, routeNames.loading]);
 
+  const startAccount = React.useMemo(() => {
+    const model = params.modelSelection;
+    const teamKey = model && 'source' in model && model.source === 'team_resource' ? readStartTeamKey({
+      resources: params.teamCredentialResources, teamName: id => params.teamNameById?.[id] ?? null, keyName: id => params.teamCredentialDisplayNames?.[id] ?? null,
+    }, model) : null;
+    // A composer that continues another Session fills in that Session's accounts: nobody chose them here.
+    const decided = bindingsPreview?.sourcesByServiceId;
+    const sourcesByServiceId = params.sourceSessionAccounts ? undefined : previewsSetup || params.managedSessionDefaults ? decided
+      : { ...decided, ...Object.fromEntries(Object.keys(explicitBindings ?? {}).map(service => [service, 'explicit' as const])) };
+    return readSessionStartAccount({ route: routePresentation, native: nativeRoute, bindings: connectedServicesBindingsPayload, sourcesByServiceId, teamKey });
+  }, [params.modelSelection, params.teamCredentialResources, params.teamNameById, params.teamCredentialDisplayNames, params.sourceSessionAccounts,
+    params.managedSessionDefaults, previewsSetup, explicitBindings, bindingsPreview?.sourcesByServiceId, routePresentation, nativeRoute, connectedServicesBindingsPayload]);
+
   // Direct delivery says where agents run on the selected Machine now (MI-2), from facts its record holds.
   const directDelivery = useDirectDeliveryDisclosure(params.sourceMachineId, targetServerId);
   // The model picker reads with these accounts too, so "Runs through" names the same sources.
@@ -827,6 +844,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
     accountProfile.connectedAccountsV4.find(account => sameQualifiedConnectedAccountRef(account.ref, ref))?.providerIdentity,
   [accountProfile.connectedAccountsV4]);
 
-  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, nativeCatalogConnectedServices, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+  return { routePresentation, startAccount, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, nativeCatalogConnectedServices, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, sessionCredential, connectedServicesRecoveryAction };
 }

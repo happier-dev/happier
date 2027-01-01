@@ -12,9 +12,26 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import type { StartAsFact, StartAsListRow } from './startAsPickerTypes';
+import { useStartAccountUsage } from './useStartAccountUsage';
+
+type FactsProps = Readonly<{ facts: ReadonlyArray<StartAsFact>; testID?: string }>;
 
 /** The facts of a start ("Sets", "From your composer"), in columns: one owner draws facts, `HappierMetadata`. */
-export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>; testID?: string }>) {
+export function StartAsFacts(props: FactsProps) {
+    const named = props.facts.find((fact) => fact.usageOf)?.usageOf;
+    return named ? <FactsWithUsage {...props} of={named} /> : <FactColumns {...props} />;
+}
+
+/** Only a start that names an account of the person's own looks at the usage in hand. */
+function FactsWithUsage(props: FactsProps & Readonly<{ of: NonNullable<StartAsFact['usageOf']> }>) {
+    const usage = useStartAccountUsage(props.of.account, props.of.serverId);
+    const { value, asOf } = usage ?? {};
+    const facts = React.useMemo(() => value === undefined ? props.facts : props.facts.flatMap((fact): StartAsFact[] => fact.usageOf
+        ? [fact, { id: 'accountUsage', label: t('instrument.quota.popoverTitle'), value, source: asOf }] : [fact]), [asOf, props.facts, value]);
+    return <FactColumns facts={facts} testID={props.testID} />;
+}
+
+function FactColumns(props: FactsProps) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
     const styles = stylesheet;

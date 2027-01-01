@@ -18,6 +18,8 @@ import { useAcpCatalogDataForServer } from '@/sync/store/useAcpCatalog';
 import { t } from '@/text';
 import { getSessionMachineLabel } from '@/utils/sessions/machineDisplayNames';
 
+import { useSessionStartedAccount } from './useSessionStartedAccount';
+
 /**
  * What the Session started with, in the lines the composer showed before Send. Values are the ones recorded at its
  * creation; an older Session or computer that recorded no sources shows the values alone.
@@ -27,6 +29,7 @@ export function useSessionStartedWithFacts(params: Readonly<{
   metadata: ReturnType<typeof readSessionOwnerMetadataView>;
   serverId: string;
   presetName: string | null;
+  ownsSession: boolean;
 }>): readonly StartAsFact[] {
   const { birth, metadata, serverId, presetName } = params;
   const { machineId } = birth.execution;
@@ -53,6 +56,7 @@ export function useSessionStartedWithFacts(params: Readonly<{
   const path = directory.kind === 'path' ? directory.path : null;
   const homeDir = metadata?.homeDir;
   const folder = useStartFolderName(serverId, React.useMemo(() => path === null ? null : { path, homeDir, machineId }, [homeDir, machineId, path]));
+  const account = useSessionStartedAccount({ birth, metadata, serverId, ownsSession: params.ownsSession });
   const facts = buildSessionStartFacts({
     agent: agentTitle,
     model: modelId ? resolveSessionModelLabel(agentId, metadata, modelId) ?? findBundledModelName(modelId) ?? modelId
@@ -60,6 +64,6 @@ export function useSessionStartedWithFacts(params: Readonly<{
     permission: permission && getPermissionModeLabelForAgentType(agentId, permission),
     machine: getSessionMachineLabel({ machineId, machine, session: { machineId: metadata?.machineId, host: metadata?.host } }),
     folder,
-  }, provenance, presetName);
+  }, provenance, presetName, account, serverId);
   return presetName ? [{ id: 'preset', label: t('sessionInfo.aiProfile'), value: presetName }, ...facts] : facts;
 }

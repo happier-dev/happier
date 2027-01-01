@@ -24,6 +24,20 @@ type StartFacts = Readonly<{
     connectedLabel?: (key: string) => string | null;
 }>;
 
+/** The Team key that pays for this model, when the Team's own catalog says it needs one. */
+export function readStartTeamKey(
+    facts: Pick<StartFacts, 'resources' | 'teamName' | 'keyName'>,
+    choice: Readonly<{ teamId?: string | null; resourceId?: string; modelId?: string; deliveryMode?: string }>,
+): Extract<Authentication, { kind: 'teamKey' }> | undefined {
+    const resource = facts.resources?.find(resource => resource.id === choice.resourceId && resource.teamId === choice.teamId);
+    const teamId = resource?.teamId;
+    if (!teamId || resource.sourcePresentation?.kind !== 'provider' || !resource.providerModels.some(row =>
+        row.selection.modelId === choice.modelId && row.sourceFacts?.credential?.required === true
+        && row.availability === 'available' && row.selection.deliveryMode === choice.deliveryMode)) return undefined;
+    return { kind: 'teamKey', teamId, keyId: resource.id,
+        teamName: facts.teamName?.(teamId) ?? null, keyName: facts.keyName?.(resource.id) ?? null };
+}
+
 function readAuthentication(facts: StartFacts): Authentication | undefined {
     const { connectedServices, modelSelection, teamCredentialBindings } = facts.input;
     const model = modelSelection?.ref;
@@ -31,16 +45,8 @@ function readAuthentication(facts: StartFacts): Authentication | undefined {
     const intent = selectedBinding && 'deliveryMode' in selectedBinding ? selectedBinding : undefined;
     const teamModel = model && 'source' in model && model.source === 'team_resource' ? model : undefined;
     if (teamModel || intent) {
-        const resource = facts.resources?.find(resource => resource.id === (teamModel?.resourceId ?? intent?.resourceId)
-            && resource.teamId === (teamModel?.teamId ?? intent?.teamId));
-        const teamId = resource?.teamId;
-        if (teamId && resource?.sourcePresentation?.kind === 'provider' && resource.providerModels.some(row =>
-            row.selection.modelId === (teamModel?.modelId ?? intent?.providerModelSelection?.modelId) && row.sourceFacts?.credential?.required === true
-            && row.availability === 'available' && row.selection.deliveryMode === (teamModel?.deliveryMode ?? intent?.deliveryMode))) {
-            return { kind: 'teamKey', teamId, keyId: resource.id,
-                teamName: facts.teamName?.(teamId) ?? null, keyName: facts.keyName?.(resource.id) ?? null };
-        }
-        return undefined;
+        return readStartTeamKey(facts, { teamId: teamModel?.teamId ?? intent?.teamId, resourceId: teamModel?.resourceId ?? intent?.resourceId,
+            modelId: teamModel?.modelId ?? intent?.providerModelSelection?.modelId, deliveryMode: teamModel?.deliveryMode ?? intent?.deliveryMode });
     }
     const connectionId = modelSelection && readSessionModelSelectionProviderConnectionId(modelSelection);
     if (connectionId) return { kind: 'providerConnection', connectionId, connectionName: facts.connectionName?.(connectionId) ?? null };

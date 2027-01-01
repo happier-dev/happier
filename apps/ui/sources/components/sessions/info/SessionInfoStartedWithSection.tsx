@@ -12,11 +12,12 @@ import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
 import { readSessionOwnerMetadataStartSettings } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
 
 import { useSessionStartedWithFacts } from './useSessionStartedWithFacts';
 
-type Facts = Omit<Parameters<typeof useSessionStartedWithFacts>[0], 'presetName'>;
+type Facts = Omit<Parameters<typeof useSessionStartedWithFacts>[0], 'presetName' | 'ownsSession'>;
 type StartedWithProps = Omit<Facts, 'birth'> & Readonly<{ session: Session }>;
 
 /** What the Session started with, in the lines its composer showed before Send. A Session that recorded no start has no section. */
@@ -29,13 +30,14 @@ export function SessionInfoStartedWithSection(props: StartedWithProps) {
   return (
     <ItemGroup testID="session-info-started-with.section" title={t('newSession.startAs.startedWith')}
       description={t('newSession.startAs.startedWithHint')}>
-      {birth ? <StartedFacts {...props} birth={birth} presetName={presetName} /> : null}
+      {birth ? <StartedFacts {...props} birth={birth} presetName={presetName}
+        ownsSession={isSessionAccessOwner(props.session.access, props.session.accessLevel)} /> : null}
       {settings ? <StartedSettings session={props.session} serverId={props.serverId} settings={settings} presetName={presetName} /> : null}
     </ItemGroup>
   );
 }
 
-function StartedFacts(props: Facts & Readonly<{ presetName: string | null }>) {
+function StartedFacts(props: Facts & Readonly<{ presetName: string | null; ownsSession: boolean }>) {
   const facts = useSessionStartedWithFacts(props);
   return (
     <WorkSectionBlock style={styles.facts}>

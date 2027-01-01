@@ -6,6 +6,7 @@ import type { resolveProjectRoutePathForSurface } from '@/components/workspaceCo
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionStartAccount } from './sessionStartAccount';
 
 /** What a new Session starts as: a Preset (Code and Work included), a Role, or a Crew. */
 export type StartAsKind = 'preset' | 'role' | 'crew';
@@ -27,6 +28,8 @@ export type StartAsFact = Readonly<{
     /** Where the value comes from, in words; absent when nothing recorded it. */
     source?: string;
     glyph?: React.ReactNode;
+    /** The account this line names; what is left of its plan follows it while this launch has read that. */
+    usageOf?: Readonly<{ account: NonNullable<SessionStartAccount['usageRef']>; serverId: string | null | undefined }>;
 }>;
 
 /** The folder a start works in, as its owner holds it; the lines show its Project's name. */
@@ -37,6 +40,8 @@ export type NewSessionStartSetup = Readonly<{
     agent: string | null;
     model: string | null;
     permission: string;
+    /** What the model runs through; null for the Agent's own sign-in. */
+    account: SessionStartAccount | null;
     provenance: SessionStartProvenanceV1 | null;
 }>;
 

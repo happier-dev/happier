@@ -9,6 +9,8 @@ import { createProfileCatalogHttpResponse, installNewSessionScreenModelCommonMod
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { SessionStartProvenanceV1, SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import type { ConnectedServiceBindingSelectionV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 
 installNewSessionScreenModelCommonModuleMocks();
@@ -19,6 +21,8 @@ const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRu
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { getProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { t } = await import('@/text');
+const { AuthProvider } = await import('@/auth/context/AuthContext');
+const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { SessionInfoAboutSection } = await import('./SessionInfoAboutSection');
 const { SessionInfoStartedWithSection } = await import('./SessionInfoStartedWithSection');
 
@@ -161,4 +165,47 @@ it('shows what the Session started with in the lines from before Send, and only 
         serverId="started-with-home" />);
     expect(unrecorded.findByTestId('session-info-started-with.section')).toBeNull();
     await unrecorded.unmount();
+});
+
+it('names to the Session’s owner the connected account it started with, and has no line for the Agent’s own sign-in', async () => {
+    storage.setState(storage.getInitialState(), true);
+    network.resetRequests();
+    const home = await network.addHome('https://started-account.test', 'started-account');
+    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const key = 'happier.agent.claude/anthropic';
+    const profile = AccountProfileSchema.parse({ id: home.accountId, connectedAccountsV4: [{
+        ref: { service, accountId: 'work' }, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789abcdefghijkl', configurationReady: true, configurationRevision: null, scopes: [], displayName: 'Harbor work' }] });
+    network.setHttpResponder(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+        if (path === '/v1/account/profile') return Response.json(profile);
+        return createProfileCatalogHttpResponse(path, { profiles: [], profileEnabledById: {} });
+    });
+    await upsertAndActivateServer({ serverUrl: home.serverUrl });
+    await restoreConnectionToActiveServer({ token: home.token });
+    await vi.waitFor(() => expect(storage.getState().settingsScope).toEqual({ serverId: home.id, accountId: home.accountId }));
+    await act(async () => storage.getState().applyProfile({ ...profileDefaults, ...profile }));
+    const tree = (own: boolean, binding: ConnectedServiceBindingSelectionV2) => {
+        const session = createSessionFixture({ id: 'started-account', serverId: home.id, ...(own ? {} : { accessLevel: 'view' as const }) });
+        return <AuthProvider initialCredentials={{ token: home.token }}><SessionInfoStartedWithSection session={session} serverId={home.id}
+            metadata={{ ...session.metadata!, work: { sessionStartProvenanceV1: { target: 'project', model: 'composer' } },
+                sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+                    identity: { callerCreationNamespace: 'account', creationKey: 'started-account' },
+                    recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/code/repo' } }, organization: { folderId: null, tagIds: [] },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                        connectedServices: { v: 2, bindingsByServiceId: { [key]: binding } } },
+                }) } as ReturnType<typeof readSessionOwnerMetadataView>} /></AuthProvider>;
+    };
+    const connected = { source: 'connected', selection: 'profile', profileId: 'work' } as const;
+    const screen = await renderScreen(tree(true, connected));
+    const account = () => screen.findByTestId('session-info-started-with:account');
+    await vi.waitFor(() => expect(account() && screen.getTextContent(account()!)).toContain('Harbor work'));
+    // Nothing recorded who chose the account, so the line says nothing about that.
+    expect(screen.getTextContent(account()!)).toMatch(/Harbor work$/);
+    await screen.update(tree(true, { source: 'native' }));
+    expect(account()).toBeNull();
+    await screen.update(tree(false, connected));
+    expect(account()).toBeNull();
+    await screen.unmount();
 });

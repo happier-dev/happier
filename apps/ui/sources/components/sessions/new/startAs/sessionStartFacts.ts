@@ -2,6 +2,7 @@ import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/cr
 
 import { t } from '@/text';
 
+import type { SessionStartAccount } from './sessionStartAccount';
 import type { StartAsFact } from './startAsPickerTypes';
 
 /** Where a start value comes from, in words. Null when nobody decided it or nothing recorded it. */
@@ -57,12 +58,17 @@ export function buildSessionStartFacts(
     values: Readonly<Partial<Record<'agent' | 'model' | 'permission' | 'machine', string | null>> & { folder?: Pick<StartAsFact, 'value' | 'full'> | null }>,
     provenance: SessionStartProvenanceV1 | null | undefined,
     presetName: string | null,
+    account?: SessionStartAccount | null,
+    serverId?: string | null,
 ): StartAsFact[] {
     const fact = (id: string, label: string, value: string | null | undefined, source: SessionStartProvenanceV1['target'] | undefined): StartAsFact[] =>
         value ? [{ id, label, value, source: describeSessionStartSource(source, presetName) ?? undefined }] : [];
     return [
         ...fact('agent', t('newSession.startAs.agent'), values.agent, provenance?.target),
         ...fact('model', t('newSession.startAs.model'), values.model, provenance?.model),
+        ...(account ? fact('account', t(account.paidBy ? 'session.collaboration.discussion.controls.startPaidBy' : 'connectedServices.authChip.popoverTitle'),
+            account.value, account.withModel ? provenance?.model : account.source)
+            .map((line) => ({ ...line, ...(account.usageRef ? { usageOf: { account: account.usageRef, serverId } } : {}) })) : []),
         ...fact('permission', t('newSession.startAs.permission'), values.permission, provenance?.permission),
         ...fact('machine', t('newSession.startAs.machine'), values.machine, provenance?.placement),
         ...fact('folder', t('newSession.wizardSection.folder'), values.folder?.value, provenance?.directory)

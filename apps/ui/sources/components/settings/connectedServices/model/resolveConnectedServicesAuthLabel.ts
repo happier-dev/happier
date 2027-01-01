@@ -88,7 +88,7 @@ function resolveProfileLabel(option: ConnectedServicesProfileOption): string {
 }
 
 /** "Muse · Work", but a label that only repeats its service title ("Muse") names it once. */
-function joinServiceTitle(serviceTitle: string, label: string): string {
+export function joinServiceTitle(serviceTitle: string, label: string): string {
     return label.toLocaleLowerCase() === serviceTitle.trim().toLocaleLowerCase() ? serviceTitle : `${serviceTitle} · ${label}`;
 }
 

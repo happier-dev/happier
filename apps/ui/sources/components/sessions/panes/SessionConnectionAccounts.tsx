@@ -19,9 +19,10 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { useConnectedServiceQuotaSummaries } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
-import { useProjectedQualifiedConnectedAccountTargetPresentations, type ProjectedQualifiedConnectedAccountTarget } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
+import { useProjectedQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import { useProviderConnectionUsageForSource } from '@/providers/hooks/useProviderConnectionUsageForSource';
 import { readSessionConnectedServiceBindings } from '@/sync/domains/connectedServices/readSessionConnectedServiceBindings';
+import { readConnectedBindingTargets } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -80,16 +81,8 @@ export function SessionConnectionAccounts(props: Readonly<{ address: SessionAddr
     const session = useSessionViewShellSession(address.sessionId, address.serverId);
     const metadata = session ? readSessionOwnerMetadataView(session) : null;
     const agentId = session ? readSessionPresentationAgentId(session) : null;
-    const targets = React.useMemo(() => {
-        const sessionBindings = readSessionConnectedServiceBindings({ metadata, agentId: agentId ?? '' });
-        return Object.entries(sessionBindings?.bindingsByServiceId ?? {}).flatMap(([key, selection]): ProjectedQualifiedConnectedAccountTarget[] => {
-            const service = parseQualifiedPluginContributionKey(key);
-            if (!service || selection.source !== 'connected') return [];
-            return [{ key, target: selection.selection === 'group'
-                ? { kind: 'group', service, groupId: selection.groupId }
-                : { kind: 'account', account: { service, accountId: selection.profileId } } }];
-        });
-    }, [agentId, metadata]);
+    const targets = React.useMemo(() => readConnectedBindingTargets(
+        readSessionConnectedServiceBindings({ metadata, agentId: agentId ?? '' })), [agentId, metadata]);
     const { presentationsByKey, serviceTitleByKey, loading } = useProjectedQualifiedConnectedAccountTargetPresentations(address.serverId, targets);
     const { binding } = useServerCredentialAccountScopeBinding(address.serverId);
     const activeScope = useActiveServerAccountScope();

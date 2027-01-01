@@ -128,6 +128,12 @@ describe('StartAsPicker', () => {
     const start = screen.findByTestId('start-as-details.start');
     expect(start ? screen.getTextContent(start) : '').toMatch(
       /Codex[\s\S]*From Review[\s\S]*Full access[\s\S]*Your choice[\s\S]*studio-mac[\s\S]*From the project/);
+    // A Team's key pays, and it came with the model.
+    const line = (facts: ReturnType<typeof buildSessionStartFacts>) => facts.map(({ label, value, source }) => [label, value, source]);
+    expect(line(buildSessionStartFacts({}, { target: 'preset', model: 'composer' }, 'Review', { value: 'Harbor · Studio key', paidBy: true, withModel: true })))
+      .toEqual([[t('session.collaboration.discussion.controls.startPaidBy'), 'Harbor · Studio key', t('newSession.startAs.source.yours')]]);
+    expect(line(buildSessionStartFacts({}, { target: 'preset', model: 'composer' }, 'Review', { value: 'Work', source: 'account' })))
+      .toEqual([[t('connectedServices.authChip.popoverTitle'), 'Work', t('newSession.startAs.source.yourDefault')]]);
     // The Preset's own "Read only" doesn't apply here any more.
     expect(screen.getTextContent()).not.toContain('Read only');
     await screen.unmount();

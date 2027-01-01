@@ -144,8 +144,8 @@ export function NewSessionStartAsContent(props: Props) {
     if (!start) return undefined;
     const preset = start.provenance?.profileId ? presets.profileById.get(start.provenance.profileId) : undefined;
     return buildSessionStartFacts({ agent: start.agent, model: start.model, permission: start.permission, machine: machineName, folder },
-      start.provenance, preset ? getProfileDisplayName(preset) : null);
-  }, [folder, machineName, presets.profileById, readStartSetup]);
+      start.provenance, preset ? getProfileDisplayName(preset) : null, start.account, props.serverId);
+  }, [folder, machineName, presets.profileById, props.serverId, readStartSetup]);
 
   const onChoose = useEventCallback((row: StartAsListRow) => {
     if (row.kind === 'way') ways?.use(row.id);

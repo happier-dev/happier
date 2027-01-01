@@ -229,6 +229,18 @@ describe('useConnectedServiceQuotaSummaries', () => {
         expect(boundary.read).toHaveBeenCalledWith(ref);
         expect(boundary.plainRead).not.toHaveBeenCalled();
         expect(boundary.sealedRead).not.toHaveBeenCalled();
+
+        // The details of a start show what was read and read nothing themselves.
+        const reads = boundary.read.mock.calls.length;
+        const { useStartAccountUsage } = await import('@/components/sessions/new/startAs/useStartAccountUsage');
+        const serverId = getActiveServerSnapshot().serverId;
+        const start = await renderHook((accountId: string) => useStartAccountUsage({ ...ref, accountId }, serverId),
+            { initialProps: 'work', wrapper: Wrapper, flushOptions: { cycles: 30 } });
+        expect(start.getCurrent()).toEqual({ value: expect.stringContaining('Weekly'), asOf: expect.any(String) });
+        await start.rerender('never-read');
+        expect(start.getCurrent()).toBeNull();
+        expect(boundary.read.mock.calls.length).toBe(reads);
+        await start.unmount();
     });
 
     it('carries each account\'s name, email and id as they are (the one presenter hides them) and groups it under its provider', async () => {
