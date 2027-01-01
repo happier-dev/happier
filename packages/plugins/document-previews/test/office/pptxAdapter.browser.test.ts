@@ -48,7 +48,7 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
             '@react-native/assets-registry/registry': requireUi.resolve('react-native-web/asset-registry'),
         },
         resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
-        define: { 'process.env.NODE_ENV': '"production"' },
+        define: { 'process.env.NODE_ENV': '"production"', global: 'globalThis' },
     };
     const plugin = hostedWebModuleAssets(async (entry) => (await build({
         ...config, entryPoints: { worker: entry }, plugins: [plugin],
@@ -267,6 +267,19 @@ test.each(['mounted deck-groups', 'mounted a', 'mounted picture', 'adapter'] as 
                 await mounted.getByTestId('office-another-picture').waitFor();
                 await page.waitForTimeout(500);
                 await look('bar');
+                // A phone shows the place and all that can be done there, each press whole.
+                await page.setViewportSize({ width: 360, height: 800 });
+                await page.waitForTimeout(500);
+                const phoneVerbs = await shown('office-selection-bar:verbs');
+                const phonePicture = await shown('office-another-picture');
+                const phoneAdd = await shown('office-add-to-message');
+                expect(phonePicture.x).toBeGreaterThanOrEqual(phoneVerbs.x);
+                expect(phonePicture.x + phonePicture.width).toBeLessThanOrEqual(phoneAdd.x);
+                expect(phoneAdd.x + phoneAdd.width).toBeLessThanOrEqual(phoneVerbs.x + phoneVerbs.width);
+                expect((await mounted.getByTestId('office-selection-bar').getByText('the picture', { exact: false }).first().boundingBox())!.width).toBeGreaterThan(80);
+                await look('phone');
+                await page.setViewportSize({ width: 660, height: 800 });
+                await page.waitForTimeout(500);
                 const wide = await shown('office-selection-bar');
                 expect(wide.x).toBeGreaterThanOrEqual(0);
                 expect(wide.x + wide.width).toBeLessThanOrEqual(660);

@@ -170,9 +170,9 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const onePress = narrow && pictureSaid !== null;
     if (!pictureWaits || !narrow) pictureActions.push(
         { id: 'picture', label: copy('officePage.anotherPicture'), busy: pictures.busy, testID: 'office-another-picture',
-            renderIcon: (color, size) => <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) });
-    if (!onePress) pictureActions.push(
-        { id: 'words', label: copy('officePage.pictureShows'), testID: 'office-picture-describe',
+            renderIcon: (color, size) => narrow ? null : <OfficeGlyph name="picture" color={color} size={size} />, onPress: () => setChoosing(picturePointed) });
+    if (!onePress) pictureActions[narrow ? 'unshift' : 'push'](
+        { id: 'words', label: copy('officePage.pictureShows'), presentation: 'glyph', testID: 'office-picture-describe',
             renderIcon: (color, size) => <OfficeGlyph name="pencil" color={color} size={size} />, onPress: () => setWording(picturePointed) });
     const seat = useMemo(() => pointed && container && !narrow ? selectionSeat(pointed, container) : undefined, [container, narrow, pointed]);
 

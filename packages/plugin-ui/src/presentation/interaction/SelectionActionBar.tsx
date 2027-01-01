@@ -162,6 +162,11 @@ export type HappierSelectionActionBarProps = Readonly<{
   actions: readonly HappierSelectionActionBarAction[];
   /** False leaves out the line between the label and the verbs, where a narrow bar needs its room for a name. */
   divided?: boolean;
+  /**
+   * A phone's bar whose verbs are all read whole: the name, its glyph verbs, ⋯ and ✕ stand on one line, the verbs with
+   * words share the line under it.
+   */
+  stacked?: boolean;
   /** Omitted for a bar that stands for as long as its page does (a decision bar): nothing to leave. */
   dismiss?: Readonly<{
     /** Spoken name of the ✕; printed instead of the glyph with `presentation: 'label'`. */
@@ -281,6 +286,8 @@ export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = Math.max(...Object.values(
 const ACTION_HIT_REACH = { left: ACTION_GAP / 2, right: ACTION_GAP / 2 } as const;
 /** A bar that asks: today's floating material around its question and one card per answer. */
 const CARDS = { maxWidth: 760, radius: 20, inset: 14, gap: 9 } as const;
+/** A bar on two lines: its verbs with words are round inside its corners. */
+const STACKED = { radius: 20, inset: 8, gap: 6, actionRadius: 12 } as const;
 const DIVIDER_OPACITY = 0.16;
 const LABEL_PADDING = 8;
 const ENTER_OFFSET_Y = 8;
@@ -408,6 +415,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const geometry = shape === 'pill' && touchPrimaryPointer ? GEOMETRY.touchPill : GEOMETRY[shape];
   const cards = presented?.actions.filter(action => action.card !== undefined) ?? [];
   const asks = cards.length > 0;
+  const stacked = props.stacked === true && !asks;
   const layout = resolveHappierSelectionActionBarLayout({
     actions: asks ? presented!.actions.filter(action => action.card === undefined).map(action => ({ ...action, placement: 'menu' as const }))
       : presented?.actions ?? [],
@@ -484,7 +492,9 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     const labels = wordsOf(action, barLabels);
     return <>
       {filled(action) ? (
-        <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: geometry.actionRadius, backgroundColor: primary.background }} />
+        <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: stacked ? STACKED.actionRadius : geometry.actionRadius, backgroundColor: primary.background }} />
+      ) : stacked && labels === 'shown' ? (
+        <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: STACKED.actionRadius, borderWidth: 1, borderColor: foreground, opacity: DIVIDER_OPACITY }} />
       ) : null}
       {labels === 'shown' && barLabels === 'hidden' ? null : action.renderIcon(inkOf(action), geometry.glyph)}
       {labels === 'shown' ? <Text numberOfLines={1} style={{ ...actionTextStyle, ...(filled(action) ? { fontWeight: '600' as const } : {}), color: labelInkOf(action) }}>{action.label}</Text> : null}
@@ -573,6 +583,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     </View>
   );
 
+  const wide = (action: HappierSelectionActionBarAction) => stacked && wordsOf(action, layout.labels) === 'shown';
   const verb = (action: HappierSelectionActionBarAction, menu?: Readonly<{ open: () => void; isOpen: boolean }>) => (
     // Words already on the verb need no help text of their own; its keys, or a lone glyph's name, do.
     hinted(wordsOf(action, layout.labels) === 'shown' && action.shortcutCommandId === undefined ? '' : action.label, action.shortcutCommandId, action.id, (
@@ -607,6 +618,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries the radius itself.
         style={({ pressed, focused }) => ({
           ...actionBoxStyle(geometry, wordsOf(action, layout.labels)),
+          ...(wide(action) ? { justifyContent: 'center' as const, borderRadius: STACKED.actionRadius } : {}),
           ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
           ...happierFocusRingStyle({ visible: focused, color: inkOf(action), placement: 'inset' }),
           opacity: action.disabled ? 0.45 : pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
@@ -615,6 +627,13 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {actionFace(action, layout.labels)}
       </HappierPressable>
     ), action.hintHidden || menu?.isOpen)
+  );
+
+  const inlineVerb = (action: HappierSelectionActionBarAction) => (
+    <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false} style={wide(action) ? { flex: 1, minWidth: 0 } : undefined}>
+    {action.choices ? <props.host.OverflowMenu align="start" title={action.label} accessibilityLabel={action.label} items={action.choices.items}
+      onSelect={action.choices.onSelect} renderTrigger={(open, isOpen) => verb(action, { open, isOpen: isOpen ?? false })} /> : verb(action)}
+    </View>
   );
 
   const ends = <>
@@ -694,13 +713,14 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         accessibilityLabel={props.accessibilityLabel}
         testID={props.visible ? props.testID : undefined}
         style={{
-          ...(asks ? { width: '100%', maxWidth: CARDS.maxWidth, alignSelf: 'center' } : { maxWidth: '100%' }),
+          ...(asks || stacked ? { width: '100%', maxWidth: CARDS.maxWidth, alignSelf: 'center' } : { maxWidth: '100%' }),
           opacity: progress,
           transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [ENTER_OFFSET_Y, 0] }) }],
         }}
       >
         <HappierMaterialSurface materialRole="floating" finishRole="floating" nested={false} gradient={props.gradient} renderMaterialSurface={renderMaterialSurface} style={{
           ...(asks ? { flexDirection: 'column', alignItems: 'stretch', gap: CARDS.gap, borderRadius: CARDS.radius, paddingTop: 10, paddingHorizontal: CARDS.inset, paddingBottom: CARDS.inset }
+            : stacked ? { flexDirection: 'column', alignItems: 'stretch', gap: STACKED.gap, borderRadius: STACKED.radius, padding: STACKED.inset }
             : { flexDirection: 'row', alignItems: 'center', justifyContent: fill ? 'space-between' : 'flex-start', gap: ACTION_GAP, padding: geometry.inset, borderRadius: geometry.radius }),
           maxWidth: '100%',
           ...(props.colors.background === undefined || renderMaterialSurface ? {} : { backgroundColor: props.colors.background }),
@@ -708,6 +728,13 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         {asks ? <>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP }}>{countNode}{ends}</View>
           <SelectionActionBarCards actions={cards} colors={props.colors} availableWidth={Math.min(containerWidth, CARDS.maxWidth)} Text={Text} />
+        </> : stacked ? <>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP }}>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center' }}>{countNode}{statusFace(presented.statusTestID)}</View>
+            {layout.inline.filter(action => !wide(action)).map(inlineVerb)}
+            {ends}
+          </View>
+          <View testID={`${props.testID ?? 'selection-bar'}:verbs`} style={{ flexDirection: 'row', gap: STACKED.gap }}>{layout.inline.filter(wide).map(inlineVerb)}</View>
         </> : <>
         {countNode}
         {/* The status yields beside the count: it truncates, so ⋯ and ✕ stay inside the bar. */}
@@ -722,12 +749,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
           }} scrollEventThrottle={32}
           contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, flexGrow: capsule && !layout.scrolling ? 1 : 0,
             justifyContent: capsule && !layout.scrolling ? 'space-around' : 'flex-start' }}>
-          {layout.inline.map((action) => (
-            <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false}>
-            {action.choices ? <props.host.OverflowMenu align="start" title={action.label} accessibilityLabel={action.label} items={action.choices.items}
-              onSelect={action.choices.onSelect} renderTrigger={(open, isOpen) => verb(action, { open, isOpen: isOpen ?? false })} /> : verb(action)}
-            </View>
-          ))}
+          {layout.inline.map(inlineVerb)}
         </VerbStrip>
           {ends}
         </>}
