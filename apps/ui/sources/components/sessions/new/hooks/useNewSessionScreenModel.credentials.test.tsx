@@ -3626,8 +3626,10 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 await send;
             });
             const line = surface === 'background' ? background.getCurrent() : composer().connectionStatus;
-            expect(line?.text).toContain(t('session.agentAuthRequired.message', { agent: 'Letter agent' }));
+            const why = surface === 'background' ? background.getCurrent()?.reason : line?.text;
+            expect(why).toContain(t('session.agentAuthRequired.message', { agent: 'Letter agent' }));
             if (surface === 'background') {
+                expect(line?.text).toBe(t('session.startFailure.title'));
                 expect(line?.action?.label).toBe(t('sessionDrafts.continueEditing'));
                 await act(async () => { line?.action?.onPress(); });
                 expect(openDraft).toHaveBeenCalledWith(fixture.draftId);

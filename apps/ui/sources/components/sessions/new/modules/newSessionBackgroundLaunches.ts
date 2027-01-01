@@ -8,7 +8,7 @@ export type NewSessionBackgroundLaunchSnapshot = Readonly<{
     /** The latest settled: its Session to open, or the failure and the draft that kept its text. */
     latest:
         | Readonly<{ kind: 'started'; href: string }>
-        | Readonly<{ kind: 'failed'; message: string; draftId: string | null; recovery?: BackgroundLaunchRecovery }>
+        | Readonly<{ kind: 'failed'; message: string; title?: string; draftId: string | null; recovery?: BackgroundLaunchRecovery }>
         | null;
 }>;
 
@@ -45,11 +45,12 @@ export const newSessionBackgroundLaunches = {
     /**
      * Failed launches return to the draft that retained their text. A launch without a retained draft
      * keeps its presented Session as the receipt, where the first message states the failure.
+     * `title` is what failed, where its presenter names that better than "Error".
      */
-    failed(message: string, draftId: string | null, presentedHref: string | null = null, recovery?: BackgroundLaunchRecovery): void {
+    failed(message: string, draftId: string | null, presentedHref: string | null = null, recovery?: BackgroundLaunchRecovery, title?: string): void {
         publish({ starting: Math.max(0, snapshot.starting - 1),
-            latest: recovery ? { kind: 'failed', message, draftId, recovery }
-                : presentedHref && !draftId ? { kind: 'started', href: presentedHref } : { kind: 'failed', message, draftId } });
+            latest: recovery ? { kind: 'failed', message, title, draftId, recovery }
+                : presentedHref && !draftId ? { kind: 'started', href: presentedHref } : { kind: 'failed', message, title, draftId } });
     },
     /** The launch ended without an outcome to report (its Account or draft went away). */
     ended(): void {

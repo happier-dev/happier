@@ -363,6 +363,60 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(layout.rect('draft-actions').top).toBeGreaterThanOrEqual(sentence.bottom - 0.5);
   });
 
+  it.each([
+    ['together', 390, 358], ['after the dock opened', 390, 358], ['together', 1440, 850], ['after the dock opened', 1440, 850],
+  ] as const)('keeps why a start failed readable beside a shared computer\'s badge (notice %s, %i px)', async (arrives, viewport, width) => {
+    const title = 'Couldn’t start this session';
+    const reason = 'MCP execution cannot use the current requester transport. Choose the Agent again and start once more.';
+    const runsOn = 'Runs on Ada’s build computer';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    const render = (failed: boolean) => act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width }}>
+          <SessionInstrumentStrip
+            connectionStatus={failed ? {
+              text: title, reason, maxLines: 3, color: '#111', dotColor: '#b00', wrapText: true, wrapAction: true,
+              action: { label: 'Continue editing', onPress: () => {}, testID: 'continue' },
+              secondaryAction: { label: 'Details', onPress: () => {}, testID: 'details' },
+            } : null}
+            statusBadges={[{ key: 'runs-on', label: runsOn, labelNumberOfLines: 0, tone: 'neutral', testID: 'badge', renderPopover: () => null }]}
+            statusTrailingActions={<View testID="close" style={{ width: 28, height: 28 }} />}
+          />
+        </View>,
+      );
+    });
+    const measure = () => measureWebLayout(host!, {
+      viewport: { width: viewport, height: 844 },
+      texts: [runsOn, 'Continue editing', 'Details'],
+      settle: (replay) => act(replay),
+    });
+    if (arrives === 'after the dock opened') {
+      await render(false);
+      await measure();
+    }
+    await render(true);
+    const layout = await measure();
+    const frame = layout.rect('frame');
+    const sentence = layout.rect('agent-input-connection-status-text');
+    expect(sentence.text).toContain(title);
+    expect(sentence.text).toContain(reason);
+    expect(sentence.width).toBeGreaterThan(width * 0.6);
+    for (const id of ['continue', 'details']) {
+      const action = layout.rect(id);
+      expect(action.clipped).not.toBe(true);
+      expect(action.receivesPointer).toBe(true);
+      expect(action.right).toBeLessThanOrEqual(frame.right + 0.5);
+      for (const other of ['badge', 'close']) {
+        const neighbour = layout.rect(other);
+        expect(action.right <= neighbour.left + 0.5 || action.bottom <= neighbour.top + 0.5).toBe(true);
+      }
+    }
+    // Both ways on stand on one line, never one of them alone under the sentence.
+    expect(Math.abs(layout.rect('continue').top - layout.rect('details').top)).toBeLessThan(2);
+  });
+
   it('keeps a trailing instrument on the status line instead of wrapping it to a row of its own', async () => {
     host = document.createElement('div');
     document.body.appendChild(host);

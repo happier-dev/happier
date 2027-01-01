@@ -15,6 +15,9 @@ import { applyTeamCredentialResourceCatalog, resetTeamsSnapshotsForTests } from 
 import { teamCredentialCatalogEntryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { t } from '@/text';
 
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const { Modal } = await import('@/modal');
+
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
 
 const initialState = storage.getState();
@@ -117,7 +120,7 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
     });
     newSessionBackgroundLaunches.started('/session/s1');
     const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus(actions));
-    expect(hook.getCurrent()?.text).toBe(text);
+    expect(hook.getCurrent()).toMatchObject({ text: t('session.startFailure.title'), reason: text });
   });
 
   it('recovers the launch-owned draft when its first-message projection settles failed', async () => {
@@ -130,7 +133,7 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
     });
     newSessionBackgroundLaunches.presented('/session/s1');
     const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openDraft, openSession }));
-    expect(hook.getCurrent()?.text).toBe('All accounts are used up.');
+    expect(hook.getCurrent()).toMatchObject({ text: t('session.startFailure.title'), reason: 'All accounts are used up.' });
     expect(hook.getCurrent()?.action?.testID).toBe('new-session-started-open-draft');
     act(() => { hook.getCurrent()?.action?.onPress(); });
     expect(openDraft).toHaveBeenCalledWith('original-draft');
@@ -170,6 +173,18 @@ describe('useNewSessionBackgroundLaunchStatus', () => {
       text: 'No machine selected.',
       action: { testID: 'new-session-started-open-draft' },
     });
+  });
+
+  it('leads with what failed, keeps the Agent\'s output under it and opens all of it', async () => {
+    const title = t('session.startFailure.title');
+    const message = `Agent startup failed. x Error\n  ${'No transport. '.repeat(40)}`;
+    newSessionBackgroundLaunches.failed(message, 'draft-1', null, undefined, title);
+    const hook = await renderHook(() => useNewSessionBackgroundLaunchStatus(actions));
+    const status = hook.getCurrent();
+    expect(status).toMatchObject({ text: title, action: { testID: 'new-session-started-open-draft' } });
+    expect(status?.reason).toContain('x Error No transport.');
+    act(() => { status?.secondaryAction?.onPress(); });
+    expect(Modal.alert).toHaveBeenCalledWith(title, message);
   });
 
   it('keeps the presented Session reachable when a failed launch has no retained draft', async () => {

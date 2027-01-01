@@ -314,6 +314,18 @@ it.each(['details', 'unknown-only'] as const)('shows the actionable missing prog
     expect(result).toBe(reason);
 });
 
+it('continues after a whole sentence with what the Agent printed, without a colon after its full stop', async () => {
+    await useLanguage('en');
+    const code = 'agent_startup_failed';
+    const result = resolveSessionSpawnNewResultFailureMessage({
+        type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+            kind: 'launch_error', code, message: 'Session launch failed',
+            failureCause: { code, phase: 'client_start', failureReason: 'unknown', providerErrorMessage: 'x Error\n  No transport' },
+        },
+    }, undefined, 'details');
+    expect(result).toBe(`${t('session.startFailure.cause.agent_startup_failed')} x Error\n  No transport`);
+});
+
 it('says in a Session, a Run and a start that the Agent closed while starting, with its exit code when known', async () => {
     const code = 'agent_startup_transport_failed';
     const closed = (facts: object) => issue({ code, source: 'agent_session_error', failureCause: {

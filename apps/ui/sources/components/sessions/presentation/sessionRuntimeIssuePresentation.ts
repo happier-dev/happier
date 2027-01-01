@@ -546,7 +546,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
             || reason === 'Agent runner exited before native Session startup completed'
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
         if (transportFailed) return generic ? message ?? presentAgentStartTransportFailure(failureCause) : reason;
-        return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
+        // Some of these words already end as a sentence.
+        return generic ? phaseSentence : phaseSentence ? `${phaseSentence}${/\p{P}$/u.test(phaseSentence) ? '' : ':'} ${reason}` : reason;
     }
     const startupExit = readManagedStartupExit(failureCause);
     if (startupExit) {

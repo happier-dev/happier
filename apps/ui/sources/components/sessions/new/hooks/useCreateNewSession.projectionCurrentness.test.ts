@@ -2286,6 +2286,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { applyConnectedAccountCatalogSnapshot, getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
         const { useNewSessionConnectedServices } = await import('../modules/useNewSessionConnectedServices');
+        const { t } = await import('@/text');
         const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const { buildNewSessionAuthoringDraftFromPersistedDraft } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
@@ -2353,7 +2354,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     input: draft.input, selectedMachineId: 'm1', agentType: draft.agentType, agentTarget,
                 });
                 expect(newSessionBackgroundLaunches.read()).toEqual({ starting: 0, latest: null });
-            } else expect(newSessionBackgroundLaunches.read()).toMatchObject({ starting: 0, latest: { kind: 'failed' } });
+            } else expect(newSessionBackgroundLaunches.read()).toMatchObject({ starting: 0, latest: { kind: 'failed', title: t('session.startFailure.title') } });
         } finally {
             instructionsCreateGate?.resolve();
             spawnOperationTerminal?.resolve();

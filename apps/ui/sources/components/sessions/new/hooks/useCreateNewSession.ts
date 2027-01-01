@@ -2414,11 +2414,14 @@ export function useCreateNewSession(params: Readonly<{
         };
         // While the launch has a surface it speaks there; once handed off it reports to the composer's line
         // and never interrupts the next prompt. The draft keeps the text either way.
+        const reportBackgroundFailure = (title: string, message?: string) => newSessionBackgroundLaunches.failed(
+            message ?? title, current.draftId ?? null, presentedSessionHref, undefined,
+            message === undefined || title === t('common.error') ? undefined : title);
         const launchDialogs = {
             alert: ((title: string, message?: string, buttons?: Parameters<typeof Modal.alert>[2]) => {
                 if (!launchOutlivesSurfaceRef.current) { if (!presentedSessionHref) tell(title, message, buttons); return; }
                 backgroundLaunchSettled = true;
-                newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
+                reportBackgroundFailure(title, message);
             }) as typeof Modal.alert,
             confirm: ((title: string, message?: string, options?: Parameters<typeof Modal.confirm>[2]) => {
                 if (!launchOutlivesSurfaceRef.current) {
@@ -2426,7 +2429,7 @@ export function useCreateNewSession(params: Readonly<{
                     return Modal.confirm(title, message, options).then(confirmed => { if (!confirmed) personTold = true; return confirmed; });
                 }
                 backgroundLaunchSettled = true;
-                newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
+                reportBackgroundFailure(title, message);
                 return Promise.resolve(false);
             }) as typeof Modal.confirm,
         };

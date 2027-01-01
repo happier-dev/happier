@@ -86,6 +86,10 @@ export type SessionInstrumentStripLineAction = Readonly<{
 
 export type SessionInstrumentStripConnectionStatus = Readonly<{
     text: string;
+    /** Why, in quiet ink on the lines under `text`. */
+    reason?: string;
+    /** Where a wrapping line stops growing over the page behind it; its host then offers the whole words (`secondaryAction`, `detailsAction`). */
+    maxLines?: number;
     color: string;
     dotColor: string;
     isPulsing?: boolean;
@@ -217,6 +221,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const isCompact = availableWidth !== null && availableWidth < COMPACT_WIDTH;
     const wrapsAction = props.connectionStatus?.wrapAction === true
         && availableWidth !== null && shouldCompactStatusRowActions(availableWidth);
+    // Two ways on never fit beside a phone's sentence: together they take the line under it.
+    const actionsBelow = props.connectionStatus?.detailsAction !== undefined
+        || (wrapsAction && props.connectionStatus?.secondaryAction !== undefined);
     const isCollapsed = availableWidth !== null && availableWidth < COLLAPSE_WIDTH;
     const recovery = props.connectionStatus?.action;
     const connectionActions = recovery ? (
@@ -314,7 +321,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
 
     // Badges that stay whole can leave the sentence, or the goal beside it, no room at all. Measured once per content
     // and width, so the row the sentence then gets for itself does not send it back.
-    const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.action?.label,
+    const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.reason, props.connectionStatus?.action?.label,
         allBadges.map((badge) => badge.label)]);
     const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
     const statusTakesRow = lineStacks || crowdedRowContent === rowContent;
@@ -494,7 +501,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
                     style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,
-                        (wrapsAction || props.connectionStatus.detailsAction) ? instrumentStripStyles.connectionGroupWrapping : null]}
+                        (wrapsAction || actionsBelow) ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     {props.connectionStatus.working ? (
                         <ActivitySpinner size={12} variant={WORK_STATUS_WORKING_SPINNER_VARIANT} color={props.connectionStatus.color} />
@@ -519,7 +526,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.
                             // Stacked at accessibility sizes or when the action needs its full explanation, let it wrap.
-                            numberOfLines={lineStacks || props.connectionStatus.wrapText ? undefined : 1}
+                            numberOfLines={props.connectionStatus.maxLines ?? (lineStacks || props.connectionStatus.wrapText ? undefined : 1)}
                         >
                             {props.connectionStatus.working && props.connectionStatus.working.sinceMs !== null ? (
                                 <>
@@ -531,6 +538,9 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                                 <RetryStatusText nextRetryAtMs={props.connectionStatus.nextRetryAtMs}
                                     fallback={props.connectionStatus.text} suffix={props.connectionStatus.retryStatusSuffix} />
                             )}
+                            {props.connectionStatus.reason ? (
+                                <Text style={instrumentStripStyles.connectionReason}>{`\n${props.connectionStatus.reason}`}</Text>
+                            ) : null}
                             {props.connectionStatus.countdownTo !== undefined ? (
                                 <>
                                     {' '}
@@ -542,7 +552,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                         props.connectionStatus,
                     )}
                     {/* The status line's one recovery ends its sentence (lab `b-ask E`), drawn by the shared text link. */}
-                    {props.connectionStatus.detailsAction ? (
+                    {actionsBelow ? (
                         <View style={instrumentStripStyles.connectionActions}>
                             {connectionActions}
                         </View>

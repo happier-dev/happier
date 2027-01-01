@@ -94,6 +94,9 @@ export const instrumentStripStyles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         minWidth: 0,
     },
+    connectionReason: {
+        color: theme.colors.text.secondary,
+    },
     /** Its second line fills the strip, so the room a single line has above and below comes from the text itself. */
     connectionTextLines: {
         marginVertical: theme.space.s6,
