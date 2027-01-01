@@ -208,6 +208,21 @@ describe('the configured-action list', () => {
     ).toBe(false);
   });
 
+  it('says in each row what an action is offered on and where it takes the Task', async () => {
+    const [ask] = TRIAGE_SEEDED_ACTIONS_V1.actions;
+    const everywhere = { ...ask!, actionId: 'everywhere', label: 'Everywhere', appliesTo: ['pullRequest', 'issue', 'errorIssue', 'other'] as const, takesTask: true as const };
+    const issues = { ...ask!, actionId: 'issues', label: 'Issues only', appliesTo: ['issue'] as const, takesTask: true as const };
+    const linked = { ...ask!, actionId: 'linked', label: 'Linked only', appliesTo: ['issue', 'other'] as const };
+    await mountEditor(mountedActions({
+      read: { kind: 'parsed', value: { ...TRIAGE_SEEDED_ACTIONS_V1, actions: [everywhere, issues, linked] } },
+    }, []));
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('· Everything · Takes the task on issues and tasks');
+    expect(text).toContain('· Issues · Takes the task');
+    expect(text.match(/Takes the task/g)).toHaveLength(2);
+    expect(text).toContain('· Issues, Everything else');
+  });
+
   it('shows the saved Task choice and saves a personal opt-in from the editor', async () => {
     const administered: TriageAdministerActionInputV1[] = [];
     const [ask] = TRIAGE_SEEDED_ACTIONS_V1.actions;

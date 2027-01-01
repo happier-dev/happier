@@ -1,8 +1,9 @@
 import * as React from 'react';
-import type { TriageActionSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1, type TriageActionSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import {
   Action,
   Button,
+  ContentInset,
   EmptyState,
   Item,
   ItemGroup,
@@ -97,6 +98,9 @@ export type TriageActionsEditorPropsV1 = Readonly<{
 type EditorTarget =
   | Readonly<{ kind: 'create'; baseRevision: string }>
   | Readonly<{ kind: 'update'; actionId: string; baseRevision: string }>;
+
+const isTriageEntrySubject = (subject: TriageActionSubjectV1): boolean =>
+  TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1.some(candidate => candidate === subject);
 
 const SUBJECT_LABELS: Readonly<Record<TriageActionSubjectV1, Readonly<{ key: string; text: string }>>> = {
   pullRequest: { key: 'plugins.triage.surface.actions.subject.pullRequest', text: 'Pull requests' },
@@ -468,10 +472,12 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
       </ItemGroup>
 
       {actions.notice === null ? null : (
-        <Status
-          tone={actions.notice.tone}
-          label={actions.notice.message}
-        />
+        <ContentInset>
+          <Status
+            tone={actions.notice.tone}
+            label={actions.notice.message}
+          />
+        </ContentInset>
       )}
 
       {draft === null || target === null ? null : (
@@ -647,6 +653,8 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
                 onChange={(takesTask) => { setDraft({ ...draft, takesTask }); }} />}
             /> : null}
           </ItemGroup>
+          <ContentInset>
+          <Stack gap="small">
           {blocker === null ? null : (
             <Status
               tone="muted"
@@ -720,6 +728,8 @@ export function TriageActionsEditor(props: TriageActionsEditorPropsV1): React.Re
               onPress={close}
             />
           </Row>
+          </Stack>
+          </ContentInset>
         </Stack>
       )}
 
@@ -785,6 +795,7 @@ function TriageActionRow(props: TriageActionRowProps): React.ReactElement {
   const titleKey = readTriageActionTitleKeyV1(action);
   const title = titleKey === null ? action.label : translate(titleKey, action.label);
   const arm = TARGET_LABELS[action.target.kind];
+  const everything = TRIAGE_SOURCE_WORKFLOW_SUBJECTS_V1.every(subject => action.appliesTo.includes(subject));
   const subtitle = [
     // An edited plugin record whose plugin is off or removed stays the person's; it says why it is offered nowhere.
     ...(action.unavailable === undefined ? [] : [`${translate(
@@ -792,13 +803,17 @@ function TriageActionRow(props: TriageActionRowProps): React.ReactElement {
       'Unavailable: the plugin that adds this action is off or removed',
     )} (${action.unavailable.pluginId})`]),
     arm === undefined ? action.target.kind : translate(arm.key, arm.text),
-    ...(readTriageActionTakesTaskV1(action) ? [translate('plugins.triage.surface.actions.field.takesTask', 'Takes the task')] : []),
-    action.appliesTo
-      .map((subject) => {
+    [
+      ...(everything ? [translate('plugins.triage.surface.actions.subject.everything', 'Everything')] : []),
+      ...action.appliesTo.filter(subject => !everything || !isTriageEntrySubject(subject)).map((subject) => {
         const label = SUBJECT_LABELS[subject];
         return label === undefined ? subject : translate(label.key, label.text);
-      })
-      .join(', '),
+      }),
+    ].join(', '),
+    // A pull request is never taken, so an action that is offered there too says where it does take.
+    ...(!readTriageActionTakesTaskV1(action) ? [] : [action.appliesTo.includes('pullRequest')
+      ? translate('plugins.triage.surface.actions.takesTaskOnTasks', 'Takes the task on issues and tasks')
+      : translate('plugins.triage.surface.actions.field.takesTask', 'Takes the task')]),
   ].join(' · ');
   return (
     <Item
